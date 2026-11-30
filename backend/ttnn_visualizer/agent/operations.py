@@ -1396,8 +1396,10 @@ def read_scoped_graph(
 
 class TensorStorage(NamedTuple):
     states: Dict[int, layout_round_trips.TensorState]
-    # Only the tensors with an address.
+    # Only the tensors with an address, on `tensors` or per device.
     locations: Dict[int, layout_round_trips.StorageLocation]
+    # The tensors with a device buffer type but no address on either.
+    unlocated: Set[int]
 
 
 def tensor_storage(
@@ -1406,13 +1408,19 @@ def tensor_storage(
     """How and where each of `tensor_ids` is stored, read only for those ids, in
     batches of `IDS_PER_READ` so no read binds past SQLite's bound.
 
-    Read from `tensors` alone, with `Tensor`'s buffer-type rule, rather than through
+    Read from `tensors`, with `Tensor`'s buffer-type rule, rather than through
     `query_tensors`, whose `device_tensors` join is unindexed in real captures.
     Never an empty batch, which drops the filter and reads every tensor.
+
+    A device tensor with no address on `tensors`, as on a mesh, takes its
+    per-device addresses from `device_tensors`, read in one pass and only when
+    some tensor needs it.
     """
     ids = sorted(set(tensor_ids))
     states: Dict[int, layout_round_trips.TensorState] = {}
     locations: Dict[int, layout_round_trips.StorageLocation] = {}
+    # The buffer type of each device tensor `tensors` gives no address.
+    addressless: Dict[int, str] = {}
     # One instance per distinct state: a report holds few, and the states are kept
     # with the search, so one per tensor would hold its three strings per tensor.
     distinct: Dict[layout_round_trips.TensorState, layout_round_trips.TensorState] = {}
@@ -1437,8 +1445,24 @@ def tensor_storage(
             )
             states[tensor_id] = distinct.setdefault(state, state)
             if address is not None:
-                locations[tensor_id] = (device_id, address, buffer_type_name)
-    return TensorStorage(states, locations)
+                locations[tensor_id] = frozenset(
+                    {(device_id, address, buffer_type_name)}
+                )
+            elif buffer_type_name is not None:
+                addressless[tensor_id] = buffer_type_name
+    if addressless:
+        per_device: Dict[int, Set[Tuple[Optional[int], int, Optional[str]]]] = {}
+        for tensor_id, device_id, address in queries.iter_device_tensor_locations(
+            filters=scoped(queries, "device_tensors", scope)
+        ):
+            if tensor_id in addressless and address is not None:
+                per_device.setdefault(tensor_id, set()).add(
+                    (device_id, address, addressless[tensor_id])
+                )
+        locations.update(
+            (tensor_id, frozenset(buffers)) for tensor_id, buffers in per_device.items()
+        )
+    return TensorStorage(states, locations, set(addressless) - set(locations))
 
 
 def _subgraph_tensor(tensor: Optional[Tensor], tensor_id: int) -> Dict[str, object]:

@@ -46,6 +46,11 @@ def _chain(states, moves=None):
     return operation_ids, inputs, outputs, state_by_tensor
 
 
+def _at(*buffers):
+    """A storage location: a (device, address, buffer type) per device holding it."""
+    return frozenset(buffers)
+
+
 def _trips(states):
     return [trip.operation_ids for trip in find_round_trips(*_chain(states))]
 
@@ -214,9 +219,9 @@ class TestFindRoundTrips:
         outputs = {1: [11], 2: [21], 3: [12]}
         states = {10: _DRAM, 11: _TILED, 12: _DRAM}
         locations = {
-            11: (0, 4096, "DRAM"),
-            21: (0, 4096, "DRAM"),
-            30: (0, 8192, "DRAM"),
+            11: _at((0, 4096, "DRAM")),
+            21: _at((0, 4096, "DRAM")),
+            30: _at((0, 8192, "DRAM")),
         }
 
         writers = in_place_writers(
@@ -233,16 +238,43 @@ class TestFindRoundTrips:
     )
     def test_a_reader_writing_elsewhere_writes_nothing_in_place(self, output_location):
         outputs = {1: [11], 2: [21], 3: [12]}
-        locations = {11: (0, 4096, "DRAM")}
+        locations = {11: _at((0, 4096, "DRAM"))}
         if output_location is not None:
-            locations[21] = output_location
+            locations[21] = _at(output_location)
 
         assert in_place_writers({11: [2]}, outputs, locations) == {}
 
     def test_a_moved_tensor_with_no_address_has_no_in_place_writer(self):
         outputs = {2: [21]}
 
-        assert in_place_writers({11: [2]}, outputs, {21: (0, 4096, "DRAM")}) == {}
+        assert in_place_writers({11: [2]}, outputs, {21: _at((0, 4096, "DRAM"))}) == {}
+
+    def test_sharing_one_device_buffer_of_a_mesh_tensor_is_a_write(self):
+        outputs = {2: [21]}
+        locations = {
+            11: _at((0, 4096, "DRAM"), (1, 4096, "DRAM")),
+            21: _at((1, 4096, "DRAM"), (2, 4096, "DRAM")),
+        }
+
+        assert in_place_writers({11: [2]}, outputs, locations) == {11: [2]}
+
+    def test_mesh_tensors_on_other_buffers_share_nothing(self):
+        outputs = {2: [21]}
+        locations = {
+            11: _at((0, 4096, "DRAM"), (1, 4096, "DRAM")),
+            21: _at((0, 8192, "DRAM"), (1, 8192, "DRAM")),
+        }
+
+        assert in_place_writers({11: [2]}, outputs, locations) == {}
+
+    def test_a_device_tensor_with_no_address_counts_every_reader_writing(self):
+        # Op 2 writes 21 from 11; op 3 hands 11 back, as `to_layout` does for a
+        # tensor already in the layout asked for.
+        outputs = {2: [21], 3: [11]}
+
+        writers = in_place_writers({11: [2, 3]}, outputs, {}, unlocated={11})
+
+        assert writers == {11: [2]}
 
     def test_only_operations_other_than_moves_are_readers(self):
         # Move 2 and op 3 both read move 1's output 11; op 3 also reads 40, which
@@ -341,6 +373,20 @@ def _stored_tensor(tensor_id, layout, address):
         (tensor_id, "Shape([1, 32])", "DataType.BFLOAT16", layout, _INTERLEAVED_DRAM)
         + (0, address, "BufferType.DRAM"),
     )
+
+
+_MESH_SCHEMA = _SCHEMA + """
+CREATE TABLE device_tensors (tensor_id int, device_id int, address int);
+"""
+
+
+def _mesh_tensor(tensor_id, layout, *device_addresses):
+    """A DRAM tensor `tensors` gives no address, with one `device_tensors` row per
+    (device, address), as on a non-owned MeshBuffer."""
+    return [_tensor(tensor_id, layout, _INTERLEAVED_DRAM)] + [
+        ("device_tensors", (tensor_id, device_id, address))
+        for device_id, address in device_addresses
+    ]
 
 
 def _ranked_tensor(tensor_id, layout, rank):
@@ -584,6 +630,112 @@ class TestLayoutRoundTripsTool:
         result = linking.layout_round_trips(registry, handle)
 
         assert result["round_trip_count"] == 1
+
+    def _multiply_between_moves(self, tensor_rows):
+        """Tilize 10 into 11, `multiply_` reading 11 and writing 21, then untilize 11:
+        the rows naming 11 and 21 come from `tensor_rows`."""
+        return [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.multiply_", 0.1)),
+            ("operations", (3, "ttnn.untilize", 0.1)),
+            _tensor(10, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            *tensor_rows,
+            _tensor(12, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("output_tensors", (2, 0, 21)),
+            ("input_tensors", (3, 0, 11)),
+            ("output_tensors", (3, 0, 12)),
+        ]
+
+    def test_a_mesh_tensor_written_in_place_on_its_devices_ends_the_trip(
+        self, tmp_path
+    ):
+        rows = self._multiply_between_moves(
+            _mesh_tensor(11, "Layout.TILE", (0, 4096), (1, 4096))
+            + _mesh_tensor(21, "Layout.TILE", (0, 4096), (1, 4096))
+        )
+        registry, handle = load_memory_report(tmp_path, _MESH_SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["move_operation_count"] == 2
+        assert result["round_trip_count"] == 0
+
+    def test_a_mesh_tensor_written_to_other_buffers_keeps_the_trip(self, tmp_path):
+        rows = self._multiply_between_moves(
+            _mesh_tensor(11, "Layout.TILE", (0, 4096), (1, 4096))
+            + _mesh_tensor(21, "Layout.TILE", (0, 8192), (1, 8192))
+        )
+        registry, handle = load_memory_report(tmp_path, _MESH_SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["round_trip_count"] == 1
+
+    def test_a_device_tensor_with_no_address_anywhere_ends_the_trip(self, tmp_path):
+        # Neither `tensors` nor `device_tensors` places 11, so whether `multiply_`
+        # wrote into it can't be told.
+        rows = self._multiply_between_moves(
+            [
+                _tensor(11, "Layout.TILE", _INTERLEAVED_DRAM),
+                _tensor(21, "Layout.TILE", _INTERLEAVED_DRAM),
+            ]
+        )
+        registry, handle = load_memory_report(tmp_path, _MESH_SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["round_trip_count"] == 0
+
+    def test_device_tensors_is_read_only_when_a_tensor_has_no_address(
+        self, tmp_path, monkeypatch
+    ):
+        passes = []
+        read = DatabaseQueries.iter_device_tensor_locations
+
+        def recorded(queries, filters=None):
+            passes.append(filters)
+            return read(queries, filters)
+
+        monkeypatch.setattr(DatabaseQueries, "iter_device_tensor_locations", recorded)
+        rows = [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.untilize", 0.1)),
+            _stored_tensor(10, "Layout.ROW_MAJOR", 4096),
+            _stored_tensor(11, "Layout.TILE", 8192),
+            _stored_tensor(12, "Layout.ROW_MAJOR", 12288),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("output_tensors", (2, 0, 12)),
+        ]
+        registry, handle = load_memory_report(tmp_path, _MESH_SCHEMA, rows)
+
+        assert linking.layout_round_trips(registry, handle)["round_trip_count"] == 1
+        assert passes == []
+
+    def test_a_mesh_is_read_in_one_pass_over_device_tensors(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(operations, "IDS_PER_READ", 1)
+        passes = []
+        read = DatabaseQueries.iter_device_tensor_locations
+
+        def recorded(queries, filters=None):
+            passes.append(filters)
+            return read(queries, filters)
+
+        monkeypatch.setattr(DatabaseQueries, "iter_device_tensor_locations", recorded)
+        rows = self._multiply_between_moves(
+            _mesh_tensor(11, "Layout.TILE", (0, 4096), (1, 4096))
+            + _mesh_tensor(21, "Layout.TILE", (0, 4096), (1, 4096))
+        )
+        registry, handle = load_memory_report(tmp_path, _MESH_SCHEMA, rows)
+
+        assert linking.layout_round_trips(registry, handle)["round_trip_count"] == 0
+        assert passes == [{}]
 
     @pytest.fixture
     def tensor_reads(self, monkeypatch):

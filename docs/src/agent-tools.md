@@ -1273,8 +1273,10 @@ in-place softmax between a tilize and the untilize that reads its output: a chai
 not pass a tensor another operation writes between the move that made it and the move
 that reads it, whether that operation lists the tensor as its output or, as
 `ttnn.multiply_` can, records a new tensor at the same address, buffer type and device.
-A view that shares the buffer without writing it reads the same way, so it ends a chain
-too. A layout call that hands back the tensor it was given, as `to_layout` does for one
+On a mesh, where a tensor's addresses are recorded per device, sharing any one of them
+counts. A view that shares the buffer without writing it reads the same way, so it ends a
+chain too, and so does any operation writing a new tensor from a device tensor the report
+gives no address for, since whether it wrote in place can't be told. A layout call that hands back the tensor it was given, as `to_layout` does for one
 already in that layout, changed nothing, so it neither counts as a move nor ends a chain.
 
 The tool needs only the database, and takes `rank`. With the performance report linked

@@ -1160,6 +1160,24 @@ class DatabaseQueries:
             )
         ]
 
+    def iter_device_tensor_locations(
+        self, filters: Optional[Dict[str, Any]] = None
+    ) -> Iterator[Tuple[int, Any, Any]]:
+        """``(tensor_id, device_id, address)`` of each ``device_tensors`` row `filters`
+        match, streamed; none where the capture has no such table.
+
+        For a caller wanting many tensors' rows: with no index on ``tensor_id``, one
+        pass over the table costs less than a filtered read per batch of ids.
+        """
+        if not self._check_table_exists("device_tensors"):
+            return
+        for row in self.query_runner.iter_query(
+            *self._table_query(
+                "device_tensors", filters, columns=["tensor_id", "device_id", "address"]
+            )
+        ):
+            yield tuple(row)
+
     def query_producers_consumers(
         self, rank: Optional[int] = None
     ) -> Generator[ProducersConsumers, None, None]:

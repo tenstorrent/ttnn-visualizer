@@ -982,7 +982,10 @@ def _read_round_trips(
         graph.outputs_by_operation,
         storage.states,
         in_place_writers(
-            readers_by_tensor, graph.outputs_by_operation, storage.locations
+            readers_by_tensor,
+            graph.outputs_by_operation,
+            storage.locations,
+            storage.unlocated,
         ),
         identity_move_ids(
             graph.names, graph.inputs_by_operation, graph.outputs_by_operation

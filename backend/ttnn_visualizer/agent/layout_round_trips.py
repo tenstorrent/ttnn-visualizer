@@ -16,6 +16,7 @@ from dataclasses import astuple, dataclass
 from typing import (
     AbstractSet,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Mapping,
@@ -114,9 +115,10 @@ def tensor_state(
     )
 
 
-# Where a tensor's buffer sits: its device, address and buffer type. Only a tensor with
-# an address has one, since a host tensor has no buffer to share.
-StorageLocation = Tuple[Optional[int], int, Optional[str]]
+# Where a tensor's buffers sit: a device, address and buffer type for each device that
+# holds it, as a tensor spread over a mesh has one per device. Only a tensor with an
+# address has one, since a host tensor has no buffer to share.
+StorageLocation = FrozenSet[Tuple[Optional[int], int, Optional[str]]]
 
 
 @dataclass(frozen=True)
@@ -198,6 +200,7 @@ def in_place_writers(
     readers_by_tensor: Mapping[int, Sequence[int]],
     outputs_by_operation: Mapping[int, Sequence[int]],
     location_by_tensor: Mapping[int, StorageLocation],
+    unlocated: AbstractSet[int] = frozenset(),
 ) -> Dict[int, List[int]]:
     """The readers of each tensor that write a new tensor into its buffer.
 
@@ -205,15 +208,24 @@ def in_place_writers(
     id at the address of the tensor it read, so no operation lists that tensor as an
     output. A view that shares the buffer without writing it reads the same way and
     ends a chain too: that misses a round trip rather than inventing one.
+
+    For the same reason, a tensor in `unlocated` -- on a device, but with no address
+    the report gives -- counts every reader that writes a tensor other than it.
     """
     writers: Dict[int, List[int]] = {}
     for tensor_id, readers in readers_by_tensor.items():
         location = location_by_tensor.get(tensor_id)
-        if location is None:
+        if location is None and tensor_id not in unlocated:
             continue
         for operation_id in readers:
             if any(
-                output_id != tensor_id and location_by_tensor.get(output_id) == location
+                output_id != tensor_id
+                and (
+                    location is None
+                    or not location.isdisjoint(
+                        location_by_tensor.get(output_id, frozenset())
+                    )
+                )
                 for output_id in outputs_by_operation.get(operation_id, ())
             ):
                 writers.setdefault(tensor_id, []).append(operation_id)
