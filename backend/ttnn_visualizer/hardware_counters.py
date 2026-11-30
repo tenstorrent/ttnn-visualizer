@@ -28,6 +28,7 @@ from typing import (
 )
 
 from ttnn_visualizer.cells import whole_number
+from ttnn_visualizer.csv_rows import pandas_rows
 from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.exceptions import DataFormatError
 
@@ -960,14 +961,6 @@ def operation_counters(
     }
 
 
-def _rows(source: TextIO) -> Iterator[List[str]]:
-    """The data rows as the generator's `csv.DictReader` counts them, which a report row's
-    id names: it skips only empty lines."""
-    for row in csv.reader(source):
-        if row:
-            yield row
-
-
 @contextmanager
 def readable_csv() -> Iterator[None]:
     """A CSV the reader refuses, as the `DataFormatError` every read of one raises."""
@@ -984,7 +977,7 @@ def read_row(
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
     """The header and the data row at `position`, or None past the last one."""
     with readable_csv():
-        rows = _rows(source)
+        rows = pandas_rows(source)
         header = next(rows, [])
         if position < 0:
             return header, None
@@ -1038,7 +1031,7 @@ def _table_columns(header: CounterHeader) -> List[str]:
 def read_table(source: TextIO) -> CounterTable:
     """The columns a `CounterTable` holds, for every row, read in one pass."""
     with readable_csv():
-        rows = _rows(source)
+        rows = pandas_rows(source)
         header = next(rows, [])
         counters = discover(header)
         values: Dict[str, "array[float]"] = {
