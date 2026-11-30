@@ -1295,12 +1295,27 @@ export const useL1PressureByOperation = (): L1PressureResult => {
     );
 };
 
+/**
+ * @description One report's device metadata: the active report's without a name, or the
+ * named report's. The key names the report either way, so an unnamed read is not served
+ * the previous active report's after a switch, and a comparison carries the folder it was
+ * picked from, as `usePerfMetas` does, so a namesake in another folder is asked for afresh.
+ */
 export const usePerfMeta = (name?: string | null) => {
-    const key = name || null;
+    const requestedName = name || null;
+    const activeName = useAtomValue(activePerformanceReportFolderNameAtom);
     const location = useAtomValue(performanceReportLocationAtom);
+    const comparisonDirectory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
+    const isActiveReport = requestedName === null || requestedName === activeName;
+
     return useQuery<MetaData, AxiosError>({
-        queryFn: () => fetchDeviceMeta(key),
-        queryKey: getDeviceMetaQueryKey({ name: key, instanceId: getOrCreateInstanceId(), location, directory: null }),
+        queryFn: () => fetchDeviceMeta(requestedName),
+        queryKey: getDeviceMetaQueryKey({
+            name: requestedName ?? activeName,
+            instanceId: getOrCreateInstanceId(),
+            location,
+            directory: isActiveReport ? null : comparisonDirectory,
+        }),
         staleTime: Infinity,
     });
 };

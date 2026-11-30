@@ -13,8 +13,12 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePerfMetas } from '../src/hooks/useAPI';
-import { comparisonPerformanceReportDirectoryAtom, performanceReportLocationAtom } from '../src/store/app';
+import { usePerfMeta, usePerfMetas } from '../src/hooks/useAPI';
+import {
+    activePerformanceReportAtom,
+    comparisonPerformanceReportDirectoryAtom,
+    performanceReportLocationAtom,
+} from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import { ReportLocation } from '../src/definitions/Reports';
 
@@ -28,10 +32,10 @@ vi.mock('../src/libs/axiosInstance', () => ({
 const NAMES = ['shared'];
 const metaWithCores = (maxCores: number) => ({ architecture: null, frequency: null, max_cores: maxCores });
 
-const renderWithStore = (store: ReturnType<typeof createStore>) => {
+const renderWithStore = <Result,>(store: ReturnType<typeof createStore>, hook: () => Result) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    return renderHook(() => usePerfMetas(NAMES), {
+    return renderHook(hook, {
         wrapper: ({ children }: { children: ReactNode }) => (
             <QueryClientProvider client={queryClient}>
                 <Provider store={store}>{children}</Provider>
@@ -41,8 +45,9 @@ const renderWithStore = (store: ReturnType<typeof createStore>) => {
 };
 
 beforeEach(() => {
-    vi.clearAllMocks();
+    // Reset rather than cleared, so a reply one test left unread is not the next one's first.
     vi.mocked(axiosInstance.get)
+        .mockReset()
         .mockResolvedValueOnce({ data: metaWithCores(64) })
         .mockResolvedValueOnce({ data: metaWithCores(130) });
 });
@@ -60,7 +65,7 @@ describe('usePerfMetas', () => {
             const store = createStore();
             store.set(performanceReportLocationAtom, fromLocation);
             store.set(comparisonPerformanceReportDirectoryAtom, fromDirectory);
-            const { result } = renderWithStore(store);
+            const { result } = renderWithStore(store, () => usePerfMetas(NAMES));
             await waitFor(() => expect(result.current).toEqual([metaWithCores(64)]));
 
             act(() => {
@@ -72,4 +77,34 @@ describe('usePerfMetas', () => {
             expect(axiosInstance.get).toHaveBeenCalledTimes(2);
         },
     );
+});
+
+describe('usePerfMeta', () => {
+    it('asks again for the active report after a switch, without a name', async () => {
+        const store = createStore();
+        store.set(performanceReportLocationAtom, ReportLocation.LOCAL);
+        store.set(activePerformanceReportAtom, { path: 'run-a', reportName: 'run-a' });
+        const { result } = renderWithStore(store, () => usePerfMeta());
+        await waitFor(() => expect(result.current.data).toEqual(metaWithCores(64)));
+
+        act(() => store.set(activePerformanceReportAtom, { path: 'run-b', reportName: 'run-b' }));
+
+        await waitFor(() => expect(result.current.data).toEqual(metaWithCores(130)));
+        expect(axiosInstance.get).toHaveBeenCalledTimes(2);
+    });
+
+    // A comparison table's footer reads its report by name.
+    it('asks again for a comparison namesake picked in another local folder', async () => {
+        const store = createStore();
+        store.set(performanceReportLocationAtom, ReportLocation.LOCAL);
+        store.set(activePerformanceReportAtom, { path: 'active', reportName: 'active' });
+        store.set(comparisonPerformanceReportDirectoryAtom, '/data/performance-reports');
+        const { result } = renderWithStore(store, () => usePerfMeta('shared'));
+        await waitFor(() => expect(result.current.data).toEqual(metaWithCores(64)));
+
+        act(() => store.set(comparisonPerformanceReportDirectoryAtom, '/tmp/runs'));
+
+        await waitFor(() => expect(result.current.data).toEqual(metaWithCores(130)));
+        expect(axiosInstance.get).toHaveBeenCalledTimes(2);
+    });
 });
