@@ -334,6 +334,16 @@ class ConnectionDroppedError(NoValidConnectionsError):
     pass
 
 
+class RemoteCommandFailedError(SSHException):
+    """Raised when a command ran on the remote host and exited non-zero.
+
+    A subclass so every ``SSHException`` handler still catches it; one of its own so a
+    check can tell the host's answer apart from a connection that never gave one.
+    """
+
+    pass
+
+
 class RemoteFileReadException(Exception):
     """Raised when a remote file cannot be read"""
 

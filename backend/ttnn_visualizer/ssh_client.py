@@ -17,6 +17,7 @@ from ttnn_visualizer.exceptions import (
     HostKeyVerificationException,
     HostKeyVerificationFailedException,
     NoValidConnectionsError,
+    RemoteCommandFailedError,
     RemoteConnectionException,
     RemoteFileReadException,
     SSHException,
@@ -251,7 +252,8 @@ class SSHClient:
         :param command: The command to execute
         :param timeout: Timeout in seconds
         :return: Command output (stdout)
-        :raises: AuthenticationException, NoValidConnectionsError, SSHException
+        :raises: AuthenticationException, NoValidConnectionsError,
+            RemoteCommandFailedError, SSHException
         """
         ssh_cmd = self._base_ssh_cmd + [str(command)]
 
@@ -266,7 +268,7 @@ class SSHClient:
             if e.returncode == 255:  # SSH protocol errors
                 self._handle_subprocess_error(e)
             else:
-                raise SSHException(f"Command failed: {e.stderr}")
+                raise RemoteCommandFailedError(f"Command failed: {e.stderr}")
         except subprocess.TimeoutExpired:
             logger.warning(
                 f"SSH command timed out for {self.connection.username}@{self.connection.host}: {command}"

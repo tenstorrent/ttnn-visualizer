@@ -61,6 +61,7 @@ from ttnn_visualizer.exceptions import (
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
+    SSHException,
     error_response,
     response_bad_request,
     response_forbidden,
@@ -416,8 +417,13 @@ def _remote_stack_source_path_availability(
         try:
             ssh_client = SSHClient(remote_connection)
             remapped = check_stack_source_remote_with_origin(ssh_client, file_path)
-        except RemoteConnectionException:
-            return _stack_source_availability_response(False)
+        # Not "unavailable": clients cache that answer, and an unreached host gave none.
+        except RemoteConnectionException as e:
+            return error_response(e.http_status, e.message)
+        except SSHException as e:
+            return error_response(
+                HTTPStatus.BAD_GATEWAY, "Could not reach the remote host.", str(e)
+            )
     elif not remote_connection and not is_server_mode:
         remapped = check_stack_source_local_with_origin(file_path)
 

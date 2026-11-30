@@ -6,6 +6,13 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
+from ttnn_visualizer.enums import ConnectionTestStates
+from ttnn_visualizer.exceptions import (
+    AuthenticationException,
+    NoValidConnectionsError,
+    RemoteConnectionException,
+    SSHException,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
@@ -312,3 +319,59 @@ def test_stack_source_availability_reports_unavailable_when_origin_none(
         )
     assert response.status_code == HTTPStatus.OK
     assert response.get_json() == {"available": False, "source": None}
+
+
+def _probe_over_ssh(app, client, make_report, **check):
+    instance_id = make_report()
+    _store_remote_connection(app, instance_id)
+    app.config["SERVER_MODE"] = False
+
+    with (
+        patch("ttnn_visualizer.views.SSHClient"),
+        patch("ttnn_visualizer.views.check_stack_source_remote_with_origin", **check),
+    ):
+        return client.get(
+            "/api/remote/stack-trace/test",
+            query_string={"instanceId": instance_id, "filePath": "/any/path"},
+        )
+
+
+def test_stack_source_availability_over_ssh_reports_a_missing_file_unavailable(
+    app, client, make_report
+):
+    response = _probe_over_ssh(app, client, make_report, return_value=None)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {"available": False, "source": None}
+
+
+# Clients keep an "unavailable" answer for as long as the report is loaded, so a host
+# that gave no answer is an error they can ask again after, not a missing file.
+@pytest.mark.parametrize(
+    "error",
+    [
+        NoValidConnectionsError("SSH connection failed: Connection refused"),
+        AuthenticationException("Permission denied (publickey)"),
+        SSHException("SSH command timed out: test -f /any/path"),
+    ],
+)
+def test_stack_source_availability_is_an_error_when_the_remote_host_gives_no_answer(
+    app, client, make_report, error
+):
+    response = _probe_over_ssh(app, client, make_report, side_effect=error)
+
+    assert response.status_code == HTTPStatus.BAD_GATEWAY
+    assert response.get_json()["error"] == "Could not reach the remote host."
+
+
+def test_stack_source_availability_answers_a_connection_failure_with_its_status(
+    app, client, make_report
+):
+    error = RemoteConnectionException(
+        "Unable to connect", status=ConnectionTestStates.FAILED
+    )
+
+    response = _probe_over_ssh(app, client, make_report, side_effect=error)
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert response.get_json()["error"] == "Unable to connect"

@@ -14,9 +14,8 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from flask import Response, jsonify
-from ttnn_visualizer.exceptions import RemoteFileReadException
+from ttnn_visualizer.exceptions import RemoteCommandFailedError, RemoteFileReadException
 from ttnn_visualizer.remote_command import RemoteCommand, remote_arg
-from ttnn_visualizer.ssh_client import SSHException
 
 if TYPE_CHECKING:
     from ttnn_visualizer.ssh_client import SSHClient
@@ -390,7 +389,11 @@ def read_stack_source_remote(
 
 
 def _remote_regular_file_exists(ssh_client: "SSHClient", posix_path: str) -> bool:
-    """True if remote path exists, is a regular file, and is readable (SSH test -f/-r)."""
+    """True if remote path exists, is a regular file, and is readable (SSH test -f/-r).
+
+    Raises ``SSHException`` when the host gives no answer, so a failed connection is
+    never reported as a missing file.
+    """
 
     quoted_path = remote_arg(posix_path)
     try:
@@ -401,7 +404,7 @@ def _remote_regular_file_exists(ssh_client: "SSHClient", posix_path: str) -> boo
             timeout=15,
         )
         return True
-    except SSHException:
+    except RemoteCommandFailedError:
         return False
 
 

@@ -184,7 +184,7 @@ const SourceLinePerfTable = ({
                 return group.topOpCodes.join(', ');
             case SourceLineColumnKey.SOURCE:
                 return group.kind === SourceLineGroupKind.LINE && group.filePath ? (
-                    // Not `eagerProbe`: one probe per row on render would be a request per line.
+                    // Not `eagerProbe`: every row would probe its file on render, a burst of requests.
                     <SourceFileButton
                         filePath={group.filePath}
                         sourceFileId={group.sourceFileId}

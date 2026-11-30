@@ -7,6 +7,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from ttnn_visualizer.exceptions import (
+    NoValidConnectionsError,
+    RemoteCommandFailedError,
+    SSHException,
+)
 from ttnn_visualizer.stack_trace_source import (
     _REMOTE_LIST_ROOTS_SCRIPT,
     _candidate_tt_metal_dirs,
@@ -137,6 +142,32 @@ def test_remote_regular_file_exists_passes_the_path_as_one_argument():
     left, right = fragment.split("&&")
     assert shlex.split(left) == ["test", "-f", raw_path]
     assert shlex.split(right) == ["test", "-r", raw_path]
+
+
+def test_remote_regular_file_exists_is_false_when_the_test_exits_non_zero():
+    ssh_client = MagicMock()
+    ssh_client.execute_command.side_effect = RemoteCommandFailedError(
+        "Command failed: "
+    )
+
+    assert _remote_regular_file_exists(ssh_client, "/src/a.py") is False
+
+
+# The availability endpoint answers with this, and clients keep its answer, so a host
+# that never answered must not read as a missing file.
+@pytest.mark.parametrize(
+    "error",
+    [
+        NoValidConnectionsError("SSH connection failed: Connection refused"),
+        SSHException("SSH command timed out: test -f /src/a.py"),
+    ],
+)
+def test_remote_regular_file_exists_raises_when_the_host_gives_no_answer(error):
+    ssh_client = MagicMock()
+    ssh_client.execute_command.side_effect = error
+
+    with pytest.raises(type(error)):
+        _remote_regular_file_exists(ssh_client, "/src/a.py")
 
 
 def test_remote_root_script_matches_local_priority_order():
