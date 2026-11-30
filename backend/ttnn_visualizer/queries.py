@@ -1128,6 +1128,56 @@ class DatabaseQueries:
         for row in rows:
             yield Device(*row)
 
+    def query_tensor_storage(
+        self, filters: Optional[Dict[str, Any]] = None
+    ) -> List[Tuple[int, Any, Any, Any, Any, Any]]:
+        """``(tensor_id, layout, memory_config, address, buffer_type, device_id)`` of
+        each ``tensors`` row `filters` match, as stored; ``device_id`` is None where
+        the table has no such column.
+
+        `query_tensors` without its joins: `device_tensors` has no index on
+        ``tensor_id`` in real captures, so its join scans the table once per
+        tensor, and how a tensor is stored needs none of it.
+        """
+        device_column = (
+            "device_id"
+            if "device_id" in self._get_table_columns("tensors")
+            else "NULL AS device_id"
+        )
+        return [
+            tuple(row)
+            for row in self._query_table(
+                "tensors",
+                filters,
+                columns=[
+                    "tensor_id",
+                    "layout",
+                    "memory_config",
+                    "address",
+                    "buffer_type",
+                    device_column,
+                ],
+            )
+        ]
+
+    def iter_device_tensor_locations(
+        self, filters: Optional[Dict[str, Any]] = None
+    ) -> Iterator[Tuple[int, Any, Any]]:
+        """``(tensor_id, device_id, address)`` of each ``device_tensors`` row `filters`
+        match, streamed; none where the capture has no such table.
+
+        For a caller wanting many tensors' rows: with no index on ``tensor_id``, one
+        pass over the table costs less than a filtered read per batch of ids.
+        """
+        if not self._check_table_exists("device_tensors"):
+            return
+        for row in self.query_runner.iter_query(
+            *self._table_query(
+                "device_tensors", filters, columns=["tensor_id", "device_id", "address"]
+            )
+        ):
+            yield tuple(row)
+
     def query_producers_consumers(
         self, rank: Optional[int] = None
     ) -> Generator[ProducersConsumers, None, None]:
