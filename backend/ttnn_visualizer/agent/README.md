@@ -82,7 +82,10 @@ guards it.
 so nothing numeric is compared directly. A column `enrichRowData` parses (a text metric, the
 detail field beside one, a kernel duration, `pm_ideal_ns` or `available_cores`) goes
 through `row_cells.cell_number`, which reads it as `enrichRowData` does; any other
-goes through `cells.finite_number`. Both drop a NaN or an infinity, which would reach the
+goes through `cells.finite_number`. `row_cells.column_number` picks between the two for
+a reader that takes any column, as `tools.metric_number` and the unmodelled check do,
+and `TestFieldContract` holds every detail field on an app-parsed column to its read.
+Both drop a NaN or an infinity, which would reach the
 client as invalid JSON.
 
 **The call-site parse has a second implementation.** `parse_frames` must agree with

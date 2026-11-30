@@ -168,12 +168,10 @@ class _Field(NamedTuple):
     counter_label: Optional[str] = None
 
     def value(self, row: Dict) -> object:
-        if self.model_column:
-            model_time = row.get(self.model_column)
-            if self.model_column in row_cells.COLUMNS:
-                model_time = row_cells.cell_number(self.model_column, model_time)
-            if is_unmodelled(model_time):
-                return None
+        if self.model_column and is_unmodelled(
+            row_cells.column_number(self.model_column, row.get(self.model_column))
+        ):
+            return None
         return self.read(row.get(self.column))
 
     def fill_hint(self, architecture: DeviceArchitecture) -> str:
@@ -262,17 +260,21 @@ _FIELDS: Dict[DetailGroup, Tuple[_Field, ...]] = {
         ),
     ),
     DetailGroup.RISCS: (
-        # Read as the app's `nsToUs` reads them.
+        # The app parses these, so they read as it does, as the flags' columns do.
         *(
             _Field(name, column, _as_app_reads_microseconds(column))
-            for name, column in (
-                ("kernel_us", "device_kernel_duration"),
-                ("brisc_us", "brisc_kernel_duration"),
-                ("ncrisc_us", "ncrisc_kernel_duration"),
-                ("trisc0_us", "trisc0_kernel_duration"),
-                ("trisc1_us", "trisc1_kernel_duration"),
-                ("trisc2_us", "trisc2_kernel_duration"),
-                ("erisc_us", "erisc_kernel_duration"),
+            for name, column in zip(
+                (
+                    "kernel_us",
+                    "brisc_us",
+                    "ncrisc_us",
+                    "trisc0_us",
+                    "trisc1_us",
+                    "trisc2_us",
+                    "erisc_us",
+                ),
+                row_cells.KERNEL_DURATION_COLUMNS,
+                strict=True,
             )
         ),
         _Field(

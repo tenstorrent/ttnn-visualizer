@@ -18,7 +18,7 @@ other two, so the table lives in neither; mirror a change in `enrichRowData` her
 """
 
 import math
-from typing import Callable, Dict, FrozenSet, Optional
+from typing import Callable, Dict, FrozenSet, Optional, Tuple
 
 from ttnn_visualizer.agent.js_values import (
     js_is_finite,
@@ -26,6 +26,7 @@ from ttnn_visualizer.agent.js_values import (
     js_parse_int,
     js_truthy,
 )
+from ttnn_visualizer.cells import finite_number
 
 
 def parse_filled_float(value: object) -> Optional[float]:
@@ -47,7 +48,9 @@ def parse_nullable_integer(value: object) -> Optional[float]:
     return None if math.isnan(parsed) else float(parsed)
 
 
-_KERNEL_DURATIONS = (
+# The seven columns the app reads through `nsToUs`, in nanoseconds as the CSV has them;
+# `perf_detail` names a field for each.
+KERNEL_DURATION_COLUMNS: Tuple[str, ...] = (
     "device_kernel_duration",
     "brisc_kernel_duration",
     "ncrisc_kernel_duration",
@@ -68,10 +71,10 @@ _READS: Dict[str, Callable[[object], Optional[float]]] = {
     "flops_percent": parse_filled_float,
     "available_cores": parse_nullable_integer,
     "pm_ideal_ns": parse_filled_float,
-    **{column: parse_filled_float for column in _KERNEL_DURATIONS},
+    **{column: parse_filled_float for column in KERNEL_DURATION_COLUMNS},
 }
 
-# The columns read here; `tools.metric_number` reads any other with `finite_number`.
+# The columns read here; `column_number` reads any other with `finite_number`.
 COLUMNS: FrozenSet[str] = frozenset(_READS)
 
 
@@ -88,9 +91,18 @@ def cell_number(column: str, cell: object) -> Optional[float]:
     return value if value is not None and js_is_finite(value) else None
 
 
+def column_number(column: str, cell: object) -> Optional[float]:
+    """Any column's cell as a finite number: as the app reads it where the app parses the
+    column (`cell_number`), else with `finite_number`, which a column the app never
+    parses (a counter, the perf model's compute and bandwidth times) is read with."""
+    return cell_number(column, cell) if column in COLUMNS else finite_number(cell)
+
+
 __all__ = [
     "COLUMNS",
+    "KERNEL_DURATION_COLUMNS",
     "cell_number",
+    "column_number",
     "parse_filled_float",
     "parse_int",
     "parse_nullable_integer",
