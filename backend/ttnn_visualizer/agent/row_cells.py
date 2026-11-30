@@ -9,12 +9,13 @@
 `parseNullableInteger`, and some only where the cell is truthy, so `"1abc"` is 1 and
 `"1_0"` is 1 where Python's `float` refuses the one and reads 10 for the other. A tool
 that ranks, reports or sums one of these columns reads it here, so the number is the
-app's: the text metrics and the detail fields beside them, and the columns `perf_detail`
-and `perf_flags.typed_row` both read (the seven `*_kernel_duration` columns, `pm_ideal_ns`
-and `available_cores`; #2449). The kernel durations stay nanoseconds here: the app's
-`nsToUs` is `parseFloat` of a truthy cell, then a division the caller makes. `tools`,
-`perf_detail` and `perf_flags` all read these columns, and `perf_detail` sits below the
-other two, so the table lives in neither; mirror a change in `enrichRowData` here.
+app's: the text metrics and the detail fields beside them, the seven `*_kernel_duration`
+columns `perf_detail` reports, and `pm_ideal_ns` and `available_cores`, which
+`perf_detail` and `perf_flags.typed_row` both read (#2449). The kernel durations stay
+nanoseconds here: the app's `nsToUs` is `parseFloat` of a truthy cell, then a division
+the caller makes. `tools`, `perf_detail` and `perf_flags` all read these columns, and
+`perf_detail` sits below the other two, so the table lives in neither; mirror a change
+in `enrichRowData` here.
 """
 
 import math

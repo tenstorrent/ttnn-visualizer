@@ -332,10 +332,11 @@ _KERNEL_FIELDS = {
 }
 
 
-class TestColumnsTheFlagsReadToo:
+class TestKernelIdealAndCoreColumns:
     """The kernel durations, `pm_ideal_ns` and `available_cores` read as `enrichRowData`
-    reads them (`nsToUs`, `parseFloat` of a truthy cell, `parseNullableInteger`), so a
-    detail field agrees with the flag that reads the same column. #2449"""
+    reads them (`nsToUs`, `parseFloat` of a truthy cell, `parseNullableInteger`), so the
+    detail fields for `pm_ideal_ns` and `available_cores` agree with the flags, which
+    read those two. #2449"""
 
     @staticmethod
     def _read(cell):
@@ -362,6 +363,15 @@ class TestColumnsTheFlagsReadToo:
         assert fields["ideal_us"] is None
         assert fields["available_cores"] == typed.available_cores == 1
         assert type(fields["available_cores"]) is int
+
+    @pytest.mark.parametrize(("cell", "us"), [("64.7", 0.065), ("1e3", 1.0)])
+    def test_a_kernel_duration_is_read_with_parse_float(self, cell, us):
+        """`nsToUs` is `parseFloat`: `parseInt` would read 64 and 1 ns here."""
+        fields, _ = self._read(cell)
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: us for name in _KERNEL_FIELDS
+        }
 
     def test_a_full_width_digit_is_no_number(self):
         """`parseFloat` and `parseInt` read only ASCII digits; Python's `float` reads 2."""
