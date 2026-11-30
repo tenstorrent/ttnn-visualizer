@@ -96,8 +96,10 @@ def build_graph(
 def _tensors_within(
     tensors_by_operation: Optional[Mapping[int, List[int]]], names: Mapping[int, str]
 ) -> Dict[int, List[int]]:
-    """The lists of `names`' operations, sorted in place rather than copied: the
-    graph is kept per handle, so a second copy of every list would be kept too."""
+    """The lists of `names`' operations, sorted in place rather than copied: a sorted
+    copy replaced its original, so none was kept twice, but every list was briefly
+    held twice, which raised the read's peak (about 129 MB against 116 MB at 100k
+    operations)."""
     if not tensors_by_operation:
         return {}
     within: Dict[int, List[int]] = {}

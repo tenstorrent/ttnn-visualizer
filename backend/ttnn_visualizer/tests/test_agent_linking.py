@@ -2301,6 +2301,37 @@ class TestLayoutRoundTrips:
         ]
         assert result["device_time_total"] == 12.0
 
+    def test_an_uncosted_operation_in_an_unlisted_trip_is_counted(
+        self, round_trip_report
+    ):
+        # The fan above with op 3's row untimed: [2, 4] at 8 is listed first and
+        # [2, 3] at 3 is left off the page, yet its untimed op 3 still counts.
+        registry, handle = round_trip_report(
+            rows=[
+                _perf_row("signpost-start", 2, "signpost"),
+                {**_perf_row("TilizeDeviceOperation", 3), "device_time": "3.0"},
+                {**_perf_row("UntilizeDeviceOperation", 4), "device_time": ""},
+                {**_perf_row("UntilizeDeviceOperation", 5), "device_time": "5.0"},
+            ],
+            operations=_ROUND_TRIP_OPERATIONS[:3] + [(4, "ttnn.to_layout")],
+            graphs={
+                **{key: _ROUND_TRIP_GRAPHS[key] for key in (1, 2, 3)},
+                4: _sequential_graph("ttnn.to_layout", "UntilizeDeviceOperation"),
+            },
+            tensors=[
+                (1, 10, [2], "Layout.ROW_MAJOR", _DRAM_CONFIG),
+                (2, 11, [3, 4], "Layout.TILE", _DRAM_CONFIG),
+                (3, 12, [], "Layout.ROW_MAJOR", _DRAM_CONFIG),
+                (4, 13, [], "Layout.ROW_MAJOR", _DRAM_CONFIG),
+            ],
+        )
+
+        result = linking.layout_round_trips(registry, handle, limit=1)
+
+        assert [trip["device_time"] for trip in result["round_trips"]] == [8.0]
+        assert result["round_trips"][0]["uncosted_operation_count"] == 0
+        assert "1 operation across the round trips" in result["caveat"]
+
     def test_an_unlinked_report_is_answered_in_operation_order(self, round_trip_report):
         # Op 5 loses its row, so the device operation sequences disagree.
         registry, handle = round_trip_report(rows=_ROUND_TRIP_ROWS[:-1])

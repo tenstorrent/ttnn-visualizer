@@ -1406,6 +1406,9 @@ def tensor_states(
     """
     ids = sorted(set(tensor_ids))
     states: Dict[int, layout_round_trips.TensorState] = {}
+    # One instance per distinct state: a report holds few, and the states are kept
+    # with the search, so one per tensor would hold its three strings per tensor.
+    distinct: Dict[layout_round_trips.TensorState, layout_round_trips.TensorState] = {}
     for start in range(0, len(ids), IDS_PER_READ):
         batch = ids[start : start + IDS_PER_READ]
         for (
@@ -1418,11 +1421,12 @@ def tensor_states(
             filters=scoped(queries, "tensors", scope, tensor_id=batch)
         ):
             buffer_type = tensor_buffer_type(address, stored_buffer_type, memory_config)
-            states[tensor_id] = layout_round_trips.tensor_state(
+            state = layout_round_trips.tensor_state(
                 layout,
                 _buffer_type_name(buffer_type) if buffer_type is not None else None,
                 parse_memory_config(memory_config),
             )
+            states[tensor_id] = distinct.setdefault(state, state)
     return states
 
 

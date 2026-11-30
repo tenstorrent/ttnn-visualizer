@@ -12,7 +12,7 @@ Pure code: the tool in `linking.py` reads the graph and the tensors, and this de
 which chains are round trips.
 """
 
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set
 
 # Operations that change only where or how a tensor is stored. Names are compared with
@@ -75,13 +75,10 @@ class TensorState:
     def differs_from(self, other: "TensorState") -> bool:
         """Whether a field both states know reads differently. A field one of them
         lacks is no evidence of a move: the move may have left it as it was."""
+        # Every field, so one added to the state is compared without a second list.
         return any(
             mine is not None and theirs is not None and mine != theirs
-            for mine, theirs in (
-                (self.layout, other.layout),
-                (self.buffer_type, other.buffer_type),
-                (self.memory_layout, other.memory_layout),
-            )
+            for mine, theirs in zip(astuple(self), astuple(other))
         )
 
     def as_response(self) -> Dict[str, Optional[str]]:

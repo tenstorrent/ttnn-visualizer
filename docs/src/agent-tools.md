@@ -1252,8 +1252,8 @@ tensor's state is its layout, buffer type and memory layout. A round trip is a c
 2 to 6 moves, each reading the previous one's output, whose last output is in the
 first input's state after passing through at least one other. Each chain is the shortest
 that returns: a tilize, untilize and tilize again is one round trip and a move left over,
-and a move whose output reads as its input did ends its chain, so the round trip after it
-starts from the next move. A state passed through counts only where it differs from the
+and a first move whose output reads as its input did ends its chain, so the round trip
+after it starts from the next move. A state passed through counts only where it differs from the
 first in a field both record: a host tensor has no buffer type or memory layout, and a
 memory config the parser cannot read gives no memory layout, so a field one side lacks is
 no move. A move already in a listed round trip starts no other, but a move whose output

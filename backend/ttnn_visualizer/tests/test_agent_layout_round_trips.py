@@ -84,6 +84,18 @@ class TestFindRoundTrips:
     def test_a_tilize_undone_by_an_untilize_is_one(self):
         assert _trips([_DRAM, _TILED, _DRAM]) == [[1, 2]]
 
+    @pytest.mark.parametrize(
+        "through",
+        [
+            TensorState("TILE", "DRAM", "INTERLEAVED"),
+            TensorState("ROW_MAJOR", "L1", "INTERLEAVED"),
+            TensorState("ROW_MAJOR", "DRAM", "HEIGHT_SHARDED"),
+        ],
+        ids=["layout", "buffer_type", "memory_layout"],
+    )
+    def test_each_field_alone_is_an_excursion(self, through):
+        assert _trips([_DRAM, through, _DRAM]) == [[1, 2]]
+
     def test_a_shard_and_unshard_is_one(self):
         assert _trips([_TILED, _SHARDED, _TILED]) == [[1, 2]]
 
@@ -213,6 +225,28 @@ def _tensor(tensor_id, layout, memory_config):
         (tensor_id, "Shape([1, 32])", "DataType.BFLOAT16", layout, memory_config, 0)
         + (None, None),
     )
+
+
+_RANKED_SCHEMA = """
+CREATE TABLE operations (
+    operation_id int, name text, duration float, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE tensors (
+    tensor_id int, shape text, dtype text, layout text, memory_config text,
+    device_id int, address int, buffer_type text, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE input_tensors (
+    operation_id int, input_index int, tensor_id int, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE output_tensors (
+    operation_id int, output_index int, tensor_id int, rank int NOT NULL DEFAULT 0
+);
+"""
+
+
+def _ranked_tensor(tensor_id, layout, rank):
+    table, values = _tensor(tensor_id, layout, _INTERLEAVED_DRAM)
+    return table, values + (rank,)
 
 
 # Tensor 10 is handed to the model: nothing produces it, so no edge reaches op 1.
@@ -390,6 +424,33 @@ class TestLayoutRoundTripsTool:
         assert reads == 1
         assert len(tensor_reads) == reads
         assert second["round_trips"] == first["round_trips"]
+
+    def test_each_rank_is_searched_and_kept_on_its_own(self, tmp_path):
+        # Both ranks tilize tensor 10 into 11 and untilize it into 12, but only
+        # rank 0's tensor 11 is tiled, so only rank 0 holds a round trip. A read
+        # that leaked one rank's tensors into the other, or a search kept for the
+        # handle alone, would answer both ranks alike.
+        rows = []
+        for rank, middle_layout in ((0, "Layout.TILE"), (1, "Layout.ROW_MAJOR")):
+            rows += [
+                ("operations", (1, "ttnn.tilize", 0.1, rank)),
+                ("operations", (2, "ttnn.untilize", 0.1, rank)),
+                _ranked_tensor(10, "Layout.ROW_MAJOR", rank),
+                _ranked_tensor(11, middle_layout, rank),
+                _ranked_tensor(12, "Layout.ROW_MAJOR", rank),
+                ("input_tensors", (1, 0, 10, rank)),
+                ("output_tensors", (1, 0, 11, rank)),
+                ("input_tensors", (2, 0, 11, rank)),
+                ("output_tensors", (2, 0, 12, rank)),
+            ]
+        registry, handle = load_memory_report(tmp_path, _RANKED_SCHEMA, rows)
+
+        counts = [
+            linking.layout_round_trips(registry, handle, rank=rank)["round_trip_count"]
+            for rank in (0, 1, 0)
+        ]
+
+        assert counts == [1, 0, 1]
 
     def test_a_report_with_no_edges_says_so(self, tmp_path):
         registry, handle = load_memory_report(
