@@ -103,7 +103,8 @@ import {
     NpeClientErrorKind,
 } from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
-import { PerfComparisonCandidates, ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
+import { ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
+import { PerfComparisonCandidates } from '../model/Reports';
 import { RemoteFolder } from '../model/RemoteConnection';
 import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
