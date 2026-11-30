@@ -26,6 +26,7 @@ from typing import (
     Dict,
     Final,
     Hashable,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -38,8 +39,9 @@ from typing import (
     TypeVar,
 )
 
-from ttnn_visualizer.agent import op_graph
+from ttnn_visualizer.agent import layout_round_trips, op_graph
 from ttnn_visualizer.agent.bounds import (
+    IDS_PER_READ,
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
     bounded,
@@ -60,8 +62,10 @@ from ttnn_visualizer.models import (
     Instance,
     Operation,
     Tensor,
+    tensor_buffer_type,
 )
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.utils import parse_memory_config
 
 # Every allocation figure derived from `buffers` is in these units, and the
 # response says so wherever one appears. `max_size_per_bank` is what the column
@@ -1390,6 +1394,77 @@ def read_scoped_graph(
     )
 
 
+class TensorStorage(NamedTuple):
+    states: Dict[int, layout_round_trips.TensorState]
+    # Only the tensors with an address, on `tensors` or per device.
+    locations: Dict[int, layout_round_trips.StorageLocation]
+    # The tensors with a device buffer type but no address on either.
+    unlocated: Set[int]
+
+
+def tensor_storage(
+    queries: DatabaseQueries, scope: RankScope, tensor_ids: Iterable[int]
+) -> TensorStorage:
+    """How and where each of `tensor_ids` is stored, read only for those ids, in
+    batches of `IDS_PER_READ` so no read binds past SQLite's bound.
+
+    Read from `tensors`, with `Tensor`'s buffer-type rule, rather than through
+    `query_tensors`, whose `device_tensors` join is unindexed in real captures.
+    Never an empty batch, which drops the filter and reads every tensor.
+
+    A device tensor with no address on `tensors`, as on a mesh, takes its
+    per-device addresses from `device_tensors`, read in one pass and only when
+    some tensor needs it.
+    """
+    ids = sorted(set(tensor_ids))
+    states: Dict[int, layout_round_trips.TensorState] = {}
+    locations: Dict[int, layout_round_trips.StorageLocation] = {}
+    # The buffer type of each device tensor `tensors` gives no address.
+    addressless: Dict[int, str] = {}
+    # One instance per distinct state: a report holds few, and the states are kept
+    # with the search, so one per tensor would hold its three strings per tensor.
+    distinct: Dict[layout_round_trips.TensorState, layout_round_trips.TensorState] = {}
+    for start in range(0, len(ids), IDS_PER_READ):
+        batch = ids[start : start + IDS_PER_READ]
+        for (
+            tensor_id,
+            layout,
+            memory_config,
+            address,
+            stored_buffer_type,
+            device_id,
+        ) in queries.query_tensor_storage(
+            filters=scoped(queries, "tensors", scope, tensor_id=batch)
+        ):
+            buffer_type = tensor_buffer_type(address, stored_buffer_type, memory_config)
+            buffer_type_name = (
+                _buffer_type_name(buffer_type) if buffer_type is not None else None
+            )
+            state = layout_round_trips.tensor_state(
+                layout, buffer_type_name, parse_memory_config(memory_config)
+            )
+            states[tensor_id] = distinct.setdefault(state, state)
+            if address is not None:
+                locations[tensor_id] = frozenset(
+                    {(device_id, address, buffer_type_name)}
+                )
+            elif buffer_type_name is not None:
+                addressless[tensor_id] = buffer_type_name
+    if addressless:
+        per_device: Dict[int, Set[Tuple[Optional[int], int, Optional[str]]]] = {}
+        for tensor_id, device_id, address in queries.iter_device_tensor_locations(
+            filters=scoped(queries, "device_tensors", scope)
+        ):
+            if tensor_id in addressless and address is not None:
+                per_device.setdefault(tensor_id, set()).add(
+                    (device_id, address, addressless[tensor_id])
+                )
+        locations.update(
+            (tensor_id, frozenset(buffers)) for tensor_id, buffers in per_device.items()
+        )
+    return TensorStorage(states, locations, set(addressless) - set(locations))
+
+
 def _subgraph_tensor(tensor: Optional[Tensor], tensor_id: int) -> Dict[str, object]:
     """What a subgraph edge carries: enough to read a block's layout, not its sizes,
     which `operation_detail` gives with the unit they need."""
@@ -1552,6 +1627,8 @@ __all__ = [
     "scoped_devices",
     "subgraph_between",
     "tensor_flow",
+    "TensorStorage",
+    "tensor_storage",
     "unattributable_reason",
     "withheld_caveat",
 ]
