@@ -162,6 +162,26 @@ class TestFindRoundTrips:
         assert trips[0].tensor_ids == [10, 11, 12]
         assert trips[0].states == [_DRAM, _TILED, _DRAM]
 
+    def test_a_tensor_written_in_place_between_two_moves_ends_the_chain(self):
+        # Move 1 tilizes 10 into 11, op 2 is an in-place softmax on 11, and move 3
+        # untilizes 11 into 12: the tensor that comes back is not the one that left.
+        inputs = {1: [10], 2: [11], 3: [11]}
+        outputs = {1: [11], 2: [11], 3: [12]}
+        states = {10: _DRAM, 11: _TILED, 12: _DRAM}
+
+        assert find_round_trips([1, 3], inputs, outputs, states) == []
+
+    def test_a_write_after_the_tensor_is_read_on_does_not(self):
+        # The in-place op 3 runs after move 2 has untilized 11, so it changes
+        # nothing the round trip carried.
+        inputs = {1: [10], 2: [11], 3: [11]}
+        outputs = {1: [11], 2: [12], 3: [11]}
+        states = {10: _DRAM, 11: _TILED, 12: _DRAM}
+
+        trips = find_round_trips([1, 2], inputs, outputs, states)
+
+        assert [trip.operation_ids for trip in trips] == [[1, 2]]
+
     def test_a_tensor_with_no_state_ends_the_chain(self):
         operation_ids, inputs, outputs, states = _chain([_DRAM, _TILED, _DRAM])
         del states[11]
@@ -385,6 +405,30 @@ class TestLayoutRoundTripsTool:
 
         assert result["move_operation_count"] == 5
         assert result["round_trip_count"] == 1
+
+    def test_an_in_place_operation_between_two_moves_ends_the_trip(self, tmp_path):
+        # An in-place softmax, which is no move, rewrites tensor 11 between the
+        # tilize and the untilize: the search has to see every operation's writes.
+        rows = [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.softmax_in_place", 0.1)),
+            ("operations", (3, "ttnn.untilize", 0.1)),
+            _tensor(10, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            _tensor(11, "Layout.TILE", _INTERLEAVED_DRAM),
+            _tensor(12, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("output_tensors", (2, 0, 11)),
+            ("input_tensors", (3, 0, 11)),
+            ("output_tensors", (3, 0, 12)),
+        ]
+        registry, handle = load_memory_report(tmp_path, _SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["move_operation_count"] == 2
+        assert result["round_trip_count"] == 0
 
     @pytest.fixture
     def tensor_reads(self, monkeypatch):

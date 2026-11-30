@@ -1268,7 +1268,10 @@ it changed the shards. A change of dtype
 is not a move either: `typecast` and `to_dtype` are often a deliberate precision choice.
 Nor is a pair of moves around a compute operation, such as `to_memory_config` into L1, a
 matmul, and `to_memory_config` back to DRAM: the tensor coming back is not the one that
-left.
+left. The same holds where an operation writes a moved tensor in place, such as an
+in-place softmax between a tilize and the untilize that reads its output: a chain does
+not pass a tensor another operation writes between the move that made it and the move
+that reads it.
 
 The tool needs only the database, and takes `rank`. With the performance report linked
 at the rank read, each round trip carries `device_time`, the summed device time of its

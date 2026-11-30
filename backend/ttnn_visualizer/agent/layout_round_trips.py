@@ -155,7 +155,17 @@ def find_round_trips(
     A chain is a round trip only if some state between its ends differs from the
     start in a field both know, so a field the report left out on one side is no
     excursion.
+
+    A chain does not pass a tensor that another operation writes between the move
+    that made it and the move that reads it, such as an in-place softmax between a
+    tilize and an untilize: what comes back is not what left. `outputs_by_operation`
+    must hold every operation, not only the moves, for those writes to be seen.
     """
+    writers_by_tensor: Dict[int, List[int]] = {}
+    for operation_id, output_ids in outputs_by_operation.items():
+        for tensor_id in output_ids:
+            writers_by_tensor.setdefault(tensor_id, []).append(operation_id)
+
     moves_by_input: Dict[int, List[int]] = {}
     for operation_id in moves:
         moves_by_input.setdefault(inputs_by_operation[operation_id][0], []).append(
@@ -177,6 +187,7 @@ def find_round_trips(
             start_state,
             moves_by_input,
             outputs_by_operation,
+            writers_by_tensor,
             state_by_tensor,
         )
         for trip in found:
@@ -191,6 +202,7 @@ def _search(
     start_state: TensorState,
     moves_by_input: Mapping[int, List[int]],
     outputs_by_operation: Mapping[int, Sequence[int]],
+    writers_by_tensor: Mapping[int, Sequence[int]],
     state_by_tensor: Mapping[int, TensorState],
 ) -> List[RoundTrip]:
     # Recursive: the depth is bounded by `MAX_ROUND_TRIP_MOVES`.
@@ -210,18 +222,26 @@ def _search(
     # No check against the moves earlier trips used: each move reads one tensor and
     # runs after its producer, so a later start never reaches one of them.
     found: List[RoundTrip] = []
+    produced_by = path[-1]
+    writers = writers_by_tensor.get(output, ())
     for following in moves_by_input.get(output, ()):
-        if following not in path:
-            found.extend(
-                _search(
-                    path + [following],
-                    chain,
-                    start_state,
-                    moves_by_input,
-                    outputs_by_operation,
-                    state_by_tensor,
-                )
+        if following in path or any(
+            produced_by < writer < following for writer in writers
+        ):
+            # Operation ids run in execution order, so a writer between the two
+            # changed the tensor before the following move read it.
+            continue
+        found.extend(
+            _search(
+                path + [following],
+                chain,
+                start_state,
+                moves_by_input,
+                outputs_by_operation,
+                writers_by_tensor,
+                state_by_tensor,
             )
+        )
     return found
 
 
