@@ -41,6 +41,7 @@ import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import {
     PerformanceReportParams,
+    getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
     getPerformanceComparisonReportQueryKey,
     getPerformanceCountersQueryKey,
@@ -61,6 +62,7 @@ import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
     activeProfilerReportAtom,
+    comparisonPerformanceReportDirectoryAtom,
     comparisonPerformanceReportListAtom,
     filterBySignpostAtom,
     hideHostOpsAtom,
@@ -519,10 +521,6 @@ interface MetaData {
     architecture: DeviceArchitecture | null;
     frequency: number | null;
     max_cores: number | null;
-}
-
-function getDeviceMetaQueryKey(name: string | null) {
-    return ['get-device-log-meta', name] as const;
 }
 
 const fetchDeviceMeta = async (name: string | null) => {
@@ -1299,9 +1297,10 @@ export const useL1PressureByOperation = (): L1PressureResult => {
 
 export const usePerfMeta = (name?: string | null) => {
     const key = name || null;
+    const location = useAtomValue(performanceReportLocationAtom);
     return useQuery<MetaData, AxiosError>({
         queryFn: () => fetchDeviceMeta(key),
-        queryKey: getDeviceMetaQueryKey(key),
+        queryKey: getDeviceMetaQueryKey({ name: key, instanceId: getOrCreateInstanceId(), location, directory: null }),
         staleTime: Infinity,
     });
 };
@@ -1313,14 +1312,16 @@ const EMPTY_DEVICE_METAS: (MetaData | null)[] = [];
 export const usePerfMetas = (reportNames: string[] | null | undefined): (MetaData | null)[] => {
     // Stable empty list when unset so `queries` / `combine` keep referential equality across renders.
     const names = reportNames ?? EMPTY_REPORT_NAMES;
+    const location = useAtomValue(performanceReportLocationAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const queries = useMemo(
         () =>
             names.map((name) => ({
-                queryKey: getDeviceMetaQueryKey(name),
+                queryKey: getDeviceMetaQueryKey({ name, instanceId: getOrCreateInstanceId(), location, directory }),
                 queryFn: () => fetchDeviceMeta(name),
                 staleTime: Infinity,
             })),
-        [names],
+        [names, location, directory],
     );
 
     return useQueries({
@@ -1470,6 +1471,7 @@ const NO_COMPARISON_FAILURES: AxiosError[] = [];
  */
 export const usePerformanceComparisonReport = () => {
     const rawReportNames = useAtomValue(comparisonPerformanceReportListAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const location = useAtomValue(performanceReportLocationAtom);
     const params = useViewPerformanceReportParams();
 
@@ -1497,6 +1499,7 @@ export const usePerformanceComparisonReport = () => {
             names: reportNames,
             instanceId: getOrCreateInstanceId(),
             location,
+            directory,
             params,
         }),
         staleTime: Infinity,

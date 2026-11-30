@@ -666,17 +666,12 @@ describe('Performance route', () => {
             expect(probedComparisons()).toHaveTextContent('["added-since"]');
         });
 
-        // The selectors are local-only and wait for the report, so this turns SERVER_MODE off and loads one.
-        const renderSelectors = (candidatesResult: object, comparisons: string[], pickedFrom = LISTED_DIRECTORY) => {
+        // The selectors are local-only, so this turns SERVER_MODE off.
+        const renderSelectors = (candidatesResult: object, comparisons: string[]) => {
             serverConfig.SERVER_MODE = false;
-            (usePerformanceReport as Mock).mockReturnValue({
-                data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
-                isLoading: false,
-                error: null,
-            });
             (usePerfComparisonCandidates as Mock).mockReturnValue(candidatesResult);
 
-            render(comparisonTree(comparisons, pickedFrom));
+            render(comparisonTree(comparisons));
 
             return screen.getAllByTestId(TEST_IDS.COMPARISON_REPORT_SELECTOR);
         };
@@ -692,13 +687,12 @@ describe('Performance route', () => {
         });
 
         // A selector handed no directory records none, which the prune reads as "picked here".
+        // The picks were made in another directory, so handing over theirs fails this too.
         it('hands the selectors the directory the listing was read from', () => {
             const syncedDirectory = '/synced/remote-host';
-            const selectors = renderSelectors(
-                listing(candidates('a', 'report-b'), { directory: syncedDirectory }),
-                ['report-b'],
-                syncedDirectory,
-            );
+            const selectors = renderSelectors(listing(candidates('a', 'report-b'), { directory: syncedDirectory }), [
+                'report-b',
+            ]);
 
             expect(selectors[0]).toHaveAttribute('data-directory', syncedDirectory);
         });
