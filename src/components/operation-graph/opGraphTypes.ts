@@ -76,6 +76,8 @@ export const isExpandableOperation = (deviceOperationCount: number): boolean =>
 // the main bundle.
 export const EXPANDER_ICON_SIZE = 12;
 
+export const EXPANDER_CLASS = 'op-graph-node-expander';
+
 export interface OpGraphSourceOutput {
     /** Already run through `toReadableShape`, so the worker needs no formatters. */
     edgeLabel: string;

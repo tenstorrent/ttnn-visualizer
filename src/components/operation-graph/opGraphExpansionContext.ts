@@ -4,6 +4,11 @@
 
 import { createContext } from 'react';
 
+export interface OpGraphToggleOptions {
+    /** Enter, Space or assistive tech rather than a pointer: focus follows the node the toggle produces. */
+    fromKeyboard?: boolean;
+}
+
 /**
  * Node types are registered once at module scope and node `data` is built in the
  * layout worker, so neither can carry a callback. Context is how a node reaches
@@ -12,6 +17,10 @@ import { createContext } from 'react';
  * The default is inert rather than throwing: a node rendered outside the provider
  * is a wiring mistake, not a reason to blank the canvas.
  */
-export const OpGraphExpansionContext = createContext<(operationId: number) => void>(() => {});
+export const OpGraphExpansionContext = createContext<(operationId: number, options?: OpGraphToggleOptions) => void>(
+    () => {},
+);
 
-export const OpGraphBlockExpansionContext = createContext<(instanceId: string) => void>(() => {});
+export const OpGraphBlockExpansionContext = createContext<(instanceId: string, options?: OpGraphToggleOptions) => void>(
+    () => {},
+);

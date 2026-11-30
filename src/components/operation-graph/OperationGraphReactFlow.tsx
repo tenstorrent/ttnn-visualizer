@@ -58,7 +58,11 @@ import { buildHotOpRows, buildHotRankByNodeId, getMarkedHotOpRanks } from './opG
 import OpGraphNode from './OpGraphNode';
 import OpGraphToolbar from './OpGraphToolbar';
 import { buildDeviceOperationSubgraph, countDeviceOperations } from './opGraphDeviceSubgraph';
-import { OpGraphBlockExpansionContext, OpGraphExpansionContext } from './opGraphExpansionContext';
+import {
+    OpGraphBlockExpansionContext,
+    OpGraphExpansionContext,
+    type OpGraphToggleOptions,
+} from './opGraphExpansionContext';
 import {
     buildOpGraphPerfOverlay,
     buildRenderedPerfStyling,
@@ -85,6 +89,7 @@ import { buildPositionByOperationId, getAdjacentOperationIds } from './opGraphNa
 import { tensorBytes } from '../../functions/math';
 import { useOpGraphLayoutWorker } from './useOpGraphLayoutWorker';
 import {
+    EXPANDER_CLASS,
     type OpGraphBlockSummary,
     type OpGraphBuildOptions,
     type OpGraphBuiltGraph,
@@ -115,6 +120,17 @@ const NODE_TYPES = {
 const EDGE_TYPES = { [OpGraphEdgeType.OP]: OpGraphEdge };
 
 const EDGE_MARKER = { type: MarkerType.ArrowClosed, width: 18, height: 18 } as const;
+
+const focusToggledNode = (container: HTMLElement | null, nodeId: string, toExpander: boolean) => {
+    const active = document.activeElement;
+    // The reader moved focus on while the graph rebuilt.
+    if (active !== null && active !== document.body) {
+        return;
+    }
+    const node = container?.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`);
+    const expander = toExpander ? node?.querySelector<HTMLElement>(`.${EXPANDER_CLASS}`) : null;
+    (expander ?? node)?.focus({ preventScroll: true });
+};
 
 const sourceOperationIdOf = (edge: OpGraphFlowEdge): number | undefined => edge.data?.sourceOperationId;
 const targetOperationIdOf = (edge: OpGraphFlowEdge): number | undefined => edge.data?.targetOperationId;
@@ -455,6 +471,8 @@ const OperationGraphInner = ({
         paneX: number;
         paneY: number;
         reportScope: ReportScope;
+        /** A keyboard toggle: the node anchored on takes focus from the chip that unmounted. */
+        takesFocus: boolean;
     } | null>(null);
     // Armed by a toggle and spent once the rebuilt graph commits, alongside the
     // anchor above: which nodes to light up, and to pan into view if the rebuild
@@ -1077,6 +1095,19 @@ const OperationGraphInner = ({
                     y: anchor.paneY - at.y * viewport.zoom,
                 };
             }
+            if (anchor.takesFocus) {
+                // A block's first member can open into a fan that only forms once the block is open.
+                const focusTarget =
+                    anchored ??
+                    nodes.find((node) =>
+                        node.data.memberOperationIds?.some((id) => String(id) === anchor.fallbackNodeId),
+                    );
+                if (focusTarget !== undefined) {
+                    const { id } = focusTarget;
+                    // React Flow renders the rebuilt nodes a pass after this commit.
+                    requestAnimationFrame(() => focusToggledNode(containerRef.current, id, id === anchor.nodeId));
+                }
+            }
         }
 
         if (reveal !== null) {
@@ -1111,7 +1142,7 @@ const OperationGraphInner = ({
     }, [nodes, reportScope, getViewport, setViewport, paneChromeInset, paneSideInset]);
 
     const armViewportAnchor = useCallback(
-        (nodeId: string, fallbackNodeId: string) => {
+        (nodeId: string, fallbackNodeId: string, takesFocus: boolean) => {
             const node = pannableNodeAt(nodeId) ?? pannableNodeAt(fallbackNodeId);
             if (!node) {
                 return;
@@ -1123,17 +1154,18 @@ const OperationGraphInner = ({
                 paneX: node.position.x * zoom + x,
                 paneY: node.position.y * zoom + y,
                 reportScope,
+                takesFocus,
             };
         },
         [pannableNodeAt, getViewport, reportScope],
     );
 
     const toggleOperationExpansion = useCallback(
-        (targetOperationId: number) => {
+        (targetOperationId: number, { fromKeyboard = false }: OpGraphToggleOptions = {}) => {
             const nodeId = String(targetOperationId);
             // An op node is its own fallback: unlike a block toggle, the anchor id
             // does not flip to a member.
-            armViewportAnchor(nodeId, nodeId);
+            armViewportAnchor(nodeId, nodeId, fromKeyboard);
             setExpandedOperationIds((previous) => {
                 const next = new Set(previous);
                 // A failed delete means it wasn't expanded, so this is the expand.
@@ -1150,7 +1182,13 @@ const OperationGraphInner = ({
     );
 
     const toggleBlockExpansion = useCallback(
-        (instanceId: string, revealOperationId: number | null = null) => {
+        (
+            instanceId: string,
+            {
+                revealOperationId = null,
+                fromKeyboard = false,
+            }: OpGraphToggleOptions & { revealOperationId?: number | null } = {},
+        ) => {
             // Both lists, because both reach this handler: the toolbar and a grouping
             // block's pill name a `detectedBlocks` entry, and a fan's container pill
             // and a double-click on a member name a fan. Looking in one of them left
@@ -1164,7 +1202,7 @@ const OperationGraphInner = ({
                 detectedBlocks.find((entry) => entry.instanceId === instanceId) ??
                 weightFans.find((entry) => entry.instanceId === instanceId);
             const firstOpId = block?.operationIds[0];
-            armViewportAnchor(instanceId, firstOpId === undefined ? instanceId : String(firstOpId));
+            armViewportAnchor(instanceId, firstOpId === undefined ? instanceId : String(firstOpId), fromKeyboard);
             // Highlight what this toggle *produces*: the member operations when unrolling,
             // or only the op a caller unrolls toward, and the block itself when folding.
             // Folding needs it most — a double-click on a member replaces the very node the
@@ -1348,7 +1386,7 @@ const OperationGraphInner = ({
             const buried = foldedOwnerToOpen(id);
             const pendingReveal = pendingRevealRef.current;
             if (buried !== null) {
-                toggleBlockExpansion(buried.instanceId, id);
+                toggleBlockExpansion(buried.instanceId, { revealOperationId: id });
             } else if (pendingReveal !== null) {
                 // Whichever toggle armed this rebuild, the row is the reader's latest ask, so its op takes the reveal.
                 pendingRevealRef.current = { ...pendingReveal, nodeIds: new Set([String(id)]) };
