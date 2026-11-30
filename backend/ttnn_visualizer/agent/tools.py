@@ -172,10 +172,7 @@ def metric_number(row: Dict, metric: str = DEFAULT_METRIC) -> Optional[float]:
     as they come. #2428 #2440
     """
     column = SORTABLE_METRICS[metric]
-    cell = row.get(column)
-    if column in row_cells.COLUMNS:
-        return row_cells.cell_number(column, cell)
-    return finite_number(cell)
+    return row_cells.column_number(column, row.get(column))
 
 
 def countable_device_time(row: Dict) -> Optional[float]:
