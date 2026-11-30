@@ -10,11 +10,12 @@ recorded must not read as one the operation lacks, which is what `empty_in_repor
 """
 
 import json
+import math
 from unittest.mock import patch
 
 import pytest
 from ttnn_visualizer import hardware_counters
-from ttnn_visualizer.agent import perf_detail, server, tools
+from ttnn_visualizer.agent import perf_detail, perf_flags, server, tools
 from ttnn_visualizer.agent.bounds import MAX_DETAILED_LIMIT, MAX_LIMIT, bounded
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.agent.perf_detail import DetailGroup
@@ -324,6 +325,68 @@ class TestDetailFields:
         assert fields["advice"] == ["Increase grid size"]
 
 
+_KERNEL_FIELDS = {
+    "kernel_us": "device_kernel_duration",
+    "brisc_us": "brisc_kernel_duration",
+    "ncrisc_us": "ncrisc_kernel_duration",
+    "trisc0_us": "trisc0_kernel_duration",
+    "trisc1_us": "trisc1_kernel_duration",
+    "trisc2_us": "trisc2_kernel_duration",
+    "erisc_us": "erisc_kernel_duration",
+}
+
+
+class TestColumnsTheFlagsReadToo:
+    """The kernel durations, `pm_ideal_ns` and `available_cores` read as `enrichRowData`
+    reads them (`nsToUs`, `parseFloat` of a truthy cell, `parseNullableInteger`), so a
+    detail field agrees with the flag that reads the same column. #2449"""
+
+    @staticmethod
+    def _read(cell):
+        row = {
+            **{column: cell for column in _KERNEL_FIELDS.values()},
+            "pm_ideal_ns": cell,
+            "available_cores": cell,
+        }
+        fields = perf_detail.detail_fields(
+            row, [DetailGroup.RISCS, DetailGroup.UTILISATION, DetailGroup.CORES]
+        )
+        return fields, perf_flags.typed_row(row)
+
+    @pytest.mark.parametrize("cell", ["1_0", "1abc"])
+    def test_a_leading_number_is_read_as_the_app_reads_it(self, cell):
+        """1, where Python's `float` reads 10 for `1_0` and refuses `1abc`."""
+        fields, typed = self._read(cell)
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: 0.001 for name in _KERNEL_FIELDS
+        }
+        # 1 ns is the perf model's placeholder, to the detail field and the flags alike.
+        assert perf_detail.is_unmodelled(typed.pm_ideal_ns)
+        assert fields["ideal_us"] is None
+        assert fields["available_cores"] == typed.available_cores == 1
+        assert type(fields["available_cores"]) is int
+
+    def test_a_full_width_digit_is_no_number(self):
+        """`parseFloat` and `parseInt` read only ASCII digits; Python's `float` reads 2."""
+        fields, typed = self._read("２")
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: None for name in _KERNEL_FIELDS
+        }
+        assert math.isnan(typed.pm_ideal_ns)
+        assert not perf_detail.is_unmodelled(typed.pm_ideal_ns)
+        assert fields["ideal_us"] is None
+        assert fields["available_cores"] is None
+        assert typed.available_cores is None
+
+    def test_a_core_count_stays_a_whole_number(self):
+        fields, typed = self._read("64")
+
+        assert fields["available_cores"] == typed.available_cores == 64
+        assert type(fields["available_cores"]) is int
+
+
 class TestPerfModelPlaceholder:
     """tt-metal's performance model leaves its ideal times at 1 ns when it sets none."""
 
@@ -432,9 +495,9 @@ class TestFieldContract:
         for fields in perf_detail._FIELDS.values():
             for field in fields:
                 in_nanoseconds = headers.get(field.column, "").endswith("[ns]")
-                assert in_nanoseconds == (
-                    field.read is perf_detail._microseconds
-                ), field.name
+                # By what the read gives, not which function it is: some read as the
+                # app does (`row_cells`) and some with Python's `float`.
+                assert in_nanoseconds == (field.read("1000") == 1.0), field.name
                 # tt-perf-report writes the op-to-op gap in microseconds already.
                 assert field.name.endswith("_us") == (
                     in_nanoseconds or field.column == "op_to_op_gap"
