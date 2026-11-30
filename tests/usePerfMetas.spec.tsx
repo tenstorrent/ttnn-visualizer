@@ -3,9 +3,10 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 /**
- * Device metadata never goes stale, and a report name means a different report in
- * another location or folder, so a namesake picked after a switch is asked for
- * afresh rather than given the earlier report's architecture and core count (#2433).
+ * Device metadata and comparison rows never go stale, and a report name means a
+ * different report in another location or folder, so a namesake picked after a
+ * switch is asked for afresh rather than given the earlier report's architecture,
+ * core count or rows (#2433).
  */
 
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
@@ -13,10 +14,11 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePerfMeta, usePerfMetas } from '../src/hooks/useAPI';
+import { usePerfMeta, usePerfMetas, usePerformanceComparisonReport } from '../src/hooks/useAPI';
 import {
     activePerformanceReportAtom,
     comparisonPerformanceReportDirectoryAtom,
+    comparisonPerformanceReportListAtom,
     performanceReportLocationAtom,
 } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
@@ -57,7 +59,7 @@ afterEach(cleanup);
 describe('usePerfMetas', () => {
     it.each([
         ['location', ReportLocation.REMOTE, '/synced/remote-host', ReportLocation.LOCAL, '/data/performance-reports'],
-        // An uploaded report and one opened by path are both local.
+        // Two folders at one location, as an upload and a report opened by path will be (#2119).
         ['folder', ReportLocation.LOCAL, '/data/performance-reports', ReportLocation.LOCAL, '/tmp/runs'],
     ])(
         'asks again for a namesake picked in another %s',
@@ -93,6 +95,31 @@ describe('usePerfMeta', () => {
         expect(axiosInstance.get).toHaveBeenCalledTimes(2);
     });
 
+    // A synced report and a local upload of the same run share a folder name, and picking
+    // a local report does not clear the cache, so only the location tells the two apart.
+    it.each([['shared'], [undefined]])(
+        'asks again for the active report after a switch to a local namesake (name: %s)',
+        async (name) => {
+            const store = createStore();
+            store.set(performanceReportLocationAtom, ReportLocation.REMOTE);
+            store.set(activePerformanceReportAtom, {
+                path: '/remote/shared',
+                reportName: 'shared',
+                syncedName: 'shared',
+            });
+            const { result } = renderWithStore(store, () => usePerfMeta(name));
+            await waitFor(() => expect(result.current.data).toEqual(metaWithCores(64)));
+
+            act(() => {
+                store.set(activePerformanceReportAtom, { path: 'shared', reportName: 'shared' });
+                store.set(performanceReportLocationAtom, ReportLocation.LOCAL);
+            });
+
+            await waitFor(() => expect(result.current.data).toEqual(metaWithCores(130)));
+            expect(axiosInstance.get).toHaveBeenCalledTimes(2);
+        },
+    );
+
     // A comparison table's footer reads its report by name.
     it('asks again for a comparison namesake picked in another local folder', async () => {
         const store = createStore();
@@ -105,6 +132,24 @@ describe('usePerfMeta', () => {
         act(() => store.set(comparisonPerformanceReportDirectoryAtom, '/tmp/runs'));
 
         await waitFor(() => expect(result.current.data).toEqual(metaWithCores(130)));
+        expect(axiosInstance.get).toHaveBeenCalledTimes(2);
+    });
+});
+
+// The comparison rows are keyed as the metadata is, so the same switch asks for them again.
+describe('usePerformanceComparisonReport', () => {
+    it('asks again for comparisons picked in another folder at the same location', async () => {
+        const store = createStore();
+        store.set(performanceReportLocationAtom, ReportLocation.LOCAL);
+        store.set(activePerformanceReportAtom, { path: 'active', reportName: 'active' });
+        store.set(comparisonPerformanceReportListAtom, NAMES);
+        store.set(comparisonPerformanceReportDirectoryAtom, '/data/performance-reports');
+        const { result } = renderWithStore(store, () => usePerformanceComparisonReport());
+        await waitFor(() => expect(result.current.data).toEqual([metaWithCores(64)]));
+
+        act(() => store.set(comparisonPerformanceReportDirectoryAtom, '/tmp/runs'));
+
+        await waitFor(() => expect(result.current.data).toEqual([metaWithCores(130)]));
         expect(axiosInstance.get).toHaveBeenCalledTimes(2);
     });
 });
