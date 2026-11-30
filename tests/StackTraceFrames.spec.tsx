@@ -64,10 +64,15 @@ const TRACE_WITH_LIBRARY_FRAME = [
 ].join('\n');
 
 // `idsByPath`'s ids are listed too, as the fetcher lists every file's.
-const reportSourceFiles = (ids: number[], idsByPath: Record<string, number>): { data: ReportSourceFiles } => ({
+const reportSourceFiles = (
+    ids: number[],
+    idsByPath: Record<string, number>,
+    storedPaths: string[] = [],
+): { data: ReportSourceFiles } => ({
     data: {
         ids: new Set<number>([...ids, ...Object.values(idsByPath)]),
         idsByPath: new Map<string, number>(Object.entries(idsByPath)),
+        storedPaths: new Set<string>(storedPaths),
     },
 });
 
@@ -136,6 +141,18 @@ describe('StackTrace frame links', () => {
         // Linked only because the report lists it, so it is read without an availability probe.
         // Checked by path: the Source button probes frame 0 on its own.
         expect(isSourceFileAvailable.mock.calls.filter(([path]) => path === CALLER)).toEqual([]);
+    });
+
+    it('opens a frame by its exact path where two stored files share it, with no id', async () => {
+        // Validation trims stored paths, so two rows can read alike: no id is mapped to the path,
+        // and the backend's exact path lookup picks the row stored as the frame names it.
+        mockUseReportSourceFiles.mockReturnValue(reportSourceFiles([SOURCE_FILE_ID], {}, [CALLER]));
+        renderStackTrace({ isInitiallyExpanded: true });
+
+        openFrame(CALLER, 5);
+
+        expect(await screen.findByText(CALLER)).toBeInTheDocument();
+        expect(readRemoteFile).toHaveBeenCalledWith(CALLER, null);
     });
 
     it("opens frame 0 with the report's source file id, the location the Source button opens", async () => {

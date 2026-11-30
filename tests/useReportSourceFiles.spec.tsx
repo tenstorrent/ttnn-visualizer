@@ -65,6 +65,7 @@ describe('useReportSourceFiles', () => {
                 ['/a.py', 1],
                 ['/b.py', 2],
             ]),
+            storedPaths: new Set(['/a.py', '/b.py']),
         });
     });
 
@@ -82,6 +83,8 @@ describe('useReportSourceFiles', () => {
         await waitFor(() => expect(result.current.sourceFiles.data).toBeDefined());
 
         expect(result.current.sourceFiles.data?.idsByPath).toEqual(new Map([['/proj/c.py', 3]]));
+        // Still stored, so a frame naming it links and reads by that exact path
+        expect(result.current.sourceFiles.data?.storedPaths).toEqual(new Set(['/proj/a.py', '/proj/c.py']));
     });
 
     it('keeps a stored path for its own file when an alias of another file names it', async () => {

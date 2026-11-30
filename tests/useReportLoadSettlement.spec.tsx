@@ -452,7 +452,11 @@ describe('marking a choice pending', () => {
         const queryClient = new QueryClient();
         queryClient.setQueryData(METADATA_A, { version: { major: 1, minor: 0, patch: 0 } });
         queryClient.setQueryData(OPERATIONS_A, []);
-        queryClient.setQueryData(SOURCE_FILES_A, { ids: new Set([1]), idsByPath: new Map([['/a.py', 1]]) });
+        queryClient.setQueryData(SOURCE_FILES_A, {
+            ids: new Set([1]),
+            idsByPath: new Map([['/a.py', 1]]),
+            storedPaths: new Set(['/a.py']),
+        });
         queryClient.setQueryData(METADATA_B, { version: { major: 1, minor: 0, patch: 0 } });
 
         const mark = renderMark(queryClient);

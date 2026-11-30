@@ -134,10 +134,15 @@ describe('getFrameSourceFileId', () => {
     const mapping = (idsByPath: Record<string, number>) => ({
         ids: new Set(Object.values(idsByPath)),
         idsByPath: new Map(Object.entries(idsByPath)),
+        storedPaths: new Set<string>(),
     });
 
     // Report files listed by id, with no path mapped to any of them.
-    const listing = (ids: number[]) => ({ ids: new Set(ids), idsByPath: new Map<string, number>() });
+    const listing = (ids: number[]) => ({
+        ids: new Set(ids),
+        idsByPath: new Map<string, number>(),
+        storedPaths: new Set<string>(),
+    });
 
     it("passes the trace's source file id to frame 0 only", () => {
         expect(getFrameSourceFileId(callSite, 7, listing([7]))).toBe(7);
@@ -172,13 +177,18 @@ describe('getFrameSourceFileId', () => {
 
 describe('isFrameSourceInReport', () => {
     const [callSite, caller] = parseStackTraceFrames(MULTI_FRAME_TRACE);
-    const holding = (ids: number[], paths: string[]) => ({
+    const holding = (ids: number[], paths: string[], storedPaths: string[] = []) => ({
         ids: new Set(ids),
         idsByPath: new Map(paths.map((path, index): [string, number] => [path, 100 + index])),
+        storedPaths: new Set(storedPaths),
     });
 
     it('holds a frame whose path the report maps to a file', () => {
         expect(isFrameSourceInReport(caller, null, holding([], ['/m/tests/infra.py']))).toBe(true);
+    });
+
+    it('holds a frame by a stored path two files share, though no id is mapped to it', () => {
+        expect(isFrameSourceInReport(caller, null, holding([], [], ['/m/tests/infra.py']))).toBe(true);
     });
 
     it("holds frame 0 by the trace's source file id, and no other frame by it", () => {

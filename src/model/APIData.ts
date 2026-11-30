@@ -30,8 +30,12 @@ export interface SourceFileResponse {
 /** The report's source files, by id and by path, for checking a stack trace frame against. */
 export interface ReportSourceFiles {
     ids: ReadonlySet<number>;
-    // Each file's id by its stored path and by every alias its traces name it by.
+    // Each file's id by its stored path and by every alias its traces name it by, leaving out a
+    // path two ids share.
     idsByPath: ReadonlyMap<string, number>;
+    // Every stored path, shared or not: a frame naming one reads by its exact path, so it links
+    // even where `idsByPath` leaves the path out.
+    storedPaths: ReadonlySet<string>;
 }
 
 export interface Operation {

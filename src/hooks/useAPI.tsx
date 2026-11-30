@@ -1092,6 +1092,7 @@ export const fetchReportSourceFiles = async (reportId: string | null): Promise<R
     return {
         ids: new Set<number>(data.map(({ id }) => id)),
         idsByPath,
+        storedPaths: storedIdsByPath.paths,
     };
 };
 

@@ -150,8 +150,9 @@ export const getFrameSourceFileId = (
 };
 
 /**
- * Whether the report holds a frame's source file, by a path it maps to a file or, for frame 0
- * only, by the trace's source file id. Frame links are limited to these files; see
+ * Whether the report holds a frame's source file: by a path it maps to a file, by a stored path
+ * two files share (the frame then reads by that exact path, with no id) or, for frame 0 only, by
+ * the trace's source file id. Frame links are limited to these files; see
  * `StackTraceFrameLine`.
  */
 export const isFrameSourceInReport = (
@@ -163,6 +164,7 @@ export const isFrameSourceInReport = (
 
     return (
         sourceFiles.idsByPath.has(frame.file) ||
+        sourceFiles.storedPaths.has(frame.file) ||
         (callSiteSourceFileId != null && sourceFiles.ids.has(callSiteSourceFileId))
     );
 };
