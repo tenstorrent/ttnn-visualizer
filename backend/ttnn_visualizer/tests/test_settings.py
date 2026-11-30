@@ -821,6 +821,15 @@ def test_every_env_alias_names_a_real_setting():
     assert not set(_ENV_ALIASES.values()) & set(vars(DefaultConfig))
 
 
+def test_the_memory_report_path_default_reads_its_own_variable(monkeypatch):
+    monkeypatch.setenv("SSH_DEFAULT_MEMORY_REPORT_PATH", "/new/reports/")
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.SSH_DEFAULT_MEMORY_REPORT_PATH == "/new/reports/"
+
+
 def test_every_unread_name_is_a_descriptor_backed_setting():
     # The registry only fires for names the loop reaches through its descriptor branch,
     # so a dead entry after a rename stops the warning without failing anything else —
