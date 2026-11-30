@@ -13,7 +13,7 @@ which chains are round trips.
 """
 
 from dataclasses import astuple, dataclass
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 # Operations that change only where or how a tensor is stored. Names are compared with
 # their `ttnn.` or `ttnn::` prefix removed. `typecast` and `to_dtype` are left out: a
@@ -104,6 +104,11 @@ def tensor_state(
     )
 
 
+# Where a tensor's buffer sits: its device, address and buffer type. Only a tensor with
+# an address has one, since a host tensor has no buffer to share.
+StorageLocation = Tuple[Optional[int], int, Optional[str]]
+
+
 @dataclass(frozen=True)
 class RoundTrip:
     # In the order they ran.
@@ -138,11 +143,60 @@ def move_operation_ids(
     return moves
 
 
+def readers_of_moved_tensors(
+    moves: Sequence[int],
+    inputs_by_operation: Mapping[int, Sequence[int]],
+    outputs_by_operation: Mapping[int, Sequence[int]],
+) -> Dict[int, List[int]]:
+    """Each move's output and the operations other than moves that read it.
+
+    Only these can write that tensor in place under a new id, so only their outputs
+    need reading to find out.
+    """
+    move_set = set(moves)
+    moved = {outputs_by_operation[operation_id][0] for operation_id in moves}
+    readers: Dict[int, List[int]] = {}
+    for operation_id, input_ids in inputs_by_operation.items():
+        if operation_id in move_set:
+            continue
+        for tensor_id in input_ids:
+            if tensor_id in moved:
+                readers.setdefault(tensor_id, []).append(operation_id)
+    return readers
+
+
+def in_place_writers(
+    readers_by_tensor: Mapping[int, Sequence[int]],
+    outputs_by_operation: Mapping[int, Sequence[int]],
+    location_by_tensor: Mapping[int, StorageLocation],
+) -> Dict[int, List[int]]:
+    """The readers of each tensor that write a new tensor into its buffer.
+
+    An in-place operation such as `ttnn.multiply_` can record its result under a new
+    id at the address of the tensor it read, so no operation lists that tensor as an
+    output. A view that shares the buffer without writing it reads the same way and
+    ends a chain too: that misses a round trip rather than inventing one.
+    """
+    writers: Dict[int, List[int]] = {}
+    for tensor_id, readers in readers_by_tensor.items():
+        location = location_by_tensor.get(tensor_id)
+        if location is None:
+            continue
+        for operation_id in readers:
+            if any(
+                output_id != tensor_id and location_by_tensor.get(output_id) == location
+                for output_id in outputs_by_operation.get(operation_id, ())
+            ):
+                writers.setdefault(tensor_id, []).append(operation_id)
+    return writers
+
+
 def find_round_trips(
     moves: Sequence[int],
     inputs_by_operation: Mapping[int, Sequence[int]],
     outputs_by_operation: Mapping[int, Sequence[int]],
     state_by_tensor: Mapping[int, TensorState],
+    in_place_writers_by_tensor: Optional[Mapping[int, Sequence[int]]] = None,
 ) -> List[RoundTrip]:
     """Every shortest chain of moves whose last output is stored as its first input was.
 
@@ -159,12 +213,15 @@ def find_round_trips(
     A chain does not pass a tensor that another operation writes between the move
     that made it and the move that reads it, such as an in-place softmax between a
     tilize and an untilize: what comes back is not what left. `outputs_by_operation`
-    must hold every operation, not only the moves, for those writes to be seen.
+    must hold every operation, not only the moves, for those writes to be seen, and
+    `in_place_writers_by_tensor` adds the ones that write it under a new id.
     """
     writers_by_tensor: Dict[int, List[int]] = {}
     for operation_id, output_ids in outputs_by_operation.items():
         for tensor_id in output_ids:
             writers_by_tensor.setdefault(tensor_id, []).append(operation_id)
+    for tensor_id, writer_ids in (in_place_writers_by_tensor or {}).items():
+        writers_by_tensor.setdefault(tensor_id, []).extend(writer_ids)
 
     moves_by_input: Dict[int, List[int]] = {}
     for operation_id in moves:
@@ -249,10 +306,13 @@ __all__ = [
     "LAYOUT_MOVE_OPERATIONS",
     "MAX_ROUND_TRIP_MOVES",
     "RoundTrip",
+    "StorageLocation",
     "TensorState",
     "enum_suffix",
     "find_round_trips",
+    "in_place_writers",
     "is_layout_move",
     "move_operation_ids",
+    "readers_of_moved_tensors",
     "tensor_state",
 ]

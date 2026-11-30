@@ -1130,14 +1130,20 @@ class DatabaseQueries:
 
     def query_tensor_storage(
         self, filters: Optional[Dict[str, Any]] = None
-    ) -> List[Tuple[int, Any, Any, Any, Any]]:
-        """``(tensor_id, layout, memory_config, address, buffer_type)`` of each
-        ``tensors`` row `filters` match, as stored.
+    ) -> List[Tuple[int, Any, Any, Any, Any, Any]]:
+        """``(tensor_id, layout, memory_config, address, buffer_type, device_id)`` of
+        each ``tensors`` row `filters` match, as stored; ``device_id`` is None where
+        the table has no such column.
 
         `query_tensors` without its joins: `device_tensors` has no index on
         ``tensor_id`` in real captures, so its join scans the table once per
         tensor, and how a tensor is stored needs none of it.
         """
+        device_column = (
+            "device_id"
+            if "device_id" in self._get_table_columns("tensors")
+            else "NULL AS device_id"
+        )
         return [
             tuple(row)
             for row in self._query_table(
@@ -1149,6 +1155,7 @@ class DatabaseQueries:
                     "memory_config",
                     "address",
                     "buffer_type",
+                    device_column,
                 ],
             )
         ]

@@ -1394,10 +1394,16 @@ def read_scoped_graph(
     )
 
 
-def tensor_states(
+class TensorStorage(NamedTuple):
+    states: Dict[int, layout_round_trips.TensorState]
+    # Only the tensors with an address.
+    locations: Dict[int, layout_round_trips.StorageLocation]
+
+
+def tensor_storage(
     queries: DatabaseQueries, scope: RankScope, tensor_ids: Iterable[int]
-) -> Dict[int, layout_round_trips.TensorState]:
-    """Where and how each of `tensor_ids` is stored, read only for those ids, in
+) -> TensorStorage:
+    """How and where each of `tensor_ids` is stored, read only for those ids, in
     batches of `IDS_PER_READ` so no read binds past SQLite's bound.
 
     Read from `tensors` alone, with `Tensor`'s buffer-type rule, rather than through
@@ -1406,6 +1412,7 @@ def tensor_states(
     """
     ids = sorted(set(tensor_ids))
     states: Dict[int, layout_round_trips.TensorState] = {}
+    locations: Dict[int, layout_round_trips.StorageLocation] = {}
     # One instance per distinct state: a report holds few, and the states are kept
     # with the search, so one per tensor would hold its three strings per tensor.
     distinct: Dict[layout_round_trips.TensorState, layout_round_trips.TensorState] = {}
@@ -1417,17 +1424,21 @@ def tensor_states(
             memory_config,
             address,
             stored_buffer_type,
+            device_id,
         ) in queries.query_tensor_storage(
             filters=scoped(queries, "tensors", scope, tensor_id=batch)
         ):
             buffer_type = tensor_buffer_type(address, stored_buffer_type, memory_config)
+            buffer_type_name = (
+                _buffer_type_name(buffer_type) if buffer_type is not None else None
+            )
             state = layout_round_trips.tensor_state(
-                layout,
-                _buffer_type_name(buffer_type) if buffer_type is not None else None,
-                parse_memory_config(memory_config),
+                layout, buffer_type_name, parse_memory_config(memory_config)
             )
             states[tensor_id] = distinct.setdefault(state, state)
-    return states
+            if address is not None:
+                locations[tensor_id] = (device_id, address, buffer_type_name)
+    return TensorStorage(states, locations)
 
 
 def _subgraph_tensor(tensor: Optional[Tensor], tensor_id: int) -> Dict[str, object]:
@@ -1592,7 +1603,8 @@ __all__ = [
     "scoped_devices",
     "subgraph_between",
     "tensor_flow",
-    "tensor_states",
+    "TensorStorage",
+    "tensor_storage",
     "unattributable_reason",
     "withheld_caveat",
 ]

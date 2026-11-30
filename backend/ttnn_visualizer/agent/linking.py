@@ -61,7 +61,9 @@ from ttnn_visualizer.agent.layout_round_trips import (
     LAYOUT_MOVE_OPERATIONS,
     RoundTrip,
     find_round_trips,
+    in_place_writers,
     move_operation_ids,
+    readers_of_moved_tensors,
 )
 from ttnn_visualizer.agent.op_configurations import (
     DeviceTime,
@@ -949,20 +951,38 @@ def _read_round_trips(
         graph.inputs_by_operation,
         graph.outputs_by_operation,
     )
-    state_by_tensor = operations.tensor_states(
+    readers_by_tensor = readers_of_moved_tensors(
+        moves, graph.inputs_by_operation, graph.outputs_by_operation
+    )
+    storage = operations.tensor_storage(
         queries,
         scope,
         [
-            tensor_id
-            for operation_id in moves
-            for tensor_id in (
-                *graph.inputs_by_operation[operation_id],
-                *graph.outputs_by_operation[operation_id],
-            )
+            *(
+                tensor_id
+                for operation_id in moves
+                for tensor_id in (
+                    *graph.inputs_by_operation[operation_id],
+                    *graph.outputs_by_operation[operation_id],
+                )
+            ),
+            # Where those readers write, to find one writing a moved tensor in place.
+            *(
+                tensor_id
+                for readers in readers_by_tensor.values()
+                for operation_id in readers
+                for tensor_id in graph.outputs_by_operation.get(operation_id, ())
+            ),
         ],
     )
     trips = find_round_trips(
-        moves, graph.inputs_by_operation, graph.outputs_by_operation, state_by_tensor
+        moves,
+        graph.inputs_by_operation,
+        graph.outputs_by_operation,
+        storage.states,
+        in_place_writers(
+            readers_by_tensor, graph.outputs_by_operation, storage.locations
+        ),
     )
     return _RoundTripSearch(len(moves), tuple(trips))
 

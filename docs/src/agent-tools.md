@@ -1271,7 +1271,10 @@ matmul, and `to_memory_config` back to DRAM: the tensor coming back is not the o
 left. The same holds where an operation writes a moved tensor in place, such as an
 in-place softmax between a tilize and the untilize that reads its output: a chain does
 not pass a tensor another operation writes between the move that made it and the move
-that reads it.
+that reads it, whether that operation lists the tensor as its output or, as
+`ttnn.multiply_` can, records a new tensor at the same address, buffer type and device.
+A view that shares the buffer without writing it reads the same way, so it ends a chain
+too.
 
 The tool needs only the database, and takes `rank`. With the performance report linked
 at the rank read, each round trip carries `device_time`, the summed device time of its

@@ -15,8 +15,10 @@ from ttnn_visualizer.agent.layout_round_trips import (
     TensorState,
     enum_suffix,
     find_round_trips,
+    in_place_writers,
     is_layout_move,
     move_operation_ids,
+    readers_of_moved_tensors,
     tensor_state,
 )
 from ttnn_visualizer.queries import DatabaseQueries
@@ -182,6 +184,51 @@ class TestFindRoundTrips:
 
         assert [trip.operation_ids for trip in trips] == [[1, 2]]
 
+    def test_a_new_tensor_written_into_a_moved_one_ends_the_chain(self):
+        # Op 2 is `multiply_` reading 11 and writing 21 into 11's buffer, and move 3
+        # untilizes 11 after it: no operation lists 11 as an output.
+        inputs = {1: [10], 2: [11, 30], 3: [11]}
+        outputs = {1: [11], 2: [21], 3: [12]}
+        states = {10: _DRAM, 11: _TILED, 12: _DRAM}
+        locations = {
+            11: (0, 4096, "DRAM"),
+            21: (0, 4096, "DRAM"),
+            30: (0, 8192, "DRAM"),
+        }
+
+        writers = in_place_writers(
+            readers_of_moved_tensors([1, 3], inputs, outputs), outputs, locations
+        )
+
+        assert writers == {11: [2]}
+        assert find_round_trips([1, 3], inputs, outputs, states, writers) == []
+
+    @pytest.mark.parametrize(
+        "output_location",
+        [(0, 8192, "DRAM"), (1, 4096, "DRAM"), (0, 4096, "L1"), None],
+        ids=["another_address", "another_device", "another_buffer_type", "no_address"],
+    )
+    def test_a_reader_writing_elsewhere_writes_nothing_in_place(self, output_location):
+        outputs = {1: [11], 2: [21], 3: [12]}
+        locations = {11: (0, 4096, "DRAM")}
+        if output_location is not None:
+            locations[21] = output_location
+
+        assert in_place_writers({11: [2]}, outputs, locations) == {}
+
+    def test_a_moved_tensor_with_no_address_has_no_in_place_writer(self):
+        outputs = {2: [21]}
+
+        assert in_place_writers({11: [2]}, outputs, {21: (0, 4096, "DRAM")}) == {}
+
+    def test_only_operations_other_than_moves_are_readers(self):
+        # Move 2 and op 3 both read move 1's output 11; op 3 also reads 40, which
+        # no move wrote.
+        inputs = {1: [10], 2: [11], 3: [11, 40]}
+        outputs = {1: [11], 2: [12], 3: [13]}
+
+        assert readers_of_moved_tensors([1, 2], inputs, outputs) == {11: [3]}
+
     def test_a_tensor_with_no_state_ends_the_chain(self):
         operation_ids, inputs, outputs, states = _chain([_DRAM, _TILED, _DRAM])
         del states[11]
@@ -262,6 +309,15 @@ CREATE TABLE output_tensors (
     operation_id int, output_index int, tensor_id int, rank int NOT NULL DEFAULT 0
 );
 """
+
+
+def _stored_tensor(tensor_id, layout, address):
+    """A DRAM tensor with a buffer at `address` on device 0."""
+    return (
+        "tensors",
+        (tensor_id, "Shape([1, 32])", "DataType.BFLOAT16", layout, _INTERLEAVED_DRAM)
+        + (0, address, "BufferType.DRAM"),
+    )
 
 
 def _ranked_tensor(tensor_id, layout, rank):
@@ -429,6 +485,56 @@ class TestLayoutRoundTripsTool:
 
         assert result["move_operation_count"] == 2
         assert result["round_trip_count"] == 0
+
+    def test_a_new_tensor_written_at_a_moved_ones_address_ends_the_trip(self, tmp_path):
+        # As a MoE capture records `ttnn.multiply_(a, b)`: op 2 reads 11 and 20 and
+        # writes 21 at 11's address, and the untilize then reads 11 again.
+        rows = [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.multiply_", 0.1)),
+            ("operations", (3, "ttnn.untilize", 0.1)),
+            _tensor(10, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            _stored_tensor(11, "Layout.TILE", 4096),
+            _stored_tensor(20, "Layout.TILE", 8192),
+            _stored_tensor(21, "Layout.TILE", 4096),
+            _tensor(12, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("input_tensors", (2, 1, 20)),
+            ("output_tensors", (2, 0, 21)),
+            ("input_tensors", (3, 0, 11)),
+            ("output_tensors", (3, 0, 12)),
+        ]
+        registry, handle = load_memory_report(tmp_path, _SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["move_operation_count"] == 2
+        assert result["round_trip_count"] == 0
+
+    def test_a_reader_writing_a_new_buffer_keeps_the_trip(self, tmp_path):
+        # The same, but op 2 writes 21 at its own address, so 11 is unchanged.
+        rows = [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.multiply", 0.1)),
+            ("operations", (3, "ttnn.untilize", 0.1)),
+            _tensor(10, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            _stored_tensor(11, "Layout.TILE", 4096),
+            _stored_tensor(21, "Layout.TILE", 12288),
+            _tensor(12, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("output_tensors", (2, 0, 21)),
+            ("input_tensors", (3, 0, 11)),
+            ("output_tensors", (3, 0, 12)),
+        ]
+        registry, handle = load_memory_report(tmp_path, _SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["round_trip_count"] == 1
 
     @pytest.fixture
     def tensor_reads(self, monkeypatch):
