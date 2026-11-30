@@ -15,6 +15,7 @@ from ttnn_visualizer.agent.layout_round_trips import (
     TensorState,
     enum_suffix,
     find_round_trips,
+    identity_move_ids,
     in_place_writers,
     is_layout_move,
     move_operation_ids,
@@ -172,6 +173,28 @@ class TestFindRoundTrips:
         states = {10: _DRAM, 11: _TILED, 12: _DRAM}
 
         assert find_round_trips([1, 3], inputs, outputs, states) == []
+
+    def test_a_layout_call_handing_back_its_input_is_no_write(self):
+        # Move 1 tilizes 10 into 11, op 2 is a `to_layout` already in that layout
+        # that hands 11 back, and move 3 untilizes 11 into 12.
+        names = {1: "ttnn.tilize", 2: "ttnn.to_layout", 3: "ttnn.untilize"}
+        inputs = {1: [10], 2: [11], 3: [11]}
+        outputs = {1: [11], 2: [11], 3: [12]}
+        states = {10: _DRAM, 11: _TILED, 12: _DRAM}
+        identity = identity_move_ids(names, inputs, outputs)
+
+        trips = find_round_trips([1, 3], inputs, outputs, states, None, identity)
+
+        assert identity == {2}
+        assert [trip.operation_ids for trip in trips] == [[1, 3]]
+
+    def test_only_a_layout_move_handing_back_its_input_is_an_identity(self):
+        # Op 2 is an in-place softmax writing 11 and op 3 a tilize to a new tensor.
+        names = {2: "ttnn.softmax_in_place", 3: "ttnn.tilize"}
+        inputs = {2: [11], 3: [11]}
+        outputs = {2: [11], 3: [12]}
+
+        assert identity_move_ids(names, inputs, outputs) == set()
 
     def test_a_write_after_the_tensor_is_read_on_does_not(self):
         # The in-place op 3 runs after move 2 has untilized 11, so it changes
@@ -485,6 +508,32 @@ class TestLayoutRoundTripsTool:
 
         assert result["move_operation_count"] == 2
         assert result["round_trip_count"] == 0
+
+    def test_a_layout_call_handing_back_its_input_keeps_the_trip(self, tmp_path):
+        rows = [
+            ("operations", (1, "ttnn.tilize", 0.1)),
+            ("operations", (2, "ttnn.to_layout", 0.1)),
+            ("operations", (3, "ttnn.untilize", 0.1)),
+            _tensor(10, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            _tensor(11, "Layout.TILE", _INTERLEAVED_DRAM),
+            _tensor(12, "Layout.ROW_MAJOR", _INTERLEAVED_DRAM),
+            ("input_tensors", (1, 0, 10)),
+            ("output_tensors", (1, 0, 11)),
+            ("input_tensors", (2, 0, 11)),
+            ("output_tensors", (2, 0, 11)),
+            ("input_tensors", (3, 0, 11)),
+            ("output_tensors", (3, 0, 12)),
+        ]
+        registry, handle = load_memory_report(tmp_path, _SCHEMA, rows)
+
+        result = linking.layout_round_trips(registry, handle)
+
+        assert result["move_operation_count"] == 2
+        assert result["round_trip_count"] == 1
+        assert [
+            operation["operation_id"]
+            for operation in result["round_trips"][0]["operations"]
+        ] == [1, 3]
 
     def test_a_new_tensor_written_at_a_moved_ones_address_ends_the_trip(self, tmp_path):
         # As a MoE capture records `ttnn.multiply_(a, b)`: op 2 reads 11 and 20 and

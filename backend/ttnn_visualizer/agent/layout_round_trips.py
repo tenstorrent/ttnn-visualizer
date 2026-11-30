@@ -13,7 +13,17 @@ which chains are round trips.
 """
 
 from dataclasses import astuple, dataclass
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    AbstractSet,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 # Operations that change only where or how a tensor is stored. Names are compared with
 # their `ttnn.` or `ttnn::` prefix removed. `typecast` and `to_dtype` are left out: a
@@ -143,6 +153,25 @@ def move_operation_ids(
     return moves
 
 
+def identity_move_ids(
+    names: Mapping[int, str],
+    inputs_by_operation: Mapping[int, Sequence[int]],
+    outputs_by_operation: Mapping[int, Sequence[int]],
+) -> Set[int]:
+    """The layout moves that hand back a tensor they were given, as `to_layout` does
+    for a tensor already in the layout asked for. They changed nothing, so they are
+    neither a move nor a write to that tensor."""
+    return {
+        operation_id
+        for operation_id, output_ids in outputs_by_operation.items()
+        if is_layout_move(names.get(operation_id))
+        and any(
+            tensor_id in inputs_by_operation.get(operation_id, ())
+            for tensor_id in output_ids
+        )
+    }
+
+
 def readers_of_moved_tensors(
     moves: Sequence[int],
     inputs_by_operation: Mapping[int, Sequence[int]],
@@ -197,6 +226,7 @@ def find_round_trips(
     outputs_by_operation: Mapping[int, Sequence[int]],
     state_by_tensor: Mapping[int, TensorState],
     in_place_writers_by_tensor: Optional[Mapping[int, Sequence[int]]] = None,
+    identity_moves: AbstractSet[int] = frozenset(),
 ) -> List[RoundTrip]:
     """Every shortest chain of moves whose last output is stored as its first input was.
 
@@ -214,10 +244,13 @@ def find_round_trips(
     that made it and the move that reads it, such as an in-place softmax between a
     tilize and an untilize: what comes back is not what left. `outputs_by_operation`
     must hold every operation, not only the moves, for those writes to be seen, and
-    `in_place_writers_by_tensor` adds the ones that write it under a new id.
+    `in_place_writers_by_tensor` adds the ones that write it under a new id. A move
+    in `identity_moves` hands its tensor back unchanged, so it writes nothing.
     """
     writers_by_tensor: Dict[int, List[int]] = {}
     for operation_id, output_ids in outputs_by_operation.items():
+        if operation_id in identity_moves:
+            continue
         for tensor_id in output_ids:
             writers_by_tensor.setdefault(tensor_id, []).append(operation_id)
     for tensor_id, writer_ids in (in_place_writers_by_tensor or {}).items():
@@ -310,6 +343,7 @@ __all__ = [
     "TensorState",
     "enum_suffix",
     "find_round_trips",
+    "identity_move_ids",
     "in_place_writers",
     "is_layout_move",
     "move_operation_ids",

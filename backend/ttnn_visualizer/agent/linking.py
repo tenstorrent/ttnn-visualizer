@@ -61,6 +61,7 @@ from ttnn_visualizer.agent.layout_round_trips import (
     LAYOUT_MOVE_OPERATIONS,
     RoundTrip,
     find_round_trips,
+    identity_move_ids,
     in_place_writers,
     move_operation_ids,
     readers_of_moved_tensors,
@@ -982,6 +983,9 @@ def _read_round_trips(
         storage.states,
         in_place_writers(
             readers_by_tensor, graph.outputs_by_operation, storage.locations
+        ),
+        identity_move_ids(
+            graph.names, graph.inputs_by_operation, graph.outputs_by_operation
         ),
     )
     return _RoundTripSearch(len(moves), tuple(trips))
