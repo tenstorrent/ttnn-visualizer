@@ -952,14 +952,15 @@ export const clearReportCaches = (queryClient: QueryClient) => {
 };
 
 /**
- * Forgets what is cached of one memory report's operations and metadata, so the next read of
- * either asks the server again. Both are keyed by folder path alone and never go stale, so a
- * report chosen again would otherwise be answered from an earlier attempt: an error the server
- * has since recovered from, or another location's report with the same folder name.
+ * Forgets what is cached of one memory report's operations, metadata and source files, so the
+ * next read of each asks the server again. All are keyed by folder path alone and never go
+ * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
+ * the server has since recovered from, or another location's report with the same folder name,
+ * whose source file ids would open another file's contents.
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
     Promise.all(
-        [OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY].map((key) =>
+        [OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
             queryClient.resetQueries({ queryKey: [key, path], exact: true }),
         ),
     );
@@ -1052,14 +1053,41 @@ export const useReportMetadata = () => {
     });
 };
 
+export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
+
+/** Each path's id, leaving out a path paired with two ids; `paths` holds every path seen. */
+const uniqueIdsByPath = (pairs: [string, number][]) => {
+    const ids = new Map<string, number>();
+    const shared = new Set<string>();
+    pairs.forEach(([path, id]) => {
+        const known = ids.get(path);
+        if (known === undefined && !shared.has(path)) {
+            ids.set(path, id);
+        } else if (known !== undefined && known !== id) {
+            ids.delete(path);
+            shared.add(path);
+        }
+    });
+    return { ids, paths: new Set(pairs.map(([path]) => path)) };
+};
+
 export const fetchReportSourceFiles = async (reportId: string | null): Promise<ReportSourceFiles> => {
     const data = await fetchMemoryReportData<SourceFileResponse[]>(Endpoints.SOURCE_FILES, reportId);
 
-    // Aliases first, so a stored path, which names its own file, wins over any alias equal to it.
-    const idsByPath = new Map<string, number>([
-        ...data.flatMap(({ id, aliases }) => (aliases ?? []).map((alias): [string, number] => [alias, id])),
-        ...data.map(({ id, path }): [string, number] => [path, id]),
-    ]);
+    // A stored path names its own file, so an alias equal to one, which the server already leaves
+    // out, never takes it. A path two ids share otherwise is left out: validation trims stored
+    // paths, so two rows can read alike, and a frame then reads by its exact path rather than a
+    // guessed id.
+    const storedIdsByPath = uniqueIdsByPath(data.map(({ id, path }) => [path, id]));
+    const aliasIdsByPath = uniqueIdsByPath(
+        data.flatMap(({ id, aliases }) => (aliases ?? []).map((alias): [string, number] => [alias, id])),
+    );
+    const idsByPath = new Map(storedIdsByPath.ids);
+    aliasIdsByPath.ids.forEach((id, alias) => {
+        if (!storedIdsByPath.paths.has(alias)) {
+            idsByPath.set(alias, id);
+        }
+    });
 
     return {
         ids: new Set<number>(data.map(({ id }) => id)),
@@ -1075,7 +1103,7 @@ export const useReportSourceFiles = () => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
 
     return useQuery<ReportSourceFiles, AxiosError>({
-        queryKey: ['get-report-source-files', activeProfilerReport?.path],
+        queryKey: [REPORT_SOURCE_FILES_QUERY_KEY, activeProfilerReport?.path],
         queryFn: () => fetchReportSourceFiles(getFolderReportId(activeProfilerReport)),
         enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),

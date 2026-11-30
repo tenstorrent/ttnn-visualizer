@@ -144,11 +144,9 @@ def read_report_source_file(
     return source_file.contents, validated_path
 
 
-def _source_file_aliases(
-    db: "DatabaseQueries", servable_ids: Set[int]
-) -> Dict[int, List[str]]:
+def _source_file_aliases(db: "DatabaseQueries") -> Dict[int, List[str]]:
     """
-    Raw trace paths by the servable file id their traces were stored with.
+    Raw trace paths by the file id their traces were stored with, each id's sorted.
 
     The writer stores a file under its realpath, so a trace captured through a
     symlinked checkout names it by a path no ``source_files.path`` equals. Only the
@@ -156,7 +154,7 @@ def _source_file_aliases(
     holds for a report synced from another machine. A raw path paired with two ids
     is dropped: linking by its exact path, if any, is safer than guessing. That
     holds even when one of the ids cannot be served, so conflicts are found across
-    every pairing and only then narrowed to servable ids.
+    every pairing.
     """
     id_by_raw_path: Dict[str, int] = {}
     conflicted: Set[str] = set()
@@ -177,8 +175,6 @@ def _source_file_aliases(
 
     aliases: Dict[int, List[str]] = {}
     for raw_path, source_file_id in sorted(id_by_raw_path.items()):
-        if source_file_id not in servable_ids:
-            continue
         aliases.setdefault(source_file_id, []).append(raw_path)
     return aliases
 
@@ -194,15 +190,20 @@ def list_report_source_files(db: "DatabaseQueries") -> List[Dict[str, object]]:
 
     ``aliases`` are the raw paths the report's traces name the file by, where
     they differ from every stored path, so frames past the first link by the id
-    their path maps to. A stored path is never an alias: it names its own file.
+    their path maps to. A stored path is never an alias: it names its own file,
+    even one with no contents to serve.
     """
     files = [
         (source_file_id, validated_path)
         for source_file_id, path in db.query_source_file_index()
         if (validated_path := _validated_report_source_path(path)) is not None
     ]
-    stored_paths = {path for _, path in files}
-    aliases = _source_file_aliases(db, {source_file_id for source_file_id, _ in files})
+    stored_paths = {
+        validated_path
+        for path in db.query_source_file_paths()
+        if (validated_path := _validated_report_source_path(path)) is not None
+    }
+    aliases = _source_file_aliases(db)
     return [
         {
             "id": source_file_id,

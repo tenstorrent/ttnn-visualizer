@@ -635,7 +635,7 @@ class DatabaseQueries:
         ):
             yield StackTrace(*row)
 
-    def iter_stack_trace_source_refs(self) -> Iterator[Tuple[int, str]]:
+    def iter_stack_trace_source_refs(self) -> Iterator[Tuple[int, object]]:
         """``(source_file_id, stack_trace)`` of every trace the writer paired with a
         source file, streamed: the traces are the largest text in a report.
 
@@ -724,6 +724,17 @@ class DatabaseQueries:
             "ORDER BY id"
         )
         return [(row[0], row[1]) for row in rows]
+
+    def query_source_file_paths(self) -> List[str]:
+        """The path of every ``source_files`` row, readable or not, without reading
+        any contents: a path names its own file even where it has none to serve.
+        """
+        if not self._check_table_exists("source_files"):
+            return []
+        rows = self.query_runner.execute_query(
+            "SELECT path FROM source_files WHERE path IS NOT NULL"
+        )
+        return [row[0] for row in rows]
 
     def query_error_records(
         self, filters: Optional[Dict[str, Any]] = None

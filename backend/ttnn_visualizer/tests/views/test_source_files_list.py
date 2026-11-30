@@ -4,6 +4,7 @@
 
 from http import HTTPStatus
 
+import pytest
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2, SCHEMA_V2_1
 
 
@@ -79,13 +80,14 @@ def test_it_names_each_file_by_the_raw_paths_its_traces_were_stored_with(
         INSERT INTO stack_traces VALUES (4, '{_trace("/home/u/empty.py")}', 2);
         INSERT INTO stack_traces VALUES (5, '{_trace("/home/u/../a.py")}', 1);
         INSERT INTO stack_traces VALUES (6, '{_trace(" /home/u/padded.py")}', 1);
+        INSERT INTO stack_traces VALUES (7, '{_trace("/a-link/a.py")}', 1);
         """,
     )
 
-    # Once each; never its own stored path, an unservable file's, an unsafe
-    # path, or one validation would trim and the frontend could never match.
+    # Once each, sorted; never its own stored path, an unservable file's, an
+    # unsafe path, or one validation would trim and the frontend could never match.
     assert _source_files(client, instance_id) == [
-        {"id": 1, "path": real, "aliases": [linked]}
+        {"id": 1, "path": real, "aliases": ["/a-link/a.py", linked]}
     ]
 
 
@@ -160,6 +162,27 @@ def test_another_files_stored_path_is_never_an_alias(client, make_report):
     assert [entry["aliases"] for entry in _source_files(client, instance_id)] == [
         [],
         [],
+    ]
+
+
+@pytest.mark.parametrize("contents", ["''", "NULL", "x''"])
+def test_a_stored_path_with_no_contents_is_never_an_alias(
+    client, make_report, contents
+):
+    """A file with nothing to serve is not listed, but its path still names it,
+    so a trace pairing that path with another file gives no alias: a frame there
+    would otherwise open the other file's contents."""
+    instance_id = make_report(
+        schema_sql=SCHEMA_V2_1,
+        inserts_sql=f"""
+        INSERT INTO source_files VALUES (1, '/real/a.py', 'x = 1');
+        INSERT INTO source_files VALUES (2, '/link/b.py', {contents});
+        INSERT INTO stack_traces VALUES (1, '{_trace("/link/b.py")}', 1);
+        """,
+    )
+
+    assert _source_files(client, instance_id) == [
+        {"id": 1, "path": "/real/a.py", "aliases": []}
     ]
 
 
