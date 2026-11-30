@@ -9,6 +9,13 @@ export interface OpGraphToggleOptions {
     fromKeyboard?: boolean;
 }
 
+export interface OpGraphBlockToggleOptions extends OpGraphToggleOptions {
+    /** The member a caller unrolls toward, revealed instead of the whole block. */
+    revealOperationId?: number;
+}
+
+export type OpGraphToggle<Id> = (id: Id, options?: OpGraphToggleOptions) => void;
+
 /**
  * Node types are registered once at module scope and node `data` is built in the
  * layout worker, so neither can carry a callback. Context is how a node reaches
@@ -17,10 +24,6 @@ export interface OpGraphToggleOptions {
  * The default is inert rather than throwing: a node rendered outside the provider
  * is a wiring mistake, not a reason to blank the canvas.
  */
-export const OpGraphExpansionContext = createContext<(operationId: number, options?: OpGraphToggleOptions) => void>(
-    () => {},
-);
+export const OpGraphExpansionContext = createContext<OpGraphToggle<number>>(() => {});
 
-export const OpGraphBlockExpansionContext = createContext<(instanceId: string, options?: OpGraphToggleOptions) => void>(
-    () => {},
-);
+export const OpGraphBlockExpansionContext = createContext<OpGraphToggle<string>>(() => {});

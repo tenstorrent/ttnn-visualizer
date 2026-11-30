@@ -13,7 +13,13 @@ import { IconNames } from '@blueprintjs/icons';
 import type { NodeChange } from '@xyflow/react';
 
 import type { OperationDescription } from '../src/model/APIData';
-import { operation, pressEnterOn, withDeviceOperations } from './helpers/opGraphFixtures';
+import {
+    clickWithPointer,
+    operation,
+    pressEnterOn,
+    renderedNode,
+    withDeviceOperations,
+} from './helpers/opGraphFixtures';
 import type {
     OpGraphBuildOptions,
     OpGraphBuiltGraph,
@@ -547,12 +553,6 @@ const hotRankOf = (id: string) => nodeById(lastFlowRender().nodes, id).data.hotR
 // Found by accessible name, which is what reads a badge out; the digits are what it shows.
 const hotRankBadges = () =>
     screen.queryAllByLabelText(new RegExp(`^${HOT_OPS_TITLE}: `)).map((badge) => badge.textContent);
-const renderedNode = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
-
-const clickWithPointer = (chip: HTMLElement) => {
-    fireEvent.mouseDown(chip);
-    fireEvent.click(chip, { detail: 1 });
-};
 
 const nextFrame = () => {
     act(() => {
@@ -2095,9 +2095,10 @@ describe('OperationGraphReactFlow device operation expansion', () => {
         const NAMES = ['AlphaDeviceOperation', 'BetaDeviceOperation', 'GammaDeviceOperation'];
         const OPERATIONS = OPERATION_LIST.map((op) => (op.id === 3 ? withDeviceOperations(op, NAMES) : op));
 
-        const deliverRequested = () => {
-            const requested = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
-            replyWith(sourceFor(OPERATIONS), requested.deviceSubgraphs);
+        const lastRequested = () => runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
+
+        const deliverRequested = (operations = OPERATIONS) => {
+            replyWith(sourceFor(operations), lastRequested().deviceSubgraphs);
         };
 
         it('moves to the chip on the rebuilt node as the operation opens and closes', () => {
@@ -2135,6 +2136,49 @@ describe('OperationGraphReactFlow device operation expansion', () => {
             nextFrame();
 
             expect(document.activeElement).toBe(filter);
+        });
+
+        it('follows the last toggle, so a pointer click after a key leaves focus alone', () => {
+            const BOTH_EXPANDABLE = OPERATION_LIST.map((op) =>
+                op.id === 1 || op.id === 3 ? withDeviceOperations(op, NAMES) : op,
+            );
+            renderGraph(BOTH_EXPANDABLE);
+
+            pressEnterOn(within(renderedNode('1')!).getByRole('button', { name: 'Show 3 device operations' }));
+            clickWithPointer(within(renderedNode('3')!).getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested(BOTH_EXPANDABLE);
+            nextFrame();
+
+            expect(
+                within(renderedNode('1')!).getByRole('button', { name: 'Hide device operations' }),
+            ).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('is dropped when the report changes before the build lands', () => {
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            const opened = lastRequested();
+            act(() => {
+                getDefaultStore().set(activeProfilerReportAtom, { path: '/reports/second' } as ReportFolder);
+            });
+            replyWith(sourceFor(OPERATIONS), opened.deviceSubgraphs);
+            nextFrame();
+
+            expect(screen.getByRole('button', { name: 'Hide device operations' })).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('does nothing once the graph has unmounted', () => {
+            const { unmount } = renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            unmount();
+
+            expect(() => nextFrame()).not.toThrow();
+            expect(document.activeElement).toBe(document.body);
         });
     });
 
@@ -3994,6 +4038,18 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(hasClass(nodeById(nodes, '5'), REVEALED_NODE_CLASS)).toBe(false);
             expect(screen.getByRole('heading', { name: '6 suffix' })).toBeInTheDocument();
             expect(setViewport).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves focus alone when a row unrolls the block around its op', () => {
+            renderFoldedWithPerf();
+            fireEvent.click(hotOpsSwitch());
+
+            fireEvent.click(slowestRow('3 layer_b'));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: lastAskedExpandedIds() });
+            nextFrame();
+
+            expect(renderedNode(FIRST_BLOCK_ID)).toBeNull();
+            expect(document.activeElement).toBe(document.body);
         });
 
         it('selects a row whose op has a node of its own without unrolling anything', () => {

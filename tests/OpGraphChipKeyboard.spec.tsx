@@ -19,8 +19,9 @@ import {
     OpGraphNodeType,
     type OpGraphSourceOperation,
 } from '../src/components/operation-graph/opGraphTypes';
+import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
-import { operation, pressEnterOn, withDeviceOperations } from './helpers/opGraphFixtures';
+import { operation, pressEnterOn, pressSpaceOn, renderedNode, withDeviceOperations } from './helpers/opGraphFixtures';
 
 // Only the layout worker is stubbed: builds run synchronously when a test delivers them.
 const worker = vi.hoisted(() => ({
@@ -101,8 +102,6 @@ const renderFlow = (node: OpGraphFlowNode, selected = false) => {
 const selectChanges = (onNodesChange: ReturnType<typeof renderFlow>) =>
     onNodesChange.mock.calls.flatMap(([changes]) => changes).filter((change) => change.type === 'select');
 
-const flowNode = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
-
 // jsdom has no ResizeObserver, and React Flow measures its pane and every node with one.
 beforeAll(() => {
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);
@@ -139,7 +138,7 @@ describe('graph chip keyboard', () => {
         it('leaves Enter on the node itself selecting it', () => {
             const onNodesChange = renderFlow(node);
 
-            fireEvent.keyDown(flowNode(node.id), { key: 'Enter' });
+            fireEvent.keyDown(renderedNode(node.id)!, { key: 'Enter' });
 
             expect(selectChanges(onNodesChange)).toEqual([{ type: 'select', id: node.id, selected: true }]);
         });
@@ -155,16 +154,34 @@ describe('graph chip keyboard', () => {
 });
 
 describe('graph chip keyboard, in the graph view', () => {
-    const OPERATIONS = [
+    const DEVICE_OP_OPERATIONS = [
         operation(1, 'ttnn.to_layout', [2]),
         withDeviceOperations(operation(2, 'ttnn.linear', [3]), ['AlphaOperation', 'BetaOperation', 'GammaOperation']),
         operation(3, 'ttnn.relu', []),
+    ];
+    const FAN_OPERATIONS = [
+        operation(1, 'ttnn.to_device', [3]),
+        operation(2, 'ttnn.to_device', [3]),
+        operation(3, 'ttnn.linear', [4]),
+        operation(4, 'ttnn.layer_norm', []),
     ];
 
     const deliverRequested = () => {
         act(() => {
             worker.onBuilt?.(buildOpGraph(worker.operations, worker.requested!));
         });
+    };
+
+    const renderView = (operations: OperationDescription[]) => {
+        render(
+            <MemoryRouter>
+                <OperationGraphReactFlow
+                    operationList={operations}
+                    isPerfReportLoaded={false}
+                />
+            </MemoryRouter>,
+        );
+        deliverRequested();
     };
 
     const nextFrame = () =>
@@ -174,30 +191,48 @@ describe('graph chip keyboard, in the graph view', () => {
             });
         });
 
-    it('toggles the device operations both ways without selecting, focus following the chip', async () => {
-        // React Flow renders a rebuilt node a pass after the view commits it, which the view spec's stub doesn't.
-        render(
-            <MemoryRouter>
-                <OperationGraphReactFlow
-                    operationList={OPERATIONS}
-                    isPerfReportLoaded={false}
-                />
-            </MemoryRouter>,
-        );
-        deliverRequested();
+    const nothingSelected = () => {
+        expect(screen.queryByLabelText('Selected operation details')).toBeNull();
+        expect(screen.queryByLabelText('Selected block details')).toBeNull();
+    };
 
-        pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+    // React Flow renders a rebuilt node a pass after the view commits it, which the view spec's stub doesn't.
+    it.each([
+        ['Enter', pressEnterOn],
+        ['Space', pressSpaceOn],
+    ])('toggles the device operations both ways on %s, focus following the chip', async (_key, press) => {
+        renderView(DEVICE_OP_OPERATIONS);
+
+        press(screen.getByRole('button', { name: 'Show 3 device operations' }));
         deliverRequested();
         await nextFrame();
 
         expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide device operations' }));
-        expect(screen.queryByLabelText('Selected operation details')).toBeNull();
+        nothingSelected();
 
-        pressEnterOn(screen.getByRole('button', { name: 'Hide device operations' }));
+        press(screen.getByRole('button', { name: 'Hide device operations' }));
         deliverRequested();
         await nextFrame();
 
         expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show 3 device operations' }));
-        expect(screen.queryByLabelText('Selected operation details')).toBeNull();
+        nothingSelected();
+    });
+
+    it('opens and folds a weight fan from its chip, focus following the chip', async () => {
+        renderView(FAN_OPERATIONS);
+
+        pressEnterOn(screen.getByRole('button', { name: 'Expand 2 operations' }));
+        deliverRequested();
+        await nextFrame();
+
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+        nothingSelected();
+
+        pressEnterOn(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+        deliverRequested();
+        await nextFrame();
+
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand 2 operations' }));
+        nothingSelected();
     });
 });

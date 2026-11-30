@@ -56,10 +56,24 @@ const deviceFrames = (...names: string[]): DeviceOperationNode[] =>
 export const withDeviceOperations = (op: OperationDescription, names: string[]): OperationDescription =>
     ({ ...op, processedConnections: deviceFrames(...names) }) as OperationDescription;
 
-// Enter on a focused button as a browser sends it; jsdom fires no click for the key.
+export const renderedNode = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+
+// Enter and Space on a focused button as a browser sends them; jsdom fires no click for a key.
 export const pressEnterOn = (chip: HTMLElement) => {
     chip.focus();
     fireEvent.keyDown(chip, { key: 'Enter' });
     fireEvent.click(chip, { detail: 0 });
     fireEvent.keyUp(chip, { key: 'Enter' });
+};
+
+export const pressSpaceOn = (chip: HTMLElement) => {
+    chip.focus();
+    fireEvent.keyDown(chip, { key: ' ' });
+    fireEvent.keyUp(chip, { key: ' ' });
+    fireEvent.click(chip, { detail: 0 });
+};
+
+export const clickWithPointer = (chip: HTMLElement) => {
+    fireEvent.mouseDown(chip);
+    fireEvent.click(chip, { detail: 1 });
 };

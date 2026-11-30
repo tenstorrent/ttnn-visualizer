@@ -60,6 +60,7 @@ import OpGraphToolbar from './OpGraphToolbar';
 import { buildDeviceOperationSubgraph, countDeviceOperations } from './opGraphDeviceSubgraph';
 import {
     OpGraphBlockExpansionContext,
+    type OpGraphBlockToggleOptions,
     OpGraphExpansionContext,
     type OpGraphToggleOptions,
 } from './opGraphExpansionContext';
@@ -121,13 +122,22 @@ const EDGE_TYPES = { [OpGraphEdgeType.OP]: OpGraphEdge };
 
 const EDGE_MARKER = { type: MarkerType.ArrowClosed, width: 18, height: 18 } as const;
 
+const nodeHoldingOperation = (nodes: readonly OpGraphFlowNode[], operationId: number) =>
+    nodes.find(
+        (node) =>
+            node.data.operationId === operationId || (node.data.memberOperationIds?.includes(operationId) ?? false),
+    );
+
 const focusToggledNode = (container: HTMLElement | null, nodeId: string, toExpander: boolean) => {
     const active = document.activeElement;
     // The reader moved focus on while the graph rebuilt.
     if (active !== null && active !== document.body) {
         return;
     }
-    const node = container?.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`);
+    // Compared rather than interpolated into a selector, so no id can make the query throw.
+    const node = [...(container?.querySelectorAll<HTMLElement>('.react-flow__node') ?? [])].find(
+        (element) => element.dataset.id === nodeId,
+    );
     const expander = toExpander ? node?.querySelector<HTMLElement>(`.${EXPANDER_CLASS}`) : null;
     (expander ?? node)?.focus({ preventScroll: true });
 };
@@ -837,13 +847,7 @@ const OperationGraphInner = ({
             // deallocate). Clear rather than fall back: a selection is only ever what
             // the user clicked or the URL named, so inventing one is wrong. #2007
             const desired = selectedOperationIdRef.current;
-            const isPresent =
-                desired !== null &&
-                graph.nodes.some(
-                    (node) =>
-                        node.data.operationId === desired ||
-                        (node.data.memberOperationIds !== undefined && node.data.memberOperationIds.includes(desired)),
-                );
+            const isPresent = desired !== null && nodeHoldingOperation(graph.nodes, desired) !== undefined;
             if (desired !== null && !isPresent) {
                 setSelectedOperationId(null);
             }
@@ -983,11 +987,7 @@ const OperationGraphInner = ({
             // and the start node both need resolving before they mean anything. #2028
             const at = absolutePositionsOf(allNodes);
             const graph = boundsOfNodes(allNodes, at);
-            const startNode = allNodes.find(
-                (node) =>
-                    node.data.operationId === startId ||
-                    (node.data.memberOperationIds !== undefined && node.data.memberOperationIds.includes(startId)),
-            );
+            const startNode = nodeHoldingOperation(allNodes, startId);
             const pane = containerRef.current?.getBoundingClientRect();
             // A zero-size pane (mounted inside a collapsed or transitioning panel) would
             // clamp to the overview floor and latch the report there with no retry.
@@ -1097,11 +1097,12 @@ const OperationGraphInner = ({
             }
             if (anchor.takesFocus) {
                 // A block's first member can open into a fan that only forms once the block is open.
+                const fallbackOperationId = Number(anchor.fallbackNodeId);
                 const focusTarget =
                     anchored ??
-                    nodes.find((node) =>
-                        node.data.memberOperationIds?.some((id) => String(id) === anchor.fallbackNodeId),
-                    );
+                    (Number.isInteger(fallbackOperationId)
+                        ? nodeHoldingOperation(nodes, fallbackOperationId)
+                        : undefined);
                 if (focusTarget !== undefined) {
                     const { id } = focusTarget;
                     // React Flow renders the rebuilt nodes a pass after this commit.
@@ -1182,13 +1183,7 @@ const OperationGraphInner = ({
     );
 
     const toggleBlockExpansion = useCallback(
-        (
-            instanceId: string,
-            {
-                revealOperationId = null,
-                fromKeyboard = false,
-            }: OpGraphToggleOptions & { revealOperationId?: number | null } = {},
-        ) => {
+        (instanceId: string, { revealOperationId, fromKeyboard = false }: OpGraphBlockToggleOptions = {}) => {
             // Both lists, because both reach this handler: the toolbar and a grouping
             // block's pill name a `detectedBlocks` entry, and a fan's container pill
             // and a double-click on a member name a fan. Looking in one of them left
@@ -1210,7 +1205,7 @@ const OperationGraphInner = ({
             const isUnrolling = !isBlockExpanded(instanceId);
             let revealedIds = [instanceId];
             let revealedFanId: string | null = null;
-            if (isUnrolling && revealOperationId !== null) {
+            if (isUnrolling && revealOperationId !== undefined) {
                 revealedIds = [String(revealOperationId)];
                 // A folded block keeps its members out of fan detection, so the op's
                 // fan forms only after this unroll; a one-op decision opens it. #2086
