@@ -768,6 +768,7 @@ describe('Performance route', () => {
             isLoading: false,
             isFetching: true,
             failures: [],
+            pending: [false, true],
         });
         (usePerformanceRange as Mock).mockReturnValue([1, 2]);
         (usePerfMetas as Mock).mockReturnValue([null]);
@@ -787,6 +788,7 @@ describe('Performance route', () => {
         expect(lastProps?.isLoading).toBe(false);
         expect(lastProps?.isComparisonLoading).toBe(false);
         expect(lastProps?.comparisonData).toHaveLength(1);
+        expect(lastProps?.comparisonPending).toEqual([false, true]);
     });
 
     it('shows no comparison error when the comparisons load', () => {

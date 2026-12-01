@@ -307,7 +307,7 @@ const LocalFolderOptions = () => {
             } else {
                 const fileName = getFolderName(files);
                 setPerformanceDataUploadLabel(`${files.length} files uploaded`);
-                // Dropped before activating, so the reads the pending marker starts are kept
+                // Dropped before activating, as a memory upload is
                 dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 setPerformanceReportLocation(ReportLocation.LOCAL);
                 setActivePerformanceReport({ path: fileName, reportName: fileName });
@@ -396,8 +396,9 @@ const LocalFolderOptions = () => {
                     active_report: { performance_name: folder.path, performance_location: ReportLocation.LOCAL },
                 });
 
+                // A list pick leaves every folder's files as they were, so the comparisons still hold
                 if (!isActiveLocalReport(activePerformanceReport, performanceReportLocation, folder.path)) {
-                    dropReportCaches(queryClient, ReportKind.PERFORMANCE);
+                    dropReportCaches(queryClient, ReportKind.PERFORMANCE, { keepComparisons: true });
                 }
 
                 createToastNotification(ACTIVE_PERFORMANCE_REPORT_TOAST_TITLE, folder.reportName, ToastType.SUCCESS);

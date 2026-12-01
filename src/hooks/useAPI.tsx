@@ -121,6 +121,7 @@ import {
     OPERATION_BUFFERS_QUERY_KEY,
     OPERATION_DETAIL_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     PERFORMANCE_REPORT_QUERY_KEYS,
     REPORT_ERRORS_QUERY_KEY,
     REPORT_FINGERPRINTS_QUERY_KEY,
@@ -543,7 +544,7 @@ export const useNPETimelineFile = (fileName: string | undefined) => {
         queryFn: () => fetchNPETimeline(fileName!),
         // instanceId matches useNpeSummary/useNpeWindow — basename-only keys bleed
         // cached whole-file payloads across instances on a name collision. The server
-        // reads the file from the active performance report's `npe` folder, so the
+        // reads the file from the active performance report's `npe_viz` folder, so the
         // report is in the key too: another report's trace of the same name is another file.
         queryKey: [NPE_TIMELINE_QUERY_KEY, getOrCreateInstanceId(), location, activePerformanceReport?.path, fileName],
         retry: false,
@@ -987,7 +988,17 @@ export const isReportSideQuery = (queryKey: QueryKey, kind: SettledReportKind): 
  * @description Drops one side's cached report queries, memory or performance, along with
  * the values derived from them, and leaves the other side alone. Call it before the new
  * report is made active, and only once it will be: a failed upload changes nothing, so it
- * must not cost the active report its cache.
+ * must not cost the active report its cache, unless it went into that report's own folder
+ * and may have replaced some of its files.
+ *
+ * `keepComparisons` keeps the comparison reports on a performance pick that leaves their
+ * files as they were, a pick from the local list say. Their keys hold their own folder and
+ * filters, so they cannot answer for the new report, and `gcTime` releases them if the new
+ * report's directory does not list them.
+ *
+ * `removeQueries` alone would abort an in-flight fetch too, but silently: a mounted reader
+ * of it would stay fetching after a drop that changes no atom, such as a failed upload's.
+ * `cancelQueries` reverts its state first, which wakes the reader.
  *
  * Synchronous on purpose. `cancelQueries` cancels each match before it returns, and
  * `removeQueries` is synchronous, so the drop is complete before the caller activates the
@@ -999,8 +1010,16 @@ export const isReportSideQuery = (queryKey: QueryKey, kind: SettledReportKind): 
  * all of them, since every one derives from its operations. The performance side keeps
  * the order candidates, which derive from the memory report's operations alone.
  */
-export const dropReportCaches = (queryClient: QueryClient, kind: SettledReportKind) => {
-    const filter: QueryFilters = { predicate: (query) => isReportSideQuery(query.queryKey, kind) };
+export const dropReportCaches = (
+    queryClient: QueryClient,
+    kind: SettledReportKind,
+    { keepComparisons = false }: { keepComparisons?: boolean } = {},
+) => {
+    const filter: QueryFilters = {
+        predicate: ({ queryKey }) =>
+            isReportSideQuery(queryKey, kind) &&
+            !(keepComparisons && queryKey[0] === PERFORMANCE_COMPARISON_REPORT_QUERY_KEY),
+    };
 
     void queryClient.cancelQueries(filter);
     queryClient.removeQueries(filter);
@@ -1610,22 +1629,27 @@ class ComparisonReports {
     /** Some comparison is being asked for. */
     readonly isFetching: boolean;
 
+    /** Lined up with the comparison list: whether each report is still being read for the first time. */
+    readonly pending: boolean[];
+
     constructor(
         data: (PerformanceReportResponse | null)[] | undefined,
         failures: AxiosError[],
         isLoading: boolean,
         isFetching: boolean,
+        pending: boolean[],
     ) {
         this.data = data;
         this.failures = failures;
         this.isLoading = isLoading;
         this.isFetching = isFetching;
+        this.pending = pending;
     }
 }
 
 const NO_COMPARISON_FAILURES: AxiosError[] = [];
 
-const NO_COMPARISON_REPORTS = new ComparisonReports(undefined, NO_COMPARISON_FAILURES, false, false);
+const NO_COMPARISON_REPORTS = new ComparisonReports(undefined, NO_COMPARISON_FAILURES, false, false, []);
 
 // Module scope for a stable identity: the observer combines again whenever `combine`
 // changes, so an inline one would rebuild the result on every render.
@@ -1644,6 +1668,7 @@ const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult
         // A refusal settles as a success with no report, so it is not loading, yet has nothing to show either
         results.some((result) => result.isLoading) && !results.some((result) => result.data?.report),
         results.some((result) => result.isFetching),
+        results.map((result) => result.isLoading),
     );
 };
 
@@ -1657,7 +1682,7 @@ const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult
  *
  * One query per report, so adding a comparison fetches only that report (#2458). The
  * ones already loaded stay on screen while it does: `isLoading` holds only while no
- * comparison has anything to show, and the added one's slot is empty until it arrives.
+ * comparison has anything to show, and the added one's slot is empty, and `pending`, until it arrives.
  */
 export const usePerformanceComparisonReport = (): ComparisonReports => {
     const reportNames = useAtomValue(comparisonPerformanceReportListAtom) ?? EMPTY_REPORT_NAMES;

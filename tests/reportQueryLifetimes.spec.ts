@@ -10,10 +10,15 @@ import {
     applyReportQueryLifetimes,
 } from '../src/functions/reportQueryLifetimes';
 import {
+    ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     DEVICES_QUERY_KEY,
     DEVICE_META_QUERY_KEY,
+    NPE_TIMELINE_QUERY_KEY,
+    OPERATIONS_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     PERFORMANCE_REPORT_QUERY_KEY,
+    TENSORS_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
 
 afterEach(() => {
@@ -54,6 +59,18 @@ describe('applyReportQueryLifetimes', () => {
         applyReportQueryLifetimes(queryClient);
 
         expect(WHOLE_REPORT_GC_TIME_MS).toBe(30_000);
+        // Named, so a payload leaving the set fails here rather than lingering for five minutes.
+        expect([...WHOLE_REPORT_QUERY_KEYS].sort()).toEqual(
+            [
+                PERFORMANCE_REPORT_QUERY_KEY,
+                PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+                OPERATIONS_QUERY_KEY,
+                ALL_BUFFERS_QUERY_KEY,
+                BUFFERS_BY_OPERATION_QUERY_KEY,
+                TENSORS_QUERY_KEY,
+                NPE_TIMELINE_QUERY_KEY,
+            ].sort(),
+        );
         for (const key of WHOLE_REPORT_QUERY_KEYS) {
             expect(queryClient.getQueryDefaults([key]).gcTime).toBe(WHOLE_REPORT_GC_TIME_MS);
         }

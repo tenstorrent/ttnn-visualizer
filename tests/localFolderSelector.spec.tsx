@@ -31,6 +31,7 @@ import {
     activePerformanceReportAtom,
     activeProfilerReportAtom,
     isActivatingReportAtom,
+    pendingReportLoadsAtom,
     performanceReportLocationAtom,
     profilerReportLocationAtom,
     reportLinksAtom,
@@ -41,9 +42,10 @@ import { ReportLinksProbe } from './helpers/ReportLinksProbe';
 import { createReportLink, getProbedReportLinks } from './helpers/reportLinkFixtures';
 import createMockFile, { MOCK_FOLDER } from './helpers/createMockFile';
 import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
-import { PENDING_REPORT_LOADS_PROBE_TEST_ID, getProbedPendingReportLoads } from './helpers/pendingReportLoads';
+import { getProbedPendingReportLoads } from './helpers/pendingReportLoads';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
 import { DroppedSide, getDroppedSides } from './helpers/droppedSides';
+import { PERFORMANCE_COMPARISON_REPORT_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
 
 const WAIT_FOR_OPTIONS = { timeout: 1000 };
@@ -1045,17 +1047,31 @@ it('surfaces an error toast and keeps the report when the performance delete fai
 describe('report caches', () => {
     // `pendingAtDrop` is which kinds were already marked pending when the drop ran.
     let drops: { sides: DroppedSide[]; pendingAtDrop: string[] }[] = [];
+    // Whether each drop took a loaded comparison report with it.
+    let comparisonDrops: boolean[] = [];
+    // Read inside the drop, so the order is what the handler did rather than what has rendered.
+    let selectorStore: ReturnType<typeof useStore> | undefined;
+
+    const SelectorStoreProbe = () => {
+        selectorStore = useStore();
+        return null;
+    };
+
+    const COMPARISON_QUERY = { queryKey: [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', 'local', null, 'b'] };
 
     beforeEach(() => {
         drops = [];
+        comparisonDrops = [];
+        selectorStore = undefined;
         vi.spyOn(QueryClient.prototype, 'clear');
         vi.spyOn(QueryClient.prototype, 'removeQueries').mockImplementation(function record(filters) {
             drops.push({
                 sides: getDroppedSides(filters),
-                pendingAtDrop: screen.queryByTestId(PENDING_REPORT_LOADS_PROBE_TEST_ID)
-                    ? Object.keys(getProbedPendingReportLoads())
-                    : [],
+                pendingAtDrop: Object.keys(selectorStore?.get(pendingReportLoadsAtom) ?? {}),
             });
+            comparisonDrops.push(
+                !!(filters?.predicate as ((query: unknown) => boolean) | undefined)?.(COMPARISON_QUERY),
+            );
         });
     });
 
@@ -1068,6 +1084,7 @@ describe('report caches', () => {
             <TestProviders initialAtomValues={initialAtomValues}>
                 <LocalFolderSelector />
                 <PendingReportLoadsProbe />
+                <SelectorStoreProbe />
             </TestProviders>,
         );
 
@@ -1242,15 +1259,31 @@ describe('report caches', () => {
         },
     );
 
-    it('drops only the memory report on a memory upload, before marking it pending', async () => {
-        renderSelector();
+    // Marking a memory report pending refetches its mounted reads; a drop after would ask twice.
+    it.each([
+        ['a new report', []],
+        [
+            'the active report again',
+            [
+                [activeProfilerReportAtom, mockProfilerFolderList[0]],
+                [profilerReportLocationAtom, ReportLocation.LOCAL],
+            ],
+        ],
+    ] as [string, AtomProviderInitialValues][])(
+        'drops only the memory report on a memory upload of %s, before marking it pending',
+        async (_label, initialAtomValues) => {
+            renderSelector(initialAtomValues);
 
-        uploadMemoryReport();
+            uploadMemoryReport();
 
-        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
-        expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: [] }]);
-        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
-    });
+            await waitFor(
+                () => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(),
+                WAIT_FOR_OPTIONS,
+            );
+            expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: [] }]);
+            expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+        },
+    );
 
     it('drops only the performance report on a performance upload, before marking it pending', async () => {
         renderSelector();
@@ -1288,6 +1321,20 @@ describe('report caches', () => {
             WAIT_FOR_OPTIONS,
         );
         expect(drops.map(({ sides }) => sides)).toEqual([['performance']]);
+        // A list pick changes no folder's files, so the loaded comparisons still hold (#2458).
+        expect(comparisonDrops).toEqual([false]);
+    });
+
+    it('drops the comparisons with the performance report on an upload, which may have replaced them', async () => {
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(comparisonDrops).toEqual([true]);
     });
 
     // Each side checks on its own, so each gets its own case.

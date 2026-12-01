@@ -8,7 +8,7 @@
  * report's operations, buffers and tensors.
  */
 
-import { QueryClient, QueryKey } from '@tanstack/react-query';
+import { QueryClient, QueryKey, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PROFILER_FOLDER_QUERY_KEY, dropReportCaches, isReportSideQuery } from '../src/hooks/useAPI';
 import { ReportKind } from '../src/definitions/EventLogEvent';
@@ -99,6 +99,36 @@ describe('dropReportCaches', () => {
         dropReportCaches(queryClient, ReportKind.PERFORMANCE);
 
         expect(cachedKeys(queryClient)).toEqual([...MEMORY_KEYS, ...OTHER_KEYS]);
+    });
+
+    it('keeps the comparison reports when asked to, and drops the rest of the performance report', () => {
+        const queryClient = seed();
+
+        dropReportCaches(queryClient, ReportKind.PERFORMANCE, { keepComparisons: true });
+
+        expect(cachedKeys(queryClient)).toEqual([
+            ...MEMORY_KEYS,
+            ...PERFORMANCE_KEYS.filter(([name]) => name === ReportQueryKeys.PERFORMANCE_COMPARISON_REPORT_QUERY_KEY),
+            ...OTHER_KEYS,
+        ]);
+    });
+
+    // A drop that changes no atom, a failed upload's, would otherwise leave the reader fetching for good.
+    it('tells a mounted reader its in-flight request was dropped', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const observer = new QueryObserver(queryClient, {
+            queryKey: PERFORMANCE_KEYS[0],
+            queryFn: () => new Promise(() => {}),
+        });
+        const unsubscribe = observer.subscribe(() => {});
+
+        expect(observer.getCurrentResult().isFetching).toBe(true);
+
+        dropReportCaches(queryClient, ReportKind.PERFORMANCE);
+        await Promise.resolve();
+
+        expect(observer.getCurrentResult().isFetching).toBe(false);
+        unsubscribe();
     });
 
     const SIDES: SettledReportKind[] = [ReportKind.PROFILER, ReportKind.PERFORMANCE];

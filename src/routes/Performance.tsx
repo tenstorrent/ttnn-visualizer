@@ -88,6 +88,7 @@ export default function Performance() {
         data: comparisonData,
         isLoading: isLoadingComparison,
         failures: comparisonFailures,
+        pending: comparisonPending,
     } = usePerformanceComparisonReport();
     const {
         data: comparisonCandidates,
@@ -479,6 +480,7 @@ export default function Performance() {
                             hasL1PressureData={hasL1PressureData}
                             isLoading={isTableLoading}
                             isComparisonLoading={isLoadingComparison}
+                            comparisonPending={comparisonPending}
                             maxCores={maxCores}
                             comparisonMaxCores={comparisonMaxCores}
                             allocationFailureListings={allocationFailureListings}

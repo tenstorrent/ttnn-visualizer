@@ -191,6 +191,8 @@ describe('usePerformanceComparisonReport', () => {
         // Not loading: the table goes on showing the loaded comparison rather than a spinner.
         expect(result.current.isLoading).toBe(false);
         expect(result.current.data).toEqual([loadedReport, null]);
+        // The added one's own tab still says it is loading.
+        expect(result.current.pending).toEqual([false, true]);
         // Still loading is not a failure.
         expect(result.current.failures).toEqual([]);
     });

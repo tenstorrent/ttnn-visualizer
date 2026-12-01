@@ -87,6 +87,7 @@ const stackedRow = (opCode: string, deviceTimeUs: number, percent: number): Type
 interface RenderOptions {
     isLoading?: boolean;
     isComparisonLoading?: boolean;
+    comparisonPending?: boolean[];
     comparisonData?: TypedPerfTableRow[][];
     comparisonReports?: string[] | null;
     data?: TypedPerfTableRow[];
@@ -105,6 +106,7 @@ interface RenderOptions {
 function renderReport({
     isLoading = false,
     isComparisonLoading = false,
+    comparisonPending = [],
     comparisonData = [],
     comparisonReports = null,
     data = [row('Matmul')],
@@ -163,6 +165,7 @@ function renderReport({
                 comparisonStackedData={comparisonStackedData}
                 isLoading={isLoading}
                 isComparisonLoading={isComparisonLoading}
+                comparisonPending={comparisonPending}
                 maxCores={DEFAULT_MAX_CORES}
                 hasLinkedOperations={hasLinkedOperations}
             />
@@ -232,6 +235,32 @@ describe('PerformanceReport loading state', () => {
 
         expect(screen.getByTestId(TEST_IDS.PERF_TABLE_SKELETON)).toBeInTheDocument();
         expect(screen.queryByText('No data to display')).not.toBeInTheDocument();
+    });
+
+    // Added beside a loaded comparison, so the set is not loading, but this one has no rows yet (#2458).
+    it('skeletons a comparison tab still being read while the others show their rows', () => {
+        renderReport({
+            comparisonPending: [false, true],
+            comparisonData: [[row('Matmul')], []],
+            comparisonReports: [COMPARISON_REPORT, 'added-report'],
+        });
+
+        expect(screen.queryByTestId(TEST_IDS.PERF_TABLE_SKELETON)).toBeNull();
+
+        fireEvent.click(screen.getByRole('tab', { name: 'added-report' }));
+
+        expect(screen.getByTestId(TEST_IDS.PERF_TABLE_SKELETON)).toBeInTheDocument();
+        expect(screen.queryByText('No data to display')).not.toBeInTheDocument();
+    });
+
+    it('leaves a comparison tab still being read enabled rather than calling it unmatched', () => {
+        renderReport({
+            comparisonPending: [false, true],
+            comparisonData: [[row('Matmul')], []],
+            comparisonReports: [COMPARISON_REPORT, 'added-report'],
+        });
+
+        expect(screen.getByRole('tab', { name: 'added-report' })).not.toHaveAttribute('aria-disabled', 'true');
     });
 });
 
