@@ -785,7 +785,8 @@ def source_files_list(instance: Instance):
     """The report's own source files, by id and path, without their contents.
 
     Not ``@local_only``: ``/remote/stack-trace/read`` already serves these files'
-    contents under ``SERVER_MODE``, and this names only their paths.
+    contents under ``SERVER_MODE``, and this names only their paths and the raw
+    trace paths their traces name them by, which ``/operations`` already serves.
     """
     with DatabaseQueries(instance) as db:
         return Response(
