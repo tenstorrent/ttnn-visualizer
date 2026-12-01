@@ -167,6 +167,24 @@ describe('dropReportCaches', () => {
         unsubscribe();
     });
 
+    it('has mounted Source buttons ask again on a performance pick, which can change their remote connection', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        let available = true;
+        const observer = new QueryObserver(queryClient, {
+            queryKey: SOURCE_FILE_AVAILABILITY_KEY,
+            queryFn: () => Promise.resolve({ available }),
+            staleTime: Infinity,
+        });
+        const unsubscribe = observer.subscribe(() => {});
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ available: true }));
+
+        available = false;
+        dropReportCaches(queryClient, ReportKind.PERFORMANCE);
+
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ available: false }));
+        unsubscribe();
+    });
+
     it('refreshes one side in place, and leaves the comparisons and the other side as they were', () => {
         const queryClient = seed();
 

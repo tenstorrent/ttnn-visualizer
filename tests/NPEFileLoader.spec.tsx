@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import NPEFileLoader from '../src/components/npe/NPEFileLoader';
 import { ConnectionTestStates } from '../src/definitions/ConnectionStatus';
 import { ReportKind, ReportLoadFailureReason } from '../src/definitions/EventLogEvent';
+import { ReportLocation } from '../src/definitions/Reports';
+import { getSourceFileAvailabilityQueryKey } from '../src/functions/sourceFileAvailabilityQueryKey';
 
 const uploadNpeFile = vi.fn();
 const { getUploadSizeLimitError, recordReportLoadFailed } = vi.hoisted(() => ({
@@ -34,6 +36,14 @@ vi.mock('../src/functions/createToastNotification', async () => {
 
 vi.mock('../src/functions/getUploadSizeLimitError', () => ({ default: getUploadSizeLimitError }));
 
+const SOURCE_FILE_AVAILABILITY_KEY = getSourceFileAvailabilityQueryKey({
+    reportPath: '/reports/memory-a',
+    instanceId: 'instance',
+    location: ReportLocation.REMOTE,
+    filePath: '/models/x.py',
+    sourceFileId: null,
+});
+
 afterEach(() => {
     cleanup();
     vi.clearAllMocks();
@@ -45,6 +55,7 @@ const renderLoader = () => {
     client.setQueryData(['npe-window', 'old-report', 0], {});
     client.setQueryData(['fetch-npe', 'old-report'], {});
     client.setQueryData(['unrelated-query'], {});
+    client.setQueryData(SOURCE_FILE_AVAILABILITY_KEY, { available: true });
     const removeQueries = vi.spyOn(client, 'removeQueries');
     const onUploadAccepted = vi.fn();
     const utils = render(
@@ -99,15 +110,27 @@ describe('NPEFileLoader re-upload cache-bust', () => {
         expect(onUploadAccepted).toHaveBeenCalledTimes(1);
     });
 
+    it('has the Source buttons ask again after a successful upload, which clears the remote connection', async () => {
+        uploadNpeFile.mockResolvedValue({ data: { status: ConnectionTestStates.OK } });
+        const { container, client, onUploadAccepted } = renderLoader();
+
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+        fireEvent.change(input, { target: { files: [new File(['x'], 'report.npeviz.zst')] } });
+
+        await waitFor(() => expect(onUploadAccepted).toHaveBeenCalled());
+        expect(client.getQueryData(SOURCE_FILE_AVAILABILITY_KEY)).toBeUndefined();
+    });
+
     it('does not bust caches when the upload fails', async () => {
         uploadNpeFile.mockResolvedValue({ data: { status: ConnectionTestStates.FAILED, message: 'bad file' } });
-        const { container, removeQueries } = renderLoader();
+        const { container, client, removeQueries } = renderLoader();
 
         const input = container.querySelector('input[type="file"]') as HTMLInputElement;
         fireEvent.change(input, { target: { files: [new File(['x'], 'report.npeviz.zst')] } });
 
         await waitFor(() => expect(uploadNpeFile).toHaveBeenCalled());
         expect(removeQueries).not.toHaveBeenCalled();
+        expect(client.getQueryData(SOURCE_FILE_AVAILABILITY_KEY)).toEqual({ available: true });
         expect(recordReportLoadFailed).toHaveBeenCalledWith(ReportKind.NPE, ReportLoadFailureReason.OTHER);
     });
 

@@ -152,7 +152,10 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
-import { getSourceFileAvailabilityReportKey } from '../functions/sourceFileAvailabilityQueryKey';
+import {
+    getSourceFileAvailabilityReportKey,
+    resetSourceFileAvailability,
+} from '../functions/sourceFileAvailabilityQueryKey';
 
 const EMPTY_PERF_RETURN = { report: [], stacked_report: [], signposts: [] };
 
@@ -1039,6 +1042,11 @@ export const dropReportCaches = (
     void queryClient.cancelQueries(filter);
     queryClient.removeQueries(filter);
     resetDerivedReportCaches(kind);
+
+    if (kind === ReportKind.PERFORMANCE) {
+        // A remote pick or an upload changes the connection the memory report's Source buttons used.
+        void resetSourceFileAvailability(queryClient);
+    }
 };
 
 /**

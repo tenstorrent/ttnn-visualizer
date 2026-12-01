@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { QueryClient } from '@tanstack/react-query';
 import { SOURCE_FILE_AVAILABILITY_QUERY_KEY } from '../definitions/ReportQueryKeys';
 import { ReportLocation } from '../definitions/Reports';
 
@@ -27,3 +28,7 @@ export const getSourceFileAvailabilityQueryKey = ({
     sourceFileId,
 }: SourceFileAvailabilityKeyParams) =>
     [...getSourceFileAvailabilityReportKey(reportPath), instanceId, location, filePath, sourceFileId] as const;
+
+/** Has every Source button ask again, as the instance's remote connection they were answered over may have changed. */
+export const resetSourceFileAvailability = (queryClient: QueryClient) =>
+    queryClient.resetQueries({ queryKey: [SOURCE_FILE_AVAILABILITY_QUERY_KEY] });
