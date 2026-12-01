@@ -70,6 +70,9 @@ export const parseStackTraceFrames = (stackTrace: string): StackTraceFrame[] => 
  * same frame `parseStackTraceFrames(stackTrace)[0]` returns, but read one line at a time and
  * stopping there: traces average about 7 KB, and grouping a performance report by call site reads
  * every operation's, so splitting and matching every line of each would be wasted.
+ *
+ * Mirrored as `call_site` in `backend/ttnn_visualizer/operation_summaries.py`, which
+ * `GET /api/operation-summaries` is built with.
  */
 export const getCallSiteFrame = (stackTrace: string | null): StackTraceFrame | null => {
     if (stackTrace === null) {
