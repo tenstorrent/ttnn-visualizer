@@ -377,6 +377,16 @@ describe('getPerfHoverLabel', () => {
             expect(buildRenderedPerfStyling(zeroOverlay, true, [block])?.styleByNodeId.has('block:2')).toBe(false);
         });
 
+        it('counts a member whose row took no time as without perf data, and still draws the bar', () => {
+            const partOverlay = buildOpGraphPerfOverlay(rows([1, 40], [2, 20], [3, 0]), true, [1, 2, 3]);
+            const block = { id: 'block:2', operationId: 2, memberOperationIds: [2, 3] };
+
+            expect(getPerfHoverLabel(partOverlay, block)).toBe(
+                `${formatDuration(20_000)} across 1 of 2 ops · slowest op #2 of 2 · 33.3% of total`,
+            );
+            expect(buildRenderedPerfStyling(partOverlay, true, [block])?.styleByNodeId.has('block:2')).toBe(true);
+        });
+
         it('says op, not ops, for a single member', () => {
             expect(getPerfHoverLabel(overlay, { operationId: 4, memberOperationIds: [4] })).toContain(
                 `${formatDuration(10_000)} across 1 op ·`,
