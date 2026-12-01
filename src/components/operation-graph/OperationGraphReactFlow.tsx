@@ -10,6 +10,7 @@ import {
     type NodeChange,
     ReactFlow,
     ReactFlowProvider,
+    type Viewport,
     useEdgesState,
     useNodesState,
     useReactFlow,
@@ -480,7 +481,7 @@ const OperationGraphInner = ({
     const pendingEmptyPaneCheckRef = useRef(false);
     // The op the URL last moved to, so a rebuild does not pan back to it.
     const focusedUrlOperationRef = useRef<number | null>(null);
-    // Spent by the commit that opens the details, so the pan measures the column they take. #2137
+    // Spent by the commit that changes the selection, so the pan measures the column it lays out. #2137
     const pendingSelectionPanRef = useRef<number | null>(null);
     const { getInternalNode, getViewport, setViewport } = useReactFlow<OpGraphFlowNode, OpGraphFlowEdge>();
     const flowStore = useStoreApi();
@@ -891,6 +892,15 @@ const OperationGraphInner = ({
         };
     }, []);
 
+    // One place reads both insets, so every reveal keeps clear of the same chrome.
+    const shiftedToReveal = useCallback(
+        (bounds: GraphBounds, viewport: Viewport, pane: DOMRect): Viewport => {
+            const { dx, dy } = revealPanShift(bounds, viewport, pane, paneChromeInset(pane), paneSideInset(pane));
+            return { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+        },
+        [paneChromeInset, paneSideInset],
+    );
+
     // Pans, never zooms, and does nothing when the target is already on screen: the
     // viewport is the user's place in the graph, and only they may change its scale.
     const panIntoView = useCallback(
@@ -900,13 +910,13 @@ const OperationGraphInner = ({
                 return;
             }
             const viewport = getViewport();
-            const { dx, dy } = revealPanShift(bounds, viewport, pane, paneChromeInset(pane), paneSideInset(pane));
-            if (dx === 0 && dy === 0) {
+            const shifted = shiftedToReveal(bounds, viewport, pane);
+            if (shifted.x === viewport.x && shifted.y === viewport.y) {
                 return;
             }
-            void setViewport({ ...viewport, x: viewport.x + dx, y: viewport.y + dy }, { duration: FOCUS_DURATION_MS });
+            void setViewport(shifted, { duration: FOCUS_DURATION_MS });
         },
-        [getViewport, setViewport, paneChromeInset, paneSideInset],
+        [getViewport, setViewport, shiftedToReveal],
     );
 
     // `getInternalNode` rather than `getNode`: a node inside a container carries a
@@ -967,17 +977,14 @@ const OperationGraphInner = ({
                 return false;
             }
             const start = startNode === undefined ? graph : (boundsOfNodes([startNode], at) ?? graph);
-            const topInset = paneChromeInset(pane);
-            const framed = entryViewport(graph, start, pane, topInset);
+            const framed = entryViewport(graph, start, pane, paneChromeInset(pane));
             // A graph that fits is framed whole, which can leave the op the URL names under the details opening with it.
-            const { dx, dy } =
-                startNode === undefined || startId !== operationId
-                    ? { dx: 0, dy: 0 }
-                    : revealPanShift(start, framed, pane, topInset, paneSideInset(pane));
-            void setViewport({ ...framed, x: framed.x + dx, y: framed.y + dy }, { duration: FOCUS_DURATION_MS });
+            const target =
+                startNode === undefined || startId !== operationId ? framed : shiftedToReveal(start, framed, pane);
+            void setViewport(target, { duration: FOCUS_DURATION_MS });
             return true;
         },
-        [setViewport, paneChromeInset, paneSideInset, operationId],
+        [setViewport, paneChromeInset, shiftedToReveal, operationId],
     );
 
     useEffect(() => {
@@ -1084,14 +1091,7 @@ const OperationGraphInner = ({
                 // Unrolling a fan reveals its members, which are container children.
                 const bounds = boundsOfNodes(revealed, positions ?? absolutePositionsOf(nodes));
                 if (bounds !== null) {
-                    const { dx, dy } = revealPanShift(
-                        bounds,
-                        viewport,
-                        pane,
-                        paneChromeInset(pane),
-                        paneSideInset(pane),
-                    );
-                    viewport = { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+                    viewport = shiftedToReveal(bounds, viewport, pane);
                 }
             }
 
@@ -1103,7 +1103,7 @@ const OperationGraphInner = ({
         }
 
         void setViewport(viewport, { duration: FOCUS_DURATION_MS });
-    }, [nodes, reportScope, getViewport, setViewport, paneChromeInset, paneSideInset]);
+    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal]);
 
     const armViewportAnchor = useCallback(
         (nodeId: string, fallbackNodeId: string) => {
@@ -1341,11 +1341,11 @@ const OperationGraphInner = ({
 
     useEffect(() => {
         const id = pendingSelectionPanRef.current;
-        if (id === null) {
-            return;
-        }
         pendingSelectionPanRef.current = null;
-        focusOperation(id);
+        // A selection cleared or replaced in the same batch leaves its pan behind.
+        if (id !== null && id === selectedOperationId) {
+            focusOperation(id);
+        }
     }, [selectedOperationId, focusOperation]);
 
     // A row for an op inside a folded owner unrolls toward the op, so the row, the
