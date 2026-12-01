@@ -49,7 +49,7 @@ const DEFAULT_PROPS = {
     sourceFileId: null,
     lineNumber: 2,
     language: StackTraceLanguage.PYTHON,
-};
+} satisfies Partial<ComponentProps<typeof SourceFileButton>>;
 
 const renderButton = (
     props: Partial<ComponentProps<typeof SourceFileButton>> = {},
