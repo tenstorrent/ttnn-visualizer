@@ -533,6 +533,18 @@ queryKey: ['fetch-npe', fileName],
 staleTime: 30000,
 ```
 
+### Report-bound caches are dropped by side
+
+Every report-bound key names its report's side by its first element. The constants live in `src/definitions/ReportQueryKeys.ts` (memory report) and `src/functions/performanceReportQueryKey.ts` (performance report), and `useAPI.tsx` sorts them into one set per side. A new report-bound query takes a constant from one of those files and joins its side's set. `tests/dropReportCaches.spec.ts` fails for a constant in `ReportQueryKeys.ts` that is in neither set.
+
+`dropReportCaches(queryClient, ReportKind.PROFILER | ReportKind.PERFORMANCE)` drops one side's queries and leaves the other alone (#2458). Choosing a memory report keeps the performance report's rows, and the other way round. Three rules come with it:
+
+- **Drop before activating.** Dropping after would throw away the reads that activating and `markReportLoadPending` have just started, and ask the server for them twice.
+- **Never drop on a failed upload.** Nothing was activated, so the report on screen is still the active one.
+- **Don't drop when the report chosen is already active.** Re-selecting it would otherwise download the whole report again.
+
+A report closed without a replacement keeps its entries until `gcTime` releases them. Whole-report payloads are released quickly for that reason. The performance report, the comparisons, the operations list, the buffers and the tensors are each a whole report: 12 MB per performance report at 10k rows. `applyReportQueryLifetimes` (`src/functions/reportQueryLifetimes.ts`) gives them a 30-second `gcTime` on the app's client, set in `main.tsx`. That is long enough to survive a route hop and well short of the 5-minute default. It is set with `setQueryDefaults` rather than on each hook, so a test's own client keeps the `gcTime` it chose. A new whole-report key joins `WHOLE_REPORT_QUERY_KEYS`. `staleTime: Infinity` is unchanged: a cached report never goes stale, it is only released sooner.
+
 ### `enabled` to gate dependent queries
 
 When a query depends on another query's result (e.g. only fetch detail when a list returned an ID), set `enabled` rather than throwing in `queryFn`:
@@ -581,7 +593,7 @@ Three constraints come with it:
 
 - **Every argument must come from a source all consumers share** — a query result, not a per-caller `useMemo`. A cache of one degrades to *no* cache when two live callers pass different arguments, and then hands each a fresh identity, invalidating every downstream `useMemo` keyed on the result. Note the `EMPTY_PERF_RETURN.report` fallback above rather than `data?.report ?? []`: a fresh `[]` per render would miss the cache every time.
 - **Results are shared, so treat them as immutable.** Sorting or pushing in place corrupts every other consumer's view. Copy first (`useSortTable` does).
-- **The cache outlives the query data.** Pair report teardown with the reset — `clearReportCaches(queryClient)` rather than a bare `queryClient.clear()` — or the previous report's rows stay reachable from module state for the lifetime of the page.
+- **The cache outlives the query data.** Drop a report's queries through `dropReportCaches(queryClient, kind)` rather than a bare `removeQueries` or `queryClient.clear()`. It resets these caches with them; without that, the previous report's rows stay reachable from module state for the lifetime of the page. A new cache goes into the matching side's reset there.
 
 ---
 

@@ -114,9 +114,10 @@ const getFilterKeySegments = (params: PerformanceReportParams): string[] => {
  * actually resolves the name against — `?name=` is joined onto the parent of the
  * instance's `performance_path`, and that parent is the uploads folder for a local
  * report and the synced folder for a remote one — so the same name genuinely
- * addresses two different reports. Selecting a local report does not clear the
- * cache (`LocalFolderSelector`'s select handlers call only `updateInstance`), so
- * without this segment the remote report's rows survive the switch.
+ * addresses two different reports. A switch drops the performance side's entries
+ * (`dropReportCaches`), but a report closed rather than switched leaves its entries
+ * until `gcTime` releases them, and choosing the other copy then would be answered
+ * from them without this segment.
  *
  * Taken as one object rather than positionally: the report name and `instanceId`
  * are adjacent strings, and transposing them would key every report under the
@@ -128,13 +129,18 @@ interface PerformanceReportQueryKeyInput {
     params: PerformanceReportParams;
 }
 
+export const PERFORMANCE_REPORT_QUERY_KEY = 'get-performance-report';
+export const PERFORMANCE_COMPARISON_REPORT_QUERY_KEY = 'get-performance-comparison-report';
+export const DEVICE_META_QUERY_KEY = 'get-device-log-meta';
+export const PERFORMANCE_COUNTERS_QUERY_KEY = 'get-performance-counters';
+
 export const getPerformanceReportQueryKey = ({
     name,
     instanceId,
     location,
     params,
 }: PerformanceReportQueryKeyInput & { name: string | null }) => [
-    'get-performance-report',
+    PERFORMANCE_REPORT_QUERY_KEY,
     instanceId,
     location,
     name,
@@ -142,24 +148,29 @@ export const getPerformanceReportQueryKey = ({
 ];
 
 /**
- * @description `directory` is the folder the comparisons were picked from. `?name=`
- * reads from whichever folder holds the active report, and `location` does not tell
- * two folders at one location apart, so a namesake picked in each would otherwise
- * share an entry. A report opened by path restores with no location today (#2119),
- * which keeps it from an upload's entries; once it stores one, this is what does.
+ * @description One comparison report, read with the performance tab's view filters. Each
+ * report has its own entry, so adding a comparison fetches only that report rather than
+ * every one already loaded (#2458).
+ *
+ * `directory` is the folder the comparisons were picked from. `?name=` reads from
+ * whichever folder holds the active report, and `location` does not tell two folders at
+ * one location apart, so a namesake picked in each would otherwise share an entry. A
+ * report opened by path restores with no location today (#2119), which keeps it from an
+ * upload's entries; once it stores one, this is what does. It also keeps a comparison
+ * from sharing the active report's entry for the same name.
  */
 export const getPerformanceComparisonReportQueryKey = ({
-    names,
+    name,
     instanceId,
     location,
     directory,
     params,
-}: PerformanceReportQueryKeyInput & { names: string[] | null; directory: string | null }) => [
-    'get-performance-comparison-report',
+}: PerformanceReportQueryKeyInput & { name: string; directory: string | null }) => [
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     instanceId,
     location,
     directory,
-    names,
+    name,
     ...getFilterKeySegments(params),
 ];
 
@@ -175,7 +186,7 @@ export const getDeviceMetaQueryKey = ({
     location,
     directory,
 }: Omit<PerformanceReportQueryKeyInput, 'params'> & { name: string | null; directory: string | null }) => [
-    'get-device-log-meta',
+    DEVICE_META_QUERY_KEY,
     instanceId,
     location,
     directory,
@@ -189,7 +200,7 @@ export const getPerformanceCountersQueryKey = ({
     location,
     perfId,
 }: Omit<PerformanceReportQueryKeyInput, 'params'> & { name: string | null; perfId: number | null }) => [
-    'get-performance-counters',
+    PERFORMANCE_COUNTERS_QUERY_KEY,
     instanceId,
     location,
     name,

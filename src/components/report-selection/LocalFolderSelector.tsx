@@ -35,9 +35,9 @@ import isDirectReportMode from '../../functions/isDirectReportMode';
 import {
     PERFORMANCE_FOLDER_QUERY_KEY,
     PROFILER_FOLDER_QUERY_KEY,
-    clearReportCaches,
     deletePerformance,
     deleteProfiler,
+    dropReportCaches,
     updateInstance,
     usePerfFolderList,
     useReportFolderList,
@@ -99,6 +99,13 @@ const directoryErrorStatus: ConnectionStatus = {
 };
 
 const CHOOSE_DIRECTORY_LABEL = 'Choose directory...';
+
+/**
+ * Whether a local folder is the report already active. Choosing it again keeps its cached
+ * reads rather than dropping them and asking the server for the whole report a second time.
+ */
+const isActiveLocalReport = (active: ReportFolder | null, location: ReportLocation | null, folder: ReportFolder) =>
+    active?.path === folder.path && location === ReportLocation.LOCAL;
 
 /** The parts a report delete differs by; the sequence around them is identical for both kinds. */
 interface DeleteReportOptions {
@@ -202,7 +209,6 @@ const LocalFolderOptions = () => {
 
         setIsUploadingReport(true);
         setProfilerUploadLabel(`${files.length} files selected.`);
-        let isActivated = false;
 
         try {
             const response = await uploadLocalFolder(files);
@@ -225,12 +231,11 @@ const LocalFolderOptions = () => {
                 reportName: response.data.reportName,
             };
 
-            // Cleared before activating, as a remote choice does: clearing after would throw away
+            // Dropped before activating, as a remote choice does: dropping after would throw away
             // the reads the pending marker starts, and ask the server for both a second time
-            clearReportCaches(queryClient);
+            dropReportCaches(queryClient, ReportKind.PROFILER);
             setActiveProfilerReport(updatedReport);
             markReportLoadPending(ReportKind.PROFILER, updatedReport.path, ReportSource.UPLOAD);
-            isActivated = true;
             createToastNotification(ACTIVE_MEMORY_REPORT_TOAST_TITLE, updatedReport.reportName, ToastType.SUCCESS);
             setProfilerReportLocation(ReportLocation.LOCAL);
             setProfilerFolder(connectionOkStatus);
@@ -239,10 +244,7 @@ const LocalFolderOptions = () => {
             setProfilerFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PROFILER, getReportLoadFailureReason(err));
         } finally {
-            if (!isActivated) {
-                clearReportCaches(queryClient);
-            }
-
+            // Nothing is dropped on failure: the active report is still the one on screen.
             setIsUploadingReport(false);
         }
     };
@@ -280,6 +282,8 @@ const LocalFolderOptions = () => {
             } else {
                 const fileName = getFolderName(files);
                 setPerformanceDataUploadLabel(`${files.length} files uploaded`);
+                // Dropped before activating, so the reads the pending marker starts are kept
+                dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 setPerformanceReportLocation(ReportLocation.LOCAL);
                 setActivePerformanceReport({ path: fileName, reportName: fileName });
                 markReportLoadPending(ReportKind.PERFORMANCE, fileName, ReportSource.UPLOAD);
@@ -291,7 +295,6 @@ const LocalFolderOptions = () => {
             setPerformanceFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PERFORMANCE, getReportLoadFailureReason(err));
         } finally {
-            clearReportCaches(queryClient);
             setIsPerformanceUploading(false);
         }
     };
@@ -305,6 +308,10 @@ const LocalFolderOptions = () => {
 
             if (hasBeenNormalised(folder)) {
                 createDataIntegrityWarning(folder);
+            }
+
+            if (!isActiveLocalReport(activeProfilerReport, profilerReportLocation, folder)) {
+                dropReportCaches(queryClient, ReportKind.PROFILER);
             }
 
             createToastNotification(ACTIVE_MEMORY_REPORT_TOAST_TITLE, folder.reportName ?? '', ToastType.SUCCESS);
@@ -360,6 +367,10 @@ const LocalFolderOptions = () => {
                 await updateInstance({
                     active_report: { performance_name: folder.path, performance_location: ReportLocation.LOCAL },
                 });
+
+                if (!isActiveLocalReport(activePerformanceReport, performanceReportLocation, folder)) {
+                    dropReportCaches(queryClient, ReportKind.PERFORMANCE);
+                }
 
                 createToastNotification(ACTIVE_PERFORMANCE_REPORT_TOAST_TITLE, folder.reportName, ToastType.SUCCESS);
                 setActivePerformanceReport(folder);

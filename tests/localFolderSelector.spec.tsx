@@ -4,7 +4,7 @@
 
 import { Classes } from '@blueprintjs/core';
 import { AxiosError, HttpStatusCode } from 'axios';
-import { QueryClient } from '@tanstack/react-query';
+import { Query, QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestProviders } from './helpers/TestProviders';
@@ -40,7 +40,10 @@ import { ReportLinksProbe } from './helpers/ReportLinksProbe';
 import { createReportLink, getProbedReportLinks } from './helpers/reportLinkFixtures';
 import createMockFile, { MOCK_FOLDER } from './helpers/createMockFile';
 import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
-import { getProbedPendingReportLoads } from './helpers/pendingReportLoads';
+import { PENDING_REPORT_LOADS_PROBE_TEST_ID, getProbedPendingReportLoads } from './helpers/pendingReportLoads';
+import { AtomProviderInitialValues } from './helpers/atomProvider';
+import { OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import { PERFORMANCE_REPORT_QUERY_KEY } from '../src/functions/performanceReportQueryKey';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
 
 const WAIT_FOR_OPTIONS = { timeout: 1000 };
@@ -1036,4 +1039,174 @@ it('surfaces an error toast and keeps the report when the performance delete fai
 
     expect(menuRows).toHaveLength(mockPerformanceReportFolders.length);
     expect(menuRows.some((row) => row?.includes(`/${deletedFolder.path}`))).toBe(true);
+});
+
+// A report's cached queries go only when another report of the same kind replaces it (#2458).
+describe('report caches', () => {
+    type DroppedSide = 'memory' | 'performance';
+
+    const MEMORY_QUERY: Pick<Query, 'queryKey'> = { queryKey: [OPERATIONS_QUERY_KEY, '/memory'] };
+    const PERFORMANCE_QUERY: Pick<Query, 'queryKey'> = { queryKey: [PERFORMANCE_REPORT_QUERY_KEY, 'instance'] };
+
+    let drops: { sides: DroppedSide[]; pendingAtDrop: string }[] = [];
+
+    beforeEach(() => {
+        drops = [];
+        vi.spyOn(QueryClient.prototype, 'clear');
+        vi.spyOn(QueryClient.prototype, 'removeQueries').mockImplementation(function record(filters) {
+            const predicate = filters?.predicate as ((query: Query) => boolean) | undefined;
+            const sides: DroppedSide[] = [];
+
+            if (predicate?.(MEMORY_QUERY as Query)) {
+                sides.push('memory');
+            }
+
+            if (predicate?.(PERFORMANCE_QUERY as Query)) {
+                sides.push('performance');
+            }
+
+            drops.push({
+                sides,
+                pendingAtDrop: screen.queryByTestId(PENDING_REPORT_LOADS_PROBE_TEST_ID)?.textContent ?? '',
+            });
+        });
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const renderSelector = (initialAtomValues: AtomProviderInitialValues = []) =>
+        render(
+            <TestProviders initialAtomValues={initialAtomValues}>
+                <LocalFolderSelector />
+                <PendingReportLoadsProbe />
+            </TestProviders>,
+        );
+
+    const uploadMemoryReport = () =>
+        fireEvent.change(screen.getByTestId(TEST_IDS.LOCAL_PROFILER_UPLOAD), {
+            target: { files: [createMockFile('db.sqlite', 'text/x-sqlite3')] },
+        });
+
+    const uploadPerformanceReport = () =>
+        fireEvent.change(screen.getByTestId(TEST_IDS.LOCAL_PERFORMANCE_UPLOAD), {
+            target: {
+                files: [
+                    createMockFile('ops_perf_results_2025_05_02_01_23_09.csv', 'text/csv'),
+                    createMockFile('profile_log_device.csv', 'text/csv'),
+                ],
+            },
+        });
+
+    const expectNothingDropped = () => {
+        expect(drops).toEqual([]);
+        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+    };
+
+    it.each([
+        [
+            'a failed status',
+            () =>
+                mockUploadLocalFolder.mockResolvedValueOnce({
+                    status: 200,
+                    data: { status: ConnectionTestStates.FAILED },
+                }),
+        ],
+        ['a thrown error', () => mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed'))],
+    ])('keeps the active reports cached when a memory upload ends in %s', async (_label, arrange) => {
+        arrange();
+        renderSelector();
+
+        uploadMemoryReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    it.each([
+        [
+            'a failed status',
+            () =>
+                mockUploadLocalPerformanceFolder.mockImplementationOnce(() => ({
+                    status: 200,
+                    data: { status: ConnectionTestStates.FAILED },
+                })),
+        ],
+        [
+            'a thrown error',
+            () => mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed'))),
+        ],
+    ])('keeps the active reports cached when a performance upload ends in %s', async (_label, arrange) => {
+        arrange();
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    it('drops only the memory report on a memory upload, before marking it pending', async () => {
+        renderSelector();
+
+        uploadMemoryReport();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: '{}' }]);
+        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+    });
+
+    it('drops only the performance report on a performance upload, before marking it pending', async () => {
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(drops).toEqual([{ sides: ['performance'], pendingAtDrop: '{}' }]);
+        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+    });
+
+    it('drops only the memory report when another memory report is chosen', async () => {
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[0].click();
+        await waitForPickerOptions();
+        screen.getByText(mockProfilerFolderList[0].reportName).click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops.map(({ sides }) => sides)).toEqual([['memory']]);
+    });
+
+    it('drops only the performance report when another performance report is chosen', async () => {
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[1].click();
+        await waitForPickerOptions();
+        screen.getByText(new RegExp(mockPerformanceReportFolders[0].path, 'i')).click();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(drops.map(({ sides }) => sides)).toEqual([['performance']]);
+    });
+
+    it('keeps the active memory report cached when it is chosen again', async () => {
+        const [activeFolder] = mockProfilerFolderList;
+        renderSelector([
+            [activeProfilerReportAtom, activeFolder],
+            [profilerReportLocationAtom, ReportLocation.LOCAL],
+        ]);
+
+        getAllButtonsWithText(activeFolder.reportName)[0].click();
+        await waitForPickerOptions();
+        screen.getAllByText(activeFolder.reportName).at(-1)!.click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops).toEqual([]);
+    });
 });

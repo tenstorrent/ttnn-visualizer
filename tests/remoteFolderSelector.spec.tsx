@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { AxiosError, AxiosResponse, CanceledError, HttpStatusCode } from 'axios';
 import { useAtomValue } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Query, QueryClient } from '@tanstack/react-query';
 import RemoteSyncConfigurator from '../src/components/report-selection/RemoteSyncConfigurator';
 import RemoteFolderSelector from '../src/components/report-selection/RemoteFolderSelector';
 import LocalFolderSelector from '../src/components/report-selection/LocalFolderSelector';
@@ -58,6 +59,8 @@ import { runsWithoutFingerprints } from './helpers/reportLinkFixtures';
 import { ReportLinkRunsById } from '../src/definitions/ReportLinks';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
 import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
+import { OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import { PERFORMANCE_REPORT_QUERY_KEY } from '../src/functions/performanceReportQueryKey';
 import { getProbedPendingReportLoads } from './helpers/pendingReportLoads';
 import { RemoteFolderType } from '../src/definitions/Reports';
 
@@ -147,7 +150,32 @@ const expectPendingLoad = (kind: ReportKind, path: string) => {
     expect(recordReportLoaded).not.toHaveBeenCalled();
 };
 
+/**
+ * Records which side each cache drop takes, judged by its predicate on one query of each, so a
+ * remote pick can be shown to drop only its own report's queries (#2458).
+ */
+const spyOnDroppedSides = () => {
+    const removeQueries = vi.spyOn(QueryClient.prototype, 'removeQueries');
+    const clear = vi.spyOn(QueryClient.prototype, 'clear');
+    const memoryQuery: Pick<Query, 'queryKey'> = { queryKey: [OPERATIONS_QUERY_KEY, '/memory'] };
+    const performanceQuery: Pick<Query, 'queryKey'> = { queryKey: [PERFORMANCE_REPORT_QUERY_KEY, 'instance'] };
+
+    return () => {
+        expect(clear).not.toHaveBeenCalled();
+
+        return removeQueries.mock.calls.map(([filters]) => {
+            const predicate = filters?.predicate as ((query: Query) => boolean) | undefined;
+
+            return {
+                memory: predicate?.(memoryQuery as Query) ?? false,
+                performance: predicate?.(performanceQuery as Query) ?? false,
+            };
+        });
+    };
+};
+
 beforeEach(() => {
+    vi.restoreAllMocks();
     vi.resetAllMocks();
     mockUseReportFolderList.mockReturnValue({ data: mockProfilerFolderList });
     mockUsePerfFolderList.mockReturnValue({ data: mockPerformanceReportFolders });
@@ -814,6 +842,7 @@ it('mounts a previously synced outdated performance folder on selection without 
     mockPost.mockImplementation((url: string) => mockRemoteFolderApis(url, selectedReport));
 
     setupConnection(remoteConnection);
+    const getDroppedSides = spyOnDroppedSides();
 
     render(
         <TestProviders>
@@ -832,6 +861,7 @@ it('mounts a previously synced outdated performance folder on selection without 
     expect(mockPost.mock.calls.some(([url]) => String(url).includes('/api/remote/sync'))).toBe(false);
     expect(mockPost.mock.calls.some(([url]) => String(url).includes('/api/remote/use'))).toBe(true);
     expectPendingLoad(ReportKind.PERFORMANCE, selectedReport.remotePath);
+    expect(getDroppedSides()).toEqual([{ memory: false, performance: true }]);
 });
 
 it('mounts a previously synced outdated memory folder on selection without syncing', async () => {
@@ -852,6 +882,7 @@ it('mounts a previously synced outdated memory folder on selection without synci
         },
     ];
     setupConnection(connectionWithProfiler);
+    const getDroppedSides = spyOnDroppedSides();
 
     render(
         <TestProviders>
@@ -870,6 +901,7 @@ it('mounts a previously synced outdated memory folder on selection without synci
     expect(mockPost.mock.calls.some(([url]) => String(url).includes('/api/remote/sync'))).toBe(false);
     expect(mockPost.mock.calls.some(([url]) => String(url).includes('/api/remote/use'))).toBe(true);
     expectPendingLoad(ReportKind.PROFILER, selectedReport.remotePath);
+    expect(getDroppedSides()).toEqual([{ memory: true, performance: false }]);
 });
 
 it('does not activate remote report when a local report is chosen mid-sync', async () => {

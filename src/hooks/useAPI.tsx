@@ -3,7 +3,16 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { AxiosError, AxiosRequestConfig } from 'axios';
-import { QueryClient, QueryStatus, keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import {
+    QueryClient,
+    QueryFilters,
+    QueryKey,
+    QueryStatus,
+    UseQueryResult,
+    keepPreviousData,
+    useQueries,
+    useQuery,
+} from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { NumberRange } from '@blueprintjs/core';
@@ -39,7 +48,12 @@ import { matchDeviceOperationOrdersToPerf } from '../functions/deviceOperationMa
 import { getDeviceRowOpIds } from '../functions/deviceRowOpIds';
 import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
+import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
 import {
+    DEVICE_META_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+    PERFORMANCE_COUNTERS_QUERY_KEY,
+    PERFORMANCE_REPORT_QUERY_KEY,
     PerformanceReportParams,
     getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
@@ -94,6 +108,24 @@ import { ActiveReportFingerprints, ActiveReportRuns } from '../model/ReportLinks
 import { getFolderReportId, getReportId } from '../functions/reportLinks';
 import { fetchMemoryReportData, getMemoryReportRetry, isReportChangedError } from '../functions/memoryReportRequest';
 import { ReportLinkRole } from '../definitions/ReportLinks';
+import { ReportKind } from '../definitions/EventLogEvent';
+import {
+    ALL_BUFFERS_QUERY_KEY,
+    BUFFER_CHUNKS_QUERY_KEY,
+    CLUSTER_DESCRIPTION_QUERY_KEY,
+    CLUSTER_TOPOLOGY_QUERY_KEY,
+    DEVICES_QUERY_KEY,
+    NPE_MANIFEST_QUERY_KEY,
+    OPERATIONS_QUERY_KEY,
+    OPERATION_BUFFERS_QUERY_KEY,
+    OPERATION_DETAIL_QUERY_KEY,
+    PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
+    REPORT_ERRORS_QUERY_KEY,
+    REPORT_FINGERPRINTS_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+    REPORT_SOURCE_FILES_QUERY_KEY,
+    TENSORS_QUERY_KEY,
+} from '../definitions/ReportQueryKeys';
 import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
 import {
     NPE_QUERY_KEY,
@@ -284,7 +316,7 @@ const useGetAllBuffers = (bufferType: BufferType | null) => {
 
     return useQuery<Buffer[], AxiosError>({
         queryFn: () => fetchAllBuffers(getFolderReportId(activeProfilerReport), bufferType),
-        queryKey: ['fetch-all-buffers', bufferType, activeProfilerReport?.path],
+        queryKey: [ALL_BUFFERS_QUERY_KEY, bufferType, activeProfilerReport?.path],
         ...getMemoryReportRetry(3),
         staleTime: Infinity,
     });
@@ -366,7 +398,7 @@ export const useOperationBuffers = (operationId: number) => {
     // revisited under the new one. See #1674.
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
     return useQuery<BuffersByOperation, AxiosError>({
-        queryKey: ['get-operation-buffers', operationId, activeProfilerReport?.path],
+        queryKey: [OPERATION_BUFFERS_QUERY_KEY, operationId, activeProfilerReport?.path],
         queryFn: () => fetchOperationBuffers(getFolderReportId(activeProfilerReport), operationId),
         ...getMemoryReportRetry(),
         staleTime: Infinity,
@@ -446,7 +478,7 @@ export const useGetNPEManifest = () => {
 
     return useQuery<NPEManifestEntry[], AxiosError>({
         queryFn: () => fetchNPEManifest(),
-        queryKey: ['get-npe-manifest', activePerformanceReport],
+        queryKey: [NPE_MANIFEST_QUERY_KEY, activePerformanceReport],
         retry: false,
     });
 };
@@ -559,7 +591,7 @@ export const useGetClusterDescription = () => {
 
     return useQuery<ClusterModel | null, AxiosError>({
         queryFn: () => fetchClusterDescription(getFolderReportId(activeProfilerReport)),
-        queryKey: ['get-cluster-description', activeProfilerReport?.path],
+        queryKey: [CLUSTER_DESCRIPTION_QUERY_KEY, activeProfilerReport?.path],
         ...getMemoryReportRetry(),
         // The descriptor lives beside the memory report, so without one the request can
         // only 404. The navigation reads this to decide whether Topology is reachable and
@@ -648,13 +680,11 @@ export const useGetClusterTopology = () => {
 
     return useQuery<ClusterTopology | null, AxiosError>({
         queryFn: () => fetchClusterTopology(getFolderReportId(activeProfilerReport)),
-        queryKey: ['get-cluster-topology', activeProfilerReport?.path],
+        queryKey: [CLUSTER_TOPOLOGY_QUERY_KEY, activeProfilerReport?.path],
         initialData: null,
         ...getMemoryReportRetry(),
     });
 };
-
-export const OPERATIONS_QUERY_KEY = 'get-operations';
 
 export const useOperationsList = () => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
@@ -676,7 +706,7 @@ export const useReportErrors = () => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
     return useQuery<ReportError[], AxiosError>({
         queryFn: () => fetchReportErrors(getFolderReportId(activeProfilerReport)),
-        queryKey: ['get-report-errors', activeProfilerReport?.path],
+        queryKey: [REPORT_ERRORS_QUERY_KEY, activeProfilerReport?.path],
         enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
         staleTime: Infinity,
@@ -794,7 +824,7 @@ export const useOperationDetails = (operationId: number | null) => {
 
     const operationDetails = useQuery<OperationDetailsData, AxiosError>({
         queryFn: () => fetchDetails(),
-        queryKey: ['get-operation-detail', operationId, activeProfilerReport?.path],
+        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
         ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
         staleTime: Infinity,
     });
@@ -935,19 +965,79 @@ const getDeviceOperationListPerfByOpId = memoiseLatest((matched: DeviceOperation
     return mappingsByOpId;
 });
 
+type ReportSide = ReportKind.PROFILER | ReportKind.PERFORMANCE;
+
+const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
+    OPERATIONS_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+    REPORT_SOURCE_FILES_QUERY_KEY,
+    ALL_BUFFERS_QUERY_KEY,
+    OPERATION_BUFFERS_QUERY_KEY,
+    CLUSTER_DESCRIPTION_QUERY_KEY,
+    CLUSTER_TOPOLOGY_QUERY_KEY,
+    REPORT_ERRORS_QUERY_KEY,
+    OPERATION_DETAIL_QUERY_KEY,
+    BUFFER_CHUNKS_QUERY_KEY,
+    TENSORS_QUERY_KEY,
+    DEVICES_QUERY_KEY,
+]);
+
+const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
+    PERFORMANCE_REPORT_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+    DEVICE_META_QUERY_KEY,
+    PERFORMANCE_COUNTERS_QUERY_KEY,
+    PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
+    NPE_MANIFEST_QUERY_KEY,
+]);
+
+const REPORT_SIDES: Record<ReportSide, { keys: ReadonlySet<string>; role: ReportLinkRole }> = {
+    [ReportKind.PROFILER]: { keys: MEMORY_REPORT_QUERY_KEYS, role: ReportLinkRole.PROFILER },
+    [ReportKind.PERFORMANCE]: { keys: PERFORMANCE_REPORT_QUERY_KEYS, role: ReportLinkRole.PERFORMANCE },
+};
+
+/** @description Whether a query belongs to one side's report: its memory report, or its performance report. */
+export const isReportSideQuery = (queryKey: QueryKey, kind: ReportSide): boolean => {
+    const { keys, role } = REPORT_SIDES[kind];
+    const [name, segment] = queryKey;
+
+    if (name === REPORT_FINGERPRINTS_QUERY_KEY) {
+        return segment === role;
+    }
+
+    return typeof name === 'string' && keys.has(name);
+};
+
 /**
- * @description Discards every cached report query along with the values derived
- * from them. The derived caches are module-level, so clearing React Query alone
- * leaves the previous report's rows reachable from them for the lifetime of the
- * page — the two have to be dropped together, which is why this exists rather
- * than a bare `queryClient.clear()` at each report-switch call site.
+ * @description Drops one side's cached report queries, memory or performance, along with
+ * the values derived from them, and leaves the other side alone. Call it before the new
+ * report is made active, and only once it will be: a failed upload changes nothing, so it
+ * must not cost the active report its cache.
+ *
+ * Synchronous on purpose. `cancelQueries` cancels each match before it returns, and
+ * `removeQueries` is synchronous, so the drop is complete before the caller activates the
+ * new report. That matters when the same path is activated again, a re-synced remote
+ * folder say, whose keys equal the old ones.
+ *
+ * The derived caches are module-level, so dropping the queries alone would leave the old
+ * report's rows reachable from them for the lifetime of the page. The memory side resets
+ * all of them, since every one derives from its operations. The performance side keeps
+ * the order candidates, which derive from the memory report's operations alone.
  */
-export const clearReportCaches = (queryClient: QueryClient) => {
-    queryClient.clear();
-    getDeviceOperationOrderCandidates.reset();
+export const dropReportCaches = (queryClient: QueryClient, kind: ReportSide) => {
+    const filter: QueryFilters = { predicate: (query) => isReportSideQuery(query.queryKey, kind) };
+
+    void queryClient.cancelQueries(filter);
+    queryClient.removeQueries(filter);
+
+    if (kind === ReportKind.PROFILER) {
+        getDeviceOperationOrderCandidates.reset();
+    }
+
     getDeviceOperationListPerf.reset();
     getOpToPerfIds.reset();
     getDeviceOperationListPerfByOpId.reset();
+    sumLinkedReportDeviceTimeUs.reset();
 };
 
 /**
@@ -1037,8 +1127,6 @@ export const fetchReportMetadata = async (reportId: string | null): Promise<Repo
     } as ReportMetadata;
 };
 
-export const REPORT_METADATA_QUERY_KEY = 'get-report-metadata';
-
 // The endpoint returns 422 on legacy reports that lack the table
 export const useReportMetadata = () => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
@@ -1051,8 +1139,6 @@ export const useReportMetadata = () => {
         staleTime: Infinity,
     });
 };
-
-export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
 
 /** Each path's id, leaving out a path paired with two ids; `paths` holds every path seen. */
 const uniqueIdsByPath = (pairs: [string, number][]) => {
@@ -1111,8 +1197,6 @@ export const useReportSourceFiles = () => {
     });
 };
 
-const REPORT_FINGERPRINTS_QUERY_KEY = 'fetch-report-fingerprints';
-
 /**
  * The run one side's active folder holds. The instance answers for whichever reports
  * are active when it handles the request, which can already be a later pick, so an
@@ -1132,7 +1216,7 @@ const fetchActiveReportRun = async (role: ReportLinkRole, reportId: string | nul
 /**
  * One side's run, keyed like that side's report data: by its own path alone. A key
  * spanning both paths would refetch the unchanged side whenever the other is picked,
- * and a local pick does not clear the cache, so the unchanged side's verdict data
+ * and a pick drops only its own side's entries, so the unchanged side's verdict data
  * would stay on the old run while this moved to the newer one.
  */
 const useActiveReportFingerprint = (role: ReportLinkRole, report: ReportFolder | null) => {
@@ -1179,7 +1263,7 @@ export const useBufferChunks = (operationId: number, address?: number | string, 
     // revisited under the new one. See #1674.
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
     return useQuery<BufferChunk[], AxiosError>({
-        queryKey: ['get-buffer-chunks', operationId, address, bufferType, activeProfilerReport?.path],
+        queryKey: [BUFFER_CHUNKS_QUERY_KEY, operationId, address, bufferType, activeProfilerReport?.path],
         queryFn: () => fetchBufferChunks(getFolderReportId(activeProfilerReport), operationId, address, bufferType),
         ...getMemoryReportRetry(3),
         staleTime: Infinity,
@@ -1220,7 +1304,7 @@ export const useTensors = (bufferType?: BufferType) => {
 
     return useQuery<Tensor[], AxiosError>({
         queryFn: () => fetchTensors(getFolderReportId(activeProfilerReport), bufferType),
-        queryKey: ['get-tensors', activeProfilerReport?.path, bufferType ?? 'all'],
+        queryKey: [TENSORS_QUERY_KEY, activeProfilerReport?.path, bufferType ?? 'all'],
         ...getMemoryReportRetry(),
         staleTime: Infinity,
     });
@@ -1234,7 +1318,7 @@ export const useDevices = () => {
             activeProfilerReport !== null
                 ? fetchDevices(getFolderReportId(activeProfilerReport), activeProfilerReport)
                 : Promise.resolve([]),
-        queryKey: ['get-devices', activeProfilerReport?.path],
+        queryKey: [DEVICES_QUERY_KEY, activeProfilerReport?.path],
         ...getMemoryReportRetry(),
         staleTime: Infinity,
     });
@@ -1268,7 +1352,7 @@ export const useBuffers = (bufferType: BufferType | null, useRange?: boolean) =>
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
 
     const response = useQuery<BuffersByOperation[], AxiosError>({
-        queryKey: ['fetch-all-buffers', bufferType, activeProfilerReport],
+        queryKey: [ALL_BUFFERS_QUERY_KEY, bufferType, activeProfilerReport],
         enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
         staleTime: Infinity,
@@ -1511,60 +1595,89 @@ interface ComparisonReportResult {
     error: AxiosError | null;
 }
 
+/**
+ * One comparison report, settled rather than thrown: a refusal comes back as the result's
+ * `error`. Thrown, it would be retried, and asked for again on every mount, where an answer
+ * held under `staleTime: Infinity` is not.
+ */
+const fetchComparisonReport = async (
+    name: string,
+    params: PerformanceReportParams,
+): Promise<ComparisonReportResult> => {
+    try {
+        return { report: await fetchPerformanceReport(name, params), error: null };
+    } catch (error) {
+        return { report: null, error: comparisonReportAxiosError(name, error) };
+    }
+};
+
+interface ComparisonReports {
+    data: (PerformanceReportResponse | null)[] | undefined;
+    failures: AxiosError[];
+    isLoading: boolean;
+    isFetching: boolean;
+}
+
 const NO_COMPARISON_FAILURES: AxiosError[] = [];
+
+const NO_COMPARISON_REPORTS: ComparisonReports = {
+    data: undefined,
+    failures: NO_COMPARISON_FAILURES,
+    isLoading: false,
+    isFetching: false,
+};
+
+// Module scope for a stable identity: the observer combines again whenever `combine`
+// changes, so an inline one would rebuild the result on every render.
+const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult>[]): ComparisonReports => {
+    if (results.length === 0) {
+        return NO_COMPARISON_REPORTS;
+    }
+
+    const failures = results.flatMap((result) => (result.data?.error ? [result.data.error] : []));
+
+    return {
+        data: results.map((result) => result.data?.report ?? null),
+        failures: failures.length > 0 ? failures : NO_COMPARISON_FAILURES,
+        isLoading: results.some((result) => result.isLoading),
+        isFetching: results.some((result) => result.isFetching),
+    };
+};
 
 /**
  * @description The comparison reports, read with the performance tab's view filters.
  * `data` lines up with the comparison report list, with `null` where a report could
- * not be read; `failures` names each of those. The likeliest is a signpost range a
- * comparison report does not hold, since comparisons are read with the active
- * report's range -- and it costs only that report, not the others.
+ * not be read or is still loading; `failures` names each that could not be read. The
+ * likeliest is a signpost range a comparison report does not hold, since comparisons
+ * are read with the active report's range -- and it costs only that report, not the
+ * others.
+ *
+ * One query per report, so adding a comparison fetches only that report, and the ones
+ * already loaded stay on screen while it does (#2458).
  */
-export const usePerformanceComparisonReport = () => {
-    const rawReportNames = useAtomValue(comparisonPerformanceReportListAtom);
+export const usePerformanceComparisonReport = (): ComparisonReports => {
+    const reportNames = useAtomValue(comparisonPerformanceReportListAtom) ?? EMPTY_REPORT_NAMES;
     const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const location = useAtomValue(performanceReportLocationAtom);
     const params = useViewPerformanceReportParams();
 
-    const reportNames = useMemo(() => {
-        return Array.isArray(rawReportNames) ? [...rawReportNames] : rawReportNames;
-    }, [rawReportNames]);
-
-    const response = useQuery<ComparisonReportResult[], AxiosError>({
-        queryFn: async () => {
-            if (!reportNames || !Array.isArray(reportNames) || reportNames.length === 0) {
-                return [];
-            }
-
-            // Settled rather than all, so one report's refusal does not take the
-            // others' rows with it.
-            const settled = await Promise.allSettled(reportNames.map((name) => fetchPerformanceReport(name, params)));
-
-            return settled.map((outcome, index) =>
-                outcome.status === 'fulfilled'
-                    ? { report: outcome.value, error: null }
-                    : { report: null, error: comparisonReportAxiosError(reportNames[index], outcome.reason) },
-            );
-        },
-        queryKey: getPerformanceComparisonReportQueryKey({
-            names: reportNames,
-            instanceId: getOrCreateInstanceId(),
-            location,
-            directory,
-            params,
-        }),
-        staleTime: Infinity,
-        enabled: !!reportNames,
-    });
-
-    const results = response.data;
-    const data = useMemo(() => results?.map((result) => result.report), [results]);
-    const failures = useMemo(
-        () => results?.flatMap((result) => (result.error ? [result.error] : [])) ?? NO_COMPARISON_FAILURES,
-        [results],
+    const queries = useMemo(
+        () =>
+            reportNames.map((name) => ({
+                queryKey: getPerformanceComparisonReportQueryKey({
+                    name,
+                    instanceId: getOrCreateInstanceId(),
+                    location,
+                    directory,
+                    params,
+                }),
+                queryFn: () => fetchComparisonReport(name, params),
+                staleTime: Infinity,
+            })),
+        [reportNames, location, directory, params],
     );
 
-    return { ...response, data, failures };
+    return useQueries({ queries, combine: combineComparisonReports });
 };
 
 export const useInstance = () => {
@@ -1750,8 +1863,6 @@ export const usePerfFolderList = () => {
         initialData: null,
     });
 };
-
-const PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY = 'fetch-performance-comparison-candidates';
 
 const fetchPerfComparisonCandidates = async () => {
     const { data } = await axiosInstance.get<PerfComparisonCandidates>(Endpoints.PERFORMANCE_COMPARISON_CANDIDATES);

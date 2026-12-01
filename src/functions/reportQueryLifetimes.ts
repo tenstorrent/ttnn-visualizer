@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+import { QueryClient } from '@tanstack/react-query';
+import { ALL_BUFFERS_QUERY_KEY, OPERATIONS_QUERY_KEY, TENSORS_QUERY_KEY } from '../definitions/ReportQueryKeys';
+import { PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, PERFORMANCE_REPORT_QUERY_KEY } from './performanceReportQueryKey';
+
+/**
+ * How long a whole-report payload stays cached once nothing reads it. Long enough to
+ * survive a quick hop between routes or a filter toggled and back; short of the 5-minute
+ * default, which kept a closed report's payloads in the heap beside the new one's (#2458).
+ */
+export const WHOLE_REPORT_GC_TIME_MS = 30_000;
+
+/**
+ * The queries that each hold a whole report: every row of a performance report, or every
+ * operation, buffer or tensor of a memory report. A new query of that size belongs here.
+ */
+export const WHOLE_REPORT_QUERY_KEYS: readonly string[] = [
+    PERFORMANCE_REPORT_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+    OPERATIONS_QUERY_KEY,
+    ALL_BUFFERS_QUERY_KEY,
+    TENSORS_QUERY_KEY,
+];
+
+/**
+ * @description Gives the app's client its whole-report lifetimes. Set as query defaults
+ * rather than on each hook, so a test's own client keeps the `gcTime` it chose.
+ * `staleTime: Infinity` stays on the hooks: a cached report never goes stale, it is only
+ * released sooner.
+ */
+export const applyReportQueryLifetimes = (queryClient: QueryClient) => {
+    for (const key of WHOLE_REPORT_QUERY_KEYS) {
+        queryClient.setQueryDefaults([key], { gcTime: WHOLE_REPORT_GC_TIME_MS });
+    }
+};
