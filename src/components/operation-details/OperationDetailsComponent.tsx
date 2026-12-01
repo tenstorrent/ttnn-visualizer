@@ -64,9 +64,13 @@ const GraphComponent = lazyWithReload(loadDeviceOperationsGraph);
 // Warms the chunk when the pointer or focus reaches the button
 const prefetchDeviceOperationsGraph = () => prefetchChunk(loadDeviceOperationsGraph);
 
+interface GraphLoadingSignalProps {
+    onLoadingChange: (isLoading: boolean) => void;
+}
+
 // Rendered while the graph's chunk loads, so the button can show it is working: a touch, or a click
 // faster than the fetch, otherwise gets no response until the dialog appears.
-function GraphLoadingSignal({ onLoadingChange }: { onLoadingChange: (isLoading: boolean) => void }) {
+function GraphLoadingSignal({ onLoadingChange }: GraphLoadingSignalProps) {
     useEffect(() => {
         onLoadingChange(true);
 
