@@ -122,7 +122,7 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
-import { getSourceFileAvailabilityReportKey } from '../definitions/StackTrace';
+import { getSourceFileAvailabilityReportKey } from '../functions/sourceFileAvailabilityQueryKey';
 
 const EMPTY_PERF_RETURN = { report: [], stacked_report: [], signposts: [] };
 

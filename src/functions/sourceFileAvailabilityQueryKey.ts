@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+import { ReportLocation } from '../definitions/Reports';
+
+const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability';
+
+/** Every filter one source file's availability answer is kept under. */
+export interface SourceFileAvailabilityKeyParams {
+    reportPath: string | undefined;
+    instanceId: string;
+    location: ReportLocation | null;
+    filePath: string;
+    sourceFileId: number | null;
+}
+
+/** Leads every availability key, so one report's answers can be reset together. */
+export const getSourceFileAvailabilityReportKey = (reportPath: string | undefined) =>
+    [SOURCE_FILE_AVAILABILITY_QUERY_KEY, reportPath] as const;
+
+export const getSourceFileAvailabilityQueryKey = ({
+    reportPath,
+    instanceId,
+    location,
+    filePath,
+    sourceFileId,
+}: SourceFileAvailabilityKeyParams) =>
+    [...getSourceFileAvailabilityReportKey(reportPath), instanceId, location, filePath, sourceFileId] as const;

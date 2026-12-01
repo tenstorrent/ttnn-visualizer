@@ -26,7 +26,8 @@ import { TARGET_DB_VERSION_MAX } from '../src/definitions/Versions';
 import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
 import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY } from '../src/hooks/useAPI';
-import { getSourceFileAvailabilityReportKey } from '../src/definitions/StackTrace';
+import { getSourceFileAvailabilityQueryKey } from '../src/functions/sourceFileAvailabilityQueryKey';
+import { ReportLocation } from '../src/definitions/Reports';
 import {
     SettledReportKind,
     activePerformanceReportAtom,
@@ -474,8 +475,16 @@ describe('marking a choice pending', () => {
 
     it("forgets which of the chosen memory report's source files were found, and only its own", () => {
         const queryClient = new QueryClient();
-        const sourceA = [...getSourceFileAvailabilityReportKey(REPORT_A.path), 'instance', 'local', '/models/a.py', 7];
-        const sourceB = [...getSourceFileAvailabilityReportKey(REPORT_B.path), 'instance', 'local', '/models/a.py', 7];
+        const sourceKey = (reportPath: string) =>
+            getSourceFileAvailabilityQueryKey({
+                reportPath,
+                instanceId: 'instance',
+                location: ReportLocation.LOCAL,
+                filePath: '/models/a.py',
+                sourceFileId: 7,
+            });
+        const sourceA = sourceKey(REPORT_A.path);
+        const sourceB = sourceKey(REPORT_B.path);
         queryClient.setQueryData(sourceA, { available: false, source: null });
         queryClient.setQueryData(sourceB, { available: false, source: null });
 

@@ -6,9 +6,10 @@ import { hashKey, queryOptions, useQuery, useQueryClient } from '@tanstack/react
 import { AxiosError } from 'axios';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SourceFileStatus, StackSourceOrigin, getSourceFileAvailabilityReportKey } from '../definitions/StackTrace';
+import { SourceFileStatus, StackSourceOrigin } from '../definitions/StackTrace';
 import { getMemoryReportRetry } from '../functions/memoryReportRequest';
 import { getFolderReportId } from '../functions/reportLinks';
+import { getSourceFileAvailabilityQueryKey } from '../functions/sourceFileAvailabilityQueryKey';
 import { getOrCreateInstanceId } from '../libs/axiosInstance';
 import { activeProfilerReportAtom, profilerReportLocationAtom } from '../store/app';
 import useRemoteConnection, { StackSourceAvailability } from './useRemote';
@@ -54,13 +55,13 @@ export function useSourceFile(
     const availabilityQuery = useMemo(
         () =>
             queryOptions<StackSourceAvailability, AxiosError>({
-                queryKey: [
-                    ...getSourceFileAvailabilityReportKey(activeProfilerReport?.path),
+                queryKey: getSourceFileAvailabilityQueryKey({
+                    reportPath: activeProfilerReport?.path,
                     instanceId,
-                    profilerReportLocation,
+                    location: profilerReportLocation,
                     filePath,
                     sourceFileId,
-                ],
+                }),
                 queryFn: () => isSourceFileAvailable(filePath, getFolderReportId(activeProfilerReport), sourceFileId),
                 staleTime: Infinity,
                 gcTime: Infinity,

@@ -166,12 +166,15 @@ describe('SourceFileButton', () => {
         expect(mockUseReportMetadata).not.toHaveBeenCalled();
     });
 
-    it('disables the button with the unavailable tooltip when its hover probe fails', async () => {
+    it.each([
+        ['hover', fireEvent.mouseEnter],
+        ['focus', fireEvent.focus],
+    ])('disables the button with the unavailable tooltip when its %s probe fails', async (_, probeBy) => {
         isSourceFileAvailable.mockRejectedValue(new Error('Network Error'));
         renderButton();
 
         const button = screen.getByRole('button', { name: 'Source' });
-        fireEvent.mouseEnter(button);
+        probeBy(button);
 
         await waitFor(() => expect(button).toBeDisabled());
         expect(await screen.findByText('Source file is not available')).toBeInTheDocument();
@@ -180,18 +183,26 @@ describe('SourceFileButton', () => {
     // A failed hover probe disables the button, so it asks again only once remounted, as on dev.
     it('asks again once it remounts after its hover probe failed', async () => {
         isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
-        const first = renderButton();
+        const sourceButton = (key: string) => (
+            <SourceFileButton
+                key={key}
+                filePath='/models/x.py'
+                sourceFileId={null}
+                lineNumber={2}
+                language={StackTraceLanguage.PYTHON}
+            />
+        );
+        const { rerender } = render(sourceButton('first'), { wrapper: TestProviders });
         fireEvent.mouseEnter(screen.getByRole('button', { name: 'Source' }));
         await waitFor(() => expect(screen.getByRole('button', { name: 'Source' })).toBeDisabled());
-        first.unmount();
 
-        renderButton();
+        rerender(sourceButton('remounted'));
         const button = screen.getByRole('button', { name: 'Source' });
         expect(button).toBeEnabled();
-        fireEvent.mouseEnter(button);
+        fireEvent.click(button);
 
-        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(2));
-        await waitFor(() => expect(button).toBeEnabled());
+        expect(await screen.findByText('/models/x.py')).toBeInTheDocument();
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
     });
 
     it("opens a hover button's file on the answer an eager button already has", async () => {
