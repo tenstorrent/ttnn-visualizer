@@ -103,14 +103,12 @@ const DEV_ENV_NAMES = [
     'VITE_SSH_DEFAULT_PORT',
     'VITE_SSH_DEFAULT_PERFORMANCE_PATH',
     'VITE_SSH_DEFAULT_MEMORY_REPORT_PATH',
-    'VITE_SSH_DEFAULT_PROFILER_PATH',
 ] as const;
 
 describe('getServerConfig (dev / Vite env)', () => {
     // Vitest loads the developer's own `.env`, so any name `getServerConfig` reads left set
-    // there would decide these tests: the former memory report path warns in tests that assert
-    // silence, and a set `VITE_MAX_CONTENT_LENGTH` overrides the default under test. Every one
-    // is cleared, and each test that needs one stubs it itself.
+    // there would decide these tests: a set `VITE_MAX_CONTENT_LENGTH`, for one, overrides the
+    // default under test. Every one is cleared, and each test that needs one stubs it itself.
     beforeEach(() => {
         DEV_ENV_NAMES.forEach((name) => vi.stubEnv(name, undefined));
     });
@@ -133,31 +131,6 @@ describe('getServerConfig (dev / Vite env)', () => {
         expect(config.SSH_DEFAULT_MEMORY_REPORT_PATH).toBe('/mem/');
         expect(config.SSH_DEFAULT_PERFORMANCE_PATH).toBe('/perf');
         expect(config.USERNAME).toBe('dev-user');
-    });
-
-    it('falls back to the former VITE_SSH_DEFAULT_PROFILER_PATH with a warning', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        vi.stubEnv('VITE_SSH_DEFAULT_PROFILER_PATH', '/old/');
-
-        const { default: getServerConfig } = await import('../src/functions/getServerConfig');
-
-        expect(getServerConfig().SSH_DEFAULT_MEMORY_REPORT_PATH).toBe('/old/');
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('VITE_SSH_DEFAULT_MEMORY_REPORT_PATH'));
-
-        warn.mockRestore();
-    });
-
-    it('prefers VITE_SSH_DEFAULT_MEMORY_REPORT_PATH over its former name, without warning', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        vi.stubEnv('VITE_SSH_DEFAULT_MEMORY_REPORT_PATH', '/new/');
-        vi.stubEnv('VITE_SSH_DEFAULT_PROFILER_PATH', '/old/');
-
-        const { default: getServerConfig } = await import('../src/functions/getServerConfig');
-
-        expect(getServerConfig().SSH_DEFAULT_MEMORY_REPORT_PATH).toBe('/new/');
-        expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('VITE_SSH_DEFAULT_PROFILER_PATH'));
-
-        warn.mockRestore();
     });
 
     it.each([
