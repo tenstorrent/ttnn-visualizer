@@ -14,6 +14,8 @@ export enum SourceFileStatus {
     Available = 'available',
 }
 
+export const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability';
+
 export enum StackSourceOrigin {
     Database = 'database',
     Path = 'path',

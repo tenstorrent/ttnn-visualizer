@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SourceFileButton from '../src/components/operation-details/SourceFileButton';
@@ -206,6 +206,28 @@ describe('SourceFileButton', () => {
 
         expect(await screen.findByText('/models/x.py')).toBeInTheDocument();
         expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads nothing when it unmounts before its click probe answers', async () => {
+        let answer!: (value: { available: boolean; source: StackSourceOrigin }) => void;
+        isSourceFileAvailable.mockReturnValue(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        const { unmount } = renderButton();
+        fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(1));
+
+        unmount();
+        await act(async () => {
+            answer({ available: true, source: StackSourceOrigin.Path });
+            await new Promise((resolve) => {
+                setTimeout(resolve, 0);
+            });
+        });
+
+        expect(readRemoteFile).not.toHaveBeenCalled();
     });
 
     it('is disabled when there is neither a file path nor a source file id', () => {

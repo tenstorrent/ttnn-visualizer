@@ -119,6 +119,7 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
+import { SOURCE_FILE_AVAILABILITY_QUERY_KEY } from '../definitions/StackTrace';
 
 const EMPTY_PERF_RETURN = { report: [], stacked_report: [], signposts: [] };
 
@@ -956,13 +957,15 @@ export const clearReportCaches = (queryClient: QueryClient) => {
  * either asks the server again. Both are keyed by folder path alone and never go stale, so a
  * report chosen again would otherwise be answered from an earlier attempt: an error the server
  * has since recovered from, or another location's report with the same folder name.
+ * Which of its source files were found goes too, as a file may have been restored since.
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
-    Promise.all(
-        [OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY].map((key) =>
+    Promise.all([
+        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY].map((key) =>
             queryClient.resetQueries({ queryKey: [key, path], exact: true }),
         ),
-    );
+        queryClient.resetQueries({ queryKey: [SOURCE_FILE_AVAILABILITY_QUERY_KEY, path] }),
+    ]);
 
 export const useGetDeviceOperationListPerf = () => {
     const { data: operations } = useOperationsList();

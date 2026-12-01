@@ -9,9 +9,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReportKind, ReportSource } from '../src/definitions/EventLogEvent';
 import { ReportFolder, ReportLocation } from '../src/definitions/Reports';
 import { SourceFileStatus, StackSourceOrigin } from '../src/definitions/StackTrace';
 import { ReportChangedError } from '../src/functions/memoryReportRequest';
+import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
 import { useSourceFile } from '../src/hooks/useSourceFile';
 import { activeProfilerReportAtom, profilerReportLocationAtom } from '../src/store/app';
 
@@ -213,6 +215,26 @@ describe('useSourceFile availability', () => {
         expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
     });
 
+    it('asks again about a memory report chosen again, as its files may have changed since', async () => {
+        isSourceFileAvailable.mockResolvedValueOnce(UNAVAILABLE);
+        const props = { filePath: FILE_A, sourceFileId: SOURCE_FILE_ID, eager: true };
+        const { result, rerender } = renderSourceFile();
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Unavailable));
+        act(() => store.set(activeProfilerReportAtom, REPORT_B));
+        rerender(props);
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(2));
+
+        const markReportLoadPending = renderHook(() => useMarkReportLoadPending(), { wrapper }).result.current;
+        act(() => {
+            store.set(activeProfilerReportAtom, REPORT_A);
+            markReportLoadPending(ReportKind.PROFILER, REPORT_A.path, ReportSource.UPLOAD);
+        });
+        rerender(props);
+
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Available));
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(3);
+    });
+
     it('keeps no failed request as an answer, so the next mount asks again', async () => {
         isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
         const first = renderSourceFile();
@@ -280,6 +302,21 @@ describe('useSourceFile availability', () => {
         const probing = result.current.probe();
 
         rerender({ filePath: FILE_B, sourceFileId: SOURCE_FILE_ID, eager: false });
+        await act(async () => {
+            answer.resolve(AVAILABLE);
+            await answer.promise;
+        });
+
+        await expect(probing).resolves.toBe(false);
+    });
+
+    it('answers false to a probe whose Source button unmounted before the answer came', async () => {
+        const answer = deferred<typeof AVAILABLE>();
+        isSourceFileAvailable.mockReturnValueOnce(answer.promise);
+        const { result, unmount } = renderSourceFile({ eager: false });
+        const probing = result.current.probe();
+
+        unmount();
         await act(async () => {
             answer.resolve(AVAILABLE);
             await answer.promise;

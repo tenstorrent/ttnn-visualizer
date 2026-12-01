@@ -6,14 +6,12 @@ import { hashKey, queryOptions, useQuery, useQueryClient } from '@tanstack/react
 import { AxiosError } from 'axios';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SourceFileStatus, StackSourceOrigin } from '../definitions/StackTrace';
+import { SOURCE_FILE_AVAILABILITY_QUERY_KEY, SourceFileStatus, StackSourceOrigin } from '../definitions/StackTrace';
 import { getMemoryReportRetry } from '../functions/memoryReportRequest';
 import { getFolderReportId } from '../functions/reportLinks';
 import { getOrCreateInstanceId } from '../libs/axiosInstance';
 import { activeProfilerReportAtom, profilerReportLocationAtom } from '../store/app';
 import useRemoteConnection, { StackSourceAvailability } from './useRemote';
-
-const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability';
 
 interface UseSourceFileOptions {
     // Probe availability on mount instead of waiting for the first interaction.
@@ -52,15 +50,15 @@ export function useSourceFile(
     const [resolvedPath, setResolvedPath] = useState<string | null>(null);
     const [probedKeyHash, setProbedKeyHash] = useState<string | null>(null);
 
-    // Kept while a report is loaded; keyed by location too, as a local pick doesn't clear the cache.
+    // Kept until its report is chosen again; `resetMemoryReportReads` resets by path, so the path leads the key.
     const availabilityQuery = useMemo(
         () =>
             queryOptions<StackSourceAvailability, AxiosError>({
                 queryKey: [
                     SOURCE_FILE_AVAILABILITY_QUERY_KEY,
+                    activeProfilerReport?.path,
                     instanceId,
                     profilerReportLocation,
-                    activeProfilerReport?.path,
                     filePath,
                     sourceFileId,
                 ],
@@ -72,10 +70,14 @@ export function useSourceFile(
         [isSourceFileAvailable, instanceId, activeProfilerReport, profilerReportLocation, filePath, sourceFileId],
     );
     const availabilityKeyHash = hashKey(availabilityQuery.queryKey);
-    const latestKeyHashRef = useRef(availabilityKeyHash);
+    const latestKeyHashRef = useRef<string | null>(availabilityKeyHash);
 
     useEffect(() => {
         latestKeyHashRef.current = availabilityKeyHash;
+
+        return () => {
+            latestKeyHashRef.current = null;
+        };
     }, [availabilityKeyHash]);
 
     const {
@@ -113,7 +115,7 @@ export function useSourceFile(
 
         try {
             const { available } = await queryClient.fetchQuery(availabilityQuery);
-            // An answer about a file the button no longer shows opens nothing.
+            // An answer about a file the button no longer shows, or for a button gone, opens nothing.
             return available && latestKeyHashRef.current === availabilityKeyHash;
         } catch {
             return false;

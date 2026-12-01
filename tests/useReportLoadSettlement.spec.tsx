@@ -26,6 +26,7 @@ import { TARGET_DB_VERSION_MAX } from '../src/definitions/Versions';
 import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
 import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/hooks/useAPI';
+import { SOURCE_FILE_AVAILABILITY_QUERY_KEY } from '../src/definitions/StackTrace';
 import {
     SettledReportKind,
     activePerformanceReportAtom,
@@ -462,6 +463,20 @@ describe('marking a choice pending', () => {
         expect(store.get(pendingReportLoadsAtom)).toEqual({
             [ReportKind.PROFILER]: { path: REPORT_A.path, source: ReportSource.LOCAL_TT_METAL },
         });
+    });
+
+    it("forgets which of the chosen memory report's source files were found, and only its own", () => {
+        const queryClient = new QueryClient();
+        const sourceA = [SOURCE_FILE_AVAILABILITY_QUERY_KEY, REPORT_A.path, 'instance', 'local', '/models/a.py', 7];
+        const sourceB = [SOURCE_FILE_AVAILABILITY_QUERY_KEY, REPORT_B.path, 'instance', 'local', '/models/a.py', 7];
+        queryClient.setQueryData(sourceA, { available: false, source: null });
+        queryClient.setQueryData(sourceB, { available: false, source: null });
+
+        const mark = renderMark(queryClient);
+        act(() => mark(ReportKind.PROFILER, REPORT_A.path, ReportSource.UPLOAD));
+
+        expect(queryClient.getQueryData(sourceA)).toBeUndefined();
+        expect(queryClient.getQueryData(sourceB)).toBeDefined();
     });
 
     it('leaves the memory reads alone for a performance choice', () => {
