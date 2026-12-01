@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { useAtomValue } from 'jotai';
 import { activePerformanceReportAtom, activeProfilerReportAtom } from '../store/app';
 import { loadPerformanceRoute } from '../routes/routeObjectList';
+import { prefetchChunk } from '../libs/lazyWithReload';
 
 export const PREFETCH_FALLBACK_DELAY_MS = 2_000;
 
@@ -15,8 +16,7 @@ const loadPlotComponent = () => import('../libs/PlotComponent');
 const prefetched = new Set<() => Promise<unknown>>();
 
 /**
- * Starts `load` once the browser is idle, once per page load. A failed prefetch is dropped rather
- * than reloading the tab; the route's own load retries and handles it. Only the request starts at
+ * Starts `load` once the browser is idle, once per page load. Only the request starts at
  * idle: the module evaluates when its fetch completes, so Plotly's evaluation can still land as a
  * long task mid-interaction. The timeout bounds the wait on a page that is never idle.
  */
@@ -28,7 +28,7 @@ function usePrefetchWhenIdle(isWanted: boolean, load: () => Promise<unknown>) {
 
         const prefetch = () => {
             prefetched.add(load);
-            load().catch(() => {});
+            prefetchChunk(load);
         };
 
         // jsdom and older Safari lack it

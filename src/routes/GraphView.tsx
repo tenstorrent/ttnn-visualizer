@@ -9,7 +9,7 @@ import { useParams } from 'react-router';
 import { useAtomValue } from 'jotai';
 import { useGetDeviceOperationListPerf, useLinkedPerformanceReport, useOperationsList } from '../hooks/useAPI';
 import OperationGraph from '../components/operation-graph/OperationGraphReactFlow';
-import LoadingSpinner from '../components/LoadingSpinner';
+import FullHeightLoader from '../components/FullHeightLoader';
 import { filterByOperationRange } from '../functions/filterByOperationRange';
 import useClearSelectedBuffer from '../hooks/useClearSelectedBuffer';
 import { activePerformanceReportFolderNameAtom, selectedOperationRangeAtom } from '../store/app';
@@ -94,9 +94,7 @@ const GraphView = () => {
             {/* An empty list is a range that selected nothing, not a pending fetch: reading
                 it as loading left a spinner that never resolved. #1999 */}
             {isLoading || filteredOperationList === undefined ? (
-                <div className='graph-tree-loader'>
-                    <LoadingSpinner />
-                </div>
+                <FullHeightLoader label='Loading graph' />
             ) : (
                 <OperationGraph
                     operationList={filteredOperationList}

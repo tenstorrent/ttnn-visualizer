@@ -2,45 +2,94 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-// Fails when the built entry page loads a heavy vendor chunk up front. Plotly, vis-network and
-// React Flow load with the pages that use them (#2459); one static import from the app shell
-// would quietly put them back on every route. Run after `pnpm build`.
+// Fails when the app shell, or a page that draws no charts or graphs, loads a heavy vendor chunk.
+// Plotly, vis-network and React Flow load with the pages that use them (#2459). One static import
+// from the shell would put them back on every route, and a shared chunk the bundler forms can pull
+// them into a light page without anyone importing them there. Run after `pnpm build`.
 
 import fs from 'fs';
 import path from 'path';
 
-const STATIC_DIR = path.resolve(import.meta.dirname, '../backend/ttnn_visualizer/static');
+// Another build directory can be passed, e.g. to try the check against a doctored copy
+const STATIC_DIR = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '../backend/ttnn_visualizer/static'));
 const INDEX_HTML = path.join(STATIC_DIR, 'index.html');
 const ASSETS_DIR = path.join(STATIC_DIR, 'assets');
 // The `manualChunks` names in vite.config.ts that only pages may load. Blueprint is left out: the shell uses it.
 const LAZY_VENDOR_CHUNKS = ['plotly', 'vis', 'xyflow'];
-const LAZY_VENDOR_CHUNK = new RegExp(`/assets/(${LAZY_VENDOR_CHUNKS.join('|')})-[^/"]*\\.js`);
+// Pages in src/routes that draw no Plotly chart, vis-network or React Flow graph
+const LIGHT_PAGES = ['Operations', 'Tensors', 'NPE', 'MCP', 'Styleguide'];
+
+const chunkName = (file) => file.replace(/-[\w-]{8}\.js$/, '');
+const isLazyVendor = (file) => LAZY_VENDOR_CHUNKS.includes(chunkName(file));
+
+const fail = (lines) => {
+    lines.forEach((line) => console.error(line));
+    process.exit(1);
+};
 
 if (!fs.existsSync(INDEX_HTML)) {
-    console.error(`${INDEX_HTML} not found. Run \`pnpm build\` first.`);
-    process.exit(1);
+    fail([`${INDEX_HTML} not found. Run \`pnpm build\` first.`]);
 }
 
+const assets = fs.readdirSync(ASSETS_DIR).filter((file) => file.endsWith('.js'));
+
 // A renamed or merged chunk would match nothing below and pass, so each one has to exist first.
-const assets = fs.readdirSync(ASSETS_DIR);
-const missing = LAZY_VENDOR_CHUNKS.filter((name) => !assets.some((file) => new RegExp(`^${name}-.*\\.js$`).test(file)));
+const missing = [...LAZY_VENDOR_CHUNKS, ...LIGHT_PAGES].filter(
+    (name) => !assets.some((file) => chunkName(file) === name),
+);
 
 if (missing.length > 0) {
-    console.error(
-        `No ${missing.map((name) => `${name}-*.js`).join(', ')} in ${ASSETS_DIR}. If vite.config.ts renamed ` +
-            'or merged these chunks, update LAZY_VENDOR_CHUNKS here to match.',
-    );
-    process.exit(1);
+    fail([
+        `No chunk named ${missing.join(', ')} in ${ASSETS_DIR}. If vite.config.ts or src/routes renamed ` +
+            'or merged these, update LAZY_VENDOR_CHUNKS or LIGHT_PAGES here to match.',
+    ]);
+}
+
+// Static imports only (`from"./x.js"`, `import"./x.js"`); `import("./x.js")` loads on demand.
+const STATIC_IMPORT = /(?:from|import)\s*"\.\/([^"]+\.js)"/g;
+
+// Every chunk a chunk loads before it runs, with the chain that reaches each one
+function staticClosure(start) {
+    const chains = new Map([[start, [start]]]);
+    const queue = [start];
+
+    while (queue.length > 0) {
+        const file = queue.shift();
+        const source = fs.readFileSync(path.join(ASSETS_DIR, file), 'utf8');
+
+        for (const [, imported] of source.matchAll(STATIC_IMPORT)) {
+            if (!chains.has(imported)) {
+                chains.set(imported, [...chains.get(file), imported]);
+                queue.push(imported);
+            }
+        }
+    }
+
+    return chains;
 }
 
 const html = fs.readFileSync(INDEX_HTML, 'utf8');
 const entryTags = html.match(/<(?:link|script)\b[^>]*>/g) ?? [];
-const offending = entryTags.filter((tag) => LAZY_VENDOR_CHUNK.test(tag));
+const entryFiles = entryTags.map((tag) => tag.match(/\/assets\/([^/"]+\.js)"/)?.[1]).filter(Boolean);
+const starts = [
+    ...entryFiles.map((file) => ({ label: 'The entry page', file })),
+    ...LIGHT_PAGES.map((name) => ({
+        label: `The ${name} page`,
+        file: assets.find((file) => chunkName(file) === name),
+    })),
+];
 
-if (offending.length > 0) {
-    console.error('The entry page loads chunks that should load only with their pages:');
-    offending.forEach((tag) => console.error(`  ${tag}`));
-    process.exit(1);
+const problems = starts.flatMap(({ label, file }) =>
+    [...staticClosure(file).entries()]
+        .filter(([reached]) => isLazyVendor(reached))
+        .map(([, chain]) => `  ${label} loads ${chain.at(-1)}: ${chain.join(' -> ')}`),
+);
+
+if (problems.length > 0) {
+    fail(['Chunks that should load only with the pages that use them load elsewhere:', ...new Set(problems)]);
 }
 
-console.log(`No lazy vendor chunk in the entry page's ${entryTags.length} script and link tags.`);
+console.log(
+    `No lazy vendor chunk reachable from the entry page or the ${LIGHT_PAGES.join(', ')} pages ` +
+        `(${starts.length} starting chunks).`,
+);

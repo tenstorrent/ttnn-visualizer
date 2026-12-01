@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Button, ButtonGroup, ButtonVariant, Intent, RangeSlider, Size, Switch } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { useAtom } from 'jotai';
@@ -37,7 +37,7 @@ import LateDeallocationControl from '../LateDeallocationControl';
 import { BufferType } from '../../model/BufferType';
 import DRAMPlots from './DRAMPlots';
 import L1Plots from './L1Plots';
-import { lazyWithReload } from '../../libs/lazyWithReload';
+import { lazyWithReload, prefetchChunk } from '../../libs/lazyWithReload';
 import TensorDetailsList from './TensorDetailsList';
 import OperationArguments from '../OperationArguments';
 import DeviceOperationsFullRender from './DeviceOperationsFullRender';
@@ -61,11 +61,20 @@ import RemountOnResize from '../RemountOnResize';
 const loadDeviceOperationsGraph = () => import('./DeviceOperationsGraphComponent');
 const GraphComponent = lazyWithReload(loadDeviceOperationsGraph);
 
-// Warms the chunk when the pointer or focus reaches the button. A failure here is dropped rather
-// than reloading the tab; the click's own load handles it.
-const prefetchDeviceOperationsGraph = () => {
-    loadDeviceOperationsGraph().catch(() => {});
-};
+// Warms the chunk when the pointer or focus reaches the button
+const prefetchDeviceOperationsGraph = () => prefetchChunk(loadDeviceOperationsGraph);
+
+// Rendered while the graph's chunk loads, so the button can show it is working: a touch, or a click
+// faster than the fetch, otherwise gets no response until the dialog appears.
+function GraphLoadingSignal({ onLoadingChange }: { onLoadingChange: (isLoading: boolean) => void }) {
+    useEffect(() => {
+        onLoadingChange(true);
+
+        return () => onLoadingChange(false);
+    }, [onLoadingChange]);
+
+    return null;
+}
 
 interface OperationDetailsProps {
     operationId: number;
@@ -90,6 +99,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     const [tensixFullVisualisationOpen, setTensixFullVisualisationOpen] = useState(false);
     const [tensixIOVisualisationOpen, setTensixIOVisualisationOpen] = useState(false);
     const [deviceOperationsGraphOpen, setDeviceOperationsGraphOpen] = useState(false);
+    const [isDeviceOperationsGraphLoading, setIsDeviceOperationsGraphLoading] = useState(false);
     const [isL1Active, setIsL1Active] = useState(true);
     const [isDramActive, setIsDramActive] = useState(false);
 
@@ -491,6 +501,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                                     <Button
                                         icon={IconNames.Graph}
                                         intent={Intent.PRIMARY}
+                                        loading={isDeviceOperationsGraphLoading}
                                         onClick={() => setDeviceOperationsGraphOpen(true)}
                                         onMouseEnter={prefetchDeviceOperationsGraph}
                                         onFocus={prefetchDeviceOperationsGraph}
@@ -518,8 +529,8 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                 )}
                 {deviceOperationsGraphOpen && details.device_operations && details.device_operations.length > 0 && (
                     // Its own boundary: without one, the dialog's load would suspend up to Layout and
-                    // swap this whole page for the route fallback. The dialog opens once it arrives.
-                    <Suspense fallback={null}>
+                    // swap this whole page for the route fallback. The button shows it is loading until it arrives.
+                    <Suspense fallback={<GraphLoadingSignal onLoadingChange={setIsDeviceOperationsGraphLoading} />}>
                         <GraphComponent
                             data={details.device_operations}
                             open={deviceOperationsGraphOpen}

@@ -21,7 +21,8 @@ import { getFolderReportId } from '../functions/reportLinks';
 import ReportLinkRecorder from './ReportLinkRecorder';
 import ReportLoadRecorder from './ReportLoadRecorder';
 import ReportChunkPrefetch from './ReportChunkPrefetch';
-import RouteLoadingFallback from './RouteLoadingFallback';
+import FullHeightLoader from './FullHeightLoader';
+import { TEST_IDS } from '../definitions/TestIds';
 import ClusterRenderer from './cluster/ClusterRenderer';
 import { ModalAwareOutlet } from '../libs/ModalAwareOutlet';
 import FeedbackButton from './FeedbackButton';
@@ -102,7 +103,14 @@ function Layout() {
                     {/* Pages load on first visit. A navigation keeps the previous page up until the
                         next one arrives, so the fallback mostly shows on a cold load of a page URL.
                         Here rather than in ModalAwareOutlet, which Layout.spec mocks away. */}
-                    <Suspense fallback={<RouteLoadingFallback />}>
+                    <Suspense
+                        fallback={
+                            <FullHeightLoader
+                                label='Loading page'
+                                testId={TEST_IDS.ROUTE_LOADING_FALLBACK}
+                            />
+                        }
+                    >
                         <ModalAwareOutlet />
                     </Suspense>
                     {isTopologyOpen && <ClusterRenderer />}

@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { ComponentType, lazy } from 'react';
+import { lazy } from 'react';
 
 export const CHUNK_RELOAD_AT_KEY = 'chunkReloadAt';
 const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
@@ -12,20 +12,26 @@ const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
  * deploy asks for a content hash the server no longer has. The fresh page asks for the new hashes.
  * It reloads at most once a minute, so a chunk that is missing for good, or a module that throws on
  * evaluation, lands on `ErrorPage` instead of looping. A timestamp rather than a flag, so nothing
- * has to clear it and a second deploy later in the same tab recovers too.
+ * has to clear it and a second deploy later in the same tab recovers too. Where storage is blocked
+ * it can't bound the reloads, so it doesn't reload and the original error goes to `ErrorPage`.
  * @returns whether the tab is reloading.
  */
 export const reloadAfterChunkError = (
     reload: () => void = () => window.location.reload(),
     now: number = Date.now(),
 ): boolean => {
-    const lastReloadAt = Number(sessionStorage.getItem(CHUNK_RELOAD_AT_KEY));
+    try {
+        const lastReloadAt = Number(sessionStorage.getItem(CHUNK_RELOAD_AT_KEY));
 
-    if (lastReloadAt && now - lastReloadAt < CHUNK_RELOAD_COOLDOWN_MS) {
+        if (lastReloadAt && now - lastReloadAt < CHUNK_RELOAD_COOLDOWN_MS) {
+            return false;
+        }
+
+        sessionStorage.setItem(CHUNK_RELOAD_AT_KEY, String(now));
+    } catch {
         return false;
     }
 
-    sessionStorage.setItem(CHUNK_RELOAD_AT_KEY, String(now));
     reload();
 
     return true;
@@ -54,6 +60,12 @@ export const importWithReload = <T>(factory: () => Promise<T>, reload?: () => vo
  * `useRoutes` in `ModalAwareOutlet`, which adds no per-route error boundary, so a rejection that
  * reached React would replace the whole app with `ErrorPage`.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches React.lazy's own constraint; props are inferred from T
-export const lazyWithReload = <T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) =>
-    lazy(() => importWithReload(factory));
+export const lazyWithReload: typeof lazy = (factory) => lazy(() => importWithReload(factory));
+
+/**
+ * Starts loading a chunk ahead of its first use. A failure is dropped rather than reloading the tab:
+ * nothing is waiting on it yet, and the real load's `lazyWithReload` retries and handles it.
+ */
+export const prefetchChunk = (load: () => Promise<unknown>) => {
+    load().catch(() => {});
+};

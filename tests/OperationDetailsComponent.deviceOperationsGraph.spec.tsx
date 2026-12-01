@@ -4,10 +4,11 @@
 
 import '@testing-library/jest-dom/vitest';
 import { Suspense } from 'react';
+import { Classes } from '@blueprintjs/core';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import OperationDetailsComponent from '../src/components/operation-details/OperationDetailsComponent';
-import RouteLoadingFallback from '../src/components/RouteLoadingFallback';
+import FullHeightLoader from '../src/components/FullHeightLoader';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { Node, NodeType } from '../src/model/APIData';
 import { TestProviders } from './helpers/TestProviders';
@@ -84,7 +85,14 @@ const deviceOperation = {
 const renderOperation = () =>
     render(
         <TestProviders>
-            <Suspense fallback={<RouteLoadingFallback />}>
+            <Suspense
+                fallback={
+                    <FullHeightLoader
+                        label='Loading page'
+                        testId={TEST_IDS.ROUTE_LOADING_FALLBACK}
+                    />
+                }
+            >
                 <OperationDetailsComponent operationId={1} />
             </Suspense>
         </TestProviders>,
@@ -105,7 +113,10 @@ describe('OperationDetailsComponent device operations graph', () => {
         fireEvent.mouseEnter(button);
         await waitFor(() => expect(graphChunk.requested).toBe(true));
 
+        expect(button).not.toHaveClass(Classes.LOADING);
         fireEvent.click(button);
+        // Says it is working while the chunk loads, rather than leaving a dead button
+        expect(button).toHaveClass(Classes.LOADING);
         expect(screen.getByRole('heading', { name: 'Device operations' })).toBeInTheDocument();
         expect(screen.queryByTestId(TEST_IDS.ROUTE_LOADING_FALLBACK)).toBeNull();
         expect(screen.queryByRole('dialog')).toBeNull();
@@ -114,6 +125,7 @@ describe('OperationDetailsComponent device operations graph', () => {
         await act(() => graphChunk.loaded);
 
         expect(await screen.findByRole('dialog')).toHaveTextContent('Device operations graph');
+        expect(button).not.toHaveClass(Classes.LOADING);
         expect(screen.getByRole('heading', { name: 'Device operations' })).toBeInTheDocument();
     });
 
