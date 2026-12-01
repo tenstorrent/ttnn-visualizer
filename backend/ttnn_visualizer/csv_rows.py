@@ -8,15 +8,19 @@ is how a report row's id names its CSV position. #2388"""
 import csv
 from typing import Iterator, List, TextIO
 
-# pandas' tokenizer reads only these as blank (`IS_WHITESPACE`); a form feed is a cell.
-_BLANKS = " \t"
-_QUOTE = '"'
+# Line endings and pandas' only blanks (`IS_WHITESPACE`): a form feed is not one.
+_BLANKS = " \t\r\n"
+
+
+def is_blank_line(line: str) -> bool:
+    """Whether pandas skips this line: an empty one, or one of only spaces and tabs."""
+    return not line.strip(_BLANKS)
 
 
 def pandas_rows(source: TextIO) -> Iterator[List[str]]:
-    """`csv.reader`'s rows, the header first, less each line pandas skips: an empty line
-    or one of only spaces and tabs. A line of commas is a row, and so is a quoted cell
-    of blanks, which `csv.reader` reads as it reads the unquoted line."""
+    """`csv.reader`'s rows, the header first, less each line pandas skips. A line of
+    commas is a row, and so is a quoted cell of blanks, which `csv.reader` reads as it
+    reads the unquoted line."""
     line = ""
 
     def lines() -> Iterator[str]:
@@ -25,9 +29,9 @@ def pandas_rows(source: TextIO) -> Iterator[List[str]]:
             yield line
 
     for row in csv.reader(lines()):
-        # A one-cell row of blanks spans one line, which says whether it was quoted.
-        if len(row) > 1 or (row and (row[0].strip(_BLANKS) or _QUOTE in line)):
+        # Only a row of one cell or none can be a skipped line: the last line read.
+        if len(row) > 1 or not is_blank_line(line):
             yield row
 
 
-__all__ = ["pandas_rows"]
+__all__ = ["is_blank_line", "pandas_rows"]

@@ -8,6 +8,7 @@ and `hw_utilisation`. #2371"""
 import json
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.agent import hw_utilisation, server, tools
@@ -548,17 +549,23 @@ class TestTransport:
             ]
         )
 
-    def test_load_report_finds_the_counters_past_a_blank_line_before_the_header(
-        self, tmp_path
-    ):
+    @pytest.mark.parametrize(
+        "line",
+        [" \t \n", ",,\n", '" "\n', "\f\n", "\u00a0\n"],
+        ids=["blanks", "commas", "quoted-blank", "form-feed", "no-break-space"],
+    )
+    def test_load_report_reads_the_header_pandas_reads(self, tmp_path, line):
+        """So `top_ops` and the counter tools agree on which line is the header."""
         path = write_counter_capture(tmp_path / "edited")
-        path.write_text(" \t \n" + path.read_text())
+        path.write_text(line + path.read_text(), encoding="utf-8")
+        found = "OP CODE" in pd.read_csv(path, nrows=0).columns
 
         loaded = load_report(
             ReportRegistry(), performance_path=str(tmp_path / "edited")
         )
 
-        assert "hw_utilisation" in loaded["answerable"]
+        assert ("top_ops" in loaded["answerable"]) is found
+        assert ("hw_utilisation" in loaded["answerable"]) is found
 
     def test_it_is_registered_and_answers_a_call(self, counted):
         registry, handle = counted

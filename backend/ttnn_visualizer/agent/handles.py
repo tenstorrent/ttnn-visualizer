@@ -42,7 +42,7 @@ from ttnn_visualizer.csv_queries import (
     DeviceLogProfilerQueries,
     OpsPerformanceQueries,
 )
-from ttnn_visualizer.csv_rows import pandas_rows
+from ttnn_visualizer.csv_rows import is_blank_line, pandas_rows
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
@@ -491,20 +491,17 @@ def _csv_columns(path: Optional[Path]) -> frozenset:
 def _scan_csv(
     path: Path, encoding: Optional[str], skip_preamble: bool
 ) -> Tuple[List[str], bool]:
-    """The header row, and whether any non-blank line follows it."""
+    """The header row pandas reads, and whether it reads a data row after it."""
     with path.open(encoding=encoding, newline="") as source:
         if skip_preamble:
             source.readline()
-        # Blank lines before the header are skipped, as pandas skips them.
-        header = next(
-            (row for row in csv.reader(source) if any(c.strip() for c in row)), []
-        )
+        header = next(pandas_rows(source), [])
         # Read to the end rather than stopping at the first row: the tools
         # decode the whole file, so a bad byte anywhere has to be found here.
         # Line by line, so a large capture is never held in memory.
         has_data_row = False
         for line in source:
-            has_data_row = has_data_row or bool(line.strip())
+            has_data_row = has_data_row or not is_blank_line(line)
     return header, has_data_row
 
 
@@ -538,7 +535,8 @@ def _checked_csv_header(
     if strip_header:
         header = [cell.strip() for cell in header]
     columns = frozenset(header)
-    if not header:
+    # pandas reads a line of commas as a header of no names: still an empty file.
+    if not has_data_row and not any(cell.strip() for cell in header):
         return "empty", columns
     absent = required - columns
     if absent:

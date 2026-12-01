@@ -8,7 +8,6 @@ import csv
 import io
 import math
 
-import pandas as pd
 import pytest
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.device_architecture import DeviceArchitecture
@@ -21,6 +20,7 @@ from ttnn_visualizer.hardware_counters import (
     CounterStat,
     GroupState,
 )
+from ttnn_visualizer.tests.test_csv_rows import report_frame
 
 # Copied from a Blackhole capture's header as tt-metal writes it.
 REAL_HEADERS = [
@@ -526,13 +526,6 @@ EDITED_CSV_TEXT = (
 )
 
 
-def _report_rows(text):
-    """The CSV's rows as tt-perf-report reads them, which number its report rows' ids."""
-    rows = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
-    assert len(rows) == len(pd.read_csv(io.StringIO(text), low_memory=False))
-    return rows
-
-
 class TestReading:
     def test_a_row_is_found_by_position_skipping_empty_lines(self):
         """pandas skips them, and tt-perf-report numbers rows through it."""
@@ -544,7 +537,7 @@ class TestReading:
     def test_rows_are_numbered_as_the_report_numbers_them(self):
         """A line of blanks is no row, a line of commas or a quoted blank cell is one,
         and a quoted newline does not start one. #2388"""
-        report = _report_rows(EDITED_CSV_TEXT)
+        report = report_frame(EDITED_CSV_TEXT)
 
         for position, op_code in enumerate(report["OP CODE"]):
             _, row = hardware_counters.read_row(io.StringIO(EDITED_CSV_TEXT), position)
@@ -553,7 +546,7 @@ class TestReading:
         assert past is None
 
     def test_the_table_numbers_rows_as_the_report_numbers_them(self):
-        report = _report_rows(EDITED_CSV_TEXT)
+        report = report_frame(EDITED_CSV_TEXT)
 
         table = hardware_counters.read_table(io.StringIO(EDITED_CSV_TEXT))
 
@@ -569,7 +562,7 @@ class TestReading:
         header, row = hardware_counters.read_row(io.StringIO(text), 0)
         table = hardware_counters.read_table(io.StringIO(text))
 
-        assert header == list(_report_rows(text).columns)
+        assert header == list(report_frame(text).columns)
         assert row is not None and row["OP CODE"] == "Matmul"
         assert table.header.has_counters and table.value("FPU Util Avg (%)", 0) == 9.5
 

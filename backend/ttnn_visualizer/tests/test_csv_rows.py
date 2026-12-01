@@ -20,10 +20,15 @@ def _rows(text):
     return list(pandas_rows(io.StringIO(text, newline="")))
 
 
-def _pandas_rows(text):
-    """The rows as tt-perf-report reads them, each cell as its text."""
+def report_frame(text):
+    """The CSV as tt-perf-report reads it, each cell as its text."""
     rows = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
     assert len(rows) == len(pd.read_csv(io.StringIO(text), low_memory=False))
+    return rows
+
+
+def _pandas_rows(text):
+    rows = report_frame(text)
     return [list(rows.columns), *rows.values.tolist()]
 
 

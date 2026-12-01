@@ -13,6 +13,7 @@ import json
 import math
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.agent import perf_detail, perf_flags, row_cells, server, tools
@@ -1100,6 +1101,25 @@ class TestProgramCacheInventory:
         assert "top_ops" not in loaded["answerable"]
         assert "program_cache" not in loaded["answerable"]
         assert loaded["performance_csv_problem"].startswith(problem)
+
+    @pytest.mark.parametrize(
+        "line",
+        [" \t\n", "\f\n", "\u00a0\n", ",,,,\n"],
+        ids=["blanks", "form-feed", "no-break-space", "commas"],
+    )
+    def test_a_data_row_is_a_line_pandas_reads(self, tmp_path, line):
+        """pandas skips only an empty line or one of spaces and tabs."""
+        path = tmp_path / "ops_perf_results.csv"
+        path.write_text(
+            f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
+            + line,
+            encoding="utf-8",
+        )
+
+        loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
+
+        no_rows = loaded["performance_csv_problem"] == "no data rows"
+        assert no_rows is pd.read_csv(path).empty
 
     @pytest.mark.parametrize(
         "content",
