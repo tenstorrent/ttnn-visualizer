@@ -51,7 +51,7 @@ export function useSourceFile(
     const [resolvedPath, setResolvedPath] = useState<string | null>(null);
     const [probedKeyHash, setProbedKeyHash] = useState<string | null>(null);
 
-    // Kept until its report is chosen again (`resetMemoryReportReads`).
+    // Kept until a memory report is next chosen (`resetMemoryReportReads`, `dropReportCaches`).
     const availabilityQuery = useMemo(
         () =>
             queryOptions<StackSourceAvailability, AxiosError>({

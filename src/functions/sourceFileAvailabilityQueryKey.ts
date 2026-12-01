@@ -2,9 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { SOURCE_FILE_AVAILABILITY_QUERY_KEY } from '../definitions/ReportQueryKeys';
 import { ReportLocation } from '../definitions/Reports';
-
-const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability';
 
 /** Every filter one source file's availability answer is kept under. */
 export interface SourceFileAvailabilityKeyParams {

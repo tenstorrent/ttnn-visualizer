@@ -9,7 +9,6 @@ export const LEGACY_VISUALIZER_VERSION = '0.32.3'; // Version of the visualizer 
 
 // Shared React Query key prefixes for NPE hooks and NPEFileLoader cache bust (#861).
 export const NPE_QUERY_KEY = 'fetch-npe';
-export const NPE_TIMELINE_QUERY_KEY = 'get-npe-timeline';
 export const NPE_SUMMARY_QUERY_KEY = 'npe-summary';
 export const NPE_WINDOW_QUERY_KEY = 'npe-window';
 

@@ -24,7 +24,7 @@ const OpGraphDeviceOpExpander = memo(({ operationId, count, isExpanded }: OpGrap
             action={isExpanded ? 'Hide device operations' : `Show ${count} device operations`}
             count={count}
             isExpanded={isExpanded}
-            onToggle={() => toggleExpansion(operationId)}
+            onToggle={(options) => toggleExpansion(operationId, options)}
             // A chevron would read as a folded block; the cube marks device
             // operations, as in the details view and the L1 plots. #2210
             icon={isExpanded ? IconNames.CUBE_REMOVE : IconNames.CUBE_ADD}

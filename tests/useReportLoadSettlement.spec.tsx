@@ -25,7 +25,11 @@ import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/defini
 import { TARGET_DB_VERSION_MAX } from '../src/definitions/Versions';
 import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
-import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY } from '../src/hooks/useAPI';
+import {
+    OPERATIONS_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+    REPORT_SOURCE_FILES_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 import { getSourceFileAvailabilityQueryKey } from '../src/functions/sourceFileAvailabilityQueryKey';
 import { ReportLocation } from '../src/definitions/Reports';
 import {
