@@ -177,6 +177,23 @@ describe('SourceFileButton', () => {
         expect(await screen.findByText('Source file is not available')).toBeInTheDocument();
     });
 
+    // A failed hover probe disables the button, so it asks again only once remounted, as on dev.
+    it('asks again once it remounts after its hover probe failed', async () => {
+        isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
+        const first = renderButton();
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Source' })).toBeDisabled());
+        first.unmount();
+
+        renderButton();
+        const button = screen.getByRole('button', { name: 'Source' });
+        expect(button).toBeEnabled();
+        fireEvent.mouseEnter(button);
+
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(button).toBeEnabled());
+    });
+
     it("opens a hover button's file on the answer an eager button already has", async () => {
         render(
             <>

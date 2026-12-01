@@ -119,7 +119,7 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
-import { SOURCE_FILE_AVAILABILITY_QUERY_KEY } from '../definitions/StackTrace';
+import { getSourceFileAvailabilityReportKey } from '../definitions/StackTrace';
 
 const EMPTY_PERF_RETURN = { report: [], stacked_report: [], signposts: [] };
 
@@ -964,7 +964,7 @@ export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =
         ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY].map((key) =>
             queryClient.resetQueries({ queryKey: [key, path], exact: true }),
         ),
-        queryClient.resetQueries({ queryKey: [SOURCE_FILE_AVAILABILITY_QUERY_KEY, path] }),
+        queryClient.resetQueries({ queryKey: getSourceFileAvailabilityReportKey(path) }),
     ]);
 
 export const useGetDeviceOperationListPerf = () => {

@@ -6,7 +6,7 @@ import { hashKey, queryOptions, useQuery, useQueryClient } from '@tanstack/react
 import { AxiosError } from 'axios';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SOURCE_FILE_AVAILABILITY_QUERY_KEY, SourceFileStatus, StackSourceOrigin } from '../definitions/StackTrace';
+import { SourceFileStatus, StackSourceOrigin, getSourceFileAvailabilityReportKey } from '../definitions/StackTrace';
 import { getMemoryReportRetry } from '../functions/memoryReportRequest';
 import { getFolderReportId } from '../functions/reportLinks';
 import { getOrCreateInstanceId } from '../libs/axiosInstance';
@@ -50,13 +50,12 @@ export function useSourceFile(
     const [resolvedPath, setResolvedPath] = useState<string | null>(null);
     const [probedKeyHash, setProbedKeyHash] = useState<string | null>(null);
 
-    // Kept until its report is chosen again; `resetMemoryReportReads` resets by path, so the path leads the key.
+    // Kept until its report is chosen again (`resetMemoryReportReads`).
     const availabilityQuery = useMemo(
         () =>
             queryOptions<StackSourceAvailability, AxiosError>({
                 queryKey: [
-                    SOURCE_FILE_AVAILABILITY_QUERY_KEY,
-                    activeProfilerReport?.path,
+                    ...getSourceFileAvailabilityReportKey(activeProfilerReport?.path),
                     instanceId,
                     profilerReportLocation,
                     filePath,

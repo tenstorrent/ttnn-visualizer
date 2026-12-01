@@ -325,6 +325,48 @@ describe('useSourceFile availability', () => {
         await expect(probing).resolves.toBe(false);
     });
 
+    it('answers false to a probe whose memory report changed before the answer came', async () => {
+        const answer = deferred<typeof AVAILABLE>();
+        isSourceFileAvailable.mockReturnValueOnce(answer.promise);
+        const { result, rerender } = renderSourceFile({ eager: false });
+        const probing = result.current.probe();
+
+        act(() => store.set(activeProfilerReportAtom, REPORT_B));
+        rerender({ filePath: FILE_A, sourceFileId: SOURCE_FILE_ID, eager: false });
+        await act(async () => {
+            answer.resolve(AVAILABLE);
+            await answer.promise;
+        });
+
+        await expect(probing).resolves.toBe(false);
+    });
+
+    it('leaves a hover button asking nothing when its report is chosen again, until it probes', async () => {
+        isSourceFileAvailable.mockResolvedValueOnce(UNAVAILABLE);
+        const { result } = renderSourceFile({ eager: false });
+        await expect(result.current.probe()).resolves.toBe(false);
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Unavailable));
+
+        const markReportLoadPending = renderHook(() => useMarkReportLoadPending(), { wrapper }).result.current;
+        act(() => markReportLoadPending(ReportKind.PROFILER, REPORT_A.path, ReportSource.UPLOAD));
+
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Unknown));
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+        await expect(result.current.probe()).resolves.toBe(true);
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks again on the next probe after a failed one', async () => {
+        isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
+        const { result } = renderSourceFile({ eager: false });
+        await expect(result.current.probe()).resolves.toBe(false);
+
+        await expect(result.current.probe()).resolves.toBe(true);
+
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Available));
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
+    });
+
     it('marks a Source button with no file to look for unavailable, without asking', async () => {
         const { result } = renderSourceFile({ filePath: '', sourceFileId: null });
 
