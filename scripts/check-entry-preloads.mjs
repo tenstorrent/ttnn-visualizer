@@ -9,11 +9,27 @@
 import fs from 'fs';
 import path from 'path';
 
-const INDEX_HTML = path.resolve(import.meta.dirname, '../backend/ttnn_visualizer/static/index.html');
-const LAZY_VENDOR_CHUNK = /\/assets\/(plotly|vis|xyflow)-[^/"]*\.js/;
+const STATIC_DIR = path.resolve(import.meta.dirname, '../backend/ttnn_visualizer/static');
+const INDEX_HTML = path.join(STATIC_DIR, 'index.html');
+const ASSETS_DIR = path.join(STATIC_DIR, 'assets');
+// The `manualChunks` names in vite.config.ts that only pages may load. Blueprint is left out: the shell uses it.
+const LAZY_VENDOR_CHUNKS = ['plotly', 'vis', 'xyflow'];
+const LAZY_VENDOR_CHUNK = new RegExp(`/assets/(${LAZY_VENDOR_CHUNKS.join('|')})-[^/"]*\\.js`);
 
 if (!fs.existsSync(INDEX_HTML)) {
     console.error(`${INDEX_HTML} not found. Run \`pnpm build\` first.`);
+    process.exit(1);
+}
+
+// A renamed or merged chunk would match nothing below and pass, so each one has to exist first.
+const assets = fs.readdirSync(ASSETS_DIR);
+const missing = LAZY_VENDOR_CHUNKS.filter((name) => !assets.some((file) => new RegExp(`^${name}-.*\\.js$`).test(file)));
+
+if (missing.length > 0) {
+    console.error(
+        `No ${missing.map((name) => `${name}-*.js`).join(', ')} in ${ASSETS_DIR}. If vite.config.ts renamed ` +
+            'or merged these chunks, update LAZY_VENDOR_CHUNKS here to match.',
+    );
     process.exit(1);
 }
 

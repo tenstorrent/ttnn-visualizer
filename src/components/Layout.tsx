@@ -20,7 +20,7 @@ import { activePerformanceReportAtom, activeProfilerReportAtom } from '../store/
 import { getFolderReportId } from '../functions/reportLinks';
 import ReportLinkRecorder from './ReportLinkRecorder';
 import ReportLoadRecorder from './ReportLoadRecorder';
-import PerformanceRoutePrefetch from './PerformanceRoutePrefetch';
+import ReportChunkPrefetch from './ReportChunkPrefetch';
 import RouteLoadingFallback from './RouteLoadingFallback';
 import ClusterRenderer from './cluster/ClusterRenderer';
 import { ModalAwareOutlet } from '../libs/ModalAwareOutlet';
@@ -115,7 +115,7 @@ function Layout() {
 
             <ReportLoadRecorder />
 
-            <PerformanceRoutePrefetch />
+            <ReportChunkPrefetch />
 
             <FeedbackButton />
 

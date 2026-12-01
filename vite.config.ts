@@ -22,6 +22,7 @@ export default defineConfig(({ command }) => {
             reportCompressedSize: false,
             rollupOptions: {
                 output: {
+                    // scripts/check-entry-preloads.mjs checks plotly, vis and xyflow stay off the entry page by name.
                     manualChunks(id) {
                         if (!id.includes('node_modules')) {
                             return undefined;

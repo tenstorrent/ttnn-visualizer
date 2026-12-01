@@ -487,7 +487,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                         {details.device_operations && (
                             <>
                                 <h3>Device operations</h3>
-                                {details.device_operations && details.device_operations.length && (
+                                {details.device_operations.length > 0 && (
                                     <Button
                                         icon={IconNames.Graph}
                                         intent={Intent.PRIMARY}

@@ -11,7 +11,7 @@ import { lazyWithReload } from '../libs/lazyWithReload';
 // Every page but Home loads on first visit, so the shell doesn't carry Plotly, vis-network or
 // React Flow. This module is in the shell (ProtectedRoute and ModalAwareOutlet import it), so a
 // page imported statically here would be loaded on every route again. #2459
-// Exported on its own so `PerformanceRoutePrefetch` warms the same chunk the route loads.
+// Exported on its own so `ReportChunkPrefetch` warms the same chunk the route loads.
 export const loadPerformanceRoute = () => import('./Performance');
 
 const Operations = lazyWithReload(() => import('./Operations'));
