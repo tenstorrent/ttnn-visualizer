@@ -94,7 +94,10 @@ export const activePerformanceReportAtom = atom<ReportFolder | null>(null);
 export const activePerformanceReportFolderNameAtom = atom((get) => {
     return getFolderReportId(get(activePerformanceReportAtom));
 });
-/** The report kinds whose `report_loaded` waits for their data to load (#2343). */
+/**
+ * The two kinds of report the app holds one of at a time: each has its own cached queries
+ * (`dropReportCaches`), and its `report_loaded` waits for its data to load (#2343).
+ */
 export type SettledReportKind = ReportKind.PROFILER | ReportKind.PERFORMANCE;
 export interface PendingReportLoad {
     /** The `path` of the report folder that was chosen, so a settle for another report is ignored. */

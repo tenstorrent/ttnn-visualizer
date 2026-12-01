@@ -9,8 +9,12 @@ import {
     WHOLE_REPORT_QUERY_KEYS,
     applyReportQueryLifetimes,
 } from '../src/functions/reportQueryLifetimes';
-import { ALL_BUFFERS_QUERY_KEY, DEVICES_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
-import { DEVICE_META_QUERY_KEY, PERFORMANCE_REPORT_QUERY_KEY } from '../src/functions/performanceReportQueryKey';
+import {
+    BUFFERS_BY_OPERATION_QUERY_KEY,
+    DEVICES_QUERY_KEY,
+    DEVICE_META_QUERY_KEY,
+    PERFORMANCE_REPORT_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 
 describe('applyReportQueryLifetimes', () => {
     it('releases a whole report 30 seconds after nothing reads it', () => {
@@ -32,8 +36,7 @@ describe('applyReportQueryLifetimes', () => {
         expect(queryClient.getQueryDefaults([PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run']).gcTime).toBe(
             WHOLE_REPORT_GC_TIME_MS,
         );
-        // Both shapes of the buffers key: by path, and by the whole report folder.
-        expect(queryClient.getQueryDefaults([ALL_BUFFERS_QUERY_KEY, 'L1', { path: '/r' }]).gcTime).toBe(
+        expect(queryClient.getQueryDefaults([BUFFERS_BY_OPERATION_QUERY_KEY, 'L1', '/reports/r']).gcTime).toBe(
             WHOLE_REPORT_GC_TIME_MS,
         );
     });

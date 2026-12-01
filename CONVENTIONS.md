@@ -535,12 +535,12 @@ staleTime: 30000,
 
 ### Report-bound caches are dropped by side
 
-Every report-bound key names its report's side by its first element. The constants live in `src/definitions/ReportQueryKeys.ts` (memory report) and `src/functions/performanceReportQueryKey.ts` (performance report), and `useAPI.tsx` sorts them into one set per side. A new report-bound query takes a constant from one of those files and joins its side's set. `tests/dropReportCaches.spec.ts` fails for a constant in `ReportQueryKeys.ts` that is in neither set.
+Every report-bound key names its report's side by its first element. The names live in `src/definitions/ReportQueryKeys.ts`, each side's under it with the set that declares that side: `MEMORY_REPORT_QUERY_KEYS` or `PERFORMANCE_REPORT_QUERY_KEYS`. The performance key builders in `performanceReportQueryKey.ts` take their names from there. A new report-bound query adds its name to that file and to its side's set; `tests/dropReportCaches.spec.ts` fails for a name in neither.
 
-`dropReportCaches(queryClient, ReportKind.PROFILER | ReportKind.PERFORMANCE)` drops one side's queries and leaves the other alone (#2458). Choosing a memory report keeps the performance report's rows, and the other way round. Three rules come with it:
+`dropReportCaches(queryClient, ReportKind.PROFILER | ReportKind.PERFORMANCE)` drops one side's queries and leaves the other alone (#2458). Choosing a memory report keeps the performance report's rows, and the other way round. These rules come with it:
 
 - **Drop before activating.** Dropping after would throw away the reads that activating and `markReportLoadPending` have just started, and ask the server for them twice.
-- **Never drop on a failed upload.** Nothing was activated, so the report on screen is still the active one.
+- **Don't drop on a failed upload, unless it went into the active report's folder.** Nothing was activated, so the report on screen is still the active one. Locally an upload lands under its folder name, though, so a failed one into the active local report's folder may have replaced some of its files: that drops the side.
 - **Don't drop when the local report chosen is already active.** Re-selecting it would otherwise download the whole report again. A remote pick always drops: a re-sync can change the report under the same path, and so under the same keys.
 - **Drop when a report is closed for good.** Deleting the active folder or removing its connection drops its side too, since nothing will read that data again.
 

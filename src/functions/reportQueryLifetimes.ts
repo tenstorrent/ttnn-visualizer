@@ -3,8 +3,14 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { QueryClient } from '@tanstack/react-query';
-import { ALL_BUFFERS_QUERY_KEY, OPERATIONS_QUERY_KEY, TENSORS_QUERY_KEY } from '../definitions/ReportQueryKeys';
-import { PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, PERFORMANCE_REPORT_QUERY_KEY } from './performanceReportQueryKey';
+import {
+    ALL_BUFFERS_QUERY_KEY,
+    BUFFERS_BY_OPERATION_QUERY_KEY,
+    OPERATIONS_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+    PERFORMANCE_REPORT_QUERY_KEY,
+    TENSORS_QUERY_KEY,
+} from '../definitions/ReportQueryKeys';
 
 /**
  * How long a whole-report payload stays cached once nothing reads it. Long enough to
@@ -17,13 +23,14 @@ export const WHOLE_REPORT_GC_TIME_MS = 30_000;
  * The queries that each hold a whole report: every row of a performance report, or every
  * operation, buffer or tensor of a memory report. A new query of that size belongs here.
  */
-export const WHOLE_REPORT_QUERY_KEYS: readonly string[] = [
+export const WHOLE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     PERFORMANCE_REPORT_QUERY_KEY,
     PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,
+    BUFFERS_BY_OPERATION_QUERY_KEY,
     TENSORS_QUERY_KEY,
-];
+]);
 
 /**
  * @description Gives the app's client its whole-report lifetimes. Set as query defaults

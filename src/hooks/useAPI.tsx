@@ -8,6 +8,7 @@ import {
     QueryFilters,
     QueryKey,
     QueryStatus,
+    UseQueryOptions,
     UseQueryResult,
     keepPreviousData,
     useQueries,
@@ -50,10 +51,6 @@ import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
 import {
-    DEVICE_META_QUERY_KEY,
-    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
-    PERFORMANCE_COUNTERS_QUERY_KEY,
-    PERFORMANCE_REPORT_QUERY_KEY,
     PerformanceReportParams,
     getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
@@ -71,6 +68,7 @@ import { getLinkableDeviceOperations } from '../functions/linkableDeviceOperatio
 import { normalizeBufferPagesResponse } from '../functions/normalizeBufferPagesResponse';
 import { filterByOperationRange, isInOperationRange } from '../functions/filterByOperationRange';
 import {
+    SettledReportKind,
     activeMlirJsonAtom,
     activeNpeOpTraceAtom,
     activePerformanceReportAtom,
@@ -111,15 +109,18 @@ import { ReportLinkRole } from '../definitions/ReportLinks';
 import { ReportKind } from '../definitions/EventLogEvent';
 import {
     ALL_BUFFERS_QUERY_KEY,
+    BUFFERS_BY_OPERATION_QUERY_KEY,
     BUFFER_CHUNKS_QUERY_KEY,
     CLUSTER_DESCRIPTION_QUERY_KEY,
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
+    MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_BUFFERS_QUERY_KEY,
     OPERATION_DETAIL_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
+    PERFORMANCE_REPORT_QUERY_KEYS,
     REPORT_ERRORS_QUERY_KEY,
     REPORT_FINGERPRINTS_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
@@ -965,39 +966,13 @@ const getDeviceOperationListPerfByOpId = memoiseLatest((matched: DeviceOperation
     return mappingsByOpId;
 });
 
-type ReportSide = ReportKind.PROFILER | ReportKind.PERFORMANCE;
-
-const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
-    OPERATIONS_QUERY_KEY,
-    REPORT_METADATA_QUERY_KEY,
-    REPORT_SOURCE_FILES_QUERY_KEY,
-    ALL_BUFFERS_QUERY_KEY,
-    OPERATION_BUFFERS_QUERY_KEY,
-    CLUSTER_DESCRIPTION_QUERY_KEY,
-    CLUSTER_TOPOLOGY_QUERY_KEY,
-    REPORT_ERRORS_QUERY_KEY,
-    OPERATION_DETAIL_QUERY_KEY,
-    BUFFER_CHUNKS_QUERY_KEY,
-    TENSORS_QUERY_KEY,
-    DEVICES_QUERY_KEY,
-]);
-
-const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
-    PERFORMANCE_REPORT_QUERY_KEY,
-    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
-    DEVICE_META_QUERY_KEY,
-    PERFORMANCE_COUNTERS_QUERY_KEY,
-    PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
-    NPE_MANIFEST_QUERY_KEY,
-]);
-
-const REPORT_SIDES: Record<ReportSide, { keys: ReadonlySet<string>; role: ReportLinkRole }> = {
+const REPORT_SIDES: Record<SettledReportKind, { keys: ReadonlySet<string>; role: ReportLinkRole }> = {
     [ReportKind.PROFILER]: { keys: MEMORY_REPORT_QUERY_KEYS, role: ReportLinkRole.PROFILER },
     [ReportKind.PERFORMANCE]: { keys: PERFORMANCE_REPORT_QUERY_KEYS, role: ReportLinkRole.PERFORMANCE },
 };
 
 /** @description Whether a query belongs to one side's report: its memory report, or its performance report. */
-export const isReportSideQuery = (queryKey: QueryKey, kind: ReportSide): boolean => {
+export const isReportSideQuery = (queryKey: QueryKey, kind: SettledReportKind): boolean => {
     const { keys, role } = REPORT_SIDES[kind];
     const [name, segment] = queryKey;
 
@@ -1024,7 +999,7 @@ export const isReportSideQuery = (queryKey: QueryKey, kind: ReportSide): boolean
  * all of them, since every one derives from its operations. The performance side keeps
  * the order candidates, which derive from the memory report's operations alone.
  */
-export const dropReportCaches = (queryClient: QueryClient, kind: ReportSide) => {
+export const dropReportCaches = (queryClient: QueryClient, kind: SettledReportKind) => {
     const filter: QueryFilters = { predicate: (query) => isReportSideQuery(query.queryKey, kind) };
 
     void queryClient.cancelQueries(filter);
@@ -1046,6 +1021,9 @@ export const dropReportCaches = (queryClient: QueryClient, kind: ReportSide) => 
  * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
  * the server has since recovered from, or another location's report with the same folder name,
  * whose source file ids would open another file's contents.
+ *
+ * Deliberately narrower than `MEMORY_REPORT_QUERY_KEYS`: these are the reads a load's outcome
+ * is judged by, reset for one path. Dropping a whole side is `dropReportCaches`.
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
     Promise.all(
@@ -1352,7 +1330,7 @@ export const useBuffers = (bufferType: BufferType | null, useRange?: boolean) =>
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
 
     const response = useQuery<BuffersByOperation[], AxiosError>({
-        queryKey: [ALL_BUFFERS_QUERY_KEY, bufferType, activeProfilerReport],
+        queryKey: [BUFFERS_BY_OPERATION_QUERY_KEY, bufferType, activeProfilerReport?.path],
         enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
         staleTime: Infinity,
@@ -1443,6 +1421,10 @@ export const usePerfMeta = (name?: string | null) => {
 const EMPTY_REPORT_NAMES: string[] = [];
 const EMPTY_DEVICE_METAS: (MetaData | null)[] = [];
 
+// Module scope for a stable identity: the observer combines again whenever `combine` changes.
+const combineDeviceMetas = (results: UseQueryResult<MetaData, AxiosError>[]): (MetaData | null)[] =>
+    results.length === 0 ? EMPTY_DEVICE_METAS : results.map((result) => result.data ?? null);
+
 /** Device meta for each comparison report, keyed in the same order as `reportNames`. */
 export const usePerfMetas = (reportNames: string[] | null | undefined): (MetaData | null)[] => {
     // Stable empty list when unset so `queries` / `combine` keep referential equality across renders.
@@ -1451,24 +1433,17 @@ export const usePerfMetas = (reportNames: string[] | null | undefined): (MetaDat
     const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const queries = useMemo(
         () =>
-            names.map((name) => ({
-                queryKey: getDeviceMetaQueryKey({ name, instanceId: getOrCreateInstanceId(), location, directory }),
-                queryFn: () => fetchDeviceMeta(name),
-                staleTime: Infinity,
-            })),
+            names.map(
+                (name): UseQueryOptions<MetaData, AxiosError> => ({
+                    queryKey: getDeviceMetaQueryKey({ name, instanceId: getOrCreateInstanceId(), location, directory }),
+                    queryFn: () => fetchDeviceMeta(name),
+                    staleTime: Infinity,
+                }),
+            ),
         [names, location, directory],
     );
 
-    return useQueries({
-        queries,
-        combine: (results) => {
-            if (results.length === 0) {
-                return EMPTY_DEVICE_METAS;
-            }
-
-            return results.map((result) => result.data ?? null);
-        },
-    });
+    return useQueries({ queries, combine: combineDeviceMetas });
 };
 
 const useViewPerformanceReportParams = (): PerformanceReportParams => {
@@ -1651,7 +1626,9 @@ const NO_COMPARISON_REPORTS = new ComparisonReports(undefined, NO_COMPARISON_FAI
 
 // Module scope for a stable identity: the observer combines again whenever `combine`
 // changes, so an inline one would rebuild the result on every render.
-const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult>[]): ComparisonReports => {
+// The queries never reject (`fetchComparisonReport` settles a refusal into its result), so the
+// error type is `AxiosError` for the convention's sake rather than because one arrives here.
+const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult, AxiosError>[]): ComparisonReports => {
     if (results.length === 0) {
         return NO_COMPARISON_REPORTS;
     }
@@ -1686,17 +1663,19 @@ export const usePerformanceComparisonReport = (): ComparisonReports => {
 
     const queries = useMemo(
         () =>
-            reportNames.map((name) => ({
-                queryKey: getPerformanceComparisonReportQueryKey({
-                    name,
-                    instanceId: getOrCreateInstanceId(),
-                    location,
-                    directory,
-                    params,
+            reportNames.map(
+                (name): UseQueryOptions<ComparisonReportResult, AxiosError> => ({
+                    queryKey: getPerformanceComparisonReportQueryKey({
+                        name,
+                        instanceId: getOrCreateInstanceId(),
+                        location,
+                        directory,
+                        params,
+                    }),
+                    queryFn: () => fetchComparisonReport(name, params),
+                    staleTime: Infinity,
                 }),
-                queryFn: () => fetchComparisonReport(name, params),
-                staleTime: Infinity,
-            })),
+            ),
         [reportNames, location, directory, params],
     );
 

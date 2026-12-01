@@ -15,11 +15,13 @@ import { ReportKind } from '../src/definitions/EventLogEvent';
 import { ReportLinkRole } from '../src/definitions/ReportLinks';
 import * as ReportQueryKeys from '../src/definitions/ReportQueryKeys';
 import {
-    DEVICE_META_QUERY_KEY,
-    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
-    PERFORMANCE_COUNTERS_QUERY_KEY,
-    PERFORMANCE_REPORT_QUERY_KEY,
+    getDeviceMetaQueryKey,
+    getLinkedPerformanceReportParams,
+    getPerformanceComparisonReportQueryKey,
+    getPerformanceCountersQueryKey,
+    getPerformanceReportQueryKey,
 } from '../src/functions/performanceReportQueryKey';
+import { SettledReportKind } from '../src/store/app';
 import { NPE_QUERY_KEY } from '../src/definitions/NPEData';
 import sumLinkedReportDeviceTimeUs from '../src/functions/linkedReportDeviceTime';
 import { makeRawPerfRow } from './helpers/perfRowFixtures';
@@ -32,6 +34,7 @@ const MEMORY_KEYS: QueryKey[] = [
     [ReportQueryKeys.REPORT_METADATA_QUERY_KEY, MEMORY_PATH],
     [ReportQueryKeys.REPORT_SOURCE_FILES_QUERY_KEY, MEMORY_PATH],
     [ReportQueryKeys.ALL_BUFFERS_QUERY_KEY, 'L1', MEMORY_PATH],
+    [ReportQueryKeys.BUFFERS_BY_OPERATION_QUERY_KEY, 'L1', MEMORY_PATH],
     [ReportQueryKeys.OPERATION_BUFFERS_QUERY_KEY, 3, MEMORY_PATH],
     [ReportQueryKeys.CLUSTER_DESCRIPTION_QUERY_KEY, MEMORY_PATH],
     [ReportQueryKeys.CLUSTER_TOPOLOGY_QUERY_KEY, MEMORY_PATH],
@@ -44,10 +47,10 @@ const MEMORY_KEYS: QueryKey[] = [
 ];
 
 const PERFORMANCE_KEYS: QueryKey[] = [
-    [PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME],
-    [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', 'local', '/reports', 'performance-b'],
-    [DEVICE_META_QUERY_KEY, 'instance', 'local', null, PERFORMANCE_NAME],
-    [PERFORMANCE_COUNTERS_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME, 7],
+    [ReportQueryKeys.PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME],
+    [ReportQueryKeys.PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', 'local', '/reports', 'performance-b'],
+    [ReportQueryKeys.DEVICE_META_QUERY_KEY, 'instance', 'local', null, PERFORMANCE_NAME],
+    [ReportQueryKeys.PERFORMANCE_COUNTERS_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME, 7],
     [ReportQueryKeys.PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY, 'instance', PERFORMANCE_NAME, 'local'],
     [ReportQueryKeys.NPE_MANIFEST_QUERY_KEY, { path: PERFORMANCE_NAME }],
     [ReportQueryKeys.REPORT_FINGERPRINTS_QUERY_KEY, ReportLinkRole.PERFORMANCE, PERFORMANCE_NAME, PERFORMANCE_NAME],
@@ -97,26 +100,43 @@ describe('dropReportCaches', () => {
         expect(cachedKeys(queryClient)).toEqual([...MEMORY_KEYS, ...OTHER_KEYS]);
     });
 
-    // A key added to `ReportQueryKeys.ts` but to neither side's set would outlive its report.
-    it.each(Object.entries(ReportQueryKeys).filter(([name]) => name !== 'REPORT_FINGERPRINTS_QUERY_KEY'))(
-        'puts %s on exactly one side',
-        (_name, key) => {
-            const sides = [ReportKind.PROFILER, ReportKind.PERFORMANCE].filter((kind) =>
-                isReportSideQuery([key], kind as ReportKind.PROFILER | ReportKind.PERFORMANCE),
-            );
+    const SIDES: SettledReportKind[] = [ReportKind.PROFILER, ReportKind.PERFORMANCE];
+    const sidesOf = (key: QueryKey) => SIDES.filter((kind) => isReportSideQuery(key, kind));
 
-            expect(sides).toHaveLength(1);
-        },
-    );
+    // A key named in `ReportQueryKeys.ts` but listed on neither side would outlive its report.
+    it.each(
+        Object.entries(ReportQueryKeys).filter(
+            ([name]) => name.endsWith('_QUERY_KEY') && name !== 'REPORT_FINGERPRINTS_QUERY_KEY',
+        ),
+    )('puts %s on exactly one side', (_name, key) => {
+        expect(sidesOf([key])).toHaveLength(1);
+    });
 
+    // The builders take their names from `ReportQueryKeys.ts`; this ties each one to the performance side.
     it.each([
-        DEVICE_META_QUERY_KEY,
-        PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
-        PERFORMANCE_COUNTERS_QUERY_KEY,
-        PERFORMANCE_REPORT_QUERY_KEY,
-    ])('puts the built %s key on the performance side', (key) => {
-        expect(isReportSideQuery([key], ReportKind.PERFORMANCE)).toBe(true);
-        expect(isReportSideQuery([key], ReportKind.PROFILER)).toBe(false);
+        [
+            'report',
+            getPerformanceReportQueryKey({
+                name: 'a',
+                instanceId: 'i',
+                location: null,
+                params: getLinkedPerformanceReportParams(),
+            }),
+        ],
+        [
+            'comparison',
+            getPerformanceComparisonReportQueryKey({
+                name: 'a',
+                instanceId: 'i',
+                location: null,
+                directory: null,
+                params: getLinkedPerformanceReportParams(),
+            }),
+        ],
+        ['device meta', getDeviceMetaQueryKey({ name: 'a', instanceId: 'i', location: null, directory: null })],
+        ['counters', getPerformanceCountersQueryKey({ name: 'a', instanceId: 'i', location: null, perfId: 1 })],
+    ])('puts the built %s key on the performance side', (_label, key) => {
+        expect(sidesOf(key)).toEqual([ReportKind.PERFORMANCE]);
     });
 
     it.each([ReportKind.PROFILER, ReportKind.PERFORMANCE] as const)(

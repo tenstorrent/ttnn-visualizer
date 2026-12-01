@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useAtom, useSetAtom } from 'jotai';
 import useLocalConnection from '../../hooks/useLocal';
 import {
+    SettledReportKind,
     activePerformanceReportAtom,
     activeProfilerReportAtom,
     performanceReportLocationAtom,
@@ -101,11 +102,12 @@ const directoryErrorStatus: ConnectionStatus = {
 const CHOOSE_DIRECTORY_LABEL = 'Choose directory...';
 
 /**
- * Whether a local folder is the report already active. Choosing it again keeps its cached
- * reads rather than dropping them and asking the server for the whole report a second time.
+ * Whether the local folder at `path` is the report already active. Choosing it again keeps its
+ * cached reads rather than dropping them and asking the server for the whole report a second
+ * time. A failed upload into it is the opposite case: see `dropAfterFailedUpload`.
  */
-const isActiveLocalReport = (active: ReportFolder | null, location: ReportLocation | null, folder: ReportFolder) =>
-    active?.path === folder.path && location === ReportLocation.LOCAL;
+const isActiveLocalReport = (active: ReportFolder | null, location: ReportLocation | null, path: string) =>
+    active?.path === path && location === ReportLocation.LOCAL;
 
 /** The parts a report delete differs by; the sequence around them is identical for both kinds. */
 interface DeleteReportOptions {
@@ -186,6 +188,23 @@ const LocalFolderOptions = () => {
         }
     };
 
+    /**
+     * A failed upload leaves the active report's cache alone, unless it went into the active
+     * report's own folder: locally an upload lands under its folder name, so it may have
+     * overwritten some of that report's files before it was refused, or its refusal removed
+     * them. The cache would then answer from the files that were there before.
+     */
+    const dropAfterFailedUpload = (kind: SettledReportKind, files: FileList) => {
+        const [active, location] =
+            kind === ReportKind.PROFILER
+                ? [activeProfilerReport, profilerReportLocation]
+                : [activePerformanceReport, performanceReportLocation];
+
+        if (isActiveLocalReport(active, location, getFolderName(files))) {
+            dropReportCaches(queryClient, kind);
+        }
+    };
+
     const handleReportDirectoryOpen = async (e: ChangeEvent<HTMLInputElement>) => {
         if (!e.target.files?.length) {
             return;
@@ -216,6 +235,7 @@ const LocalFolderOptions = () => {
             if (response?.data?.status != null && response.data.status !== ConnectionTestStates.OK) {
                 setProfilerFolder(invalidReportStatus);
                 recordReportLoadFailed(ReportKind.PROFILER, ReportLoadFailureReason.MISSING_FILE);
+                dropAfterFailedUpload(ReportKind.PROFILER, files);
                 return;
             }
 
@@ -243,8 +263,8 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setProfilerFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PROFILER, getReportLoadFailureReason(err));
+            dropAfterFailedUpload(ReportKind.PROFILER, files);
         } finally {
-            // Nothing is dropped on failure: the active report is still the one on screen.
             setIsUploadingReport(false);
         }
     };
@@ -279,6 +299,7 @@ const LocalFolderOptions = () => {
             if (response?.data?.status !== ConnectionTestStates.OK) {
                 setPerformanceFolder(directoryErrorStatus);
                 recordReportLoadFailed(ReportKind.PERFORMANCE, ReportLoadFailureReason.MISSING_FILE);
+                dropAfterFailedUpload(ReportKind.PERFORMANCE, files);
             } else {
                 const fileName = getFolderName(files);
                 setPerformanceDataUploadLabel(`${files.length} files uploaded`);
@@ -294,6 +315,7 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setPerformanceFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PERFORMANCE, getReportLoadFailureReason(err));
+            dropAfterFailedUpload(ReportKind.PERFORMANCE, files);
         } finally {
             setIsPerformanceUploading(false);
         }
@@ -310,7 +332,7 @@ const LocalFolderOptions = () => {
                 createDataIntegrityWarning(folder);
             }
 
-            if (!isActiveLocalReport(activeProfilerReport, profilerReportLocation, folder)) {
+            if (!isActiveLocalReport(activeProfilerReport, profilerReportLocation, folder.path)) {
                 dropReportCaches(queryClient, ReportKind.PROFILER);
             }
 
@@ -370,7 +392,7 @@ const LocalFolderOptions = () => {
                     active_report: { performance_name: folder.path, performance_location: ReportLocation.LOCAL },
                 });
 
-                if (!isActiveLocalReport(activePerformanceReport, performanceReportLocation, folder)) {
+                if (!isActiveLocalReport(activePerformanceReport, performanceReportLocation, folder.path)) {
                     dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 }
 

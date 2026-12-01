@@ -4,7 +4,7 @@
 
 import { Classes } from '@blueprintjs/core';
 import { AxiosError, HttpStatusCode } from 'axios';
-import { Query, QueryClient } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestProviders } from './helpers/TestProviders';
@@ -42,8 +42,7 @@ import createMockFile, { MOCK_FOLDER } from './helpers/createMockFile';
 import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
 import { PENDING_REPORT_LOADS_PROBE_TEST_ID, getProbedPendingReportLoads } from './helpers/pendingReportLoads';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
-import { OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
-import { PERFORMANCE_REPORT_QUERY_KEY } from '../src/functions/performanceReportQueryKey';
+import { DroppedSide, getDroppedSides } from './helpers/droppedSides';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
 
 const WAIT_FOR_OPTIONS = { timeout: 1000 };
@@ -1043,31 +1042,18 @@ it('surfaces an error toast and keeps the report when the performance delete fai
 
 // A report's cached queries go only when another report of the same kind replaces it (#2458).
 describe('report caches', () => {
-    type DroppedSide = 'memory' | 'performance';
-
-    const MEMORY_QUERY: Pick<Query, 'queryKey'> = { queryKey: [OPERATIONS_QUERY_KEY, '/memory'] };
-    const PERFORMANCE_QUERY: Pick<Query, 'queryKey'> = { queryKey: [PERFORMANCE_REPORT_QUERY_KEY, 'instance'] };
-
-    let drops: { sides: DroppedSide[]; pendingAtDrop: string }[] = [];
+    // `pendingAtDrop` is which kinds were already marked pending when the drop ran.
+    let drops: { sides: DroppedSide[]; pendingAtDrop: string[] }[] = [];
 
     beforeEach(() => {
         drops = [];
         vi.spyOn(QueryClient.prototype, 'clear');
         vi.spyOn(QueryClient.prototype, 'removeQueries').mockImplementation(function record(filters) {
-            const predicate = filters?.predicate as ((query: Query) => boolean) | undefined;
-            const sides: DroppedSide[] = [];
-
-            if (predicate?.(MEMORY_QUERY as Query)) {
-                sides.push('memory');
-            }
-
-            if (predicate?.(PERFORMANCE_QUERY as Query)) {
-                sides.push('performance');
-            }
-
             drops.push({
-                sides,
-                pendingAtDrop: screen.queryByTestId(PENDING_REPORT_LOADS_PROBE_TEST_ID)?.textContent ?? '',
+                sides: getDroppedSides(filters),
+                pendingAtDrop: screen.queryByTestId(PENDING_REPORT_LOADS_PROBE_TEST_ID)
+                    ? Object.keys(getProbedPendingReportLoads())
+                    : [],
             });
         });
     });
@@ -1147,13 +1133,66 @@ describe('report caches', () => {
         expectNothingDropped();
     });
 
+    // An upload lands under its folder name locally, so one into the active report's folder may
+    // have replaced some of its files before it failed.
+    const FAILED_UPLOADS = [
+        {
+            label: 'memory',
+            atoms: [activeProfilerReportAtom, profilerReportLocationAtom] as const,
+            fail: () => mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed')),
+            upload: () => uploadMemoryReport(),
+            sides: ['memory'],
+        },
+        {
+            label: 'performance',
+            atoms: [activePerformanceReportAtom, performanceReportLocationAtom] as const,
+            fail: () =>
+                mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed'))),
+            upload: () => uploadPerformanceReport(),
+            sides: ['performance'],
+        },
+    ];
+
+    it.each(FAILED_UPLOADS)(
+        'drops the active $label report when an upload into its folder fails',
+        async ({ atoms: [activeAtom, locationAtom], fail, upload, sides }) => {
+            fail();
+            renderSelector([
+                [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                [locationAtom, ReportLocation.LOCAL],
+            ]);
+
+            upload();
+
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+            expect(drops.map((drop) => drop.sides)).toEqual([sides]);
+        },
+    );
+
+    // The remote copy lives in another folder, which the upload cannot have touched.
+    it.each(FAILED_UPLOADS)(
+        'keeps a remote $label report of the same name cached when an upload fails',
+        async ({ atoms: [activeAtom, locationAtom], fail, upload }) => {
+            fail();
+            renderSelector([
+                [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                [locationAtom, ReportLocation.REMOTE],
+            ]);
+
+            upload();
+
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+            expectNothingDropped();
+        },
+    );
+
     it('drops only the memory report on a memory upload, before marking it pending', async () => {
         renderSelector();
 
         uploadMemoryReport();
 
         await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
-        expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: '{}' }]);
+        expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: [] }]);
         expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
     });
 
@@ -1166,7 +1205,7 @@ describe('report caches', () => {
             () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
             WAIT_FOR_OPTIONS,
         );
-        expect(drops).toEqual([{ sides: ['performance'], pendingAtDrop: '{}' }]);
+        expect(drops).toEqual([{ sides: ['performance'], pendingAtDrop: [] }]);
         expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
     });
 

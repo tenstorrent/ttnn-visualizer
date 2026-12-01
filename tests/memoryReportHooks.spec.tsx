@@ -105,7 +105,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useTensors', () => useTensors(), ['get-tensors', REMOTE_REPORT.path, 'all']],
     ['useDevices', () => useDevices(), ['get-devices', REMOTE_REPORT.path]],
-    ['useBuffers', () => useBuffers(BufferType.L1), ['fetch-all-buffers', BufferType.L1, REMOTE_REPORT]],
+    ['useBuffers', () => useBuffers(BufferType.L1), ['fetch-buffers-by-operation', BufferType.L1, REMOTE_REPORT.path]],
 ];
 
 const renderForRemoteReport = (useHook: () => unknown) => {

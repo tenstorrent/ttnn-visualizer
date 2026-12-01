@@ -3,6 +3,12 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { ReportLocation } from '../definitions/Reports';
+import {
+    DEVICE_META_QUERY_KEY,
+    PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
+    PERFORMANCE_COUNTERS_QUERY_KEY,
+    PERFORMANCE_REPORT_QUERY_KEY,
+} from '../definitions/ReportQueryKeys';
 import { StackedGroupBy } from '../definitions/StackedPerfTable';
 import { Signpost } from '../model/Signpost';
 
@@ -128,11 +134,6 @@ interface PerformanceReportQueryKeyInput {
     location: ReportLocation | null;
     params: PerformanceReportParams;
 }
-
-export const PERFORMANCE_REPORT_QUERY_KEY = 'get-performance-report';
-export const PERFORMANCE_COMPARISON_REPORT_QUERY_KEY = 'get-performance-comparison-report';
-export const DEVICE_META_QUERY_KEY = 'get-device-log-meta';
-export const PERFORMANCE_COUNTERS_QUERY_KEY = 'get-performance-counters';
 
 export const getPerformanceReportQueryKey = ({
     name,
