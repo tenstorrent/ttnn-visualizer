@@ -15,7 +15,6 @@ import {
     useReactFlow,
     useStoreApi,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import {

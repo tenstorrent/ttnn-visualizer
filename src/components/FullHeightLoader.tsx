@@ -5,7 +5,9 @@
 import LoadingSpinner from './LoadingSpinner';
 
 interface FullHeightLoaderProps {
-    // What is loading, announced to screen readers: the spinner itself is only animated dots
+    // What is loading, as the status region's accessible name: the spinner itself is only animated dots.
+    // A region inserted with its content already in place is not reliably announced, so this names it
+    // for anyone who reaches it rather than promising an announcement.
     label: string;
     testId?: string;
 }

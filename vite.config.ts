@@ -37,7 +37,8 @@ export default defineConfig(({ command }) => {
                         ) {
                             return 'vis';
                         }
-                        if (id.includes('@xyflow')) {
+                        // React Flow's stylesheet is imported from main.tsx; in the xyflow chunk it would pull the JS onto the entry page.
+                        if (id.includes('@xyflow') && !/\.css(\?|$)/.test(id)) {
                             return 'xyflow';
                         }
                         if (id.includes('@blueprintjs')) {

@@ -13,13 +13,18 @@ const CHUNK_RELOAD_COOLDOWN_MS = 60_000;
  * It reloads at most once a minute, so a chunk that is missing for good, or a module that throws on
  * evaluation, lands on `ErrorPage` instead of looping. A timestamp rather than a flag, so nothing
  * has to clear it and a second deploy later in the same tab recovers too. Where storage is blocked
- * it can't bound the reloads, so it doesn't reload and the original error goes to `ErrorPage`.
+ * it can't bound the reloads, so it doesn't reload and the original error goes to `ErrorPage`. Nor
+ * does it reload while the browser is offline: that would swap the app for the browser's offline page.
  * @returns whether the tab is reloading.
  */
 export const reloadAfterChunkError = (
     reload: () => void = () => window.location.reload(),
     now: number = Date.now(),
 ): boolean => {
+    if (navigator.onLine === false) {
+        return false;
+    }
+
     try {
         const lastReloadAt = Number(sessionStorage.getItem(CHUNK_RELOAD_AT_KEY));
 

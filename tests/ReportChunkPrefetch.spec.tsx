@@ -98,6 +98,9 @@ describe('ReportChunkPrefetch', () => {
 
         act(() => store.set(activePerformanceReportAtom, REPORT_A));
         await act(() => vi.advanceTimersByTimeAsync(PREFETCH_FALLBACK_DELAY_MS));
+        // Clearing the report in between re-runs the effect, so only the page-load guard stops a second prefetch
+        act(() => store.set(activePerformanceReportAtom, null));
+        await act(() => vi.advanceTimersByTimeAsync(PREFETCH_FALLBACK_DELAY_MS));
         act(() => store.set(activePerformanceReportAtom, REPORT_B));
         await act(() => vi.advanceTimersByTimeAsync(PREFETCH_FALLBACK_DELAY_MS));
 

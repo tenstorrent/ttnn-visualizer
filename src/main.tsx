@@ -6,6 +6,9 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FocusStyleManager, OverlaysProvider } from '@blueprintjs/core';
+// React Flow's base sheet goes first, as it did before the pages were split out: the graph's
+// stylesheets override it at equal specificity, so they have to come after it in the CSS bundle.
+import '@xyflow/react/dist/style.css';
 import './index.scss';
 import { HelmetProvider } from 'react-helmet-async';
 import { RouterProvider, createBrowserRouter } from 'react-router';

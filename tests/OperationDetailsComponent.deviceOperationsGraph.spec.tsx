@@ -3,18 +3,12 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { Suspense } from 'react';
 import { Classes } from '@blueprintjs/core';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import OperationDetailsComponent from '../src/components/operation-details/OperationDetailsComponent';
-import FullHeightLoader from '../src/components/FullHeightLoader';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { Node, NodeType } from '../src/model/APIData';
-import { TestProviders } from './helpers/TestProviders';
-import { buildOperationDetailsData } from './helpers/operationDetailsFixtures';
-
-const apiMock = vi.hoisted(() => ({ deviceOperations: [] as Node[] }));
+import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
+import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
 // Holds the dialog's chunk "in flight" until the case releases it, and records that it was asked for.
 const graphChunk = vi.hoisted(() => {
@@ -26,32 +20,7 @@ const graphChunk = vi.hoisted(() => {
     return { requested: false, loaded, release: () => release() };
 });
 
-vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: () => ({ data: [{ id: 0 }, { id: 1 }].map((op) => ({ ...op, name: 'op' })) }),
-    useGetL1StartMarker: () => 0,
-    useGetL1SmallMarker: () => 1_500_000,
-    useTensors: () => ({ data: [] }),
-    useOperationDetails: (operationId: number) => ({
-        operationDetails: {
-            data: buildOperationDetailsData({
-                id: operationId,
-                name: 'ttnn.conv2d',
-                device_operations: apiMock.deviceOperations,
-            }),
-            isLoading: false,
-            status: 'success',
-        },
-    }),
-    usePreviousOperationDetails: (operationId: number) => ({
-        operationDetails: { data: buildOperationDetailsData({ id: operationId - 1 }), isLoading: false },
-    }),
-    useGetTensorDeallocationReportByOperation: () => ({
-        lateDeallocationsByOperation: new Map(),
-        nonDeallocatedTensorList: new Map(),
-        status: 'success',
-        operationRange: null,
-    }),
-}));
+vi.mock('../src/hooks/useAPI', async () => (await import('./helpers/operationDetailsPageMocks')).useAPIMock);
 
 // The dialog's module resolves only when the case releases it, as a slow chunk would.
 vi.mock('../src/components/operation-details/DeviceOperationsGraphComponent', async () => {
@@ -71,42 +40,15 @@ vi.mock('../src/components/operation-details/TensorDetailsList', () => ({ defaul
 vi.mock('../src/components/OperationArguments', () => ({ default: () => null }));
 vi.mock('../src/components/OperationDetailsNavigation', () => ({ default: () => null }));
 
-const deviceOperation = {
-    id: 0,
-    node_type: NodeType.function_start,
-    params: { name: 'Conv2dDeviceOperation' },
-    connections: [],
-    inputs: [],
-    outputs: [],
-    stacking_level: 0,
-} as unknown as Node;
-
-// The page's own boundary stands in for Layout's, so a suspension that escaped the dialog's would show.
-const renderOperation = () =>
-    render(
-        <TestProviders>
-            <Suspense
-                fallback={
-                    <FullHeightLoader
-                        label='Loading page'
-                        testId={TEST_IDS.ROUTE_LOADING_FALLBACK}
-                    />
-                }
-            >
-                <OperationDetailsComponent operationId={1} />
-            </Suspense>
-        </TestProviders>,
-    );
-
 afterEach(() => {
     cleanup();
-    apiMock.deviceOperations = [];
+    operationDetailsApi.deviceOperations = [];
 });
 
 describe('OperationDetailsComponent device operations graph', () => {
     it('loads the graph on demand, keeping the page up while it loads', async () => {
-        apiMock.deviceOperations = [deviceOperation];
-        renderOperation();
+        operationDetailsApi.deviceOperations = [deviceOperation];
+        renderOperationDetailsPage();
         const button = screen.getByRole('button', { name: /device operations graph view/i });
 
         expect(graphChunk.requested).toBe(false);
@@ -130,7 +72,7 @@ describe('OperationDetailsComponent device operations graph', () => {
     });
 
     it('offers no graph, and prints no stray count, for an operation without device operations', () => {
-        renderOperation();
+        renderOperationDetailsPage();
 
         expect(screen.queryByRole('button', { name: /device operations graph view/i })).toBeNull();
         // `length && …` rendered the 0 itself as a text node beside the heading

@@ -55,6 +55,16 @@ describe('reloadAfterChunkError', () => {
         expect(sessionStorage.getItem(CHUNK_RELOAD_AT_KEY)).toBe('1000000');
     });
 
+    it('does not reload while the browser is offline, leaving the error to ErrorPage', () => {
+        vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+        const reload = vi.fn();
+
+        expect(reloadAfterChunkError(reload, 1_000_000)).toBe(false);
+
+        expect(reload).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem(CHUNK_RELOAD_AT_KEY)).toBeNull();
+    });
+
     it('reloads at most once a minute, so a chunk missing for good cannot loop', () => {
         const reload = vi.fn();
 
