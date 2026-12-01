@@ -19,7 +19,7 @@ export interface MemberDeviceTime {
     linkedCount: number;
 }
 
-/** `linkedCount` counts operations with a device time, zero included, though the overlay's aggregator drops zeros. */
+/** `linkedCount` counts operations with any device time, zero included; the aggregator drops non-positive ones. */
 export const summariseMemberDeviceTime = (
     operationIds: readonly number[],
     deviceTimeNsOf: (operationId: number) => number | undefined,
