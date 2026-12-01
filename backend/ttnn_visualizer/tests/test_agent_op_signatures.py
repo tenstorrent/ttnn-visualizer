@@ -113,7 +113,8 @@ def test_a_short_row_reads_the_cells_it_has_and_shifts_no_position():
 
 def test_rows_are_numbered_as_the_report_numbers_them():
     """tt-perf-report numbers a report row by its pandas index: an empty or a
-    whitespace-only line is no row, and a quoted newline does not start one."""
+    whitespace-only line is no row, a quoted blank cell is one, and a quoted newline
+    does not start one."""
     text = "\n".join(
         [
             OLDER_HEADER,
@@ -121,6 +122,7 @@ def test_rows_are_numbered_as_the_report_numbers_them():
             "",
             '"B\nwith a newline",1,1,2,2,TILE,BFLOAT16,DEV_0_L1_INTERLEAVED' + "," * 14,
             " \t ",
+            '" \t "',
             "C,1,1,3,3,TILE,BFLOAT16,DEV_0_L1_INTERLEAVED" + "," * 14,
         ]
     )
@@ -128,10 +130,11 @@ def test_rows_are_numbered_as_the_report_numbers_them():
     signatures = read_signatures(io.StringIO(text)).by_position
     rows = pd.read_csv(io.StringIO(text), low_memory=False)
 
-    assert len(signatures) == len(rows) == 3
-    assert [signature.split()[1] for signature in signatures] == [
+    assert len(signatures) == len(rows) == 4
+    assert [signature and signature.split()[1] for signature in signatures] == [
         "1x1x1x1",
         "1x1x2x2",
+        None,
         "1x1x3x3",
     ]
 

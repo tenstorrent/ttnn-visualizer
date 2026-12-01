@@ -87,12 +87,21 @@ describe('device-operation chip', () => {
         const chip = screen.getByRole('button', { name: 'Show 7 device operations' });
 
         fireEvent.mouseDown(chip);
-        fireEvent.click(chip);
+        fireEvent.click(chip, { detail: 1 });
         document.removeEventListener('mousedown', onMouseDownAbove);
 
         expect(chip).toHaveAttribute('type', 'button');
-        expect(toggle).toHaveBeenCalledExactlyOnceWith(14);
+        expect(toggle).toHaveBeenCalledExactlyOnceWith(14, { fromKeyboard: false });
         expect(onMouseDownAbove).not.toHaveBeenCalled();
+    });
+
+    it('says when a toggle came from the keyboard, so focus can follow the rebuilt node', () => {
+        const toggle = renderDeviceOpChip(false);
+
+        // Enter, Space and assistive tech click with no pointer behind it.
+        fireEvent.click(screen.getByRole('button', { name: 'Show 7 device operations' }), { detail: 0 });
+
+        expect(toggle).toHaveBeenCalledExactlyOnceWith(14, { fromKeyboard: true });
     });
 });
 
@@ -109,11 +118,14 @@ describe('folded block chip', () => {
         expect(chip).toHaveAttribute('aria-expanded', String(isExpanded));
     });
 
-    it('toggles its own block', () => {
+    it.each([
+        [1, false],
+        [0, true],
+    ])('toggles its own block (click detail %s)', (detail, fromKeyboard) => {
         const toggle = renderBlockChip(false);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Expand 4 operations' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand 4 operations' }), { detail });
 
-        expect(toggle).toHaveBeenCalledExactlyOnceWith('block:12');
+        expect(toggle).toHaveBeenCalledExactlyOnceWith('block:12', { fromKeyboard });
     });
 });
