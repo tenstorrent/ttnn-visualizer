@@ -15,10 +15,7 @@ import {
     BufferData,
     BuffersByOperation,
     DeviceInfo,
-    DeviceOperationNodeType,
-    DeviceOperationParams,
     Instance,
-    NodeType,
     OperationDescription,
     OperationDetailsData,
     ReportError,
@@ -52,8 +49,7 @@ import { OperationHardwareCounters } from '../model/HardwareCounters';
 import { L1PressureResult } from '../model/L1Pressure';
 import { buildL1PressureResult } from '../functions/l1Pressure';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
-import { isDeviceOperation } from '../functions/filterOperations';
-import { getLinkableDeviceOperations } from '../functions/linkableDeviceOperations';
+import { getDeviceOperationNames, getLinkableDeviceOperations } from '../functions/linkableDeviceOperations';
 import { normalizeBufferPagesResponse } from '../functions/normalizeBufferPagesResponse';
 import { filterByOperationRange, isInOperationRange } from '../functions/filterByOperationRange';
 import {
@@ -201,16 +197,6 @@ const fetchOperationDetails = async (reportId: string | null, id: number | null)
     };
 };
 
-const getDeviceOperationNameList = (operation: OperationDescription, nodeType: DeviceOperationNodeType): string[] => {
-    if (!Array.isArray(operation.device_operations)) {
-        return [];
-    }
-
-    return operation.device_operations
-        .filter((op) => op.node_type === nodeType && isDeviceOperation(op.params.name))
-        .map((op) => (op.params as DeviceOperationParams).name);
-};
-
 const fetchOperations = async (reportId: string | null): Promise<OperationDescription[]> => {
     const tensorList: Map<number, Tensor> = new Map<number, Tensor>();
     const operationList = await fetchMemoryReportData<OperationDescription[]>(Endpoints.OPERATIONS_LIST, reportId);
@@ -250,7 +236,7 @@ const fetchOperations = async (reportId: string | null): Promise<OperationDescri
             outputs,
             inputs,
             arguments: argumentsWithParsedValues,
-            deviceOperationNameList: getDeviceOperationNameList(operation, NodeType.function_start),
+            deviceOperationNameList: getDeviceOperationNames(operation.device_operations),
             processedConnections: processInputsOutputs(operation.device_operations),
         } as OperationDescription;
     });

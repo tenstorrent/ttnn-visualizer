@@ -524,6 +524,19 @@ class DatabaseQueries:
         rows = self._query_table("captured_graph", filters, select_clause=select_clause)
         return [DeviceOperation(*row) for row in rows]
 
+    def iter_device_operations(
+        self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
+    ) -> Iterator[DeviceOperation]:
+        """`query_device_operations`, streamed: the graphs are most of a report's
+        text, so a caller reading every one holds one row at a time."""
+        if not self._check_table_exists("captured_graph"):
+            return
+        select_clause = self._dataclass_select_clause("captured_graph", DeviceOperation)
+        for row in self.query_runner.iter_query(
+            *self._table_query("captured_graph", filters, select_clause=select_clause)
+        ):
+            yield DeviceOperation(*row)
+
     def query_captured_graph_size(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
     ) -> int:

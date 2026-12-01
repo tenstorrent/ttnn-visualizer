@@ -39,20 +39,27 @@ def _captured_graph_fragment(captured_graph):
     return orjson.Fragment(captured_graph)
 
 
-def _stack_trace_for_operation(stack_traces_by_key, operation):
+def _for_operation(values_by_key, operation, default=None):
+    """The value at the operation's `(operation_id, rank)`, else at rank 0.
+
+    Unlike `rank_or_zero`, a key present at the operation's rank wins even when its
+    value is `None`: a trace recorded as NULL at that rank is no trace, not a reason
+    to read rank 0's.
+    """
     key = (operation.operation_id, operation.rank)
-    if key in stack_traces_by_key:
-        return stack_traces_by_key[key]
-    return stack_traces_by_key.get((operation.operation_id, 0))
+    if key in values_by_key:
+        return values_by_key[key]
+    return values_by_key.get((operation.operation_id, 0), default)
+
+
+def _stack_trace_for_operation(stack_traces_by_key, operation):
+    return _for_operation(stack_traces_by_key, operation)
 
 
 def _stack_trace_source_file_id_for_operation(
     stack_trace_source_file_ids_by_key, operation
 ):
-    key = (operation.operation_id, operation.rank)
-    if key in stack_trace_source_file_ids_by_key:
-        return stack_trace_source_file_ids_by_key[key]
-    return stack_trace_source_file_ids_by_key.get((operation.operation_id, 0))
+    return _for_operation(stack_trace_source_file_ids_by_key, operation)
 
 
 def error_key(operation: Operation) -> Tuple[int, int, str]:
@@ -119,10 +126,7 @@ def serialize_error_records(
 
 
 def _device_ops_for_operation(device_ops_by_key, operation):
-    key = (operation.operation_id, operation.rank)
-    if key in device_ops_by_key:
-        return device_ops_by_key[key]
-    return device_ops_by_key.get((operation.operation_id, 0), _EMPTY_DEVICE_OPERATIONS)
+    return _for_operation(device_ops_by_key, operation, _EMPTY_DEVICE_OPERATIONS)
 
 
 def serialize_operations(
@@ -192,6 +196,72 @@ def serialize_operations(
             }
         )
     return results
+
+
+GraphSummary = Dict[str, object]
+TraceSummary = Tuple[Optional[Dict[str, object]], Optional[int]]
+
+_EMPTY_GRAPH_SUMMARY: GraphSummary = {
+    "device_operation_names": [],
+    "linkable_device_operations": {"starts": [], "ends": []},
+}
+_EMPTY_TRACE_SUMMARY: TraceSummary = (None, None)
+
+
+class UnreadableOperationGraphError(ValueError):
+    """An operation's captured graph is not JSON, so the full list could not be read."""
+
+    def __init__(self, operation_id: int):
+        super().__init__(
+            f"Operation {operation_id}'s captured graph is not valid JSON."
+        )
+        self.operation_id = operation_id
+
+
+def serialize_operation_summaries(
+    operations: Iterable[Operation],
+    graph_summaries_by_key: Mapping[Tuple[int, int], Optional[GraphSummary]],
+    trace_summaries_by_key: Mapping[Tuple[int, int], TraceSummary],
+    error_records: Iterable[ErrorRecord],
+) -> Dict[str, object]:
+    """`GET /api/operation-summaries`: per operation, the fields the app shell reads. #2460
+
+    Each operation's graph and trace are chosen as `serialize_operations` chooses them,
+    at its rank and else at rank 0, so a multi-host report summarises the graph and
+    trace the full list sends. A graph summary of `None` is a graph that is not JSON,
+    raised as `UnreadableOperationGraphError`.
+
+    The envelope is #1574's paginated one, so paging can follow without a new shape;
+    every operation is one page for now.
+    """
+    operations = list(operations)
+    errors_by_operation = select_errors_by_operation(error_records, operations)
+
+    results = []
+    for operation in operations:
+        graph = _for_operation(graph_summaries_by_key, operation, _EMPTY_GRAPH_SUMMARY)
+        if graph is None:
+            raise UnreadableOperationGraphError(operation.operation_id)
+        site, source_file_id = _for_operation(
+            trace_summaries_by_key, operation, _EMPTY_TRACE_SUMMARY
+        )
+        results.append(
+            {
+                "id": operation.operation_id,
+                "name": operation.name,
+                "rank": operation.rank,
+                "call_site": site,
+                "stack_trace_source_file_id": source_file_id,
+                **graph,
+                "has_error": error_key(operation) in errors_by_operation,
+            }
+        )
+    return {
+        "operations": results,
+        "next_cursor": None,
+        "has_more": False,
+        "total_count": len(results),
+    }
 
 
 def serialize_inputs_outputs(

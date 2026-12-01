@@ -122,6 +122,12 @@ from ttnn_visualizer.npe_index import (
     read_summary,
     read_window,
 )
+from ttnn_visualizer.operation_summaries import (
+    call_site,
+    device_operation_names,
+    graph_nodes,
+    linkable_device_operations,
+)
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -133,6 +139,8 @@ from ttnn_visualizer.report_source_file import (
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
+    GraphSummary,
+    UnreadableOperationGraphError,
     select_error_for_operation,
     serialize_buffer,
     serialize_buffer_chunks,
@@ -140,6 +148,7 @@ from ttnn_visualizer.serializers import (
     serialize_error_records,
     serialize_operation,
     serialize_operation_buffers,
+    serialize_operation_summaries,
     serialize_operations,
     serialize_operations_buffers,
     serialize_tensors,
@@ -566,6 +575,63 @@ def operation_list(instance: Instance):
             orjson.dumps(serialized_operations),
             mimetype="application/json",
         )
+
+
+@api.route("/operation-summaries", methods=["GET"])
+@with_instance
+@timer
+def operation_summaries(instance: Instance):
+    """Every operation's id, name, call site, device operations and error flag. #2460
+
+    What the app shell reads of each operation, without the captured graph and stack
+    trace text that make up most of `GET /operations`. Graphs and traces are streamed
+    and reduced row by row, so the route holds one of each at a time.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+        if rejected is not None:
+            return rejected
+        operations = list(
+            db.query_operations(db.merge_rank_filter("operations", None, rank))
+        )
+        operations.sort(key=lambda o: o.operation_id)
+
+        # Keyed and overwritten in table order, so a repeated key keeps its last
+        # row, as `serialize_operations`' dicts do.
+        graph_summaries: Dict[Tuple[int, int], Optional[GraphSummary]] = {}
+        for device_operation in db.iter_device_operations(
+            db.merge_rank_filter("captured_graph", None, rank)
+        ):
+            nodes = graph_nodes(device_operation.captured_graph)
+            graph_summaries[(device_operation.operation_id, device_operation.rank)] = (
+                None
+                if nodes is None
+                else {
+                    "device_operation_names": device_operation_names(nodes),
+                    "linkable_device_operations": linkable_device_operations(nodes),
+                }
+            )
+
+        trace_summaries = {
+            (trace.operation_id, trace.rank): (
+                call_site(trace.stack_trace),
+                trace.source_file_id,
+            )
+            for trace in db.iter_stack_traces(
+                db.merge_rank_filter("stack_traces", None, rank)
+            )
+        }
+
+        error_records = _query_error_records(db, None, rank)
+
+        try:
+            summaries = serialize_operation_summaries(
+                operations, graph_summaries, trace_summaries, error_records
+            )
+        except UnreadableOperationGraphError as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(summaries), mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])

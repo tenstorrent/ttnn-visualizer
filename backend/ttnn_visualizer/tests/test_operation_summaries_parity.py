@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""Parity between the operation summaries and what the app derives from the full list. #2460
+
+`operation_summaries.py` restates, for `GET /api/operation-summaries`, three things the app
+computes at fetch from `GET /api/operations`: `getLinkableDeviceOperations` and
+`getDeviceOperationNames` (`src/functions/linkableDeviceOperations.ts`), which the
+report link and the operations filter read, and `getCallSiteFrame`
+(`src/functions/stackTraceSource.ts`), which labels and opens an operation's source.
+This test feeds the port curated and seeded graphs and traces and writes its answers to
+a golden file; `tests/operationSummariesParity.spec.ts` asserts the app's functions give
+the same answers from the same inputs.
+
+Graphs are held as the app reads them, after the `counter` rename, which
+`test_operation_summaries.py` pins through the route. Only inputs where the two sides
+are meant to agree: no frame on line 0 or past `2**31` (`failures.call_site` reads those
+as no call site, where the app labels them), and no name or trace that is not a string
+(the app's functions assume one).
+
+    pnpm run agent:parity-golden    <- regenerates tests/data/operationSummariesParity.json
+"""
+
+import json
+import random
+from typing import Dict, List, Optional
+
+from ttnn_visualizer.operation_summaries import (
+    call_site,
+    device_operation_names,
+    graph_nodes,
+    linkable_device_operations,
+)
+from ttnn_visualizer.tests.parity_golden import Golden
+
+GOLDEN = Golden("operationSummariesParity", __file__)
+_SEED = 2460
+_SEEDED_GRAPHS = 200
+
+# Device operations, and names the device operation filter leaves out.
+_NAMES = (
+    "BinaryDeviceOperation",
+    "MatmulDeviceOperation",
+    "ttnn::add",
+    "ttnn.add",
+    "tt::tt_metal::Program",
+    "aten::add (torch)",
+    "",
+)
+_OTHER_NODE_TYPES = ("capture_start", "capture_end", "buffer_allocate", "tensor")
+
+
+def _start(node_id: object, name: Optional[str], **params) -> Dict:
+    node: Dict = {"id": node_id, "node_type": "function_start", "params": dict(params)}
+    if name is not None:
+        node["params"]["name"] = name
+    return node
+
+
+def _end(node_id: object, name: Optional[str], **params) -> Dict:
+    node = _start(node_id, name, **params)
+    node["node_type"] = "function_end"
+    return node
+
+
+_CURATED_GRAPHS: List[List[Dict]] = [
+    [],
+    # A device operation inside the composite that launches it.
+    [
+        _start(0, "ttnn::add"),
+        _start(1, "BinaryDeviceOperation"),
+        _end(2, "BinaryDeviceOperation"),
+        _end(3, "ttnn::add"),
+    ],
+    # Nested device operations: the child closes first, so the orders differ.
+    [
+        _start(0, "MatmulDeviceOperation"),
+        _start(1, "BinaryDeviceOperation"),
+        _end(2, "BinaryDeviceOperation"),
+        _end(3, "MatmulDeviceOperation"),
+    ],
+    # Sequential scopes of one name pair each end with the latest open start.
+    [
+        _start(0, "BinaryDeviceOperation"),
+        _end(1, "BinaryDeviceOperation"),
+        _start(2, "BinaryDeviceOperation"),
+        _end(3, "BinaryDeviceOperation"),
+    ],
+    # Aborted, as a string and as a boolean, and a value that is neither.
+    [
+        _start(0, "MatmulDeviceOperation"),
+        _end(1, "MatmulDeviceOperation", aborted="true"),
+        _start(2, "BinaryDeviceOperation"),
+        _end(3, "BinaryDeviceOperation", aborted=True),
+        _start(4, "BinaryDeviceOperation"),
+        _end(5, "BinaryDeviceOperation", aborted="false"),
+    ],
+    # A start no end closes, as an older capture leaves a failed launch.
+    [
+        _start(0, "MatmulDeviceOperation"),
+        _start(1, "BinaryDeviceOperation"),
+        _end(2, "BinaryDeviceOperation"),
+    ],
+    # An end with no start of its name.
+    [_end(0, "BinaryDeviceOperation"), _start(1, "MatmulDeviceOperation")],
+    # Nameless lifecycle nodes pair with each other and are no device operation.
+    [
+        _start(0, None),
+        _start(1, "BinaryDeviceOperation"),
+        _end(2, "BinaryDeviceOperation"),
+        _end(3, None),
+    ],
+    # A nameless end closes no named start.
+    [_start(0, "BinaryDeviceOperation"), _end(1, None)],
+    # Params that are not an object, and a node with no id.
+    [
+        {"id": 0, "node_type": "function_start", "params": None},
+        {"node_type": "function_start", "params": {"name": "BinaryDeviceOperation"}},
+        {
+            "id": 2,
+            "node_type": "function_end",
+            "params": {"name": "BinaryDeviceOperation"},
+        },
+        {"id": 3, "node_type": "function_end"},
+    ],
+    # Other node types between the lifecycle nodes.
+    [
+        {"id": 0, "node_type": "capture_start", "params": {}},
+        _start(1, "BinaryDeviceOperation"),
+        {"id": 2, "node_type": "buffer_allocate", "params": {"name": "x"}},
+        _end(3, "BinaryDeviceOperation"),
+        {"id": 4, "node_type": "capture_end", "params": {}},
+    ],
+]
+
+
+def _seeded_graph(generator: random.Random) -> List[Dict]:
+    nodes: List[Dict] = []
+    for node_id in range(generator.randint(0, 12)):
+        roll = generator.random()
+        name = None if generator.random() < 0.05 else generator.choice(_NAMES)
+        if roll < 0.1:
+            nodes.append(
+                {
+                    "id": node_id,
+                    "node_type": generator.choice(_OTHER_NODE_TYPES),
+                    "params": {},
+                }
+            )
+        elif roll < 0.55:
+            nodes.append(_start(node_id, name))
+        else:
+            aborted = generator.choice((None, None, None, "true", True, "false"))
+            params = {} if aborted is None else {"aborted": aborted}
+            nodes.append(_end(node_id, name, **params))
+    return nodes
+
+
+_FRAME = '  File "{file}", line {line}, in {function}'
+_CURATED_TRACES: List[Optional[str]] = [
+    None,
+    "",
+    "no frames at all",
+    _FRAME.format(file="/m/model.py", line=42, function="forward")
+    + "\n    x = ttnn.add(a, b)\n",
+    # Frame 0 is the call site, however many follow.
+    "\n".join(
+        _FRAME.format(file=f"/m/{name}.py", line=line, function="f")
+        for name, line in (("inner", 3), ("outer", 30))
+    ),
+    # Text before the first frame.
+    "Traceback (most recent call last):\n"
+    + _FRAME.format(file="/m/model.py", line=7, function="<module>"),
+    # Every line break the app splits on.
+    "header\r\n" + _FRAME.format(file="/m/crlf.py", line=5, function="f") + "\r\n",
+    "header\r" + _FRAME.format(file="/m/cr.py", line=6, function="f"),
+    # A tab indent, an empty path, and a path with a space.
+    "\t" + _FRAME.format(file="/m/tab.py", line=8, function="f").lstrip(),
+    _FRAME.format(file="", line=9, function="f"),
+    _FRAME.format(file="/m/my model.py", line=10, function="f"),
+    # Not frames: a quote the path cannot hold, no line, no function.
+    '  File "/m/a"b.py", line 1, in f',
+    '  File "/m/model.py", line , in f',
+    '  File "/m/model.py", line 1',
+    "x = 1\n" + _FRAME.format(file="/m/last.py", line=2147483647, function="f"),
+]
+
+
+def _graph_case(nodes: List[Dict]) -> Dict[str, object]:
+    # As the app holds the graph: the route reads the same text through `graph_nodes`.
+    read = graph_nodes(json.dumps(nodes))
+    assert read is not None
+    return {
+        "graph": read,
+        "linkable_device_operations": linkable_device_operations(read),
+        "device_operation_names": device_operation_names(read),
+    }
+
+
+def _generate_golden() -> Dict[str, object]:
+    generator = random.Random(_SEED)
+    graphs = _CURATED_GRAPHS + [_seeded_graph(generator) for _ in range(_SEEDED_GRAPHS)]
+    return {
+        "graphs": [_graph_case(nodes) for nodes in graphs],
+        "traces": [
+            {"trace": trace, "call_site": call_site(trace)} for trace in _CURATED_TRACES
+        ],
+    }
+
+
+def test_the_golden_matches_the_port():
+    GOLDEN.check(_generate_golden())
+
+
+def test_the_golden_covers_linkable_and_unlinkable_scopes():
+    graphs = _generate_golden()["graphs"]
+    assert isinstance(graphs, list)
+
+    def count(key: str) -> int:
+        return sum(len(case["linkable_device_operations"][key]) for case in graphs)
+
+    assert count("starts") and count("ends")
+    # A device operation named but not linkable: a failed or unclosed launch.
+    assert any(
+        len(case["device_operation_names"])
+        > len(case["linkable_device_operations"]["starts"])
+        for case in graphs
+    )
+
+
+def test_the_golden_covers_traces_with_and_without_a_call_site():
+    sites = [case["call_site"] for case in _generate_golden()["traces"]]
+    assert None in sites
+    assert any(site is not None for site in sites)
+
+
+def test_the_ts_spec_reads_this_golden():
+    GOLDEN.check_spec_reads_it()
