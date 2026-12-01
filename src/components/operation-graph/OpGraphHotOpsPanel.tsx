@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { Checkbox, SegmentedControl, Size } from '@blueprintjs/core';
 import classNames from 'classnames';
 import { useAtom } from 'jotai';
@@ -37,6 +37,33 @@ const limitFromOption = (value: string) =>
         ? null
         : (HOT_OPS_LIMITS.find((limit) => String(limit) === value) ?? DEFAULT_HOT_OPS_SETTINGS.limit);
 
+const ROW_CLASS = 'op-graph-hot-ops-row';
+
+const rowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(`.${ROW_CLASS}`));
+
+/** What had focus in the list as it went inert, and its place among the rows: -1 for a control. */
+interface HeldFocus {
+    element: HTMLElement;
+    rowIndex: number;
+}
+
+const holdFocusIn = (section: HTMLElement, list: HTMLElement): HeldFocus | null => {
+    const focused = document.activeElement;
+    return focused instanceof HTMLElement && section.contains(focused)
+        ? { element: focused, rowIndex: rowsIn(list).indexOf(focused) }
+        : null;
+};
+
+const focusTargetFor = ({ element, rowIndex }: HeldFocus, section: HTMLElement, list: HTMLElement): HTMLElement => {
+    if (section.contains(element)) {
+        return element;
+    }
+    const rows = rowsIn(list);
+    return (rowIndex === -1 ? undefined : rows[Math.min(rowIndex, rows.length - 1)]) ?? list;
+};
+
+const isFocusOnPage = () => document.activeElement === null || document.activeElement === document.body;
+
 interface OpGraphHotOpsPanelProps {
     rows: readonly HotOpRow[];
     linkedOpCount: number;
@@ -64,6 +91,7 @@ const OpGraphHotOpsPanel = ({
     const sectionRef = useRef<HTMLElement>(null);
     const listRef = useRef<HTMLOListElement>(null);
     const clickedOperationIdRef = useRef<number | null>(null);
+    const heldFocusRef = useRef<HeldFocus | null>(null);
     const [settings, setSettings] = useAtom(hotOpsSettingsAtom);
     const { limit, sort, hideUnlinked, markOnGraph } = settings;
     const visibleRows = useMemo(() => getVisibleHotOpRows(rows, settings), [rows, settings]);
@@ -96,9 +124,37 @@ const OpGraphHotOpsPanel = ({
         }
     }, [selectedOperationId]);
 
-    // React 18 has no `inert` prop; on React 19 this becomes `inert={isInert}`.
+    // Going inert takes focus off the list, so it goes back once the build lands unless the reader moved on. #2142
     useLayoutEffect(() => {
-        sectionRef.current?.toggleAttribute('inert', isInert);
+        const section = sectionRef.current;
+        const list = listRef.current;
+        if (!section || !list) {
+            return;
+        }
+        if (isInert) {
+            heldFocusRef.current = holdFocusIn(section, list);
+        }
+        // React 18 has no `inert` prop; on React 19 this becomes `inert={isInert}`.
+        section.toggleAttribute('inert', isInert);
+        const held = heldFocusRef.current;
+        if (!isInert && held !== null) {
+            heldFocusRef.current = null;
+            if (isFocusOnPage()) {
+                focusTargetFor(held, section, list).focus({ preventScroll: true });
+            }
+        }
+    }, [isInert]);
+
+    // A click on nothing focusable leaves focus on the page just as the build does, so it is watched for itself.
+    useEffect(() => {
+        if (!isInert) {
+            return undefined;
+        }
+        const forgetHeldFocus = () => {
+            heldFocusRef.current = null;
+        };
+        document.addEventListener('pointerdown', forgetHeldFocus, true);
+        return () => document.removeEventListener('pointerdown', forgetHeldFocus, true);
     }, [isInert]);
 
     return (
@@ -151,6 +207,7 @@ const OpGraphHotOpsPanel = ({
             <ol
                 ref={listRef}
                 className='op-graph-hot-ops-list'
+                tabIndex={-1}
             >
                 {visibleRows.map((row) => (
                     <li key={row.operationId}>
@@ -186,7 +243,7 @@ const HotOpRowButton = memo(({ row, totalNs, color, isSelected, onSelect }: HotO
     return (
         <button
             type='button'
-            className={classNames('op-graph-hot-ops-row', { 'is-selected': isSelected })}
+            className={classNames(ROW_CLASS, { 'is-selected': isSelected })}
             aria-current={isSelected ? 'true' : undefined}
             title={`${operationId} ${name}`}
             onClick={() => onSelect(operationId)}

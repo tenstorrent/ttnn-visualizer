@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 
@@ -25,25 +25,28 @@ interface RenderPanelOptions {
     onSelectOperation?: (operationId: number) => void;
 }
 
+const rowsFor = (graphOperationIds: number[]) => {
+    const overlay = buildOpGraphPerfOverlay(PERF_ROWS, true, graphOperationIds);
+    const names = new Map(graphOperationIds.map((id) => [id, `op_${id}`]));
+    return { overlay, rows: buildHotOpRows(overlay, graphOperationIds, names) };
+};
+
 const renderPanel = ({
     graphOperationIds = LINKED_IDS,
     selectedOperationId = null,
     onSelectOperation = vi.fn(),
 }: RenderPanelOptions = {}) => {
-    const overlay = buildOpGraphPerfOverlay(PERF_ROWS, true, graphOperationIds);
-    const names = new Map(graphOperationIds.map((id) => [id, `op_${id}`]));
-    const rows = buildHotOpRows(overlay, graphOperationIds, names);
     const store = createStore();
     // The view owns the selection and the build, so a test hands the panel what it would.
-    const state = { selected: selectedOperationId, isInert: false };
+    const state = { selected: selectedOperationId, isInert: false, ...rowsFor(graphOperationIds) };
     const panel = () => (
         <Provider store={store}>
             <OpGraphHotOpsPanel
-                rows={rows}
-                linkedOpCount={overlay.linkedOpCount}
-                totalNs={overlay.totalNs}
-                minNs={overlay.minNs}
-                maxNs={overlay.maxNs}
+                rows={state.rows}
+                linkedOpCount={state.overlay.linkedOpCount}
+                totalNs={state.overlay.totalNs}
+                minNs={state.overlay.minNs}
+                maxNs={state.overlay.maxNs}
                 selectedOperationId={state.selected}
                 onSelectOperation={onSelectOperation}
                 isInert={state.isInert}
@@ -52,13 +55,18 @@ const renderPanel = ({
     );
     const { rerender } = render(panel());
     return {
-        overlay,
+        overlay: state.overlay,
         select: (operationId: number | null) => {
             state.selected = operationId;
             rerender(panel());
         },
         setInert: (isInert: boolean) => {
             state.isInert = isInert;
+            rerender(panel());
+        },
+        // A build landing: the new graph's rows arrive in the same render that ends the build.
+        land: (nextGraphOperationIds: number[]) => {
+            Object.assign(state, { isInert: false }, rowsFor(nextGraphOperationIds));
             rerender(panel());
         },
     };
@@ -195,6 +203,142 @@ describe('OpGraphHotOpsPanel rows', () => {
         expect(section).not.toHaveAttribute('inert');
         expect(within(section).getByRole('list')).toBe(list);
         expect(list.scrollTop).toBe(40);
+    });
+});
+
+// The list goes inert for a build past the spinner delay, and Chromium takes focus off an inert node
+// within a frame or two. jsdom has no `inert`, so the tests do that step themselves. #2142
+describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
+    const dropFocusFromInert = () => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement && focused.closest('[inert]') !== null) {
+            focused.blur();
+        }
+    };
+
+    const outsideButton = () => {
+        const button = document.body.appendChild(document.createElement('button'));
+        onTestFinished(() => button.remove());
+        return button;
+    };
+
+    const list = () => within(screen.getByRole('region', { name: 'Slowest operations' })).getByRole('list');
+
+    it('puts focus back on the row that had it once the build lands', () => {
+        const { setInert } = renderPanel();
+        rowFor(5).focus();
+
+        setInert(true);
+        dropFocusFromInert();
+        expect(document.body).toHaveFocus();
+
+        setInert(false);
+        expect(rowFor(5)).toHaveFocus();
+    });
+
+    it('puts focus back on a control that had it', () => {
+        const { setInert } = renderPanel();
+        const mark = screen.getByRole('checkbox', { name: 'Mark on graph' });
+        mark.focus();
+
+        setInert(true);
+        dropFocusFromInert();
+        setInert(false);
+
+        expect(mark).toHaveFocus();
+    });
+
+    it('moves focus to the row that takes its place when the build drops its op', () => {
+        const { setInert, land } = renderPanel();
+        rowFor(10).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        land(LINKED_IDS.filter((id) => id !== 10));
+
+        expect(listedIds().slice(0, 3)).toEqual([12, 11, 9]);
+        expect(rowFor(9)).toHaveFocus();
+    });
+
+    it('moves focus to the new last row when the build drops the last one', () => {
+        const { setInert, land } = renderPanel({ graphOperationIds: [1, 2, 3] });
+        rowFor(1).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        land([2, 3]);
+
+        expect(rowFor(2)).toHaveFocus();
+    });
+
+    it('moves focus to the list when the build leaves it no rows', () => {
+        const { setInert, land } = renderPanel();
+        rowFor(12).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        land([]);
+
+        expect(listedIds()).toEqual([]);
+        expect(list()).toHaveFocus();
+    });
+
+    it('moves focus to the list when the control that had it goes with the build', () => {
+        // Op 40 has no perf data, so the hide checkbox is offered until the build drops it.
+        const { setInert, land } = renderPanel({ graphOperationIds: [...LINKED_IDS, 40] });
+        screen.getByLabelText('Hide ops without perf data').focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        land(LINKED_IDS);
+
+        expect(screen.queryByLabelText('Hide ops without perf data')).not.toBeInTheDocument();
+        expect(list()).toHaveFocus();
+    });
+
+    it('leaves focus the reader moved elsewhere during the build', () => {
+        const { setInert } = renderPanel();
+        const outside = outsideButton();
+        rowFor(5).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        outside.focus();
+        setInert(false);
+
+        expect(outside).toHaveFocus();
+    });
+
+    it('leaves focus on the page after a click during the build', () => {
+        const { setInert } = renderPanel();
+        rowFor(5).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        fireEvent.pointerDown(document.body);
+        setInert(false);
+
+        expect(document.body).toHaveFocus();
+    });
+
+    it.each<[string, () => HTMLElement]>([
+        ['the page', () => document.body],
+        [
+            'a control outside the list',
+            () => {
+                const outside = outsideButton();
+                outside.focus();
+                return outside;
+            },
+        ],
+    ])('leaves focus on %s when the list had none before the build', (_, focusElsewhere) => {
+        const { setInert } = renderPanel();
+        const focused = focusElsewhere();
+
+        setInert(true);
+        setInert(false);
+
+        expect(focused).toHaveFocus();
     });
 });
 

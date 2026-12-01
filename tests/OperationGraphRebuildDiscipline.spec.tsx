@@ -1819,6 +1819,41 @@ describe('OperationGraphReactFlow slowest operations list', () => {
 
             expect(sideColumn()).toBeNull();
         });
+
+        // jsdom has no `inert`: Chromium takes focus off an inert node within a frame or two. #2142
+        const dropFocusFromInert = () => {
+            const focused = document.activeElement;
+            if (focused instanceof HTMLElement && focused.closest('[inert]') !== null) {
+                focused.blur();
+            }
+        };
+
+        it('puts focus back on the focused row once the build lands (#2142)', () => {
+            renderGraph(OPERATION_LIST, PERF_ROWS);
+            fireEvent.click(hotOpsSwitch());
+            slowestRow('3 matmul_c').focus();
+
+            startBuild();
+            dropFocusFromInert();
+            expect(document.body).toHaveFocus();
+
+            finishBuild();
+            expect(slowestRow('3 matmul_c')).toHaveFocus();
+        });
+
+        it("moves focus to the row that takes the focused row's place when the build drops its op", () => {
+            renderGraph(OPERATION_LIST, PERF_ROWS);
+            fireEvent.click(hotOpsSwitch());
+            // Slowest first, so op 1 is the last row.
+            slowestRow('1 matmul_a').focus();
+            startBuild();
+            dropFocusFromInert();
+
+            replyWith(sourceFor(OPERATION_LIST.slice(1)));
+
+            expect(listedIds()).toEqual([5, 4, 3, 2]);
+            expect(slowestRow('2 add_b')).toHaveFocus();
+        });
     });
 });
 
