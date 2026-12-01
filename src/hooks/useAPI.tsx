@@ -41,6 +41,7 @@ import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import {
     PerformanceReportParams,
+    getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
     getPerformanceComparisonReportQueryKey,
     getPerformanceCountersQueryKey,
@@ -61,6 +62,7 @@ import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
     activeProfilerReportAtom,
+    comparisonPerformanceReportDirectoryAtom,
     comparisonPerformanceReportListAtom,
     filterBySignpostAtom,
     hideHostOpsAtom,
@@ -102,6 +104,7 @@ import {
 } from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
 import { ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
+import { PerfComparisonCandidates } from '../model/Reports';
 import { RemoteFolder } from '../model/RemoteConnection';
 import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
@@ -519,10 +522,6 @@ interface MetaData {
     architecture: DeviceArchitecture | null;
     frequency: number | null;
     max_cores: number | null;
-}
-
-function getDeviceMetaQueryKey(name: string | null) {
-    return ['get-device-log-meta', name] as const;
 }
 
 const fetchDeviceMeta = async (name: string | null) => {
@@ -1332,11 +1331,27 @@ export const useL1PressureByOperation = (): L1PressureResult => {
     );
 };
 
+/**
+ * @description One report's device metadata: the active report's without a name, or the
+ * named report's. The key names the report either way, so an unnamed read is not served
+ * the previous active report's after a switch, and a comparison carries the folder it was
+ * picked from, as `usePerfMetas` does, so a namesake in another folder is asked for afresh.
+ */
 export const usePerfMeta = (name?: string | null) => {
-    const key = name || null;
+    const requestedName = name || null;
+    const activeName = useAtomValue(activePerformanceReportFolderNameAtom);
+    const location = useAtomValue(performanceReportLocationAtom);
+    const comparisonDirectory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
+    const isActiveReport = requestedName === null || requestedName === activeName;
+
     return useQuery<MetaData, AxiosError>({
-        queryFn: () => fetchDeviceMeta(key),
-        queryKey: getDeviceMetaQueryKey(key),
+        queryFn: () => fetchDeviceMeta(requestedName),
+        queryKey: getDeviceMetaQueryKey({
+            name: requestedName ?? activeName,
+            instanceId: getOrCreateInstanceId(),
+            location,
+            directory: isActiveReport ? null : comparisonDirectory,
+        }),
         staleTime: Infinity,
     });
 };
@@ -1348,14 +1363,16 @@ const EMPTY_DEVICE_METAS: (MetaData | null)[] = [];
 export const usePerfMetas = (reportNames: string[] | null | undefined): (MetaData | null)[] => {
     // Stable empty list when unset so `queries` / `combine` keep referential equality across renders.
     const names = reportNames ?? EMPTY_REPORT_NAMES;
+    const location = useAtomValue(performanceReportLocationAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const queries = useMemo(
         () =>
             names.map((name) => ({
-                queryKey: getDeviceMetaQueryKey(name),
+                queryKey: getDeviceMetaQueryKey({ name, instanceId: getOrCreateInstanceId(), location, directory }),
                 queryFn: () => fetchDeviceMeta(name),
                 staleTime: Infinity,
             })),
-        [names],
+        [names, location, directory],
     );
 
     return useQueries({
@@ -1505,6 +1522,7 @@ const NO_COMPARISON_FAILURES: AxiosError[] = [];
  */
 export const usePerformanceComparisonReport = () => {
     const rawReportNames = useAtomValue(comparisonPerformanceReportListAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const location = useAtomValue(performanceReportLocationAtom);
     const params = useViewPerformanceReportParams();
 
@@ -1532,6 +1550,7 @@ export const usePerformanceComparisonReport = () => {
             names: reportNames,
             instanceId: getOrCreateInstanceId(),
             location,
+            directory,
             params,
         }),
         staleTime: Infinity,
@@ -1729,6 +1748,33 @@ export const usePerfFolderList = () => {
         queryFn: () => fetchPerfFolderList(),
         queryKey: [PERFORMANCE_FOLDER_QUERY_KEY],
         initialData: null,
+    });
+};
+
+const PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY = 'fetch-performance-comparison-candidates';
+
+const fetchPerfComparisonCandidates = async () => {
+    const { data } = await axiosInstance.get<PerfComparisonCandidates>(Endpoints.PERFORMANCE_COMPARISON_CANDIDATES);
+
+    return data;
+};
+
+/**
+ * @description The reports a comparison can name: those beside the active performance
+ * report, which is where `?name=` reads them from. The local listing would offer reports
+ * from another directory whenever the active report is remote or was opened by path (#2433).
+ */
+export const usePerfComparisonCandidates = () => {
+    const activeReportId = useAtomValue(activePerformanceReportFolderNameAtom);
+    // A folder name is not unique across directories: a local and a synced report can share one.
+    const location = useAtomValue(performanceReportLocationAtom);
+    // The route is local-only, and comparison is hidden under SERVER_MODE.
+    const isServerMode = !!getServerConfig().SERVER_MODE;
+
+    return useQuery<PerfComparisonCandidates, AxiosError>({
+        queryFn: () => fetchPerfComparisonCandidates(),
+        queryKey: [PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY, getOrCreateInstanceId(), activeReportId, location],
+        enabled: activeReportId !== null && !isServerMode,
     });
 };
 
