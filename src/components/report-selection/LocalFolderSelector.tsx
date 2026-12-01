@@ -7,9 +7,10 @@ import { IconNames } from '@blueprintjs/icons';
 import { ChangeEvent, useMemo, useState } from 'react';
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useSetAtom, useStore } from 'jotai';
 import useLocalConnection from '../../hooks/useLocal';
 import {
+    SettledReportKind,
     activePerformanceReportAtom,
     activeProfilerReportAtom,
     performanceReportLocationAtom,
@@ -35,9 +36,11 @@ import isDirectReportMode from '../../functions/isDirectReportMode';
 import {
     PERFORMANCE_FOLDER_QUERY_KEY,
     PROFILER_FOLDER_QUERY_KEY,
-    clearReportCaches,
     deletePerformance,
     deleteProfiler,
+    dropReportCaches,
+    refreshLocalComparisonReport,
+    refreshReportCaches,
     updateInstance,
     usePerfFolderList,
     useReportFolderList,
@@ -100,6 +103,14 @@ const directoryErrorStatus: ConnectionStatus = {
 
 const CHOOSE_DIRECTORY_LABEL = 'Choose directory...';
 
+/**
+ * Whether the local folder at `path` is the report already active. Choosing it again keeps its
+ * cached reads rather than dropping them and asking the server for the whole report a second
+ * time. A failed upload into it is the opposite case: see `dropAfterFailedUpload`.
+ */
+const isActiveLocalReport = (active: ReportFolder | null, location: ReportLocation | null, path: string) =>
+    active?.path === path && location === ReportLocation.LOCAL;
+
 /** The parts a report delete differs by; the sequence around them is identical for both kinds. */
 interface DeleteReportOptions {
     sendDelete: (reportPath: string) => Promise<unknown>;
@@ -113,6 +124,7 @@ interface DeleteReportOptions {
 
 const LocalFolderOptions = () => {
     const queryClient = useQueryClient();
+    const jotaiStore = useStore();
     const [profilerReportLocation, setProfilerReportLocation] = useAtom(profilerReportLocationAtom);
     const [performanceReportLocation, setPerformanceReportLocation] = useAtom(performanceReportLocationAtom);
     const [activeProfilerReport, setActiveProfilerReport] = useAtom(activeProfilerReportAtom);
@@ -179,6 +191,33 @@ const LocalFolderOptions = () => {
         }
     };
 
+    /**
+     * A failed upload leaves the active report's cache alone, unless it went into the active
+     * report's own folder: locally an upload lands under its folder name, so it may have
+     * overwritten some of that report's files before it was refused, or its refusal removed
+     * them. The cache would then answer from the files that were there before, so it is asked
+     * again in place: the report stays active, and its mounted readers must hear of it. A
+     * performance upload may have done the same to a local comparison of that name.
+     *
+     * Read from the store rather than this render: another report may have been chosen
+     * while the upload ran, and it is the report active when it fails that is at stake.
+     */
+    const refreshAfterFailedUpload = (kind: SettledReportKind, files: FileList) => {
+        const folderName = getFolderName(files);
+        const [active, location] =
+            kind === ReportKind.PROFILER
+                ? [jotaiStore.get(activeProfilerReportAtom), jotaiStore.get(profilerReportLocationAtom)]
+                : [jotaiStore.get(activePerformanceReportAtom), jotaiStore.get(performanceReportLocationAtom)];
+
+        if (isActiveLocalReport(active, location, folderName)) {
+            refreshReportCaches(queryClient, kind);
+        }
+
+        if (kind === ReportKind.PERFORMANCE) {
+            refreshLocalComparisonReport(queryClient, folderName);
+        }
+    };
+
     const handleReportDirectoryOpen = async (e: ChangeEvent<HTMLInputElement>) => {
         if (!e.target.files?.length) {
             return;
@@ -202,7 +241,6 @@ const LocalFolderOptions = () => {
 
         setIsUploadingReport(true);
         setProfilerUploadLabel(`${files.length} files selected.`);
-        let isActivated = false;
 
         try {
             const response = await uploadLocalFolder(files);
@@ -210,6 +248,7 @@ const LocalFolderOptions = () => {
             if (response?.data?.status != null && response.data.status !== ConnectionTestStates.OK) {
                 setProfilerFolder(invalidReportStatus);
                 recordReportLoadFailed(ReportKind.PROFILER, ReportLoadFailureReason.MISSING_FILE);
+                refreshAfterFailedUpload(ReportKind.PROFILER, files);
                 return;
             }
 
@@ -225,12 +264,11 @@ const LocalFolderOptions = () => {
                 reportName: response.data.reportName,
             };
 
-            // Cleared before activating, as a remote choice does: clearing after would throw away
+            // Dropped before activating, as a remote choice does: dropping after would throw away
             // the reads the pending marker starts, and ask the server for both a second time
-            clearReportCaches(queryClient);
+            dropReportCaches(queryClient, ReportKind.PROFILER);
             setActiveProfilerReport(updatedReport);
             markReportLoadPending(ReportKind.PROFILER, updatedReport.path, ReportSource.UPLOAD);
-            isActivated = true;
             createToastNotification(ACTIVE_MEMORY_REPORT_TOAST_TITLE, updatedReport.reportName, ToastType.SUCCESS);
             setProfilerReportLocation(ReportLocation.LOCAL);
             setProfilerFolder(connectionOkStatus);
@@ -238,11 +276,8 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setProfilerFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PROFILER, getReportLoadFailureReason(err));
+            refreshAfterFailedUpload(ReportKind.PROFILER, files);
         } finally {
-            if (!isActivated) {
-                clearReportCaches(queryClient);
-            }
-
             setIsUploadingReport(false);
         }
     };
@@ -277,9 +312,12 @@ const LocalFolderOptions = () => {
             if (response?.data?.status !== ConnectionTestStates.OK) {
                 setPerformanceFolder(directoryErrorStatus);
                 recordReportLoadFailed(ReportKind.PERFORMANCE, ReportLoadFailureReason.MISSING_FILE);
+                refreshAfterFailedUpload(ReportKind.PERFORMANCE, files);
             } else {
                 const fileName = getFolderName(files);
                 setPerformanceDataUploadLabel(`${files.length} files uploaded`);
+                // Dropped before activating, as a memory upload is
+                dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 setPerformanceReportLocation(ReportLocation.LOCAL);
                 setActivePerformanceReport({ path: fileName, reportName: fileName });
                 markReportLoadPending(ReportKind.PERFORMANCE, fileName, ReportSource.UPLOAD);
@@ -290,8 +328,8 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setPerformanceFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PERFORMANCE, getReportLoadFailureReason(err));
+            refreshAfterFailedUpload(ReportKind.PERFORMANCE, files);
         } finally {
-            clearReportCaches(queryClient);
             setIsPerformanceUploading(false);
         }
     };
@@ -305,6 +343,10 @@ const LocalFolderOptions = () => {
 
             if (hasBeenNormalised(folder)) {
                 createDataIntegrityWarning(folder);
+            }
+
+            if (!isActiveLocalReport(activeProfilerReport, profilerReportLocation, folder.path)) {
+                dropReportCaches(queryClient, ReportKind.PROFILER);
             }
 
             createToastNotification(ACTIVE_MEMORY_REPORT_TOAST_TITLE, folder.reportName ?? '', ToastType.SUCCESS);
@@ -344,6 +386,8 @@ const LocalFolderOptions = () => {
             linkRole: ReportLinkRole.PROFILER,
             isActive: activeProfilerReport?.path === folder.path,
             clearActive: () => {
+                // Its report is gone, so nothing will read its cached data again
+                dropReportCaches(queryClient, ReportKind.PROFILER);
                 setActiveProfilerReport(null);
                 setProfilerUploadLabel(CHOOSE_DIRECTORY_LABEL);
                 setProfilerFolder(undefined);
@@ -360,6 +404,11 @@ const LocalFolderOptions = () => {
                 await updateInstance({
                     active_report: { performance_name: folder.path, performance_location: ReportLocation.LOCAL },
                 });
+
+                // A list pick leaves every folder's files as they were, so the comparisons still hold
+                if (!isActiveLocalReport(activePerformanceReport, performanceReportLocation, folder.path)) {
+                    dropReportCaches(queryClient, ReportKind.PERFORMANCE, { keepComparisons: true });
+                }
 
                 createToastNotification(ACTIVE_PERFORMANCE_REPORT_TOAST_TITLE, folder.reportName, ToastType.SUCCESS);
                 setActivePerformanceReport(folder);
@@ -378,6 +427,8 @@ const LocalFolderOptions = () => {
             linkRole: ReportLinkRole.PERFORMANCE,
             isActive: activePerformanceReport?.path === folder.path,
             clearActive: () => {
+                // Its report is gone, so nothing will read its cached data again
+                dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 setActivePerformanceReport(null);
                 setPerformanceDataUploadLabel(CHOOSE_DIRECTORY_LABEL);
                 setPerformanceFolder(undefined);

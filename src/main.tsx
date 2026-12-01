@@ -16,6 +16,7 @@ import { SocketProvider } from './libs/SocketProvider';
 import { routeObjectList } from './routes/routeObjectList';
 import ProtectedRoute from './components/ProtectedRoute';
 import { startWithReportLink } from './libs/openReportFromLink';
+import { applyReportQueryLifetimes } from './functions/reportQueryLifetimes';
 
 // A function, so the router reads the URL after `openReportFromLink` strips a link's paths from it.
 const createRouter = () =>
@@ -47,6 +48,8 @@ const queryClient = new QueryClient({
         },
     },
 });
+applyReportQueryLifetimes(queryClient);
+
 const renderApp = () => {
     const router = createRouter();
 

@@ -91,6 +91,8 @@ interface PerformanceReportProps {
     hasL1PressureData?: boolean;
     isLoading?: boolean;
     isComparisonLoading?: boolean;
+    /** Lined up with `comparisonData`: whether each comparison is still being read for the first time. */
+    comparisonPending?: boolean[];
     maxCores: number;
     comparisonMaxCores?: number[];
     allocationFailureListings?: AllocationFailureListing[];
@@ -148,6 +150,8 @@ const getDistinctValues = <K extends keyof TypedPerfTableRow>(
     return values;
 };
 
+const EMPTY_COMPARISON_PENDING: boolean[] = [];
+
 const PerformanceReport = ({
     data,
     comparisonData,
@@ -157,6 +161,7 @@ const PerformanceReport = ({
     hasL1PressureData = false,
     isLoading = false,
     isComparisonLoading = false,
+    comparisonPending = EMPTY_COMPARISON_PENDING,
     maxCores,
     comparisonMaxCores = [],
     allocationFailureListings = EMPTY_ALLOCATION_FAILURE_LISTINGS,
@@ -228,8 +233,9 @@ const PerformanceReport = ({
     );
     const isShowingHardwareCounters = showHardwareCounters && hasCounterColumns;
     const isSignpostsDisabled = !signposts || signposts.length === 0;
-    const isTableLoading = isLoading || isComparisonLoading;
     const comparisonIndex = (activeComparisonReportList ?? []).findIndex((value) => value === selectedTabId);
+    // A comparison added beside loaded ones leaves the set not loading, so its own tab says so itself
+    const isTableLoading = isLoading || isComparisonLoading || !!comparisonPending[comparisonIndex];
     const isGroupedByMemory = stackedGroupBy === StackedGroupBy.MEMORY;
     const isSourceLineShown = isStackedView && stackedGroupBy === StackedGroupBy.SOURCE_LINE;
     const filterScopeHelperText =
@@ -452,17 +458,23 @@ const PerformanceReport = ({
         filteredComparisonStackedRows,
     ]);
 
+    // A comparison still being read has no rows yet, which is not the same as none matching
+    const isComparisonUnmatched = (index: number) =>
+        isNormalisationApplied && !comparisonPending[index] && processedComparisonRows?.[index]?.length === 0;
+
     // If currently selected tab is disabled, reset to initial tab
     useEffect(() => {
         const isSelectedTabDisabled =
-            isNormalisationApplied && processedComparisonRows?.[comparisonIndex]?.length === 0;
+            isNormalisationApplied &&
+            !comparisonPending[comparisonIndex] &&
+            processedComparisonRows?.[comparisonIndex]?.length === 0;
 
         if (isSelectedTabDisabled) {
             // Has sufficient guard conditions
             // eslint-disable-next-line react-hooks/set-state-in-effect
             setSelectedTabId(INITIAL_TAB_ID);
         }
-    }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied]);
+    }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
 
     useEffect(() => {
         setActiveRawOpCodeFilterList((currentFilters) => pruneToValidValues(validRawOpCodeValues, currentFilters));
@@ -942,9 +954,9 @@ const PerformanceReport = ({
                             id={report}
                             key={index}
                             icon={IconNames.TH_LIST}
-                            disabled={isNormalisationApplied && processedComparisonRows?.[index]?.length === 0}
+                            disabled={isComparisonUnmatched(index)}
                             title={
-                                isNormalisationApplied && processedComparisonRows?.[index]?.length === 0 ? (
+                                isComparisonUnmatched(index) ? (
                                     <Tooltip
                                         content='Report has too many differences to be normalised'
                                         position={PopoverPosition.TOP}

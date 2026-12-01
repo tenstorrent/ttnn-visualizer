@@ -49,7 +49,7 @@ import AddRemoteConnection from './AddRemoteConnection';
 import RemoteConnectionSelector from './RemoteConnectionSelector';
 import RemoteFolderSelector from './RemoteFolderSelector';
 import RemoteSyncButton from './RemoteSyncButton';
-import { clearReportCaches, updateInstance } from '../../hooks/useAPI';
+import { dropReportCaches, updateInstance } from '../../hooks/useAPI';
 import { ActiveReport } from '../../model/APIData';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../../definitions/EventLogEvent';
 import { recordReportLoadFailed, recordReportLoadFailure } from '../../functions/reportLoadEvents';
@@ -135,12 +135,15 @@ const RemoteSyncConfigurator = () => {
 
         if (selectedReportFolder && profilerReportLocation === ReportLocation.REMOTE) {
             setSelectedReportFolder(undefined);
+            // Closed with its connection, so nothing will read its cached data again
+            dropReportCaches(queryClient, ReportKind.PROFILER);
             setActiveProfilerReport(null);
             activeReport.profiler_name = ''; // Empty string will clear the active report on the backend
         }
 
         if (selectedPerformanceFolder && performanceReportLocation === ReportLocation.REMOTE) {
             setSelectedPerformanceFolder(undefined);
+            dropReportCaches(queryClient, ReportKind.PERFORMANCE);
             setActivePerformanceReport(null);
             activeReport.performance_name = ''; // Empty string will clear the active report on the backend
         }
@@ -377,7 +380,7 @@ const RemoteSyncConfigurator = () => {
     };
 
     const applyProfilerReportSelection = (folder: RemoteFolder) => {
-        clearReportCaches(queryClient);
+        dropReportCaches(queryClient, ReportKind.PROFILER);
         setProfilerReportLocation(ReportLocation.REMOTE);
         setActiveProfilerReport({
             path: folder.remotePath,
@@ -388,7 +391,7 @@ const RemoteSyncConfigurator = () => {
     };
 
     const applyPerformanceReportSelection = (folder: RemoteFolder) => {
-        clearReportCaches(queryClient);
+        dropReportCaches(queryClient, ReportKind.PERFORMANCE);
         setPerformanceReportLocation(ReportLocation.REMOTE);
         setActivePerformanceReport({
             path: folder.remotePath,

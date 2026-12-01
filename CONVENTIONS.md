@@ -533,6 +533,20 @@ queryKey: ['fetch-npe', fileName],
 staleTime: 30000,
 ```
 
+### Report-bound caches are dropped by side
+
+Every report-bound key names its report's side by its first element. The names live in `src/definitions/ReportQueryKeys.ts`, each side's under it with the set that declares that side: `MEMORY_REPORT_QUERY_KEYS` or `PERFORMANCE_REPORT_QUERY_KEYS`. The performance key builders in `performanceReportQueryKey.ts` take their names from there. A new report-bound query adds its name to that file and to its side's set; `tests/dropReportCaches.spec.ts` fails for a name in neither.
+
+`dropReportCaches(queryClient, ReportKind.PROFILER | ReportKind.PERFORMANCE)` drops one side's queries and leaves the other alone (#2458). Choosing a memory report keeps the performance report's rows, and the other way round. These rules come with it:
+
+- **Drop before activating.** Dropping after would throw away the reads that activating and `markReportLoadPending` have just started, and ask the server for them twice.
+- **Don't drop on a failed upload, unless it went into the active report's folder.** Nothing was activated, so the report on screen is still the active one. Locally an upload lands under its folder name, though, so a failed one into the active local report's folder may have replaced some of its files. No key changes then, so `refreshReportCaches` resets that side in place, which reaches its mounted readers where a drop would not, and `refreshLocalComparisonReport` does the same for a local comparison of that name.
+- **Don't drop when the local report chosen is already active.** Re-selecting it would otherwise download the whole report again. A remote pick always drops: a re-sync can change the report under the same path, and so under the same keys.
+- **Keep the comparisons on a local list pick.** `{ keepComparisons: true }` keeps them: a pick from the list changes no folder's files, and each comparison's key holds its own folder and filters, so it cannot answer for the new report. Uploads, remote picks and closes drop them with the rest of the side.
+- **Drop when a report is closed for good.** Deleting the active folder or removing its connection drops its side too, since nothing will read that data again.
+
+What no drop covers is released by `gcTime`: a comparison removed from the list, a report the range slider unloads after an error, and every filter combination the tab has moved off. Whole-report payloads are released quickly for that reason. The performance report, the comparisons, the operations list, the buffers and the tensors are each a whole report: 12 MB per performance report at 10k rows. `applyReportQueryLifetimes` (`src/functions/reportQueryLifetimes.ts`) gives them a 30-second `gcTime` on the app's client, set in `main.tsx`. That is long enough to survive a route hop and well short of the 5-minute default. It is set with `setQueryDefaults` rather than on each hook, so a test's own client keeps the `gcTime` it chose. A new whole-report key joins `WHOLE_REPORT_QUERY_KEYS`. `staleTime: Infinity` is unchanged: a cached report never goes stale, it is only released sooner.
+
 ### `enabled` to gate dependent queries
 
 When a query depends on another query's result (e.g. only fetch detail when a list returned an ID), set `enabled` rather than throwing in `queryFn`:
@@ -581,7 +595,7 @@ Three constraints come with it:
 
 - **Every argument must come from a source all consumers share** — a query result, not a per-caller `useMemo`. A cache of one degrades to *no* cache when two live callers pass different arguments, and then hands each a fresh identity, invalidating every downstream `useMemo` keyed on the result. Note the `EMPTY_PERF_RETURN.report` fallback above rather than `data?.report ?? []`: a fresh `[]` per render would miss the cache every time.
 - **Results are shared, so treat them as immutable.** Sorting or pushing in place corrupts every other consumer's view. Copy first (`useSortTable` does).
-- **The cache outlives the query data.** Pair report teardown with the reset — `clearReportCaches(queryClient)` rather than a bare `queryClient.clear()` — or the previous report's rows stay reachable from module state for the lifetime of the page.
+- **The cache outlives the query data.** Drop a report's queries through `dropReportCaches(queryClient, kind)` rather than a bare `removeQueries` or `queryClient.clear()`. It resets these caches with them; without that, the previous report's rows stay reachable from module state for the lifetime of the page. A new cache goes into the matching side's reset there.
 
 ---
 

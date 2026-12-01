@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import React from 'react';
+import { Provider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,10 @@ import { AxiosError, HttpStatusCode } from 'axios';
 import { fetchNpeText, useNPETimelineFile, useNpe, useNpeSummary, useNpeWindow } from '../src/hooks/useAPI';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
-import { NPE_QUERY_KEY, NPE_TIMELINE_QUERY_KEY, NpeClientErrorKind } from '../src/definitions/NPEData';
+import { NPE_QUERY_KEY, NpeClientErrorKind } from '../src/definitions/NPEData';
+import { NPE_TIMELINE_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import { activePerformanceReportAtom, performanceReportLocationAtom } from '../src/store/app';
+import { ReportLocation } from '../src/definitions/Reports';
 import { minimalValidNpeData, summary as validSummary } from './helpers/npeFixtures';
 
 const h = vi.hoisted(() => ({
@@ -187,7 +191,31 @@ describe('useNpe / useNPETimelineFile whole-file text fetch', () => {
                 .getQueryCache()
                 .getAll()
                 .map((query) => query.queryKey),
-        ).toEqual([[NPE_TIMELINE_QUERY_KEY, 'instance-b', 'saved.json']]);
+        ).toEqual([[NPE_TIMELINE_QUERY_KEY, 'instance-b', null, undefined, 'saved.json']]);
+    });
+
+    // The server reads a saved trace from the active performance report's folder (#2458).
+    it("reads another performance report's trace of the same name afresh", async () => {
+        h.instanceId = 'instance-a';
+        mockedGet.mockResolvedValueOnce({ data: JSON.stringify({ ...minimalValidNpeData, run: 'a' }) });
+        mockedGet.mockResolvedValueOnce({ data: JSON.stringify({ ...minimalValidNpeData, run: 'b' }) });
+        const client = makeClient();
+        const store = createStore();
+        store.set(performanceReportLocationAtom, ReportLocation.LOCAL);
+        store.set(activePerformanceReportAtom, { path: 'run-a', reportName: 'run-a' });
+        const wrapper = ({ children }: { children: React.ReactNode }) => (
+            <Provider store={store}>
+                <QueryClientProvider client={client}>{children}</QueryClientProvider>
+            </Provider>
+        );
+
+        const { result } = renderHook(() => useNPETimelineFile('saved.json'), { wrapper });
+        await waitFor(() => expect(result.current.data).toMatchObject({ run: 'a' }));
+
+        store.set(activePerformanceReportAtom, { path: 'run-b', reportName: 'run-b' });
+
+        await waitFor(() => expect(result.current.data).toMatchObject({ run: 'b' }));
+        expect(mockedGet).toHaveBeenCalledTimes(2);
     });
 
     it('does not reuse the useNpe cache across instanceIds for the same basename', async () => {

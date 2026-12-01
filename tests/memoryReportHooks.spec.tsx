@@ -18,8 +18,6 @@ import { QueryClient, QueryClientProvider, QueryKey } from '@tanstack/react-quer
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    OPERATIONS_QUERY_KEY,
-    REPORT_METADATA_QUERY_KEY,
     useBufferChunks,
     useBuffers,
     useDevices,
@@ -33,6 +31,7 @@ import {
     useReportSourceFiles,
     useTensors,
 } from '../src/hooks/useAPI';
+import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import { activeProfilerReportAtom } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
@@ -106,7 +105,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useTensors', () => useTensors(), ['get-tensors', REMOTE_REPORT.path, 'all']],
     ['useDevices', () => useDevices(), ['get-devices', REMOTE_REPORT.path]],
-    ['useBuffers', () => useBuffers(BufferType.L1), ['fetch-all-buffers', BufferType.L1, REMOTE_REPORT]],
+    ['useBuffers', () => useBuffers(BufferType.L1), ['fetch-buffers-by-operation', BufferType.L1, REMOTE_REPORT.path]],
 ];
 
 const renderForRemoteReport = (useHook: () => unknown) => {
