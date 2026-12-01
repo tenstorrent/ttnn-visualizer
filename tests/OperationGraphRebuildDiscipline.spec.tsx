@@ -12,7 +12,14 @@ import { getDefaultStore } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import type { NodeChange } from '@xyflow/react';
 
-import { type DeviceOperationNode, type Node, NodeType, type OperationDescription } from '../src/model/APIData';
+import type { OperationDescription } from '../src/model/APIData';
+import {
+    clickWithPointer,
+    operation,
+    pressEnterOn,
+    renderedNode,
+    withDeviceOperations,
+} from './helpers/opGraphFixtures';
 import type {
     OpGraphBuildOptions,
     OpGraphBuiltGraph,
@@ -226,12 +233,12 @@ vi.mock('@xyflow/react', async () => {
                 null,
                 nodes.map((node) => {
                     const NodeComponent = node.type === undefined ? undefined : nodeTypes?.[node.type];
-                    // Wrapped as React Flow wraps it, so a spec can scope a query to one node.
+                    // Wrapped as React Flow wraps it, focusable included, so a spec can scope a query to one node.
                     return NodeComponent === undefined
                         ? null
                         : createElement(
                               'div',
-                              { key: node.id, className: 'react-flow__node', 'data-id': node.id },
+                              { key: node.id, className: 'react-flow__node', 'data-id': node.id, tabIndex: 0 },
                               createElement(NodeComponent, { id: node.id, data: node.data, type: node.type }),
                           );
                 }),
@@ -336,26 +343,6 @@ import type { ReportFolder } from '../src/definitions/Reports';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
-
-const operation = (
-    id: number,
-    name: string,
-    consumers: number[],
-    fileIdentifier = `model.py:${id}`,
-): OperationDescription =>
-    ({
-        id,
-        name,
-        operationFileIdentifier: fileIdentifier,
-        // Tensor ids matter once an operation expands: they are how an edge finds
-        // the device operation at the far end of the boundary.
-        outputs: [{ id: id * 10, shape: 'Shape([1, 32])', consumers }],
-        inputs: [],
-        arguments: [],
-        // The operations endpoint always sends both keys; the info panel reads them.
-        stack_trace: null,
-        stack_trace_source_file_id: null,
-    }) as unknown as OperationDescription;
 
 // A chain, so every op is connected and survives the builder's isolated-op drop.
 // Two `matmul` names give a filter something to match that is a strict subset.
@@ -523,37 +510,6 @@ const rebuildWith = (operations: OperationDescription[], deviceSubgraphs: OpGrap
     replyWith(harness.sourceOperations ?? sourceFor(operations), deviceSubgraphs);
 };
 
-const tensorNode = (tensorId: number): Node =>
-    ({
-        id: tensorId,
-        node_type: NodeType.tensor,
-        params: { tensor_id: tensorId, shape: 'Shape([1, 32])' },
-        connections: [],
-        inputs: [],
-        outputs: [],
-        stacking_level: 0,
-    }) as unknown as Node;
-
-const deviceFrames = (...names: string[]): DeviceOperationNode[] =>
-    names.map((name, index) => {
-        const id = index + 1;
-        return {
-            id,
-            node_type: NodeType.function_start,
-            params: { name },
-            inputs: index === 0 ? [] : [tensorNode(index)],
-            outputs: [tensorNode(id)],
-            input_tensors: index === 0 ? [] : [index],
-            connections: [],
-            arguments: [],
-            stack_trace: [],
-            stacking_level: 0,
-        } as unknown as DeviceOperationNode;
-    });
-
-const withDeviceOperations = (op: OperationDescription, names: string[]): OperationDescription =>
-    ({ ...op, processedConnections: deviceFrames(...names) }) as OperationDescription;
-
 const hasClass = (element: { className?: string }, className: string) =>
     (element.className ?? '').split(' ').includes(className);
 
@@ -597,7 +553,12 @@ const hotRankOf = (id: string) => nodeById(lastFlowRender().nodes, id).data.hotR
 // Found by accessible name, which is what reads a badge out; the digits are what it shows.
 const hotRankBadges = () =>
     screen.queryAllByLabelText(new RegExp(`^${HOT_OPS_TITLE}: `)).map((badge) => badge.textContent);
-const renderedNode = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+
+const nextFrame = () => {
+    act(() => {
+        vi.advanceTimersToNextFrame();
+    });
+};
 
 const criticalPathSwitch = () => screen.getByRole('checkbox', { name: /^Highlight critical path/ }) as HTMLInputElement;
 
@@ -2130,6 +2091,97 @@ describe('OperationGraphReactFlow device operation expansion', () => {
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ deviceSubgraphs: [] }));
     });
 
+    describe('keyboard focus', () => {
+        const NAMES = ['AlphaDeviceOperation', 'BetaDeviceOperation', 'GammaDeviceOperation'];
+        const OPERATIONS = OPERATION_LIST.map((op) => (op.id === 3 ? withDeviceOperations(op, NAMES) : op));
+
+        const lastRequested = () => runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
+
+        const deliverRequested = (operations = OPERATIONS) => {
+            replyWith(sourceFor(operations), lastRequested().deviceSubgraphs);
+        };
+
+        it('moves to the chip on the rebuilt node as the operation opens and closes', () => {
+            // The node changes type both ways, so the chip that had focus unmounts with it.
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide device operations' }));
+
+            pressEnterOn(screen.getByRole('button', { name: 'Hide device operations' }));
+            deliverRequested();
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show 3 device operations' }));
+        });
+
+        it('stays where a pointer click left it', () => {
+            renderGraph(OPERATIONS);
+
+            clickWithPointer(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            nextFrame();
+
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('is not pulled back from where the reader moved it during the build', () => {
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            const filter = screen.getByPlaceholderText('Filter ops (substring)');
+            filter.focus();
+            deliverRequested();
+            nextFrame();
+
+            expect(document.activeElement).toBe(filter);
+        });
+
+        it('follows the last toggle, so a pointer click after a key leaves focus alone', () => {
+            const BOTH_EXPANDABLE = OPERATION_LIST.map((op) =>
+                op.id === 1 || op.id === 3 ? withDeviceOperations(op, NAMES) : op,
+            );
+            renderGraph(BOTH_EXPANDABLE);
+
+            pressEnterOn(within(renderedNode('1')!).getByRole('button', { name: 'Show 3 device operations' }));
+            clickWithPointer(within(renderedNode('3')!).getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested(BOTH_EXPANDABLE);
+            nextFrame();
+
+            expect(
+                within(renderedNode('1')!).getByRole('button', { name: 'Hide device operations' }),
+            ).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('is dropped when the report changes before the build lands', () => {
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            const opened = lastRequested();
+            act(() => {
+                getDefaultStore().set(activeProfilerReportAtom, { path: '/reports/second' } as ReportFolder);
+            });
+            replyWith(sourceFor(OPERATIONS), opened.deviceSubgraphs);
+            nextFrame();
+
+            expect(screen.getByRole('button', { name: 'Hide device operations' })).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('does nothing once the graph has unmounted', () => {
+            const { unmount } = renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            unmount();
+
+            expect(() => nextFrame()).not.toThrow();
+            expect(document.activeElement).toBe(document.body);
+        });
+    });
+
     it('does not count device operations as operations on the path', () => {
         renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
         enableCriticalPath();
@@ -2609,6 +2661,75 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         expect(setViewport).toHaveBeenCalledTimes(1);
         expect(setCenter).not.toHaveBeenCalled();
+    });
+
+    describe('keyboard focus', () => {
+        const FAN_OPERATIONS: OperationDescription[] = [
+            operation(1, 'ttnn.to_device', [3]),
+            operation(2, 'ttnn.to_device', [3]),
+            operation(3, 'ttnn.linear', [4]),
+            operation(4, 'ttnn.layer_norm', []),
+        ];
+        const FAN_ID = 'weights:1-2';
+
+        it('moves to the chip on the container as a weight fan opens, and back as it folds', () => {
+            renderGraph(FAN_OPERATIONS);
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true });
+
+            pressEnterOn(screen.getByRole('button', { name: 'Expand 2 operations' }));
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true, expandedBlockIds: [FAN_ID] });
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+
+            pressEnterOn(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true, expandedBlockIds: [] });
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand 2 operations' }));
+        });
+
+        it('moves to the first member when a repeat opens, since an open repeat has no chip', () => {
+            renderFolded();
+
+            pressEnterOn(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [FIRST_BLOCK_ID] });
+            nextFrame();
+
+            expect(document.activeElement).toBe(renderedNode('2'));
+        });
+
+        it('moves to the fan holding the first member when that fan forms as the repeat opens', () => {
+            const FIRST_MEMBER_IN_FAN: OperationDescription[] = [
+                operation(1, 'ttnn.to_device', [11]),
+                operation(2, 'ttnn.to_device', [11]),
+                operation(3, 'ttnn.to_device', [12]),
+                operation(4, 'ttnn.to_device', [12]),
+                operation(11, 'ttnn.linear', [12]),
+                operation(12, 'ttnn.relu', [21]),
+                operation(21, 'ttnn.linear', [22]),
+                operation(22, 'ttnn.relu', [30]),
+                operation(30, 'ttnn.softmax', []),
+            ];
+            renderGraph(FIRST_MEMBER_IN_FAN);
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
+            deliver(FIRST_MEMBER_IN_FAN, { collapseWeightLoads: true, expandedBlockIds: [] });
+
+            pressEnterOn(within(renderedNode('block:1')!).getByRole('button', { name: 'Expand 2 operations' }));
+            deliver(FIRST_MEMBER_IN_FAN, { collapseWeightLoads: true, expandedBlockIds: lastAskedExpandedIds() });
+            nextFrame();
+
+            expect(renderedNode('block:1')).toBeNull();
+            expect(document.activeElement).toBe(renderedNode('weights:1-2'));
+        });
+
+        it('stays where a pointer click left it', () => {
+            renderFolded();
+
+            clickWithPointer(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [FIRST_BLOCK_ID] });
+            nextFrame();
+
+            expect(document.activeElement).toBe(document.body);
+        });
     });
 
     it('does not refold a weight fan when Expand all is clicked', () => {
@@ -3917,6 +4038,18 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(hasClass(nodeById(nodes, '5'), REVEALED_NODE_CLASS)).toBe(false);
             expect(screen.getByRole('heading', { name: '6 suffix' })).toBeInTheDocument();
             expect(setViewport).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves focus alone when a row unrolls the block around its op', () => {
+            renderFoldedWithPerf();
+            fireEvent.click(hotOpsSwitch());
+
+            fireEvent.click(slowestRow('3 layer_b'));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: lastAskedExpandedIds() });
+            nextFrame();
+
+            expect(renderedNode(FIRST_BLOCK_ID)).toBeNull();
+            expect(document.activeElement).toBe(document.body);
         });
 
         it('selects a row whose op has a node of its own without unrolling anything', () => {
