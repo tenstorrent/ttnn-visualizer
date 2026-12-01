@@ -10,6 +10,7 @@ import {
     type NodeChange,
     ReactFlow,
     ReactFlowProvider,
+    type Viewport,
     useEdgesState,
     useNodesState,
     useReactFlow,
@@ -373,13 +374,8 @@ const isDetailsPanelOpen = (selectedOperationId: number | null, isBuilding: bool
     selectedOperationId !== null && !isBuilding;
 
 // Down the pane while an op is selected, held through a build so the list keeps its height while
-// the details are closed. Shared by the column's class and by the selection's pan. #2088
+// the details are closed. #2088
 const isSideStretchedFor = (selectedOperationId: number | null): boolean => selectedOperationId !== null;
-
-interface PanOptions {
-    /** The side column is about to span the pane, though its class hasn't landed yet. */
-    sideSpansPane?: boolean;
-}
 
 interface OperationGraphReactFlowProps {
     operationList: OperationDescription[];
@@ -513,6 +509,8 @@ const OperationGraphInner = ({
     const pendingEmptyPaneCheckRef = useRef(false);
     // The op the URL last moved to, so a rebuild does not pan back to it.
     const focusedUrlOperationRef = useRef<number | null>(null);
+    // Spent by the commit that changes the selection, so the pan measures the column it lays out. #2137
+    const pendingSelectionPanRef = useRef<number | null>(null);
     const { getInternalNode, getViewport, setViewport } = useReactFlow<OpGraphFlowNode, OpGraphFlowEdge>();
     const flowStore = useStoreApi();
 
@@ -903,42 +901,44 @@ const OperationGraphInner = ({
     }, []);
 
     // The side column floats over the pane's right edge the same way, so a node the list locates must not
-    // land behind it. Its class says whether it spans the pane, unless a pan is measured before that lands.
-    const paneSideInset = useCallback((pane: DOMRect, sideSpansPane?: boolean): Readonly<PaneSideInset> => {
+    // land behind it. Its class says whether it spans the pane.
+    const paneSideInset = useCallback((pane: DOMRect): Readonly<PaneSideInset> => {
         const side = containerRef.current?.querySelector(`.${SIDE_CLASS}`);
         if (!side) {
             return NO_SIDE_INSET;
         }
         const rect = side.getBoundingClientRect();
-        const spansPane = sideSpansPane ?? side.classList.contains(SIDE_STRETCHED_CLASS);
         return {
             width: Math.max(0, pane.right - rect.left),
-            bottom: spansPane ? pane.height : Math.max(0, rect.bottom - pane.top),
+            bottom: side.classList.contains(SIDE_STRETCHED_CLASS) ? pane.height : Math.max(0, rect.bottom - pane.top),
         };
     }, []);
+
+    // One place reads both insets, so every reveal keeps clear of the same chrome.
+    const shiftedToReveal = useCallback(
+        (bounds: GraphBounds, viewport: Viewport, pane: DOMRect): Viewport => {
+            const { dx, dy } = revealPanShift(bounds, viewport, pane, paneChromeInset(pane), paneSideInset(pane));
+            return { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+        },
+        [paneChromeInset, paneSideInset],
+    );
 
     // Pans, never zooms, and does nothing when the target is already on screen: the
     // viewport is the user's place in the graph, and only they may change its scale.
     const panIntoView = useCallback(
-        (bounds: GraphBounds | null, { sideSpansPane }: PanOptions = {}) => {
+        (bounds: GraphBounds | null) => {
             const pane = containerRef.current?.getBoundingClientRect();
             if (bounds === null || pane === undefined) {
                 return;
             }
             const viewport = getViewport();
-            const { dx, dy } = revealPanShift(
-                bounds,
-                viewport,
-                pane,
-                paneChromeInset(pane),
-                paneSideInset(pane, sideSpansPane),
-            );
-            if (dx === 0 && dy === 0) {
+            const shifted = shiftedToReveal(bounds, viewport, pane);
+            if (shifted.x === viewport.x && shifted.y === viewport.y) {
                 return;
             }
-            void setViewport({ ...viewport, x: viewport.x + dx, y: viewport.y + dy }, { duration: FOCUS_DURATION_MS });
+            void setViewport(shifted, { duration: FOCUS_DURATION_MS });
         },
-        [getViewport, setViewport, paneChromeInset, paneSideInset],
+        [getViewport, setViewport, shiftedToReveal],
     );
 
     // `getInternalNode` rather than `getNode`: a node inside a container carries a
@@ -953,9 +953,9 @@ const OperationGraphInner = ({
     );
 
     const focusOperation = useCallback(
-        (id: number, options?: PanOptions) => {
+        (id: number) => {
             const node = pannableNodeAt(nodeIdByOperationId.get(id) ?? String(id));
-            panIntoView(node === undefined ? null : boundsOfNodes([node]), options);
+            panIntoView(node === undefined ? null : boundsOfNodes([node]));
         },
         [pannableNodeAt, nodeIdByOperationId, panIntoView],
     );
@@ -995,12 +995,14 @@ const OperationGraphInner = ({
                 return false;
             }
             const start = startNode === undefined ? graph : (boundsOfNodes([startNode], at) ?? graph);
-            void setViewport(entryViewport(graph, start, pane, paneChromeInset(pane)), {
-                duration: FOCUS_DURATION_MS,
-            });
+            const framed = entryViewport(graph, start, pane, paneChromeInset(pane));
+            // A graph that fits is framed whole, which can leave the op the URL names under the details opening with it.
+            const target =
+                startNode === undefined || startId !== operationId ? framed : shiftedToReveal(start, framed, pane);
+            void setViewport(target, { duration: FOCUS_DURATION_MS });
             return true;
         },
-        [setViewport, paneChromeInset],
+        [setViewport, paneChromeInset, shiftedToReveal, operationId],
     );
 
     useEffect(() => {
@@ -1121,14 +1123,7 @@ const OperationGraphInner = ({
                 // Unrolling a fan reveals its members, which are container children.
                 const bounds = boundsOfNodes(revealed, positions ?? absolutePositionsOf(nodes));
                 if (bounds !== null) {
-                    const { dx, dy } = revealPanShift(
-                        bounds,
-                        viewport,
-                        pane,
-                        paneChromeInset(pane),
-                        paneSideInset(pane),
-                    );
-                    viewport = { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+                    viewport = shiftedToReveal(bounds, viewport, pane);
                 }
             }
 
@@ -1140,7 +1135,7 @@ const OperationGraphInner = ({
         }
 
         void setViewport(viewport, { duration: FOCUS_DURATION_MS });
-    }, [nodes, reportScope, getViewport, setViewport, paneChromeInset, paneSideInset]);
+    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal]);
 
     const armViewportAnchor = useCallback(
         (nodeId: string, fallbackNodeId: string, takesFocus: boolean) => {
@@ -1366,13 +1361,25 @@ const OperationGraphInner = ({
 
     const selectOperation = useCallback(
         (id: number) => {
+            // An unchanged selection commits nothing to carry the pan, and its column is already in place.
+            if (id === selectedOperationIdRef.current) {
+                focusOperation(id);
+                return;
+            }
+            pendingSelectionPanRef.current = id;
             setSelectedOperationId(id);
-            // Measured before the selection stretches the side column down the pane;
-            // with no column mounted yet there is nothing to stretch (#2137).
-            focusOperation(id, { sideSpansPane: isSideStretchedFor(id) });
         },
         [focusOperation],
     );
+
+    useEffect(() => {
+        const id = pendingSelectionPanRef.current;
+        pendingSelectionPanRef.current = null;
+        // A selection cleared or replaced in the same batch leaves its pan behind.
+        if (id !== null && id === selectedOperationId) {
+            focusOperation(id);
+        }
+    }, [selectedOperationId, focusOperation]);
 
     // A row for an op inside a folded owner unrolls toward the op, so the row, the
     // details and the bar all describe its own node once the rebuild lands. #2086

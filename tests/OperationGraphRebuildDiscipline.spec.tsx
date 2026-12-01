@@ -318,11 +318,14 @@ import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
 import {
+    type GraphBounds,
     REVEALED_NODE_CLASS,
     REVEAL_MARGIN_PX,
     SIDE_CLASS,
     SIDE_STRETCHED_CLASS,
     absolutePositionsOf,
+    boundsOfNodes,
+    entryViewport,
 } from '../src/components/operation-graph/opGraphRevealPan';
 import { weightFanIdCovers } from '../src/components/operation-graph/opGraphWeightFans';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
@@ -431,6 +434,27 @@ const firstPan = () => (setViewport.mock.calls[0] as unknown as [{ x: number; y:
 // How far right a store node at graph x `graphX` reaches on the pane after the first pan.
 const storeNodeRightEdge = (graphX: number) => (graphX + STORE_NODE.width) * PANNED_ZOOM + firstPan().x;
 const expectClearOfSide = (rightEdge: number) => expect(rightEdge).toBeLessThanOrEqual(PANE.width - SIDE_WIDTH);
+const sideColumn = () => document.querySelector(`.${SIDE_CLASS}`);
+// Puts `nodeId` at x 800–850, clear of the pane edge but in the band the column takes from 700. At y 400 it sits
+// below the list alone, so only a selection, which stretches the column down the pane, puts the column over it.
+const renderWithNodeInColumnBand = (nodeId: string, { withList = false } = {}) => {
+    absolutePositionById.set(nodeId, { x: 1600, y: 800 });
+    const view = renderGraph(OPERATION_LIST, withList ? PERF_ROWS : undefined);
+    if (withList) {
+        fireEvent.click(hotOpsSwitch());
+    } else {
+        expect(sideColumn()).toBeNull();
+    }
+    setViewport.mockClear();
+    return view;
+};
+// One pan, sideways only, that leaves the node `renderWithNodeInColumnBand` placed beside the stretched column.
+const expectPannedClearOfDetails = () => {
+    expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+    expect(setViewport).toHaveBeenCalledTimes(1);
+    expectClearOfSide(storeNodeRightEdge(1600));
+    expect(firstPan().y).toBe(0);
+};
 
 const emitNodeChanges = (changes: NodeChange<OpGraphFlowNode>[]) => {
     act(() => {
@@ -1095,8 +1119,6 @@ describe('OperationGraphReactFlow slowest operations list', () => {
     const listHeading = () => screen.queryByRole('heading', { name: 'Slowest operations' });
     const listedIds = () =>
         Array.from(document.querySelectorAll('.op-graph-hot-ops-id'), (cell) => Number(cell.textContent));
-    const sideColumn = () => document.querySelector(`.${SIDE_CLASS}`);
-
     it('shows the list, slowest first, once its switch is on', () => {
         renderGraph(OPERATION_LIST, PERF_ROWS);
         expect(listHeading()).toBeNull();
@@ -1187,19 +1209,12 @@ describe('OperationGraphReactFlow slowest operations list', () => {
     });
 
     it('brings a located node out from behind the list', () => {
-        // On screen at x 800–850, inside the column's band from 700: clear of the pane
-        // edge, so a reveal that ignored the column would not move at all. At y 400 it is
-        // below the list alone, but the selection the click makes stretches the column past it.
-        absolutePositionById.set('3', { x: 1600, y: 800 });
-        renderGraph(OPERATION_LIST, PERF_ROWS);
-        fireEvent.click(hotOpsSwitch());
-        setViewport.mockClear();
+        // Clear of the pane edge, so a reveal that ignored the column would not move at all.
+        renderWithNodeInColumnBand('3', { withList: true });
 
         fireEvent.click(slowestRow('3 matmul_c'));
 
-        expect(setViewport).toHaveBeenCalledTimes(1);
-        expectClearOfSide(storeNodeRightEdge(1600));
-        expect(firstPan().y).toBe(0);
+        expectPannedClearOfDetails();
     });
 
     // The list alone no longer spans the pane, so the graph below it takes clicks and drags. #2087
@@ -1265,54 +1280,37 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         });
 
         it('clears the column for a selection made on the graph, which stretches it too', () => {
-            // Below the list alone but in the column's band, like the row-click case above.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            renderWithNodeInColumnBand('3', { withList: true });
 
             act(() => {
                 harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
             });
 
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for a selection made from the keyboard or a box', () => {
             // React Flow reports these as select changes, which reach the pan by another route than a click.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            renderWithNodeInColumnBand('3', { withList: true });
 
             emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for a selection made mid-build, which stretches it with the details shut', () => {
             // The list stays mounted through a build and the selection stretches it, though no details open. #2088
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
+            renderWithNodeInColumnBand('3', { withList: true });
             startBuild();
-            setViewport.mockClear();
 
             emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for an operation the toolbar steps to', () => {
             // Op 2 is selected, so stepping on to op 3 has to clear the column the selection stretches.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
+            renderWithNodeInColumnBand('3', { withList: true });
             act(() => {
                 harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '2'));
             });
@@ -1320,23 +1318,16 @@ describe('OperationGraphReactFlow slowest operations list', () => {
 
             fireEvent.click(screen.getByLabelText('Go to next operation 3'));
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for an operation the URL names, whose details open as it renders', () => {
             // The URL's pan reads the column's class, so it holds only while the details open in that render.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            const { rerender } = renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            const { rerender } = renderWithNodeInColumnBand('3', { withList: true });
 
             rerender(graphElement(OPERATION_LIST, PERF_ROWS, 3));
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('keeps a clicked row in view once the details open and shorten the list', () => {
@@ -1780,6 +1771,185 @@ describe('OperationGraphReactFlow slowest operations list', () => {
 
             expect(sideColumn()).toBeNull();
         });
+    });
+});
+
+// With nothing selected and the list off, no column is mounted until the selection opens the details. #2137
+describe('OperationGraphReactFlow selection with no side column open', () => {
+    it('clears the details for a node clicked on the graph', () => {
+        renderWithNodeInColumnBand('3');
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected from the keyboard', () => {
+        renderWithNodeInColumnBand('3');
+
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for the operation the toolbar steps to', () => {
+        // With nothing selected, Next goes to the first operation.
+        renderWithNodeInColumnBand('1');
+
+        fireEvent.click(screen.getByLabelText('Go to next operation 1'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected again after they were closed', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+        act(() => {
+            harness.onPaneClick?.();
+        });
+        expect(sideColumn()).toBeNull();
+        expect(setViewport).not.toHaveBeenCalled();
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for an operation the URL names', () => {
+        const { rerender } = renderWithNodeInColumnBand('3');
+
+        rerender(graphElement(OPERATION_LIST, undefined, 3));
+
+        expectPannedClearOfDetails();
+    });
+
+    describe('framing on entry', () => {
+        // Five sources side by side over one join: the graph fits the pane, so entry frames all of it. The
+        // builder lays op 1, the first node, at the top right and op 5 at the left.
+        const FANNED_IN = [
+            ...[1, 2, 3, 4, 5].map((id) => operation(id, `source_${id}`, [6])),
+            operation(6, 'join_f', []),
+        ];
+        const frameWithoutColumn = () => {
+            const { nodes } = buildOpGraph(sourceFor(FANNED_IN), { hideDeallocate: true, deviceSubgraphs: [] });
+            const graph = boundsOfNodes(nodes, absolutePositionsOf(nodes)) as GraphBounds;
+            return entryViewport(graph, graph, PANE, TOOLBAR_HEIGHT);
+        };
+
+        it('pans the operation the URL names out from under the details, by no more than it needs', () => {
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, undefined, 1);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
+
+            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toMatchObject({ y: unshifted.y, zoom: unshifted.zoom });
+            expect(paneRightEdge('1', firstPan())).toBeCloseTo(PANE.width - SIDE_WIDTH - REVEAL_MARGIN_PX);
+        });
+
+        it('leaves the frame alone for a named operation already clear of the details', () => {
+            renderGraph(FANNED_IN, undefined, 5);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(frameWithoutColumn());
+        });
+
+        it('leaves the frame alone when no operation is named, though the list covers the first', () => {
+            getDefaultStore().set(isHotOpsEnabledAtom, true);
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, perfRowsFor(FANNED_IN));
+            expect(sideColumn()).not.toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(unshifted);
+        });
+
+        it('frames the latest operation the URL names when it changes before the first build lands', () => {
+            const unshifted = frameWithoutColumn();
+            const { rerender } = render(graphElement(FANNED_IN, undefined, 5));
+            rerender(graphElement(FANNED_IN, undefined, 1));
+
+            replyWith(harness.sourceOperations ?? sourceFor(FANNED_IN));
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toMatchObject({ y: unshifted.y, zoom: unshifted.zoom });
+            expect(paneRightEdge('1', firstPan())).toBeCloseTo(PANE.width - SIDE_WIDTH - REVEAL_MARGIN_PX);
+        });
+    });
+
+    describe('a selection made and cleared in one batch', () => {
+        // Off the pane, so a pan left over for op 5 would show as a call.
+        const selectFiveAndClear = () => {
+            absolutePositionById.set('5', { x: 3000, y: 800 });
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '5'));
+                harness.onPaneClick?.();
+            });
+        };
+
+        it('leaves no pan behind when it replaces a selection', () => {
+            renderWithNodeInColumnBand('1');
+            emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+            setViewport.mockClear();
+
+            selectFiveAndClear();
+            expect(setViewport).not.toHaveBeenCalled();
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '1'));
+            });
+
+            expectPannedClearOfDetails();
+        });
+
+        it('leaves no pan behind for a rebuild to spend', () => {
+            renderWithNodeInColumnBand('1');
+
+            selectFiveAndClear();
+            replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+            expect(setViewport).not.toHaveBeenCalled();
+        });
+    });
+
+    it('pans once for a selection made while a build is pending, before its spinner shows', () => {
+        renderWithNodeInColumnBand('3');
+        runBuild.mockClear();
+        fireEvent.click(screen.getByLabelText('Hide deallocate ops'));
+        expect(runBuild).toHaveBeenCalledTimes(1);
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('still pans when the selected operation is asked for again', () => {
+        // The selection doesn't change, so no commit follows to carry the pan.
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('pans once per selection, not again on a rebuild', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(setViewport).not.toHaveBeenCalled();
     });
 });
 
