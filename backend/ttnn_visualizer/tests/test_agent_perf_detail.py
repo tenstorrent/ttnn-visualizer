@@ -1118,8 +1118,8 @@ class TestProgramCacheInventory:
 
         loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
 
-        no_rows = loaded["performance_csv_problem"] == "no data rows"
-        assert no_rows is pd.read_csv(path).empty
+        expected = "no data rows" if pd.read_csv(path).empty else None
+        assert loaded["performance_csv_problem"] == expected
 
     @pytest.mark.parametrize(
         "content",

@@ -42,7 +42,7 @@ from ttnn_visualizer.csv_queries import (
     DeviceLogProfilerQueries,
     OpsPerformanceQueries,
 )
-from ttnn_visualizer.csv_rows import is_blank_line, pandas_rows
+from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
@@ -536,7 +536,7 @@ def _checked_csv_header(
         header = [cell.strip() for cell in header]
     columns = frozenset(header)
     # pandas reads a line of commas as a header of no names: still an empty file.
-    if not has_data_row and not any(cell.strip() for cell in header):
+    if not has_data_row and all(is_blank_cell(cell) for cell in header):
         return "empty", columns
     absent = required - columns
     if absent:

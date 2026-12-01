@@ -8,13 +8,19 @@ is how a report row's id names its CSV position. #2388"""
 import csv
 from typing import Iterator, List, TextIO
 
-# Line endings and pandas' only blanks (`IS_WHITESPACE`): a form feed is not one.
-_BLANKS = " \t\r\n"
+# pandas' only blanks (`IS_WHITESPACE`): a form feed or a no-break space is text.
+_BLANKS = " \t"
+_LINE_ENDINGS = "\r\n"
+
+
+def is_blank_cell(cell: str) -> bool:
+    """Whether the cell holds only pandas' blanks, spaces and tabs, or nothing."""
+    return not cell.strip(_BLANKS)
 
 
 def is_blank_line(line: str) -> bool:
     """Whether pandas skips this line: an empty one, or one of only spaces and tabs."""
-    return not line.strip(_BLANKS)
+    return not line.strip(_BLANKS + _LINE_ENDINGS)
 
 
 def pandas_rows(source: TextIO) -> Iterator[List[str]]:
@@ -34,4 +40,4 @@ def pandas_rows(source: TextIO) -> Iterator[List[str]]:
             yield row
 
 
-__all__ = ["is_blank_line", "pandas_rows"]
+__all__ = ["is_blank_cell", "is_blank_line", "pandas_rows"]
