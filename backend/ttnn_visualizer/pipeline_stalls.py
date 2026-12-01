@@ -6,7 +6,6 @@
 sum zones time, which the counters cannot see; for the counters route and
 `stall_breakdown`. #2372"""
 
-import csv
 from enum import Enum
 from typing import (
     Callable,
@@ -24,6 +23,7 @@ from typing import (
 
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.cells import whole_number
+from ttnn_visualizer.csv_rows import pandas_rows
 from ttnn_visualizer.hardware_counters import (
     CAPTURE_FLAG,
     COMPUTE_KERNEL_SOURCE_COLUMN,
@@ -633,7 +633,7 @@ def capture_has_cb_waits(source: TextIO) -> bool:
     """Whether any op of a CSV carries a CB wait, which only sum profiling writes; read
     up to the first that does."""
     with hardware_counters.readable_csv():
-        rows = csv.reader(source)
+        rows = pandas_rows(source)
         header = next(rows, [])
         indexes = {
             name: header.index(name) for name in _CB_ROW_COLUMNS if name in header
