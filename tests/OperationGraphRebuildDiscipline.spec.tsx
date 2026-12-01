@@ -343,6 +343,7 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
+import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
@@ -1770,6 +1771,48 @@ describe('OperationGraphReactFlow slowest operations list', () => {
             startBuild();
 
             expect(sideColumn()).toBeNull();
+        });
+
+        describe('keyboard focus (#2142)', () => {
+            beforeEach(ignoreFocusOnInert);
+
+            // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
+            const focusRowThroughBuild = (title: string) => {
+                renderGraph(OPERATION_LIST, PERF_ROWS);
+                fireEvent.click(hotOpsSwitch());
+                slowestRow(title).focus();
+                startBuild();
+                dropFocusFromInert();
+            };
+
+            it('puts focus back on the focused row once the build lands', () => {
+                focusRowThroughBuild('3 matmul_c');
+                expect(document.body).toHaveFocus();
+
+                finishBuild();
+                expect(slowestRow('3 matmul_c')).toHaveFocus();
+            });
+
+            it('puts focus back on the row when the build ends without a graph', () => {
+                focusRowThroughBuild('3 matmul_c');
+
+                // A failed build, or a reply for a superseded report, ends the build with no graph.
+                act(() => {
+                    harness.setIsBuilding?.(false);
+                });
+
+                expect(slowestRow('3 matmul_c')).toHaveFocus();
+            });
+
+            it("moves focus to the row that takes the focused row's place when the build drops its op", () => {
+                // Slowest first, so op 1 is the last row.
+                focusRowThroughBuild('1 matmul_a');
+
+                replyWith(sourceFor(OPERATION_LIST.slice(1)));
+
+                expect(listedIds()).toEqual([5, 4, 3, 2]);
+                expect(slowestRow('2 add_b')).toHaveFocus();
+            });
         });
     });
 });
