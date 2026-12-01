@@ -39,6 +39,8 @@ import {
     deletePerformance,
     deleteProfiler,
     dropReportCaches,
+    refreshLocalComparisonReport,
+    refreshReportCaches,
     updateInstance,
     usePerfFolderList,
     useReportFolderList,
@@ -193,19 +195,26 @@ const LocalFolderOptions = () => {
      * A failed upload leaves the active report's cache alone, unless it went into the active
      * report's own folder: locally an upload lands under its folder name, so it may have
      * overwritten some of that report's files before it was refused, or its refusal removed
-     * them. The cache would then answer from the files that were there before.
+     * them. The cache would then answer from the files that were there before, so it is asked
+     * again in place: the report stays active, and its mounted readers must hear of it. A
+     * performance upload may have done the same to a local comparison of that name.
      *
      * Read from the store rather than this render: another report may have been chosen
      * while the upload ran, and it is the report active when it fails that is at stake.
      */
-    const dropAfterFailedUpload = (kind: SettledReportKind, files: FileList) => {
+    const refreshAfterFailedUpload = (kind: SettledReportKind, files: FileList) => {
+        const folderName = getFolderName(files);
         const [active, location] =
             kind === ReportKind.PROFILER
                 ? [jotaiStore.get(activeProfilerReportAtom), jotaiStore.get(profilerReportLocationAtom)]
                 : [jotaiStore.get(activePerformanceReportAtom), jotaiStore.get(performanceReportLocationAtom)];
 
-        if (isActiveLocalReport(active, location, getFolderName(files))) {
-            dropReportCaches(queryClient, kind);
+        if (isActiveLocalReport(active, location, folderName)) {
+            refreshReportCaches(queryClient, kind);
+        }
+
+        if (kind === ReportKind.PERFORMANCE) {
+            refreshLocalComparisonReport(queryClient, folderName);
         }
     };
 
@@ -239,7 +248,7 @@ const LocalFolderOptions = () => {
             if (response?.data?.status != null && response.data.status !== ConnectionTestStates.OK) {
                 setProfilerFolder(invalidReportStatus);
                 recordReportLoadFailed(ReportKind.PROFILER, ReportLoadFailureReason.MISSING_FILE);
-                dropAfterFailedUpload(ReportKind.PROFILER, files);
+                refreshAfterFailedUpload(ReportKind.PROFILER, files);
                 return;
             }
 
@@ -267,7 +276,7 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setProfilerFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PROFILER, getReportLoadFailureReason(err));
-            dropAfterFailedUpload(ReportKind.PROFILER, files);
+            refreshAfterFailedUpload(ReportKind.PROFILER, files);
         } finally {
             setIsUploadingReport(false);
         }
@@ -303,7 +312,7 @@ const LocalFolderOptions = () => {
             if (response?.data?.status !== ConnectionTestStates.OK) {
                 setPerformanceFolder(directoryErrorStatus);
                 recordReportLoadFailed(ReportKind.PERFORMANCE, ReportLoadFailureReason.MISSING_FILE);
-                dropAfterFailedUpload(ReportKind.PERFORMANCE, files);
+                refreshAfterFailedUpload(ReportKind.PERFORMANCE, files);
             } else {
                 const fileName = getFolderName(files);
                 setPerformanceDataUploadLabel(`${files.length} files uploaded`);
@@ -319,7 +328,7 @@ const LocalFolderOptions = () => {
             const message = getResponseError(err, 'Unable to upload selected directory');
             setPerformanceFolder({ status: ConnectionTestStates.FAILED, message });
             recordReportLoadFailed(ReportKind.PERFORMANCE, getReportLoadFailureReason(err));
-            dropAfterFailedUpload(ReportKind.PERFORMANCE, files);
+            refreshAfterFailedUpload(ReportKind.PERFORMANCE, files);
         } finally {
             setIsPerformanceUploading(false);
         }

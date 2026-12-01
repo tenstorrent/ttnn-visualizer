@@ -9,8 +9,14 @@
  */
 
 import { QueryClient, QueryKey, QueryObserver } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
-import { PROFILER_FOLDER_QUERY_KEY, dropReportCaches, isReportSideQuery } from '../src/hooks/useAPI';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    PROFILER_FOLDER_QUERY_KEY,
+    dropReportCaches,
+    isReportSideQuery,
+    refreshLocalComparisonReport,
+    refreshReportCaches,
+} from '../src/hooks/useAPI';
 import { ReportKind } from '../src/definitions/EventLogEvent';
 import { ReportLinkRole } from '../src/definitions/ReportLinks';
 import * as ReportQueryKeys from '../src/definitions/ReportQueryKeys';
@@ -22,6 +28,7 @@ import {
     getPerformanceReportQueryKey,
 } from '../src/functions/performanceReportQueryKey';
 import { SettledReportKind } from '../src/store/app';
+import { ReportLocation } from '../src/definitions/Reports';
 import { NPE_QUERY_KEY } from '../src/definitions/NPEData';
 import sumLinkedReportDeviceTimeUs from '../src/functions/linkedReportDeviceTime';
 import { makeRawPerfRow } from './helpers/perfRowFixtures';
@@ -129,6 +136,77 @@ describe('dropReportCaches', () => {
 
         expect(observer.getCurrentResult().isFetching).toBe(false);
         unsubscribe();
+    });
+
+    // A failed upload into the active report's folder changes no key, so only a reset reaches its readers.
+    it('hands a mounted reader of a settled query fresh rows when its side is refreshed', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        let rows = 'before the upload';
+        const observer = new QueryObserver(queryClient, {
+            queryKey: PERFORMANCE_KEYS[0],
+            queryFn: () => Promise.resolve(rows),
+            staleTime: Infinity,
+        });
+        const unsubscribe = observer.subscribe(() => {});
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('before the upload'));
+
+        rows = 'after the upload';
+        refreshReportCaches(queryClient, ReportKind.PERFORMANCE);
+
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('after the upload'));
+        unsubscribe();
+    });
+
+    it('refreshes one side in place, and leaves the comparisons and the other side as they were', () => {
+        const queryClient = seed();
+
+        refreshReportCaches(queryClient, ReportKind.PERFORMANCE);
+
+        const held = (key: QueryKey) => queryClient.getQueryData(key) !== undefined;
+        expect(PERFORMANCE_KEYS.filter(held)).toEqual(
+            PERFORMANCE_KEYS.filter(([name]) => name === ReportQueryKeys.PERFORMANCE_COMPARISON_REPORT_QUERY_KEY),
+        );
+        expect([...MEMORY_KEYS, ...OTHER_KEYS].every(held)).toBe(true);
+    });
+
+    it('refreshes only the local comparison of the uploaded name and its metadata', () => {
+        const queryClient = new QueryClient();
+        const comparison = (location: ReportLocation, name: string) =>
+            getPerformanceComparisonReportQueryKey({
+                name,
+                instanceId: 'instance',
+                location,
+                directory: '/reports',
+                params: getLinkedPerformanceReportParams(),
+            });
+        const refreshed = [
+            comparison(ReportLocation.LOCAL, 'uploaded'),
+            getDeviceMetaQueryKey({
+                name: 'uploaded',
+                instanceId: 'instance',
+                location: ReportLocation.LOCAL,
+                directory: '/reports',
+            }),
+        ];
+        const kept = [
+            comparison(ReportLocation.REMOTE, 'uploaded'),
+            comparison(ReportLocation.LOCAL, 'another'),
+            // The active report's metadata, which the side's own refresh covers.
+            getDeviceMetaQueryKey({
+                name: 'uploaded',
+                instanceId: 'instance',
+                location: ReportLocation.LOCAL,
+                directory: null,
+            }),
+        ];
+        for (const key of [...refreshed, ...kept]) {
+            queryClient.setQueryData(key, { cached: true });
+        }
+
+        refreshLocalComparisonReport(queryClient, 'uploaded');
+
+        expect(refreshed.map((key) => queryClient.getQueryData(key))).toEqual([undefined, undefined]);
+        expect(kept.every((key) => queryClient.getQueryData(key) !== undefined)).toBe(true);
     });
 
     const SIDES: SettledReportKind[] = [ReportKind.PROFILER, ReportKind.PERFORMANCE];

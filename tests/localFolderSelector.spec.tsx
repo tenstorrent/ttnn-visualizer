@@ -1049,6 +1049,8 @@ describe('report caches', () => {
     let drops: { sides: DroppedSide[]; pendingAtDrop: string[] }[] = [];
     // Whether each drop took a loaded comparison report with it.
     let comparisonDrops: boolean[] = [];
+    // The sides each reset asked again for in place, and whether it took the uploaded folder's comparison.
+    let refreshes: { sides: DroppedSide[]; uploadedComparison: boolean }[] = [];
     // Read inside the drop, so the order is what the handler did rather than what has rendered.
     let selectorStore: ReturnType<typeof useStore> | undefined;
 
@@ -1058,10 +1060,14 @@ describe('report caches', () => {
     };
 
     const COMPARISON_QUERY = { queryKey: [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', 'local', null, 'b'] };
+    const comparisonQuery = (location: ReportLocation, name: string) => ({
+        queryKey: [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', location, '/reports', name],
+    });
 
     beforeEach(() => {
         drops = [];
         comparisonDrops = [];
+        refreshes = [];
         selectorStore = undefined;
         vi.spyOn(QueryClient.prototype, 'clear');
         vi.spyOn(QueryClient.prototype, 'removeQueries').mockImplementation(function record(filters) {
@@ -1072,6 +1078,18 @@ describe('report caches', () => {
             comparisonDrops.push(
                 !!(filters?.predicate as ((query: unknown) => boolean) | undefined)?.(COMPARISON_QUERY),
             );
+        });
+        vi.spyOn(QueryClient.prototype, 'resetQueries').mockImplementation(function record(filters) {
+            const predicate = filters?.predicate as ((query: unknown) => boolean) | undefined;
+
+            refreshes.push({
+                sides: getDroppedSides(filters),
+                uploadedComparison: !!predicate?.(comparisonQuery(ReportLocation.LOCAL, MOCK_FOLDER)),
+            });
+            // A remote namesake's files are elsewhere, and another local comparison's untouched.
+            expect(predicate?.(comparisonQuery(ReportLocation.REMOTE, MOCK_FOLDER))).toBeFalsy();
+            expect(predicate?.(comparisonQuery(ReportLocation.LOCAL, 'another-report'))).toBeFalsy();
+            return Promise.resolve();
         });
     });
 
@@ -1103,8 +1121,11 @@ describe('report caches', () => {
             },
         });
 
+    const refreshedSides = () => refreshes.flatMap(({ sides }) => (sides.length ? [sides] : []));
+
     const expectNothingDropped = () => {
         expect(drops).toEqual([]);
+        expect(refreshedSides()).toEqual([]);
         expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
     };
 
@@ -1172,7 +1193,7 @@ describe('report caches', () => {
     ];
 
     it.each(FAILED_UPLOADS)(
-        'drops the active $label report when an upload into its folder fails',
+        'asks again for the active $label report when an upload into its folder fails',
         async ({ atoms: [activeAtom, locationAtom], fail, upload, sides }) => {
             fail();
             renderSelector([
@@ -1183,7 +1204,10 @@ describe('report caches', () => {
             upload();
 
             await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
-            expect(drops.map((drop) => drop.sides)).toEqual([sides]);
+            // Asked again in place rather than dropped: the report stays active, so no key
+            // changes, and a removed query would leave its mounted readers on the old rows.
+            expect(drops).toEqual([]);
+            expect(refreshedSides()).toEqual([sides]);
         },
     );
 
@@ -1223,10 +1247,11 @@ describe('report caches', () => {
             await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
         };
 
-        it('drops it when the upload into its folder fails', async () => {
+        it('asks again for it when the upload into its folder fails', async () => {
             await runUpload([], { path: MOCK_FOLDER, reportName: MOCK_FOLDER });
 
-            expect(drops.map((drop) => drop.sides)).toEqual([sides]);
+            expect(drops).toEqual([]);
+            expect(refreshedSides()).toEqual([sides]);
         });
 
         it('keeps it when the upload into the folder it replaced fails', async () => {
@@ -1323,6 +1348,32 @@ describe('report caches', () => {
         expect(drops.map(({ sides }) => sides)).toEqual([['performance']]);
         // A list pick changes no folder's files, so the loaded comparisons still hold (#2458).
         expect(comparisonDrops).toEqual([false]);
+    });
+
+    // A failed upload under a comparison's name may have replaced some of its files, and no key moves.
+    it("asks again for a local comparison of the folder's name when a performance upload fails", async () => {
+        mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed')));
+        renderSelector([
+            [activePerformanceReportAtom, { path: 'another-report', reportName: 'another-report' }],
+            [performanceReportLocationAtom, ReportLocation.LOCAL],
+        ]);
+
+        uploadPerformanceReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expect(drops).toEqual([]);
+        // The active report is another folder, so only the comparison is asked for again.
+        expect(refreshes).toEqual([{ sides: [], uploadedComparison: true }]);
+    });
+
+    it('leaves the comparisons alone when a memory upload fails', async () => {
+        mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed'));
+        renderSelector();
+
+        uploadMemoryReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expect(refreshes.some(({ uploadedComparison }) => uploadedComparison)).toBe(false);
     });
 
     it('drops the comparisons with the performance report on an upload, which may have replaced them', async () => {

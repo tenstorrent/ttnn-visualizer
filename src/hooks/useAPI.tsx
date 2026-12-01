@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { AxiosError, AxiosRequestConfig } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig } from 'axios';
 import {
     QueryClient,
     QueryFilters,
@@ -114,6 +114,7 @@ import {
     CLUSTER_DESCRIPTION_QUERY_KEY,
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
+    DEVICE_META_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
@@ -132,7 +133,7 @@ import {
 import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
 import { NPE_QUERY_KEY, NPE_SUMMARY_QUERY_KEY, NPE_WINDOW_QUERY_KEY, NpeClientErrorKind } from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
-import { ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
+import { ReportFolder, ReportLocation, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
 import { PerfComparisonCandidates } from '../model/Reports';
 import { RemoteFolder } from '../model/RemoteConnection';
 import createToastNotification from '../functions/createToastNotification';
@@ -984,46 +985,19 @@ export const isReportSideQuery = (queryKey: QueryKey, kind: SettledReportKind): 
     return typeof name === 'string' && keys.has(name);
 };
 
+const reportSideFilter = (kind: SettledReportKind, keepComparisons = false): QueryFilters => ({
+    predicate: ({ queryKey }) =>
+        isReportSideQuery(queryKey, kind) &&
+        !(keepComparisons && queryKey[0] === PERFORMANCE_COMPARISON_REPORT_QUERY_KEY),
+});
+
 /**
- * @description Drops one side's cached report queries, memory or performance, along with
- * the values derived from them, and leaves the other side alone. Call it before the new
- * report is made active, and only once it will be: a failed upload changes nothing, so it
- * must not cost the active report its cache, unless it went into that report's own folder
- * and may have replaced some of its files.
- *
- * `keepComparisons` keeps the comparison reports on a performance pick that leaves their
- * files as they were, a pick from the local list say. Their keys hold their own folder and
- * filters, so they cannot answer for the new report, and `gcTime` releases them if the new
- * report's directory does not list them.
- *
- * `removeQueries` alone would abort an in-flight fetch too, but silently: a mounted reader
- * of it would stay fetching after a drop that changes no atom, such as a failed upload's.
- * `cancelQueries` reverts its state first, which wakes the reader.
- *
- * Synchronous on purpose. `cancelQueries` cancels each match before it returns, and
- * `removeQueries` is synchronous, so the drop is complete before the caller activates the
- * new report. That matters when the same path is activated again, a re-synced remote
- * folder say, whose keys equal the old ones.
- *
  * The derived caches are module-level, so dropping the queries alone would leave the old
  * report's rows reachable from them for the lifetime of the page. The memory side resets
  * all of them, since every one derives from its operations. The performance side keeps
  * the order candidates, which derive from the memory report's operations alone.
  */
-export const dropReportCaches = (
-    queryClient: QueryClient,
-    kind: SettledReportKind,
-    { keepComparisons = false }: { keepComparisons?: boolean } = {},
-) => {
-    const filter: QueryFilters = {
-        predicate: ({ queryKey }) =>
-            isReportSideQuery(queryKey, kind) &&
-            !(keepComparisons && queryKey[0] === PERFORMANCE_COMPARISON_REPORT_QUERY_KEY),
-    };
-
-    void queryClient.cancelQueries(filter);
-    queryClient.removeQueries(filter);
-
+const resetDerivedReportCaches = (kind: SettledReportKind) => {
     if (kind === ReportKind.PROFILER) {
         getDeviceOperationOrderCandidates.reset();
     }
@@ -1032,6 +1006,67 @@ export const dropReportCaches = (
     getOpToPerfIds.reset();
     getDeviceOperationListPerfByOpId.reset();
     sumLinkedReportDeviceTimeUs.reset();
+};
+
+/**
+ * @description Drops one side's cached report queries, memory or performance, along with
+ * the values derived from them, and leaves the other side alone. Call it before the new
+ * report is made active, and only once it will be: a failed upload changes nothing, so it
+ * must not cost the active report its cache. One into the active report's own folder is
+ * `refreshReportCaches` instead.
+ *
+ * `keepComparisons` keeps the comparison reports on a performance pick that leaves their
+ * files as they were, a pick from the local list say. Their keys hold their own folder and
+ * filters, so they cannot answer for the new report, and `gcTime` releases them if the new
+ * report's directory does not list them.
+ *
+ * `removeQueries` alone would abort an in-flight fetch too, but silently: a mounted reader
+ * of it would stay fetching. `cancelQueries` reverts its state first, which wakes the reader.
+ *
+ * Synchronous on purpose. `cancelQueries` cancels each match before it returns, and
+ * `removeQueries` is synchronous, so the drop is complete before the caller activates the
+ * new report. That matters when the same path is activated again, a re-synced remote
+ * folder say, whose keys equal the old ones.
+ */
+export const dropReportCaches = (
+    queryClient: QueryClient,
+    kind: SettledReportKind,
+    { keepComparisons = false }: { keepComparisons?: boolean } = {},
+) => {
+    const filter = reportSideFilter(kind, keepComparisons);
+
+    void queryClient.cancelQueries(filter);
+    queryClient.removeQueries(filter);
+    resetDerivedReportCaches(kind);
+};
+
+/**
+ * @description Asks again for one side's cached report queries where the report stays
+ * active: a failed upload into its own folder, which may have replaced some of its files
+ * before it was refused. No atom changes then, so no key does, and a removed query would
+ * leave its mounted readers on the rows they hold. A reset tells them, and refetches the
+ * mounted ones. The comparisons are left to `refreshLocalComparisonReport`, which resets
+ * only one the upload can have touched.
+ */
+export const refreshReportCaches = (queryClient: QueryClient, kind: SettledReportKind) => {
+    resetDerivedReportCaches(kind);
+    void queryClient.resetQueries(reportSideFilter(kind, true));
+};
+
+/**
+ * @description Asks again for a local comparison report and its device metadata after a failed
+ * upload under its name, which may have replaced some of its files. Locally an upload lands
+ * under its folder name, so only the local entries of that name can be stale: the active
+ * report and remote namesakes are left as they are.
+ */
+export const refreshLocalComparisonReport = (queryClient: QueryClient, name: string) => {
+    void queryClient.resetQueries({
+        predicate: ({ queryKey: [key, , location, directory, keyName] }) =>
+            (key === PERFORMANCE_COMPARISON_REPORT_QUERY_KEY ||
+                (key === DEVICE_META_QUERY_KEY && directory !== null)) &&
+            location === ReportLocation.LOCAL &&
+            keyName === name,
+    });
 };
 
 /**
@@ -1589,10 +1624,20 @@ interface ComparisonReportResult {
     error: AxiosError | null;
 }
 
+// A client error is the report's own answer, a signpost range it does not hold say, and asking
+// again gets the same one. Anything else, a dropped connection or a server error, may not.
+const isComparisonRefusal = (error: unknown) => {
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+
+    return status !== undefined && status >= 400 && status < 500;
+};
+
 /**
- * One comparison report, settled rather than thrown: a refusal comes back as the result's
- * `error`. Thrown, it would be retried, and asked for again on every mount, where an answer
- * held under `staleTime: Infinity` is not.
+ * One comparison report, with a refusal settled rather than thrown: it comes back as the
+ * result's `error`. Thrown, it would be retried, and asked for again on every mount, where
+ * an answer held under `staleTime: Infinity` is not. Any other failure is thrown, named, so
+ * it is retried and asked for again when the comparisons mount next, rather than held as
+ * the report's answer.
  */
 const fetchComparisonReport = async (
     name: string,
@@ -1601,7 +1646,13 @@ const fetchComparisonReport = async (
     try {
         return { report: await fetchPerformanceReport(name, params), error: null };
     } catch (error) {
-        return { report: null, error: comparisonReportAxiosError(name, error) };
+        const namedError = comparisonReportAxiosError(name, error);
+
+        if (!isComparisonRefusal(error)) {
+            throw namedError;
+        }
+
+        return { report: null, error: namedError };
     }
 };
 
@@ -1653,14 +1704,17 @@ const NO_COMPARISON_REPORTS = new ComparisonReports(undefined, NO_COMPARISON_FAI
 
 // Module scope for a stable identity: the observer combines again whenever `combine`
 // changes, so an inline one would rebuild the result on every render.
-// The queries never reject (`fetchComparisonReport` settles a refusal into its result), so the
-// error type is `AxiosError` for the convention's sake rather than because one arrives here.
+// A refusal arrives as the result's `error`; any other failure as the query's, already named.
 const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult, AxiosError>[]): ComparisonReports => {
     if (results.length === 0) {
         return NO_COMPARISON_REPORTS;
     }
 
-    const failures = results.flatMap((result) => (result.data?.error ? [result.data.error] : []));
+    const failures = results.flatMap((result) => {
+        const failure = result.data?.error ?? (result.data?.report ? null : result.error);
+
+        return failure ? [failure] : [];
+    });
 
     return new ComparisonReports(
         results.map((result) => result.data?.report ?? null),

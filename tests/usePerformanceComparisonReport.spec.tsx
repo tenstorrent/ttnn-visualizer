@@ -61,8 +61,9 @@ const badRequest = (message: string) =>
 
 const renderWithStore = <T,>(hook: () => T, store: ReturnType<typeof createStore>) => {
     // Unobserved queries are dropped at once, so a report switched back to is fetched
-    // again rather than answered from the cache, and its request can be asserted.
-    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
+    // again rather than answered from the cache, and its request can be asserted. A failure
+    // is not retried, so it settles at once.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } });
 
     return renderHook(hook, {
         wrapper: ({ children }: { children: ReactNode }) => (
@@ -271,6 +272,46 @@ describe('usePerformanceComparisonReport', () => {
         expect(result.current.failures).toEqual([]);
         expect(result.current.isLoading).toBe(false);
         expect(getReportRequests()).toEqual([]);
+    });
+
+    // Only the report's own answer is kept: a dropped connection or a server error may pass.
+    it.each([
+        ['a dropped connection', () => new Error('Network Error')],
+        [
+            'a server error',
+            () =>
+                new AxiosError(
+                    'Request failed with status code 500',
+                    AxiosError.ERR_BAD_RESPONSE,
+                    undefined,
+                    undefined,
+                    {
+                        data: { error: 'database is locked' },
+                        status: HttpStatusCode.InternalServerError,
+                        statusText: 'Internal Server Error',
+                        headers: {},
+                        config: { headers: new AxiosHeaders() },
+                    },
+                ),
+        ],
+    ])('asks again for a comparison that failed with %s when the route mounts again', async (_label, failure) => {
+        vi.mocked(axiosInstance.get).mockImplementation(refusingAllBut('report-b', failure));
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+        const first = renderComparisons(['report-c'], queryClient);
+        await waitFor(() => expect(first.result.current.failures).toHaveLength(1));
+        expect(getResponseError(first.result.current.failures[0])).toMatch(/^report-c: /);
+        expect(first.result.current.isLoading).toBe(false);
+        first.unmount();
+
+        vi.mocked(axiosInstance.get).mockImplementation(refusingAllBut('report-c'));
+        const second = renderComparisons(['report-c'], queryClient);
+
+        await waitFor(() =>
+            expect(second.result.current.data).toEqual([{ report: [{ id: '7' }], stacked_report: [], signposts: [] }]),
+        );
+        expect(second.result.current.failures).toEqual([]);
+        expect(getReportRequests().filter((params) => params.name === 'report-c')).toHaveLength(2);
     });
 
     it('names the report when the failure carries no response', async () => {
