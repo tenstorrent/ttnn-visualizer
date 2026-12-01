@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 
 import PerfOverlayLegend from '../src/components/perf-overlay/PerfOverlayLegend';
+import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 
 afterEach(cleanup);
@@ -34,6 +35,6 @@ describe('PerfOverlayLegend', () => {
             />,
         );
 
-        expect(screen.getByLabelText('Perf overlay legend')).toHaveTextContent('No bar: no perf data');
+        expect(screen.getByLabelText('Perf overlay legend')).toHaveTextContent(`No bar: ${NO_PERF_DATA_LABEL}`);
     });
 });

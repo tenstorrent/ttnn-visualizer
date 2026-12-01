@@ -3814,7 +3814,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(swatch?.style.backgroundColor).toBe(drawnColor('6'));
         });
 
-        it('gives a hovered block the total its bar and the panel show, not its first member', () => {
+        it('gives a hovered block the total the panel shows, not its first member', () => {
             renderFoldedWithPerf();
             enableOverlay();
 

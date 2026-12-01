@@ -348,7 +348,7 @@ describe('getPerfHoverLabel', () => {
         const overlay = buildOpGraphPerfOverlay(rows([1, 40], [2, 20], [3, 30], [4, 10]), true, [1, 2, 3, 4]);
 
         it('sums its members, as its bar does, and ranks it by its slowest member', () => {
-            // The node's own `operationId` is its first member's, which the chip used to report.
+            // `operationId` is the first member's, as on a built block node.
             const block = { operationId: 2, memberOperationIds: [2, 3] };
 
             expect(getPerfHoverLabel(overlay, block)).toBe(
