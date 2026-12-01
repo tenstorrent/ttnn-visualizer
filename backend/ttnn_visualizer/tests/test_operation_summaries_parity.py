@@ -15,8 +15,8 @@ the same answers from the same inputs.
 
 Graphs are held as the app reads them, after the `counter` rename, which
 `test_operation_summaries.py` pins through the route. Only inputs where the two sides
-are meant to agree: no frame on line 0 or past `2**31` (`failures.call_site` reads those
-as no call site, where the app labels them), and no name or trace that is not a string
+are meant to agree: no frame on line 0 or past `2**31` (`call_site` reads those as no
+call site, where the app labels them), and no name or trace that is not a string
 (the app's functions assume one).
 
     pnpm run agent:parity-golden    <- regenerates tests/data/operationSummariesParity.json
@@ -184,6 +184,23 @@ _CURATED_TRACES: List[Optional[str]] = [
     '  File "/m/model.py", line , in f',
     '  File "/m/model.py", line 1',
     "x = 1\n" + _FRAME.format(file="/m/last.py", line=2147483647, function="f"),
+    # Breaks `splitlines()` takes and the app does not: inside a path they are part of
+    # frame 0, and inside a function name U+2028 and U+2029 end JavaScript's `.`.
+    "\n".join(
+        _FRAME.format(file=file, line=line, function="f")
+        for file, line in (("/m/a\u2028b.py", 3), ("/m/outer.py", 30))
+    ),
+    "\n".join(
+        _FRAME.format(file=file, line=line, function="f")
+        for file, line in (("/m/a\u2029\x85\x0b\x0c\x1c.py", 4), ("/m/outer.py", 40))
+    ),
+    _FRAME.format(file="/m/inner.py", line=5, function="f\u2028g")
+    + "\n"
+    + _FRAME.format(file="/m/outer.py", line=50, function="f"),
+    # A digit JavaScript's `\d` does not take, and leading zeros it does.
+    '  File "/m/model.py", line \u0663, in f\n'
+    + _FRAME.format(file="/m/b.py", line=6, function="f"),
+    '  File "/m/model.py", line 0000000000007, in f',
 ]
 
 

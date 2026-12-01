@@ -16,14 +16,27 @@ functions' answers, and `tests/operationSummariesParity.spec.ts` holds the app's
 """
 
 import json
+import re
 from typing import Dict, List, Optional
 
 from ttnn_visualizer.agent.captured_graph import UnreadableGraphError, parse_graph
-from ttnn_visualizer.agent.failures import call_site as trace_call_site
 from ttnn_visualizer.agent.scope_outcomes import is_device_operation, scope_pairing
 
 _FUNCTION_START = "function_start"
 _FUNCTION_END = "function_end"
+
+# `LINE_BREAK_REGEX` and `TRACE_FRAME_REGEX` in `src/functions/stackTraceSource.ts`,
+# restated with JavaScript's semantics rather than shared with `parse_frames`, whose
+# `splitlines()` also breaks at U+2028 and others: a path holding one is a frame in the
+# app and none there (`TestFrameParity`). JavaScript's `.` stops at U+2028 and U+2029
+# as well as CR and LF, and its `\d` is ASCII only.
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_TRACE_FRAME = re.compile(
+    r'[ \t]*File "([^"]*)", line ([0-9]+), in [^\n\r\u2028\u2029]*'
+)
+# A line past any file's is the trace's text, as `failures._call_site` bounds it, and an
+# integer this wide would not fit the response.
+_MAX_SOURCE_LINE = 1 << 31
 
 
 def graph_nodes(raw: object) -> Optional[List[Dict]]:
@@ -111,16 +124,29 @@ def device_operation_names(nodes: List[Dict]) -> List[str]:
 
 
 def call_site(trace: object) -> Optional[Dict[str, object]]:
-    """Frame 0 of the trace, as `getCallSiteFrame` in `src/functions/stackTraceSource.ts`
-    finds it, reduced to what labels and opens it.
+    """`{file, line}` of frame 0, as `getCallSiteFrame` in `src/functions/stackTraceSource.ts`
+    finds it: the first line, split where the app splits, that is a frame.
 
-    Read by `failures.call_site`, so a frame on line 0 or past `2**31` is no call site
-    here, where the app would label it; no real trace has one.
+    Read one line at a time and stopping there, as the app does. A frame on line 0 or
+    past `2**31` is no call site here, where the app would label it; no real trace has
+    one. A trace that is not text (a BLOB) names no frame.
     """
-    frame = trace_call_site(trace)
-    if frame is None:
+    if not isinstance(trace, str):
         return None
-    return {"file": frame["file"], "line": frame["line"]}
+    start = 0
+    while True:
+        line_break = _LINE_BREAK.search(trace, start)
+        end = line_break.start() if line_break else len(trace)
+        match = _TRACE_FRAME.fullmatch(trace, start, end)
+        if match is not None:
+            digits = match.group(2).lstrip("0") or "0"
+            line = int(digits) if len(digits) < 12 else _MAX_SOURCE_LINE
+            if not 0 < line < _MAX_SOURCE_LINE:
+                return None
+            return {"file": match.group(1), "line": line}
+        if line_break is None:
+            return None
+        start = line_break.end()
 
 
 __all__ = [

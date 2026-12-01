@@ -27,7 +27,7 @@ _WRITER_PATH_WITH_LINE = re.compile(r"^\s*([^:\n]+):(\d+)(?::\d+)?\s*$")
 def _writer_stack_trace_file(trace: object) -> Optional[str]:
     """The raw path tt-metal's writer stored the trace's ``source_file_id`` for,
     read as ``extract_stack_trace_file`` reads it."""
-    # A BLOB a report keeps where text belongs names no path, as `call_site` in
+    # A BLOB a report keeps where text belongs names no path, as `_call_site` in
     # `agent/failures.py` reads it, rather than failing the whole listing.
     if not isinstance(trace, str) or not trace:
         return None

@@ -811,7 +811,7 @@ def report_late_deallocations(
     )
 
 
-def call_site(trace: object) -> Optional[Dict[str, object]]:
+def _call_site(trace: object) -> Optional[Dict[str, object]]:
     # A BLOB a report keeps where text belongs names no frame, as `getCallSiteFrame`'s
     # `typeof` check reads it, rather than failing the whole answer.
     if not isinstance(trace, str):
@@ -845,7 +845,7 @@ def read_call_sites(
     def keep(trace: StackTrace) -> None:
         if trace.operation_id in sites:
             return
-        site = call_site(trace.stack_trace)
+        site = _call_site(trace.stack_trace)
         if site is not None:
             key = tuple(site[field] for field in ("file", "line", "function", "code"))
             site = site_by_frame.setdefault(key, site)
@@ -1221,7 +1221,6 @@ __all__ = [
     "DramFallbackReport",
     "L1PeakReport",
     "LateDeallocationReport",
-    "call_site",
     "call_site_entry",
     "dram_fallbacks",
     "errors",

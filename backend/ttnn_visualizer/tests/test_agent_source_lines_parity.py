@@ -8,7 +8,7 @@
 `src/functions/perfSourceLines.ts`. This test feeds the port curated and seeded report
 rows, their links and each operation's stack trace text, and writes its groups to a
 golden file; `tests/agentSourceLinesParity.spec.ts` asserts the app's function gives the
-same groups from the same inputs. The traces are text, read by `failures.call_site` as
+same groups from the same inputs. The traces are text, read by `failures._call_site` as
 the tool reads them, so the golden holds frame 0's parse of the trace shapes
 `TestFrameParity` (`test_agent_operations.py`) shows both sides read alike, as well as
 the grouping. Rows span two devices, which the app merges and the port never keys by.
@@ -104,7 +104,7 @@ def _case(
     list; one mapped to None recorded no trace.
     """
     call_sites = {
-        operation_id: failures.call_site(stack_traces.get(operation_id))
+        operation_id: failures._call_site(stack_traces.get(operation_id))
         for operation_id in operation_by_perf_id.values()
     }
     groups = source_lines.source_line_groups(
