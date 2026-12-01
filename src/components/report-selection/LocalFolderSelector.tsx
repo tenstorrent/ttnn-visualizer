@@ -351,6 +351,8 @@ const LocalFolderOptions = () => {
             linkRole: ReportLinkRole.PROFILER,
             isActive: activeProfilerReport?.path === folder.path,
             clearActive: () => {
+                // Its report is gone, so nothing will read its cached data again
+                dropReportCaches(queryClient, ReportKind.PROFILER);
                 setActiveProfilerReport(null);
                 setProfilerUploadLabel(CHOOSE_DIRECTORY_LABEL);
                 setProfilerFolder(undefined);
@@ -389,6 +391,8 @@ const LocalFolderOptions = () => {
             linkRole: ReportLinkRole.PERFORMANCE,
             isActive: activePerformanceReport?.path === folder.path,
             clearActive: () => {
+                // Its report is gone, so nothing will read its cached data again
+                dropReportCaches(queryClient, ReportKind.PERFORMANCE);
                 setActivePerformanceReport(null);
                 setPerformanceDataUploadLabel(CHOOSE_DIRECTORY_LABEL);
                 setPerformanceFolder(undefined);

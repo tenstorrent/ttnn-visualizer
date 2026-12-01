@@ -135,12 +135,15 @@ const RemoteSyncConfigurator = () => {
 
         if (selectedReportFolder && profilerReportLocation === ReportLocation.REMOTE) {
             setSelectedReportFolder(undefined);
+            // Closed with its connection, so nothing will read its cached data again
+            dropReportCaches(queryClient, ReportKind.PROFILER);
             setActiveProfilerReport(null);
             activeReport.profiler_name = ''; // Empty string will clear the active report on the backend
         }
 
         if (selectedPerformanceFolder && performanceReportLocation === ReportLocation.REMOTE) {
             setSelectedPerformanceFolder(undefined);
+            dropReportCaches(queryClient, ReportKind.PERFORMANCE);
             setActivePerformanceReport(null);
             activeReport.performance_name = ''; // Empty string will clear the active report on the backend
         }

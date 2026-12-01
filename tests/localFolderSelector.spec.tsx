@@ -1195,18 +1195,81 @@ describe('report caches', () => {
         expect(drops.map(({ sides }) => sides)).toEqual([['performance']]);
     });
 
-    it('keeps the active memory report cached when it is chosen again', async () => {
-        const [activeFolder] = mockProfilerFolderList;
+    // Each side checks on its own, so each gets its own case.
+    const SIDES = [
+        {
+            label: 'memory',
+            kind: ReportKind.PROFILER,
+            folder: mockProfilerFolderList[0],
+            activeAtom: activeProfilerReportAtom,
+            locationAtom: profilerReportLocationAtom,
+            pickerIndex: 0,
+            option: (folder: ReportFolder) => screen.getAllByText(folder.reportName).at(-1)!,
+            sides: ['memory'],
+        },
+        {
+            label: 'performance',
+            kind: ReportKind.PERFORMANCE,
+            folder: mockPerformanceReportFolders[0],
+            activeAtom: activePerformanceReportAtom,
+            locationAtom: performanceReportLocationAtom,
+            pickerIndex: 1,
+            option: (folder: ReportFolder) => screen.getAllByText(new RegExp(folder.path, 'i')).at(-1)!,
+            sides: ['performance'],
+        },
+    ] as const;
+
+    it.each(SIDES)('keeps the active $label report cached when it is chosen again', async (side) => {
         renderSelector([
-            [activeProfilerReportAtom, activeFolder],
-            [profilerReportLocationAtom, ReportLocation.LOCAL],
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.LOCAL],
         ]);
 
-        getAllButtonsWithText(activeFolder.reportName)[0].click();
+        getAllButtonsWithText(side.folder.reportName)[0].click();
         await waitForPickerOptions();
-        screen.getAllByText(activeFolder.reportName).at(-1)!.click();
+        side.option(side.folder).click();
 
-        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
+        await waitFor(() => expect(getProbedPendingReportLoads()[side.kind]).toBeDefined(), WAIT_FOR_OPTIONS);
         expect(drops).toEqual([]);
+    });
+
+    // Memory keys are by path alone, so keeping the remote copy's entries would serve them for the local one.
+    it.each(SIDES)('drops the $label report when the same path is active from the remote location', async (side) => {
+        renderSelector([
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.REMOTE],
+        ]);
+
+        // The local picker shows no choice while the active report is the remote one.
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[side.pickerIndex].click();
+        await waitForPickerOptions();
+        side.option(side.folder).click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[side.kind]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops.map(({ sides }) => sides)).toEqual([side.sides]);
+    });
+
+    it.each(SIDES)('keeps the active reports cached when choosing a $label report fails', async (side) => {
+        mockUpdateInstance.mockRejectedValueOnce(new Error('update failed'));
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[side.pickerIndex].click();
+        await waitForPickerOptions();
+        side.option(side.folder).click();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    it.each(SIDES)('drops the $label report when the active one is deleted', async (side) => {
+        renderSelector([
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.LOCAL],
+        ]);
+
+        await openPicker(getAllButtonsWithText(side.folder.reportName)[0]);
+        await confirmDeleteInOpenPicker(side.folder);
+
+        await waitFor(() => expect(drops.map(({ sides }) => sides)).toEqual([side.sides]), WAIT_FOR_OPTIONS);
     });
 });

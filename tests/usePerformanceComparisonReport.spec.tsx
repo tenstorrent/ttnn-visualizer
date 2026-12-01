@@ -136,7 +136,7 @@ describe('usePerformanceComparisonReport', () => {
 
         const { result } = renderComparisons(['report-b', 'report-c', 'report-d']);
 
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
         // In the order of the comparison list, so each dataset lines up with its report.
         expect(result.current.data).toEqual([{ report: [{ id: '7' }], stacked_report: [], signposts: [] }, null, null]);
         expect(result.current.failures.map((failure) => getResponseError(failure))).toEqual([
@@ -166,12 +166,12 @@ describe('usePerformanceComparisonReport', () => {
     it('fetches only the report added to the comparisons, and keeps the loaded ones as they were', async () => {
         const store = createStore();
         const { result } = renderComparisons(['report-b'], new QueryClient(), store);
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
         const loadedReport = result.current.data?.[0];
 
         act(() => store.set(comparisonPerformanceReportListAtom, ['report-b', 'report-c']));
         await waitFor(() => expect(getReportRequests().map((params) => params.name)).toContain('report-c'));
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
 
         expect(getReportRequests().filter((params) => params.name === 'report-b')).toHaveLength(1);
         expect(result.current.data).toHaveLength(2);
@@ -181,20 +181,33 @@ describe('usePerformanceComparisonReport', () => {
     it('keeps the loaded comparisons on screen while an added one loads', async () => {
         const store = createStore();
         const { result } = renderComparisons(['report-b'], new QueryClient(), store);
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
         const loadedReport = result.current.data?.[0];
         vi.mocked(axiosInstance.get).mockReturnValue(new Promise(() => {}));
 
         act(() => store.set(comparisonPerformanceReportListAtom, ['report-b', 'report-c']));
 
-        await waitFor(() => expect(result.current.isLoading).toBe(true));
+        await waitFor(() => expect(result.current.isFetching).toBe(true));
+        // Not loading: the table goes on showing the loaded comparison rather than a spinner.
+        expect(result.current.isLoading).toBe(false);
         expect(result.current.data).toEqual([loadedReport, null]);
+        // Still loading is not a failure.
+        expect(result.current.failures).toEqual([]);
+    });
+
+    it('is loading while no comparison has anything to show', () => {
+        vi.mocked(axiosInstance.get).mockReturnValue(new Promise(() => {}));
+
+        const { result } = renderComparisons(['report-b', 'report-c'], new QueryClient());
+
+        expect(result.current.isLoading).toBe(true);
+        expect(result.current.data).toEqual([null, null]);
     });
 
     it('asks for nothing when a comparison is removed', async () => {
         const store = createStore();
         const { result } = renderComparisons(['report-b', 'report-c'], new QueryClient(), store);
-        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
         const requestCount = getReportRequests().length;
 
         act(() => store.set(comparisonPerformanceReportListAtom, ['report-b']));
@@ -202,6 +215,36 @@ describe('usePerformanceComparisonReport', () => {
         expect(result.current.data).toHaveLength(1);
         expect(result.current.isFetching).toBe(false);
         expect(getReportRequests()).toHaveLength(requestCount);
+    });
+
+    // Structural sharing would compare the slot's new report against the one it held before,
+    // row by row, and hand back a copy holding the old report's matching rows.
+    it('hands back each cached report itself when a comparison moves to another slot', async () => {
+        vi.mocked(axiosInstance.get).mockImplementation((_url: string, config?: unknown) => {
+            const { name } = (config as { params: RequestParams }).params;
+
+            return Promise.resolve({
+                data: { report: [{ id: '1', op_code: name }], stacked_report: [], signposts: [] },
+            });
+        });
+        const store = createStore();
+        const { result } = renderComparisons(['report-b', 'report-c', 'report-d'], new QueryClient(), store);
+        await waitFor(() => expect(result.current.isFetching).toBe(false));
+        const [, reportC, reportD] = result.current.data ?? [];
+
+        act(() => store.set(comparisonPerformanceReportListAtom, ['report-c', 'report-d']));
+
+        expect(result.current.data?.[0]).toBe(reportC);
+        expect(result.current.data?.[1]).toBe(reportD);
+    });
+
+    it('returns no data and asks for nothing with no comparisons', () => {
+        const { result } = renderComparisons([], new QueryClient());
+
+        expect(result.current.data).toBeUndefined();
+        expect(result.current.failures).toEqual([]);
+        expect(result.current.isLoading).toBe(false);
+        expect(getReportRequests()).toEqual([]);
     });
 
     it('names the report when the failure carries no response', async () => {

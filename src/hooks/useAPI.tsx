@@ -1611,21 +1611,43 @@ const fetchComparisonReport = async (
     }
 };
 
-interface ComparisonReports {
-    data: (PerformanceReportResponse | null)[] | undefined;
-    failures: AxiosError[];
-    isLoading: boolean;
-    isFetching: boolean;
+/**
+ * The comparison reports as one result. A class rather than a plain object on purpose:
+ * `useQueries` passes a `combine` result through `replaceEqualDeep`, which walks plain
+ * objects and arrays. Plain, a slot that moved from one loaded report to another (a
+ * comparison removed from the front, a filter toggled back) would be compared row by row
+ * against the old report, copied, and left holding the old report's matching rows. An
+ * instance is returned as it is, so each slot stays the cached report itself.
+ */
+class ComparisonReports {
+    /** Lined up with the comparison list: `null` where a report could not be read or is still loading. */
+    readonly data: (PerformanceReportResponse | null)[] | undefined;
+
+    /** One per report that could not be read, naming it. */
+    readonly failures: AxiosError[];
+
+    /** No comparison has anything to show yet. One being added while others are loaded is not loading. */
+    readonly isLoading: boolean;
+
+    /** Some comparison is being asked for. */
+    readonly isFetching: boolean;
+
+    constructor(
+        data: (PerformanceReportResponse | null)[] | undefined,
+        failures: AxiosError[],
+        isLoading: boolean,
+        isFetching: boolean,
+    ) {
+        this.data = data;
+        this.failures = failures;
+        this.isLoading = isLoading;
+        this.isFetching = isFetching;
+    }
 }
 
 const NO_COMPARISON_FAILURES: AxiosError[] = [];
 
-const NO_COMPARISON_REPORTS: ComparisonReports = {
-    data: undefined,
-    failures: NO_COMPARISON_FAILURES,
-    isLoading: false,
-    isFetching: false,
-};
+const NO_COMPARISON_REPORTS = new ComparisonReports(undefined, NO_COMPARISON_FAILURES, false, false);
 
 // Module scope for a stable identity: the observer combines again whenever `combine`
 // changes, so an inline one would rebuild the result on every render.
@@ -1636,12 +1658,12 @@ const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult
 
     const failures = results.flatMap((result) => (result.data?.error ? [result.data.error] : []));
 
-    return {
-        data: results.map((result) => result.data?.report ?? null),
-        failures: failures.length > 0 ? failures : NO_COMPARISON_FAILURES,
-        isLoading: results.some((result) => result.isLoading),
-        isFetching: results.some((result) => result.isFetching),
-    };
+    return new ComparisonReports(
+        results.map((result) => result.data?.report ?? null),
+        failures.length > 0 ? failures : NO_COMPARISON_FAILURES,
+        results.every((result) => result.isLoading),
+        results.some((result) => result.isFetching),
+    );
 };
 
 /**
@@ -1652,8 +1674,9 @@ const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult
  * are read with the active report's range -- and it costs only that report, not the
  * others.
  *
- * One query per report, so adding a comparison fetches only that report, and the ones
- * already loaded stay on screen while it does (#2458).
+ * One query per report, so adding a comparison fetches only that report (#2458). The
+ * ones already loaded stay on screen while it does: `isLoading` holds only while no
+ * comparison has anything to show, and the added one's slot is empty until it arrives.
  */
 export const usePerformanceComparisonReport = (): ComparisonReports => {
     const reportNames = useAtomValue(comparisonPerformanceReportListAtom) ?? EMPTY_REPORT_NAMES;

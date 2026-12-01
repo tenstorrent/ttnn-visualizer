@@ -115,9 +115,9 @@ const getFilterKeySegments = (params: PerformanceReportParams): string[] => {
  * instance's `performance_path`, and that parent is the uploads folder for a local
  * report and the synced folder for a remote one — so the same name genuinely
  * addresses two different reports. A switch drops the performance side's entries
- * (`dropReportCaches`), but a report closed rather than switched leaves its entries
- * until `gcTime` releases them, and choosing the other copy then would be answered
- * from them without this segment.
+ * (`dropReportCaches`), but a report the range slider unloads after an error leaves
+ * its entries until `gcTime` releases them, and choosing the other copy then would be
+ * answered from them without this segment.
  *
  * Taken as one object rather than positionally: the report name and `instanceId`
  * are adjacent strings, and transposing them would key every report under the

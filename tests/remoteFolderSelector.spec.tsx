@@ -28,7 +28,7 @@ import {
     savedPerformanceFoldersKey,
     savedReportFoldersKey,
 } from '../src/hooks/useRemote';
-import { isActivatingReportAtom } from '../src/store/app';
+import { activePerformanceReportAtom, isActivatingReportAtom, performanceReportLocationAtom } from '../src/store/app';
 import {
     FOLDER_LIST_SYNC_ERROR_TOAST_TITLE,
     FOLDER_SYNC_ERROR_TOAST_TITLE,
@@ -62,7 +62,7 @@ import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
 import { OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import { PERFORMANCE_REPORT_QUERY_KEY } from '../src/functions/performanceReportQueryKey';
 import { getProbedPendingReportLoads } from './helpers/pendingReportLoads';
-import { RemoteFolderType } from '../src/definitions/Reports';
+import { RemoteFolderType, ReportLocation } from '../src/definitions/Reports';
 
 // Scrub the markup after each test
 afterEach(() => {
@@ -294,6 +294,34 @@ it('clears localStorage and resets state when removing the only connection', asy
     expect(getButtonWithText(FETCH_REMOTE_FOLDERS)).toHaveProperty(HTML_DISABLED, true);
     expect(window.localStorage.getItem(savedReportFoldersKey(remoteConnection[0]))).toBeNull();
     expect(window.localStorage.getItem(savedPerformanceFoldersKey(remoteConnection[0]))).toBeNull();
+});
+
+it("drops the active remote report's cache when its connection is removed", async () => {
+    const [activeFolder] = mockRemotePerformanceFolderList;
+    setupConnection(remoteConnection);
+    window.localStorage.setItem(
+        savedPerformanceFoldersKey(remoteConnection[0]),
+        JSON.stringify(mockRemotePerformanceFolderList),
+    );
+    const getDroppedSides = spyOnDroppedSides();
+
+    render(
+        <TestProviders
+            initialAtomValues={[
+                [activePerformanceReportAtom, { path: activeFolder.remotePath, reportName: activeFolder.reportName }],
+                [performanceReportLocationAtom, ReportLocation.REMOTE],
+            ]}
+        >
+            <RemoteSyncConfigurator />
+        </TestProviders>,
+    );
+
+    await openPopover(getButtonWithText(CONNECTION_NAME), WAIT_FOR_OPTIONS);
+    fireEvent.click(await screen.findByLabelText(getDeleteConnectionLabel(remoteConnection[0]), {}, WAIT_FOR_OPTIONS));
+    fireEvent.click(screen.getByRole('button', { name: CONFIRM_DELETE_LABEL }));
+
+    await waitFor(() => expect(getButtonWithText(NO_CONNECTION)).not.toBeNull(), WAIT_FOR_OPTIONS);
+    expect(getDroppedSides()).toEqual([{ memory: false, performance: true }]);
 });
 
 it('empties the folder lists rather than reading the no-connection cache key when the last connection goes', async () => {
@@ -771,6 +799,7 @@ it('re-enables remote report selectors when mount fails', async () => {
     });
 
     setupConnection(remoteConnection);
+    const getDroppedSides = spyOnDroppedSides();
 
     render(
         <TestProviders>
@@ -797,6 +826,8 @@ it('re-enables remote report selectors when mount fails', async () => {
     }, WAIT_FOR_OPTIONS);
     expect(recordReportLoadFailed).toHaveBeenCalledWith(ReportKind.PERFORMANCE, ReportLoadFailureReason.OTHER);
     expect(recordReportLoadFailed).toHaveBeenCalledTimes(1);
+    // Nothing was activated, so the active reports keep their caches.
+    expect(getDroppedSides()).toEqual([]);
 });
 
 it('does not record a cancelled remote mount as a load failure', async () => {
@@ -1405,6 +1436,7 @@ it('toasts Unable to open report when up-to-date select mount fails', async () =
     });
 
     setupConnection(remoteConnection);
+    const getDroppedSides = spyOnDroppedSides();
 
     render(
         <TestProviders>
@@ -1422,6 +1454,7 @@ it('toasts Unable to open report when up-to-date select mount fails', async () =
     expect(mockPost.mock.calls.some(([url]) => String(url).includes('/api/remote/sync'))).toBe(false);
     // Mount never activated REMOTE location, so Sync stays hidden.
     expect(screen.queryByTestId(TEST_IDS.REMOTE_SYNC_BUTTON)).toBeNull();
+    expect(getDroppedSides()).toEqual([]);
 });
 
 it('syncs a never-synced report on selection then mounts it', async () => {
