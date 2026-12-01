@@ -6,15 +6,17 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
-from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
+    ConnectionDroppedError,
+    HostKeyVerificationException,
     NoValidConnectionsError,
-    RemoteConnectionException,
+    RemoteCommandFailedError,
     SSHException,
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 
 STORED_CONNECTION = {
@@ -321,57 +323,121 @@ def test_stack_source_availability_reports_unavailable_when_origin_none(
     assert response.get_json() == {"available": False, "source": None}
 
 
-def _probe_over_ssh(app, client, make_report, **check):
+def _ask_over_ssh(app, client, make_report, endpoint, file_path, execute_command):
     instance_id = make_report()
     _store_remote_connection(app, instance_id)
     app.config["SERVER_MODE"] = False
 
-    with (
-        patch("ttnn_visualizer.views.SSHClient"),
-        patch("ttnn_visualizer.views.check_stack_source_remote_with_origin", **check),
+    with patch(
+        "ttnn_visualizer.views.SSHClient.execute_command", side_effect=execute_command
     ):
         return client.get(
-            "/api/remote/stack-trace/test",
-            query_string={"instanceId": instance_id, "filePath": "/any/path"},
+            f"/api/remote/stack-trace/{endpoint}",
+            query_string={"instanceId": instance_id, "filePath": file_path},
         )
 
 
 def test_stack_source_availability_over_ssh_reports_a_missing_file_unavailable(
     app, client, make_report
 ):
-    response = _probe_over_ssh(app, client, make_report, return_value=None)
+    missing = RemoteCommandFailedError("Command failed: ")
+
+    response = _ask_over_ssh(app, client, make_report, "test", "/any/path", missing)
 
     assert response.status_code == HTTPStatus.OK
     assert response.get_json() == {"available": False, "source": None}
 
 
+UNREACHABLE = "Unable to establish SSH connection to worker-01.internal."
+
+
 # Clients keep an "unavailable" answer for as long as the report is loaded, so a host
 # that gave no answer is an error they can ask again after, not a missing file.
 @pytest.mark.parametrize(
-    "error",
+    "file_path, execute_command, status, message",
     [
-        NoValidConnectionsError("SSH connection failed: Connection refused"),
-        AuthenticationException("Permission denied (publickey)"),
-        SSHException("SSH command timed out: test -f /any/path"),
+        (
+            "/any/path",
+            NoValidConnectionsError("SSH connection failed: Connection refused"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        (
+            "/any/path",
+            ConnectionDroppedError("SSH connection lost: Broken pipe"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "The SSH connection to worker-01.internal was lost",
+        ),
+        (
+            "/any/path",
+            AuthenticationException("Permission denied (publickey)"),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            SSH_AUTH_FAILURE_MESSAGE,
+        ),
+        (
+            "/any/path",
+            HostKeyVerificationException("Host key verification failed."),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            "Host key verification failed.",
+        ),
+        (
+            "/any/path",
+            SSHException("SSH command timed out: test -f /any/path"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "SSH connection error to worker-01.internal: SSH command timed out",
+        ),
+        # The literal path is missing, and the host goes while its tt-metal roots are listed
+        (
+            "/x/tt-metal/a.py",
+            [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        # A root was found, and the host goes while the remapped path is checked
+        (
+            "/x/tt-metal/a.py",
+            [
+                RemoteCommandFailedError(""),
+                "/opt/tt-metal\n",
+                NoValidConnectionsError("lost"),
+            ],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+    ],
+    ids=[
+        "unreachable",
+        "dropped",
+        "auth",
+        "host-key",
+        "timeout",
+        "lost-listing-roots",
+        "lost-checking-remap",
     ],
 )
 def test_stack_source_availability_is_an_error_when_the_remote_host_gives_no_answer(
-    app, client, make_report, error
+    app, client, make_report, file_path, execute_command, status, message
 ):
-    response = _probe_over_ssh(app, client, make_report, side_effect=error)
-
-    assert response.status_code == HTTPStatus.BAD_GATEWAY
-    assert response.get_json()["error"] == "Could not reach the remote host."
-
-
-def test_stack_source_availability_answers_a_connection_failure_with_its_status(
-    app, client, make_report
-):
-    error = RemoteConnectionException(
-        "Unable to connect", status=ConnectionTestStates.FAILED
+    response = _ask_over_ssh(
+        app, client, make_report, "test", file_path, execute_command
     )
 
-    response = _probe_over_ssh(app, client, make_report, side_effect=error)
+    assert response.status_code == status
+    assert response.get_json()["error"].startswith(message)
+    assert "detail" not in response.get_json()
+
+
+def test_stack_source_read_is_an_error_when_the_host_goes_while_roots_are_listed(
+    app, client, make_report
+):
+    execute_command = [
+        RemoteCommandFailedError("cat: /x/tt-metal/a.py: No such file or directory"),
+        NoValidConnectionsError("lost"),
+    ]
+
+    response = _ask_over_ssh(
+        app, client, make_report, "read", "/x/tt-metal/a.py", execute_command
+    )
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-    assert response.get_json()["error"] == "Unable to connect"
+    assert response.get_json()["error"].startswith(UNREACHABLE)

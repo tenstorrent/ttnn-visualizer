@@ -34,6 +34,7 @@ from ttnn_visualizer.decorators import (
     hosted_instance_owner_required,
     local_only,
     refuse_in_direct_report_mode,
+    remote_exception_handler,
     with_instance,
 )
 from ttnn_visualizer.enums import (
@@ -61,7 +62,6 @@ from ttnn_visualizer.exceptions import (
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
-    SSHException,
     error_response,
     response_bad_request,
     response_forbidden,
@@ -387,6 +387,22 @@ def _stack_source_availability_response(
     return resp
 
 
+@remote_exception_handler
+def _check_remote_stack_source(
+    remote_connection: RemoteConnection, file_path: str
+) -> Optional[bool]:
+    return check_stack_source_remote_with_origin(
+        SSHClient(remote_connection), file_path
+    )
+
+
+@remote_exception_handler
+def _read_remote_stack_source(
+    remote_connection: RemoteConnection, file_path: str
+) -> Tuple[str, str, bool]:
+    return read_stack_source_remote(SSHClient(remote_connection), file_path)
+
+
 def _remote_stack_source_path_availability(
     instance: Instance,
     file_path: Optional[str],
@@ -414,16 +430,11 @@ def _remote_stack_source_path_availability(
     remapped: Optional[bool] = None
     is_server_mode = bool(current_app.config.get("SERVER_MODE"))
     if remote_connection and not is_server_mode:
-        try:
-            ssh_client = SSHClient(remote_connection)
-            remapped = check_stack_source_remote_with_origin(ssh_client, file_path)
         # Not "unavailable": clients cache that answer, and an unreached host gave none.
+        try:
+            remapped = _check_remote_stack_source(remote_connection, file_path)
         except RemoteConnectionException as e:
             return error_response(e.http_status, e.message)
-        except SSHException as e:
-            return error_response(
-                HTTPStatus.BAD_GATEWAY, "Could not reach the remote host.", str(e)
-            )
     elif not remote_connection and not is_server_mode:
         remapped = check_stack_source_local_with_origin(file_path)
 
@@ -466,9 +477,8 @@ def _remote_stack_source_read(
 
     if remote_connection:
         try:
-            ssh_client = SSHClient(remote_connection)
-            content, resolved, _remapped = read_stack_source_remote(
-                ssh_client, file_path
+            content, resolved, _remapped = _read_remote_stack_source(
+                remote_connection, file_path
             )
             return stack_source_response(content, resolved)
         except RemoteConnectionException as e:

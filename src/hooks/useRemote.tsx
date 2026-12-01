@@ -29,6 +29,11 @@ interface StackSourceReadResponse {
     resolved_path?: string | null;
 }
 
+const getStackSourceParams = (filePath: string, sourceFileId?: number | null) => ({
+    ...(filePath ? { filePath } : {}),
+    ...(sourceFileId != null ? { sourceFileId } : {}),
+});
+
 export const LOCAL_STORAGE_KEY_CONNECTIONS = 'remoteConnections';
 export const LOCAL_STORAGE_KEY_SELECTED = 'selectedConnection';
 
@@ -306,17 +311,12 @@ const useRemoteConnection = () => {
             reportId: string | null,
             sourceFileId?: number | null,
         ): Promise<StackSourceAvailability> => {
-            const params: { filePath?: string; sourceFileId?: number } = {};
-            if (filePath) {
-                params.filePath = filePath;
-            }
-            if (sourceFileId != null) {
-                params.sourceFileId = sourceFileId;
-            }
             const data = await fetchMemoryReportData<{
                 available?: boolean;
                 source?: StackSourceOrigin | null;
-            }>(`${Endpoints.REMOTE}/stack-trace/test`, reportId, { params });
+            }>(`${Endpoints.REMOTE}/stack-trace/test`, reportId, {
+                params: getStackSourceParams(filePath, sourceFileId),
+            });
 
             const available = data?.available === true;
             const rawSource = data?.source;
@@ -336,15 +336,9 @@ const useRemoteConnection = () => {
     // without reading the file again on every render.
     const readRemoteFile = useCallback(async (filePath: string, sourceFileId?: number | null) => {
         try {
-            const params: { filePath?: string; sourceFileId?: number } = {};
-            if (filePath) {
-                params.filePath = filePath;
-            }
-            if (sourceFileId != null) {
-                params.sourceFileId = sourceFileId;
-            }
+            // No report check: a read isn't cached, so its answer goes only to the viewer that asked.
             const { data } = await axiosInstance.get<StackSourceReadResponse>(`${Endpoints.REMOTE}/stack-trace/read`, {
-                params,
+                params: getStackSourceParams(filePath, sourceFileId),
             });
 
             const content = typeof data?.content === 'string' ? data.content : null;

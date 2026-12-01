@@ -11,6 +11,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReportFolder, ReportLocation } from '../src/definitions/Reports';
 import { SourceFileStatus, StackSourceOrigin } from '../src/definitions/StackTrace';
+import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useSourceFile } from '../src/hooks/useSourceFile';
 import { activeProfilerReportAtom, profilerReportLocationAtom } from '../src/store/app';
 
@@ -234,6 +235,65 @@ describe('useSourceFile availability', () => {
 
         await expect(row.result.current.probe()).resolves.toBe(true);
         await waitFor(() => expect(row.result.current.status).toBe(SourceFileStatus.Available));
+    });
+
+    it.each([
+        ['on mount', true],
+        ['on hover', false],
+    ])('asks once more %s when the answer was for another memory report', async (_, eager) => {
+        isSourceFileAvailable.mockRejectedValueOnce(new ReportChangedError('run-a', 'run-b'));
+        const { result } = renderSourceFile({ eager });
+
+        if (!eager) {
+            await expect(result.current.probe()).resolves.toBe(true);
+        }
+
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Available));
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks once for a request that fails', async () => {
+        isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
+        const { result } = renderSourceFile();
+
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Unavailable));
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows a hover button nothing about a new file until it probes that one', async () => {
+        const { result, rerender } = renderSourceFile({ eager: false });
+        await expect(result.current.probe()).resolves.toBe(true);
+        await waitFor(() => expect(result.current.status).toBe(SourceFileStatus.Available));
+
+        rerender({ filePath: FILE_B, sourceFileId: SOURCE_FILE_ID, eager: false });
+
+        expect(result.current.status).toBe(SourceFileStatus.Unknown);
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+        await expect(result.current.probe()).resolves.toBe(true);
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers false to a probe whose file changed before the answer came', async () => {
+        const answer = deferred<typeof AVAILABLE>();
+        isSourceFileAvailable.mockReturnValueOnce(answer.promise);
+        const { result, rerender } = renderSourceFile({ eager: false });
+        const probing = result.current.probe();
+
+        rerender({ filePath: FILE_B, sourceFileId: SOURCE_FILE_ID, eager: false });
+        await act(async () => {
+            answer.resolve(AVAILABLE);
+            await answer.promise;
+        });
+
+        await expect(probing).resolves.toBe(false);
+    });
+
+    it('marks a Source button with no file to look for unavailable, without asking', async () => {
+        const { result } = renderSourceFile({ filePath: '', sourceFileId: null });
+
+        expect(result.current.status).toBe(SourceFileStatus.Unavailable);
+        await expect(result.current.probe()).resolves.toBe(false);
+        expect(isSourceFileAvailable).not.toHaveBeenCalled();
     });
 
     it('marks a Source button unavailable when its own hover probe fails', async () => {

@@ -166,6 +166,48 @@ describe('SourceFileButton', () => {
         expect(mockUseReportMetadata).not.toHaveBeenCalled();
     });
 
+    it('disables the button with the unavailable tooltip when its hover probe fails', async () => {
+        isSourceFileAvailable.mockRejectedValue(new Error('Network Error'));
+        renderButton();
+
+        const button = screen.getByRole('button', { name: 'Source' });
+        fireEvent.mouseEnter(button);
+
+        await waitFor(() => expect(button).toBeDisabled());
+        expect(await screen.findByText('Source file is not available')).toBeInTheDocument();
+    });
+
+    it("opens a hover button's file on the answer an eager button already has", async () => {
+        render(
+            <>
+                <SourceFileButton
+                    filePath='/models/x.py'
+                    sourceFileId={null}
+                    lineNumber={2}
+                    language={StackTraceLanguage.PYTHON}
+                    testId='eager-source'
+                    eagerProbe
+                />
+                <SourceFileButton
+                    filePath='/models/x.py'
+                    sourceFileId={null}
+                    lineNumber={2}
+                    language={StackTraceLanguage.PYTHON}
+                    testId='hover-source'
+                />
+            </>,
+            { wrapper: TestProviders },
+        );
+        await waitFor(() => expect(screen.getByTestId('eager-source')).toBeEnabled());
+
+        const hoverButton = screen.getByTestId('hover-source');
+        expect(hoverButton).toBeEnabled();
+        fireEvent.click(hoverButton);
+
+        expect(await screen.findByText('/models/x.py')).toBeInTheDocument();
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+    });
+
     it('is disabled when there is neither a file path nor a source file id', () => {
         renderButton({ filePath: '', sourceFileId: null });
 

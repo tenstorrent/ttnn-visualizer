@@ -285,11 +285,14 @@ def read_stack_source_local(raw_path: str) -> Tuple[str, str, bool]:
 
 
 def _discover_tt_metal_roots_remote(ssh_client: "SSHClient") -> list[str]:
-    """All existing remote tt-metal roots, same priority as local (deduped)."""
+    """All existing remote tt-metal roots, same priority as local (deduped).
+
+    Raises ``SSHException`` when the host gives no answer, as the existence check does.
+    """
     cmd = RemoteCommand.of("bash", "-lc", _REMOTE_LIST_ROOTS_SCRIPT)
     try:
         out = ssh_client.execute_command(cmd, timeout=30)
-    except Exception as e:
+    except RemoteCommandFailedError as e:
         logger.warning("Remote tt-metal roots discovery failed: %s", e)
         return []
     roots: list[str] = []

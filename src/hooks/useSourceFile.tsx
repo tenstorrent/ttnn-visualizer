@@ -5,7 +5,7 @@
 import { hashKey, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 import { useAtomValue } from 'jotai';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SourceFileStatus, StackSourceOrigin } from '../definitions/StackTrace';
 import { getMemoryReportRetry } from '../functions/memoryReportRequest';
 import { getFolderReportId } from '../functions/reportLinks';
@@ -52,7 +52,7 @@ export function useSourceFile(
     const [resolvedPath, setResolvedPath] = useState<string | null>(null);
     const [probedKeyHash, setProbedKeyHash] = useState<string | null>(null);
 
-    // Holds while the report is loaded, so one answer per file serves every Source button.
+    // Kept while a report is loaded; keyed by location too, as a local pick doesn't clear the cache.
     const availabilityQuery = useMemo(
         () =>
             queryOptions<StackSourceAvailability, AxiosError>({
@@ -72,6 +72,11 @@ export function useSourceFile(
         [isSourceFileAvailable, instanceId, activeProfilerReport, profilerReportLocation, filePath, sourceFileId],
     );
     const availabilityKeyHash = hashKey(availabilityQuery.queryKey);
+    const latestKeyHashRef = useRef(availabilityKeyHash);
+
+    useEffect(() => {
+        latestKeyHashRef.current = availabilityKeyHash;
+    }, [availabilityKeyHash]);
 
     const {
         data: availability,
@@ -79,7 +84,7 @@ export function useSourceFile(
         fetchStatus,
     } = useQuery({ ...availabilityQuery, enabled: eager && canProbeSource });
 
-    // A hover button shows nothing until it asks, as before the answers were shared.
+    // A hover button shows only its own probe, so another's answer never disables it unhovered.
     const hasAsked = eager || probedKeyHash === availabilityKeyHash;
     const answer = hasAsked ? availability : undefined;
     const status = getSourceFileStatus(
@@ -107,7 +112,9 @@ export function useSourceFile(
         setProbedKeyHash(availabilityKeyHash);
 
         try {
-            return (await queryClient.fetchQuery(availabilityQuery)).available;
+            const { available } = await queryClient.fetchQuery(availabilityQuery);
+            // An answer about a file the button no longer shows opens nothing.
+            return available && latestKeyHashRef.current === availabilityKeyHash;
         } catch {
             return false;
         }

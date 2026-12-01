@@ -170,6 +170,39 @@ def test_remote_regular_file_exists_raises_when_the_host_gives_no_answer(error):
         _remote_regular_file_exists(ssh_client, "/src/a.py")
 
 
+@pytest.mark.parametrize(
+    "execute_command",
+    [
+        # The literal path is missing, and the host goes while its tt-metal roots are listed
+        [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
+        # A root was found, and the host goes while the remapped path is checked
+        [
+            RemoteCommandFailedError(""),
+            "/opt/tt-metal\n",
+            NoValidConnectionsError("lost"),
+        ],
+    ],
+)
+def test_check_stack_source_remote_raises_when_the_host_goes_mid_check(
+    execute_command,
+):
+    ssh_client = MagicMock()
+    ssh_client.execute_command.side_effect = execute_command
+
+    with pytest.raises(NoValidConnectionsError):
+        check_stack_source_remote_with_origin(ssh_client, "/x/tt-metal/a.py")
+
+
+def test_check_stack_source_remote_is_unavailable_when_root_listing_exits_non_zero():
+    ssh_client = MagicMock()
+    ssh_client.execute_command.side_effect = [
+        RemoteCommandFailedError(""),
+        RemoteCommandFailedError(""),
+    ]
+
+    assert check_stack_source_remote_with_origin(ssh_client, "/x/tt-metal/a.py") is None
+
+
 def test_remote_root_script_matches_local_priority_order():
     home_idx = _REMOTE_LIST_ROOTS_SCRIPT.index('"$HOME/tt-metal"')
     sudo_idx = _REMOTE_LIST_ROOTS_SCRIPT.index("/home/${SUDO_USER}/tt-metal")
