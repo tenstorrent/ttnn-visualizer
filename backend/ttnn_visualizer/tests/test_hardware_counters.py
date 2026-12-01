@@ -20,6 +20,7 @@ from ttnn_visualizer.hardware_counters import (
     CounterStat,
     GroupState,
 )
+from ttnn_visualizer.tests.test_csv_rows import report_frame
 
 # Copied from a Blackhole capture's header as tt-metal writes it.
 REAL_HEADERS = [
@@ -508,13 +509,62 @@ CSV_TEXT = (
 )
 
 
+# A hand-edited CSV: each line pandas skips, and each it keeps, between counted rows.
+EDITED_CSV_TEXT = (
+    "OP CODE,FPU Util Avg (%),Thread 0 Stall Rate Avg (%)\n"
+    "Matmul,9.5,1\n"
+    "\n"
+    "   \n"
+    "\t\t\n"
+    " \t \n"
+    '"Gelu\n \t \n(tanh)",64.25,2\n'
+    ",,\n"
+    " , ,\n"
+    '" \t "\n'
+    "Exp,33.5,3\n"
+    " \t "
+)
+
+
 class TestReading:
     def test_a_row_is_found_by_position_skipping_empty_lines(self):
-        """`csv.DictReader` skips them, and the generator numbers rows through it."""
+        """pandas skips them, and tt-perf-report numbers rows through it."""
         header, row = hardware_counters.read_row(io.StringIO(CSV_TEXT), 2)
 
         assert header[1] == "FPU Util Avg (%)"
         assert row is not None and row["OP CODE"] == "Gelu"
+
+    def test_rows_are_numbered_as_the_report_numbers_them(self):
+        """A line of blanks is no row, a line of commas or a quoted blank cell is one,
+        and a quoted newline does not start one. #2388"""
+        report = report_frame(EDITED_CSV_TEXT)
+
+        for position, op_code in enumerate(report["OP CODE"]):
+            _, row = hardware_counters.read_row(io.StringIO(EDITED_CSV_TEXT), position)
+            assert row is not None and row["OP CODE"] == op_code
+        _, past = hardware_counters.read_row(io.StringIO(EDITED_CSV_TEXT), len(report))
+        assert past is None
+
+    def test_the_table_numbers_rows_as_the_report_numbers_them(self):
+        report = report_frame(EDITED_CSV_TEXT)
+
+        table = hardware_counters.read_table(io.StringIO(EDITED_CSV_TEXT))
+
+        assert table.row_count == len(report) == 6
+        assert [
+            table.value("FPU Util Avg (%)", position) for position in range(len(report))
+        ] == [hardware_counters.cell_value(cell) for cell in report["FPU Util Avg (%)"]]
+        assert table.value("FPU Util Avg (%)", 5) == 33.5
+
+    def test_a_blank_line_before_the_header_is_skipped_as_pandas_skips_it(self):
+        text = " \t \n" + CSV_TEXT
+
+        header, row = hardware_counters.read_row(io.StringIO(text), 0)
+        table = hardware_counters.read_table(io.StringIO(text))
+
+        assert header == list(report_frame(text).columns)
+        assert row is not None and row["OP CODE"] == "Matmul"
+        assert table.header.has_counters and table.value("FPU Util Avg (%)", 0) == 9.5
 
     @pytest.mark.parametrize("position", [-1, 3, 100])
     def test_a_position_past_either_end_has_no_row(self, position):

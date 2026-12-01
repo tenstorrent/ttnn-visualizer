@@ -3,15 +3,16 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { Icon, IconName } from '@blueprintjs/core';
-import { type MouseEvent as ReactMouseEvent, memo } from 'react';
-import { EXPANDER_ICON_SIZE } from './opGraphTypes';
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, memo } from 'react';
+import type { OpGraphToggleOptions } from './opGraphExpansionContext';
+import { EXPANDER_CLASS, EXPANDER_ICON_SIZE } from './opGraphTypes';
 
 interface OpGraphNodeExpanderProps {
     /** Title and accessible name; the two toggles word it differently. */
     action: string;
     count: number;
     isExpanded: boolean;
-    onToggle: () => void;
+    onToggle: (options: OpGraphToggleOptions) => void;
     /** Replaces the fold chevron, for a chip that opens something other than a folded block. */
     icon?: IconName;
 }
@@ -30,20 +31,29 @@ const OpGraphNodeExpander = memo(({ action, count, isExpanded, onToggle, icon }:
     // selection stay separate gestures.
     const handleMouseDown = (event: ReactMouseEvent) => event.stopPropagation();
 
+    // React Flow's node also selects on Enter or Space from any child that isn't a form field.
+    const handleKeyDown = (event: ReactKeyboardEvent) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.stopPropagation();
+        }
+    };
+
     const handleClick = (event: ReactMouseEvent) => {
         event.stopPropagation();
-        onToggle();
+        // A click with no pointer behind it reports a `detail` of 0.
+        onToggle({ fromKeyboard: event.detail === 0 });
     };
 
     return (
         <button
             type='button'
             // `nodrag`/`nopan` keep the button from doubling as a drag or pan surface.
-            className='op-graph-node-expander nodrag nopan'
+            className={`${EXPANDER_CLASS} nodrag nopan`}
             title={action}
             aria-label={action}
             aria-expanded={isExpanded}
             onMouseDown={handleMouseDown}
+            onKeyDown={handleKeyDown}
             onClick={handleClick}
         >
             {icon ? (

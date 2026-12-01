@@ -21,7 +21,7 @@ const OpGraphBlockExpander = memo(({ instanceId, opCount, isExpanded }: OpGraphB
             action={`${isExpanded ? OpGraphBlockAction.COLLAPSE : OpGraphBlockAction.EXPAND} ${opCount} operations`}
             count={opCount}
             isExpanded={isExpanded}
-            onToggle={() => toggleBlock(instanceId)}
+            onToggle={(options) => toggleBlock(instanceId, options)}
         />
     );
 });

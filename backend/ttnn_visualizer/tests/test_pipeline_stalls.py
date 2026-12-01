@@ -253,6 +253,13 @@ class TestCaptureHasCbWaits:
     def test_a_compute_op_with_a_cb_sum_means_sum_profiling(self, rows):
         assert pipeline_stalls.capture_has_cb_waits(self._csv(rows))
 
+    def test_a_blank_line_before_the_header_is_skipped_as_pandas_skips_it(self, rows):
+        source = self._csv(rows)
+
+        assert pipeline_stalls.capture_has_cb_waits(
+            io.StringIO(" \t \n" + source.read())
+        )
+
     def test_without_one_it_had_none(self):
         assert not pipeline_stalls.capture_has_cb_waits(
             self._csv(stall_rows(sum_profiling=False))

@@ -14,6 +14,7 @@ choose its zones among them. #2173
 import json
 from unittest.mock import ANY, patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import csv_queries
 from ttnn_visualizer.agent import server, tools
@@ -1372,6 +1373,24 @@ class TestInventory:
         loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
 
         assert "core_spread" in loaded["answerable"]
+
+    @pytest.mark.parametrize(
+        "line", ["\n", " \t\n", ",,\n"], ids=["empty", "blanks", "commas"]
+    )
+    def test_zone_timings_reads_the_header_pandas_reads(self, tmp_path, line):
+        """pandas takes a line of commas after the preamble for the header."""
+        path = tmp_path / DeviceLogProfilerQueries.DEVICE_LOG_FILE
+        path.write_text(
+            f"{PREAMBLE}\n{line}" + "\n".join([MODERN_HEADER, *THREE_CORES]) + "\n",
+            encoding="utf-8",
+        )
+        write_ops_perf(tmp_path, smoke_rows())
+        columns = pd.read_csv(path, skiprows=1, nrows=0).columns.str.strip()
+
+        loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
+
+        found = DeviceLogProfilerQueries.ZONE_TIMINGS_COLUMNS <= set(columns)
+        assert ("zone_timings" in loaded["answerable"]) is found
 
     def test_a_negative_clock_is_not_listed(self, tmp_path):
         write_device_log(tmp_path, MODERN_HEADER, THREE_CORES)
