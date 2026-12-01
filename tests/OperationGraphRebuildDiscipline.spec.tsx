@@ -1893,6 +1893,24 @@ describe('OperationGraphReactFlow selection with no side column open', () => {
         expectPannedClearOfDetails();
     });
 
+    it('frames a graph that fits with the operation the URL names clear of the details', () => {
+        // Five branches side by side: the graph fits the pane, so entry frames all of it.
+        const wide = [
+            operation(1, 'split_a', [2, 3, 4, 5, 6]),
+            ...[2, 3, 4, 5, 6].map((id) => operation(id, `branch_${id}`, [7])),
+            operation(7, 'join_g', []),
+        ];
+        const rightmost = buildOpGraph(sourceFor(wide), { hideDeallocate: true, deviceSubgraphs: [] }).nodes.reduce(
+            (far, node) => (node.position.x > far.position.x ? node : far),
+        );
+
+        renderGraph(wide, undefined, rightmost.data.operationId);
+
+        expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        expectClearOfSide(paneRightEdge(rightmost.id, firstPan()));
+    });
+
     it('still pans when the selected operation is asked for again', () => {
         // The selection doesn't change, so no commit follows to carry the pan.
         renderWithNodeInColumnBand('3');

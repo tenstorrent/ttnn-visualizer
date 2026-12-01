@@ -967,12 +967,17 @@ const OperationGraphInner = ({
                 return false;
             }
             const start = startNode === undefined ? graph : (boundsOfNodes([startNode], at) ?? graph);
-            void setViewport(entryViewport(graph, start, pane, paneChromeInset(pane)), {
-                duration: FOCUS_DURATION_MS,
-            });
+            const topInset = paneChromeInset(pane);
+            const framed = entryViewport(graph, start, pane, topInset);
+            // A graph that fits is framed whole, which can leave a named op under the details opening with it.
+            const { dx, dy } =
+                startNode === undefined
+                    ? { dx: 0, dy: 0 }
+                    : revealPanShift(start, framed, pane, topInset, paneSideInset(pane));
+            void setViewport({ ...framed, x: framed.x + dx, y: framed.y + dy }, { duration: FOCUS_DURATION_MS });
             return true;
         },
-        [setViewport, paneChromeInset],
+        [setViewport, paneChromeInset, paneSideInset],
     );
 
     useEffect(() => {
