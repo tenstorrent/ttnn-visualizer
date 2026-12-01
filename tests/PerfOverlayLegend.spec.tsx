@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 
 import PerfOverlayLegend from '../src/components/perf-overlay/PerfOverlayLegend';
-import { NO_PERF_BAR_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 
 afterEach(cleanup);
@@ -32,6 +31,6 @@ describe('PerfOverlayLegend', () => {
 
     it('says what a node without a bar means', () => {
         // A missing bar is the only mark an unmapped op gets, so the key has to name it.
-        expect(renderLegend()).toHaveTextContent(NO_PERF_BAR_LABEL);
+        expect(renderLegend()).toHaveTextContent('No bar: No perf data');
     });
 });

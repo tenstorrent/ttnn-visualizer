@@ -21,6 +21,13 @@ describe('summariseMemberDeviceTime', () => {
         expect(summariseMemberDeviceTime([3, 4], deviceTimeNsOf)).toEqual({ totalNs: 0, linkedCount: 0 });
     });
 
+    it('counts a member that took no time as linked', () => {
+        expect(summariseMemberDeviceTime([1, 2], (operationId) => (operationId === 1 ? 0 : undefined))).toEqual({
+            totalNs: 0,
+            linkedCount: 1,
+        });
+    });
+
     it('gives the total sumDeviceTimeNs gives', () => {
         expect(sumDeviceTimeNs([1, 2, 3], deviceTimeNsOf)).toBe(50);
     });

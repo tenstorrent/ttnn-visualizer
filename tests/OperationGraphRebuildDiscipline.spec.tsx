@@ -3832,6 +3832,25 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(formatDuration(50_000));
         });
 
+        it('says no perf data on the hover and in the panel for a block none of whose members has any', () => {
+            // Only the prefix and suffix have rows, so the overlay is ready and both blocks are unmapped.
+            renderGraph(
+                REPEAT_OPERATION_LIST,
+                REPEAT_PERF_ROWS.filter((row) => row.id === 1 || row.id === 6),
+            );
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [] });
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent(NO_PERF_DATA_LABEL);
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(NO_PERF_DATA_LABEL);
+        });
+
         it('ranks a hovered block as its slowest-operations badge does', () => {
             renderFoldedWithPerf();
             enableOverlay();

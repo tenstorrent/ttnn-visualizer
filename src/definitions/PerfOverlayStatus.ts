@@ -11,7 +11,7 @@ export enum PerfOverlayStatus {
     READY,
 }
 
-// Read by the graph hover chip and the details panel row. One constant because
+// Read wherever the graph names an op's missing perf data. One constant because
 // they describe the same absence, and drift between them would read as two
 // different states.
 export const NO_PERF_DATA_LABEL = 'No perf data';

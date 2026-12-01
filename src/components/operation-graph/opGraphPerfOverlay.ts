@@ -223,7 +223,7 @@ export const getRenderedPerfRange = (
 ): { minNs: number; maxNs: number } =>
     spanOfTotals(sumNsByRenderedNode(overlay, nodes), { minNs: overlay.minNs, maxNs: overlay.maxNs });
 
-/** A folded block sums its members, as its bar does, and ranks by its slowest, as `buildHotRankByNodeId` does. #1610 */
+/** A folded block sums its members, as its bar does, and ranks by its slowest member. #1610 */
 export const getPerfHoverLabel = (overlay: OpGraphPerfOverlay, node: MemberBearingNode): string => {
     const operationIds = memberOperationIdsOf(node);
     const { totalNs, linkedCount } = summariseMemberDeviceTime(
@@ -233,7 +233,10 @@ export const getPerfHoverLabel = (overlay: OpGraphPerfOverlay, node: MemberBeari
     if (linkedCount === 0) {
         return NO_PERF_DATA_LABEL;
     }
-    const slowestRank = Math.min(...operationIds.map((operationId) => overlay.rankByOpId.get(operationId) ?? Infinity));
+    let slowestRank = Infinity;
+    for (const operationId of operationIds) {
+        slowestRank = Math.min(slowestRank, overlay.rankByOpId.get(operationId) ?? Infinity);
+    }
     const rank = `#${slowestRank} of ${overlay.linkedOpCount}`;
     const share = `${formatShareOfTotal(totalNs, overlay.totalNs)} of total`;
     if (node.memberOperationIds === undefined) {

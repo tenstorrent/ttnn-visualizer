@@ -133,6 +133,7 @@ describe('getOpCountText', () => {
     it('pluralises ops', () => {
         expect(getOpCountText(1)).toBe('1 op');
         expect(getOpCountText(13)).toBe('13 ops');
+        expect(getOpCountText(0)).toBe('0 ops');
     });
 });
 

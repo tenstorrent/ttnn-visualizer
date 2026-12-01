@@ -3,10 +3,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 /**
- * The operations a rendered node stands for: a folded block's members, or the
- * node's own operation. Three call sites shared this `?? [operationId]` shape and
- * the sum built on it — the perf overlay's bars, the critical path's weights, and
- * the panel's selected-block total. #1944
+ * The operations a rendered node stands for (a folded block's members, or the node's
+ * own operation) and the device time over them, in one place so no reader sums a block differently. #1944
  */
 export interface MemberBearingNode {
     operationId: number;
@@ -21,6 +19,7 @@ export interface MemberDeviceTime {
     linkedCount: number;
 }
 
+/** `linkedCount` counts only the operations with a device time, a zero one included. */
 export const summariseMemberDeviceTime = (
     operationIds: readonly number[],
     deviceTimeNsOf: (operationId: number) => number | undefined,
