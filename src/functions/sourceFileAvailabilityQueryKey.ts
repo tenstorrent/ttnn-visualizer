@@ -19,6 +19,7 @@ export interface SourceFileAvailabilityKeyParams {
 export const getSourceFileAvailabilityReportKey = (reportPath: string | undefined) =>
     [SOURCE_FILE_AVAILABILITY_QUERY_KEY, reportPath] as const;
 
+/** One file's full availability key, led by its report's key so `resetMemoryReportReads` clears it. */
 export const getSourceFileAvailabilityQueryKey = ({
     reportPath,
     instanceId,

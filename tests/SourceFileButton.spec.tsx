@@ -44,16 +44,20 @@ vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => {
     };
 });
 
+const DEFAULT_PROPS = {
+    filePath: '/models/x.py',
+    sourceFileId: null,
+    lineNumber: 2,
+    language: StackTraceLanguage.PYTHON,
+};
+
 const renderButton = (
     props: Partial<ComponentProps<typeof SourceFileButton>> = {},
     initialAtomValues: Parameters<typeof TestProviders>[0]['initialAtomValues'] = [],
 ) =>
     render(
         <SourceFileButton
-            filePath='/models/x.py'
-            sourceFileId={null}
-            lineNumber={2}
-            language={StackTraceLanguage.PYTHON}
+            {...DEFAULT_PROPS}
             {...props}
         />,
         {
@@ -167,8 +171,8 @@ describe('SourceFileButton', () => {
     });
 
     it.each([
-        ['hover', fireEvent.mouseEnter],
-        ['focus', fireEvent.focus],
+        ['hover', (button: HTMLElement) => fireEvent.mouseEnter(button)],
+        ['focus', (button: HTMLElement) => act(() => button.focus())],
     ])('disables the button with the unavailable tooltip when its %s probe fails', async (_, probeBy) => {
         isSourceFileAvailable.mockRejectedValue(new Error('Network Error'));
         renderButton();
@@ -181,15 +185,13 @@ describe('SourceFileButton', () => {
     });
 
     // A failed hover probe disables the button, so it asks again only once remounted, as on dev.
+    // `rerender` keeps the provider's QueryClient, so the remount sees the cached error.
     it('asks again once it remounts after its hover probe failed', async () => {
         isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
         const sourceButton = (key: string) => (
             <SourceFileButton
                 key={key}
-                filePath='/models/x.py'
-                sourceFileId={null}
-                lineNumber={2}
-                language={StackTraceLanguage.PYTHON}
+                {...DEFAULT_PROPS}
             />
         );
         const { rerender } = render(sourceButton('first'), { wrapper: TestProviders });
@@ -209,18 +211,12 @@ describe('SourceFileButton', () => {
         render(
             <>
                 <SourceFileButton
-                    filePath='/models/x.py'
-                    sourceFileId={null}
-                    lineNumber={2}
-                    language={StackTraceLanguage.PYTHON}
+                    {...DEFAULT_PROPS}
                     testId='eager-source'
                     eagerProbe
                 />
                 <SourceFileButton
-                    filePath='/models/x.py'
-                    sourceFileId={null}
-                    lineNumber={2}
-                    language={StackTraceLanguage.PYTHON}
+                    {...DEFAULT_PROPS}
                     testId='hover-source'
                 />
             </>,

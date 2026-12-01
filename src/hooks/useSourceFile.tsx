@@ -69,7 +69,7 @@ export function useSourceFile(
             }),
         [isSourceFileAvailable, instanceId, activeProfilerReport, profilerReportLocation, filePath, sourceFileId],
     );
-    const availabilityKeyHash = hashKey(availabilityQuery.queryKey);
+    const availabilityKeyHash = useMemo(() => hashKey(availabilityQuery.queryKey), [availabilityQuery]);
     const latestKeyHashRef = useRef<string | null>(availabilityKeyHash);
 
     useEffect(() => {
