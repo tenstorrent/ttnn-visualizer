@@ -4,10 +4,15 @@
 
 import type { CSSProperties } from 'react';
 
-import { type MemberBearingNode, memberOperationIdsOf, sumDeviceTimeNs } from './opGraphMemberTime';
+import {
+    type MemberBearingNode,
+    memberOperationIdsOf,
+    sumDeviceTimeNs,
+    summariseMemberDeviceTime,
+} from './opGraphMemberTime';
 
 import { NO_PERF_DATA_LABEL, PerfOverlayStatus } from '../../definitions/PerfOverlayStatus';
-import { formatDuration, formatShareOfTotal } from '../../functions/formatting';
+import { formatDuration, formatShareOfTotal, getOpCountText } from '../../functions/formatting';
 import {
     type OpPerfAggregate,
     type OpPerfScore,
@@ -218,37 +223,24 @@ export const getRenderedPerfRange = (
 ): { minNs: number; maxNs: number } =>
     spanOfTotals(sumNsByRenderedNode(overlay, nodes), { minNs: overlay.minNs, maxNs: overlay.maxNs });
 
-const formatOpCount = (count: number): string => `${count} ${count === 1 ? 'op' : 'ops'}`;
-
-/** A folded block sums its members, as its bar does, and ranks by its slowest, as its badge does. #1610 */
+/** A folded block sums its members, as its bar does, and ranks by its slowest, as `buildHotRankByNodeId` does. #1610 */
 export const getPerfHoverLabel = (overlay: OpGraphPerfOverlay, node: MemberBearingNode): string => {
-    if (node.memberOperationIds === undefined) {
-        const aggregate = overlay.aggregatesByOpId.get(node.operationId);
-        if (aggregate === undefined) {
-            return NO_PERF_DATA_LABEL;
-        }
-        const rank = overlay.rankByOpId.get(node.operationId);
-        const share = formatShareOfTotal(aggregate.deviceTimeNs, overlay.totalNs);
-        return `${formatDuration(aggregate.deviceTimeNs)} · #${rank} of ${overlay.linkedOpCount} · ${share} of total`;
-    }
-
-    let totalNs = 0;
-    let linkedCount = 0;
-    let slowestRank = Infinity;
-    for (const operationId of node.memberOperationIds) {
-        const aggregate = overlay.aggregatesByOpId.get(operationId);
-        if (aggregate !== undefined) {
-            totalNs += aggregate.deviceTimeNs;
-            linkedCount += 1;
-            slowestRank = Math.min(slowestRank, overlay.rankByOpId.get(operationId) ?? Infinity);
-        }
-    }
+    const operationIds = memberOperationIdsOf(node);
+    const { totalNs, linkedCount } = summariseMemberDeviceTime(
+        operationIds,
+        (operationId) => overlay.aggregatesByOpId.get(operationId)?.deviceTimeNs,
+    );
     if (linkedCount === 0) {
         return NO_PERF_DATA_LABEL;
     }
+    const slowestRank = Math.min(...operationIds.map((operationId) => overlay.rankByOpId.get(operationId) ?? Infinity));
+    const rank = `#${slowestRank} of ${overlay.linkedOpCount}`;
+    const share = `${formatShareOfTotal(totalNs, overlay.totalNs)} of total`;
+    if (node.memberOperationIds === undefined) {
+        return `${formatDuration(totalNs)} · ${rank} · ${share}`;
+    }
     const memberCount = node.memberOperationIds.length;
     const ops =
-        linkedCount === memberCount ? formatOpCount(memberCount) : `${linkedCount} of ${formatOpCount(memberCount)}`;
-    const share = formatShareOfTotal(totalNs, overlay.totalNs);
-    return `${formatDuration(totalNs)} across ${ops} · slowest op #${slowestRank} of ${overlay.linkedOpCount} · ${share} of total`;
+        linkedCount === memberCount ? getOpCountText(memberCount) : `${linkedCount} of ${getOpCountText(memberCount)}`;
+    return `${formatDuration(totalNs)} across ${ops} · slowest op ${rank} · ${share}`;
 };

@@ -3832,6 +3832,17 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(formatDuration(50_000));
         });
 
+        it('ranks a hovered block as its slowest-operations badge does', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+            enableHotOpsMarking();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            expect(hotRankOf(FIRST_BLOCK_ID)).toBe(4);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent('slowest op #4 of 6');
+        });
+
         it("unrolls the block a row's op is folded into, and leads to the op itself (#2086)", () => {
             renderFoldedWithPerf();
             enableOverlay();

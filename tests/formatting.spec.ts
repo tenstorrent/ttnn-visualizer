@@ -15,6 +15,7 @@ import {
     formatShortSha,
     getCoreCountLabel,
     getCoreCountText,
+    getOpCountText,
     stripGitRemoteSuffix,
 } from '../src/functions/formatting';
 
@@ -125,6 +126,13 @@ describe('getCoreCountText', () => {
 
     it('is what getCoreCountLabel prefixes', () => {
         expect(getCoreCountLabel(2)).toBe('x 2 cores');
+    });
+});
+
+describe('getOpCountText', () => {
+    it('pluralises ops', () => {
+        expect(getOpCountText(1)).toBe('1 op');
+        expect(getOpCountText(13)).toBe('13 ops');
     });
 });
 

@@ -368,6 +368,15 @@ describe('getPerfHoverLabel', () => {
             expect(getPerfHoverLabel(overlay, { operationId: 5, memberOperationIds: [5, 6] })).toBe(NO_PERF_DATA_LABEL);
         });
 
+        it('agrees with the bar on a block whose rows all took no time', () => {
+            // The aggregator drops non-positive durations, so neither the chip nor the bar sees them.
+            const zeroOverlay = buildOpGraphPerfOverlay(rows([1, 40], [2, 0], [3, 0]), true, [1, 2, 3]);
+            const block = { id: 'block:2', operationId: 2, memberOperationIds: [2, 3] };
+
+            expect(getPerfHoverLabel(zeroOverlay, block)).toBe(NO_PERF_DATA_LABEL);
+            expect(buildRenderedPerfStyling(zeroOverlay, true, [block])?.styleByNodeId.has('block:2')).toBe(false);
+        });
+
         it('says op, not ops, for a single member', () => {
             expect(getPerfHoverLabel(overlay, { operationId: 4, memberOperationIds: [4] })).toContain(
                 `${formatDuration(10_000)} across 1 op ·`,

@@ -99,6 +99,7 @@ import {
 import { fusedActivationOf } from './opGraphFusedActivation';
 import { NODE_ZOOM_VAR, getQuantisedNodeZoom } from './opGraphNodeZoom';
 import { fanIdOf, fanIdsCovering, weightFanMembersOf } from './opGraphWeightFans';
+import { type MemberBearingNode, summariseMemberDeviceTime } from './opGraphMemberTime';
 import { OpGraphGrouping } from './opGraphTypes';
 import 'styles/components/OperationGraphReactFlow.scss';
 
@@ -362,9 +363,7 @@ interface OperationGraphReactFlowProps {
     isPerfReportLoaded?: boolean;
 }
 
-interface PerfHover {
-    operationId: number;
-    memberOperationIds?: number[];
+interface PerfHover extends MemberBearingNode {
     x: number;
     y: number;
 }
@@ -1961,16 +1960,11 @@ const OperationGraphInner = ({
         if (selectedBlock === null) {
             return selectedPerfAggregate?.deviceTimeNs;
         }
-        let totalNs = 0;
-        let found = false;
-        for (const memberId of selectedBlock.operationIds) {
-            const aggregate = perfOverlay.aggregatesByOpId.get(memberId);
-            if (aggregate !== undefined) {
-                totalNs += aggregate.deviceTimeNs;
-                found = true;
-            }
-        }
-        return found ? totalNs : undefined;
+        const { totalNs, linkedCount } = summariseMemberDeviceTime(
+            selectedBlock.operationIds,
+            (memberId) => perfOverlay.aggregatesByOpId.get(memberId)?.deviceTimeNs,
+        );
+        return linkedCount > 0 ? totalNs : undefined;
     }, [isPerfOverlayActive, selectedBlock, selectedPerfAggregate, perfOverlay]);
 
     const isPanelOpen = isDetailsPanelOpen(selectedOperationId, isBuilding);

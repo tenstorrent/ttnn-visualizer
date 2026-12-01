@@ -16,14 +16,29 @@ export interface MemberBearingNode {
 export const memberOperationIdsOf = (node: MemberBearingNode): readonly number[] =>
     node.memberOperationIds ?? [node.operationId];
 
+export interface MemberDeviceTime {
+    totalNs: number;
+    linkedCount: number;
+}
+
+export const summariseMemberDeviceTime = (
+    operationIds: readonly number[],
+    deviceTimeNsOf: (operationId: number) => number | undefined,
+): MemberDeviceTime => {
+    let totalNs = 0;
+    let linkedCount = 0;
+    for (const operationId of operationIds) {
+        const ns = deviceTimeNsOf(operationId);
+        if (ns !== undefined) {
+            totalNs += ns;
+            linkedCount += 1;
+        }
+    }
+    return { totalNs, linkedCount };
+};
+
 /** Device time across the given operations, counting an unlinked one as zero. */
 export const sumDeviceTimeNs = (
     operationIds: readonly number[],
     deviceTimeNsOf: (operationId: number) => number | undefined,
-): number => {
-    let total = 0;
-    for (const operationId of operationIds) {
-        total += deviceTimeNsOf(operationId) ?? 0;
-    }
-    return total;
-};
+): number => summariseMemberDeviceTime(operationIds, deviceTimeNsOf).totalNs;
