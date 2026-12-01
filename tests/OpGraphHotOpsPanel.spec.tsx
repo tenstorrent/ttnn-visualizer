@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 
@@ -14,6 +14,7 @@ import { HOT_OPS_SETTINGS_STORAGE_KEY } from '../src/definitions/HotOps';
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
+import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
 
 // Twelve linked ops, so the default top 10 has something to leave out; op N takes N µs.
 const LINKED_IDS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -206,15 +207,9 @@ describe('OpGraphHotOpsPanel rows', () => {
     });
 });
 
-// The list goes inert for a build past the spinner delay, and Chromium takes focus off an inert node
-// within a frame or two. jsdom has no `inert`, so the tests do that step themselves. #2142
+// The list goes inert for a build past the spinner delay, which takes focus off it. #2142
 describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
-    const dropFocusFromInert = () => {
-        const focused = document.activeElement;
-        if (focused instanceof HTMLElement && focused.closest('[inert]') !== null) {
-            focused.blur();
-        }
-    };
+    beforeEach(ignoreFocusOnInert);
 
     const outsideButton = () => {
         const button = document.body.appendChild(document.createElement('button'));
@@ -233,6 +228,19 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         expect(document.body).toHaveFocus();
 
         setInert(false);
+        expect(rowFor(5)).toHaveFocus();
+    });
+
+    it('puts focus back on the same row when the build moves it', () => {
+        const { setInert, land } = renderPanel();
+        rowFor(5).focus();
+        setInert(true);
+        dropFocusFromInert();
+
+        // Without op 12, op 5 moves up a place.
+        land(LINKED_IDS.filter((id) => id !== 12));
+
+        expect(listedIds().indexOf(5)).toBe(6);
         expect(rowFor(5)).toHaveFocus();
     });
 

@@ -41,7 +41,7 @@ const ROW_CLASS = 'op-graph-hot-ops-row';
 
 const rowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(`.${ROW_CLASS}`));
 
-/** What had focus in the list as it went inert, and its place among the rows: -1 for a control. */
+/** What had focus in the list as it went inert, and its place among the rows: -1 when it isn't a row. */
 interface HeldFocus {
     element: HTMLElement;
     rowIndex: number;
@@ -59,7 +59,7 @@ const focusTargetFor = ({ element, rowIndex }: HeldFocus, section: HTMLElement, 
         return element;
     }
     const rows = rowsIn(list);
-    return (rowIndex === -1 ? undefined : rows[Math.min(rowIndex, rows.length - 1)]) ?? list;
+    return rows[Math.min(rowIndex, rows.length - 1)] ?? list;
 };
 
 const isFocusOnPage = () => document.activeElement === null || document.activeElement === document.body;
