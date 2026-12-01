@@ -56,6 +56,7 @@ from ttnn_visualizer.settings import (
 )
 from ttnn_visualizer.startup_requirements import enforce
 from ttnn_visualizer.startup_requirements import report as report_startup_requirements
+from ttnn_visualizer.static_assets import register_static_asset_caching
 from ttnn_visualizer.usage_collection import (
     UsageCollectionConfig,
     describe_usage_collection,
@@ -215,6 +216,7 @@ def create_app(settings_override=None):
 
     _validate_startup_requirements(app.config)
     middleware(app)
+    register_static_asset_caching(app)
 
     app.register_blueprint(api, url_prefix=f"{app.config['BASE_PATH']}api")
 
