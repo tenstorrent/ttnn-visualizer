@@ -44,15 +44,17 @@ vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => {
     };
 });
 
+type SourceFileButtonProps = Partial<ComponentProps<typeof SourceFileButton>>;
+
 const DEFAULT_PROPS = {
     filePath: '/models/x.py',
     sourceFileId: null,
     lineNumber: 2,
     language: StackTraceLanguage.PYTHON,
-} satisfies Partial<ComponentProps<typeof SourceFileButton>>;
+} satisfies SourceFileButtonProps;
 
 const renderButton = (
-    props: Partial<ComponentProps<typeof SourceFileButton>> = {},
+    props: SourceFileButtonProps = {},
     initialAtomValues: Parameters<typeof TestProviders>[0]['initialAtomValues'] = [],
 ) =>
     render(
