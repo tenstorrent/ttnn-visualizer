@@ -44,6 +44,8 @@ export const PERFORMANCE_COMPARISON_REPORT_QUERY_KEY = 'get-performance-comparis
 export const DEVICE_META_QUERY_KEY = 'get-device-log-meta';
 export const PERFORMANCE_COUNTERS_QUERY_KEY = 'get-performance-counters';
 export const NPE_MANIFEST_QUERY_KEY = 'get-npe-manifest';
+// A trace saved in the performance report's `npe` folder; an uploaded trace is `NPEData.ts`'s.
+export const NPE_TIMELINE_QUERY_KEY = 'get-npe-timeline';
 export const PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY = 'fetch-performance-comparison-candidates';
 
 export const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
@@ -52,6 +54,7 @@ export const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     DEVICE_META_QUERY_KEY,
     PERFORMANCE_COUNTERS_QUERY_KEY,
     NPE_MANIFEST_QUERY_KEY,
+    NPE_TIMELINE_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
 ]);
 

@@ -7,6 +7,7 @@ import { AxiosError, HttpStatusCode } from 'axios';
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useStore } from 'jotai';
 import { TestProviders } from './helpers/TestProviders';
 import getAllButtonsWithText from './helpers/getAllButtonsWithText';
 import mockInstanceEmpty from './data/mockInstanceEmpty.json';
@@ -1168,6 +1169,61 @@ describe('report caches', () => {
             expect(drops.map((drop) => drop.sides)).toEqual([sides]);
         },
     );
+
+    // The report at stake is the one active when the upload fails, not when it started.
+    describe.each(FAILED_UPLOADS)('a $label report chosen while an upload runs', ({ label, atoms, upload, sides }) => {
+        const [activeAtom, locationAtom] = atoms;
+        let store: ReturnType<typeof useStore> | undefined;
+        let failUpload: () => void = () => {};
+
+        const StoreProbe = () => {
+            store = useStore();
+            return null;
+        };
+
+        beforeEach(() => {
+            const pending = new Promise((_resolve, reject) => {
+                failUpload = () => reject(new Error('upload failed'));
+            });
+            (label === 'memory' ? mockUploadLocalFolder : mockUploadLocalPerformanceFolder).mockReturnValueOnce(
+                pending,
+            );
+        });
+
+        const runUpload = async (initialAtomValues: AtomProviderInitialValues, chosen: ReportFolder) => {
+            render(
+                <TestProviders initialAtomValues={initialAtomValues}>
+                    <LocalFolderSelector />
+                    <StoreProbe />
+                </TestProviders>,
+            );
+            upload();
+            act(() => {
+                store!.set(activeAtom, chosen);
+                store!.set(locationAtom, ReportLocation.LOCAL);
+            });
+            failUpload();
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        };
+
+        it('drops it when the upload into its folder fails', async () => {
+            await runUpload([], { path: MOCK_FOLDER, reportName: MOCK_FOLDER });
+
+            expect(drops.map((drop) => drop.sides)).toEqual([sides]);
+        });
+
+        it('keeps it when the upload into the folder it replaced fails', async () => {
+            await runUpload(
+                [
+                    [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                    [locationAtom, ReportLocation.LOCAL],
+                ],
+                { path: 'another-report', reportName: 'another-report' },
+            );
+
+            expectNothingDropped();
+        });
+    });
 
     // The remote copy lives in another folder, which the upload cannot have touched.
     it.each(FAILED_UPLOADS)(

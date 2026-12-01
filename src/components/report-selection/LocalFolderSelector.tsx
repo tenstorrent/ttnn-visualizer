@@ -7,7 +7,7 @@ import { IconNames } from '@blueprintjs/icons';
 import { ChangeEvent, useMemo, useState } from 'react';
 
 import { useQueryClient } from '@tanstack/react-query';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useSetAtom, useStore } from 'jotai';
 import useLocalConnection from '../../hooks/useLocal';
 import {
     SettledReportKind,
@@ -122,6 +122,7 @@ interface DeleteReportOptions {
 
 const LocalFolderOptions = () => {
     const queryClient = useQueryClient();
+    const jotaiStore = useStore();
     const [profilerReportLocation, setProfilerReportLocation] = useAtom(profilerReportLocationAtom);
     const [performanceReportLocation, setPerformanceReportLocation] = useAtom(performanceReportLocationAtom);
     const [activeProfilerReport, setActiveProfilerReport] = useAtom(activeProfilerReportAtom);
@@ -193,12 +194,15 @@ const LocalFolderOptions = () => {
      * report's own folder: locally an upload lands under its folder name, so it may have
      * overwritten some of that report's files before it was refused, or its refusal removed
      * them. The cache would then answer from the files that were there before.
+     *
+     * Read from the store rather than this render: another report may have been chosen
+     * while the upload ran, and it is the report active when it fails that is at stake.
      */
     const dropAfterFailedUpload = (kind: SettledReportKind, files: FileList) => {
         const [active, location] =
             kind === ReportKind.PROFILER
-                ? [activeProfilerReport, profilerReportLocation]
-                : [activePerformanceReport, performanceReportLocation];
+                ? [jotaiStore.get(activeProfilerReportAtom), jotaiStore.get(profilerReportLocationAtom)]
+                : [jotaiStore.get(activePerformanceReportAtom), jotaiStore.get(performanceReportLocationAtom)];
 
         if (isActiveLocalReport(active, location, getFolderName(files))) {
             dropReportCaches(queryClient, kind);

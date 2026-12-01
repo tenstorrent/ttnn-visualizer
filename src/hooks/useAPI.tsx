@@ -116,6 +116,7 @@ import {
     DEVICES_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
+    NPE_TIMELINE_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_BUFFERS_QUERY_KEY,
     OPERATION_DETAIL_QUERY_KEY,
@@ -128,13 +129,7 @@ import {
     TENSORS_QUERY_KEY,
 } from '../definitions/ReportQueryKeys';
 import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
-import {
-    NPE_QUERY_KEY,
-    NPE_SUMMARY_QUERY_KEY,
-    NPE_TIMELINE_QUERY_KEY,
-    NPE_WINDOW_QUERY_KEY,
-    NpeClientErrorKind,
-} from '../definitions/NPEData';
+import { NPE_QUERY_KEY, NPE_SUMMARY_QUERY_KEY, NPE_WINDOW_QUERY_KEY, NpeClientErrorKind } from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
 import { ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
 import { PerfComparisonCandidates } from '../model/Reports';
@@ -541,11 +536,16 @@ const fetchNPETimeline = async (fileName: string): Promise<NPEData> => {
 };
 
 export const useNPETimelineFile = (fileName: string | undefined) => {
+    const activePerformanceReport = useAtomValue(activePerformanceReportAtom);
+    const location = useAtomValue(performanceReportLocationAtom);
+
     return useQuery<NPEData, AxiosError>({
         queryFn: () => fetchNPETimeline(fileName!),
         // instanceId matches useNpeSummary/useNpeWindow — basename-only keys bleed
-        // cached whole-file payloads across instances on a name collision.
-        queryKey: [NPE_TIMELINE_QUERY_KEY, getOrCreateInstanceId(), fileName],
+        // cached whole-file payloads across instances on a name collision. The server
+        // reads the file from the active performance report's `npe` folder, so the
+        // report is in the key too: another report's trace of the same name is another file.
+        queryKey: [NPE_TIMELINE_QUERY_KEY, getOrCreateInstanceId(), location, activePerformanceReport?.path, fileName],
         retry: false,
         enabled: !!fileName,
     });
@@ -1601,7 +1601,10 @@ class ComparisonReports {
     /** One per report that could not be read, naming it. */
     readonly failures: AxiosError[];
 
-    /** No comparison has anything to show yet. One being added while others are loaded is not loading. */
+    /**
+     * No comparison has anything to show yet, while one is still being read. One being
+     * added while others are loaded is not loading, and nor is a set that was all refused.
+     */
     readonly isLoading: boolean;
 
     /** Some comparison is being asked for. */
@@ -1638,7 +1641,8 @@ const combineComparisonReports = (results: UseQueryResult<ComparisonReportResult
     return new ComparisonReports(
         results.map((result) => result.data?.report ?? null),
         failures.length > 0 ? failures : NO_COMPARISON_FAILURES,
-        results.every((result) => result.isLoading),
+        // A refusal settles as a success with no report, so it is not loading, yet has nothing to show either
+        results.some((result) => result.isLoading) && !results.some((result) => result.data?.report),
         results.some((result) => result.isFetching),
     );
 };

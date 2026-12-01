@@ -204,6 +204,30 @@ describe('usePerformanceComparisonReport', () => {
         expect(result.current.data).toEqual([null, null]);
     });
 
+    // A refusal settles as a success with no report, so it must not end the wait for the rest.
+    it('is loading while one comparison was refused and another is still being read', async () => {
+        vi.mocked(axiosInstance.get).mockImplementation((_url, config) =>
+            (config as { params: RequestParams }).params.name === 'report-c'
+                ? Promise.reject(badRequest(REFUSAL))
+                : new Promise(() => {}),
+        );
+
+        const { result } = renderComparisons(['report-b', 'report-c'], new QueryClient());
+
+        await waitFor(() => expect(result.current.failures).toHaveLength(1));
+        expect(result.current.isLoading).toBe(true);
+        expect(result.current.data).toEqual([null, null]);
+    });
+
+    it('is not loading once every comparison was refused', async () => {
+        vi.mocked(axiosInstance.get).mockRejectedValue(badRequest(REFUSAL));
+
+        const { result } = renderComparisons(['report-b', 'report-c'], new QueryClient());
+
+        await waitFor(() => expect(result.current.failures).toHaveLength(2));
+        expect(result.current.isLoading).toBe(false);
+    });
+
     it('asks for nothing when a comparison is removed', async () => {
         const store = createStore();
         const { result } = renderComparisons(['report-b', 'report-c'], new QueryClient(), store);
