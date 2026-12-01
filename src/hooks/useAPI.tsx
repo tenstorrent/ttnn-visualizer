@@ -41,6 +41,7 @@ import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import {
     PerformanceReportParams,
+    getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
     getPerformanceComparisonReportQueryKey,
     getPerformanceCountersQueryKey,
@@ -61,6 +62,7 @@ import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
     activeProfilerReportAtom,
+    comparisonPerformanceReportDirectoryAtom,
     comparisonPerformanceReportListAtom,
     filterBySignpostAtom,
     hideHostOpsAtom,
@@ -102,6 +104,7 @@ import {
 } from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
 import { ReportFolder, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
+import { PerfComparisonCandidates } from '../model/Reports';
 import { RemoteFolder } from '../model/RemoteConnection';
 import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
@@ -520,10 +523,6 @@ interface MetaData {
     architecture: DeviceArchitecture | null;
     frequency: number | null;
     max_cores: number | null;
-}
-
-function getDeviceMetaQueryKey(name: string | null) {
-    return ['get-device-log-meta', name] as const;
 }
 
 const fetchDeviceMeta = async (name: string | null) => {
@@ -953,15 +952,16 @@ export const clearReportCaches = (queryClient: QueryClient) => {
 };
 
 /**
- * Forgets what is cached of one memory report's operations and metadata, so the next read of
- * either asks the server again. Both are keyed by folder path alone and never go stale, so a
- * report chosen again would otherwise be answered from an earlier attempt: an error the server
- * has since recovered from, or another location's report with the same folder name.
- * Which of its source files were found goes too, as a file may have been restored since.
+ * Forgets what is cached of one memory report's operations, metadata and source files, so the
+ * next read of each asks the server again. All are keyed by folder path alone and never go
+ * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
+ * the server has since recovered from, or another location's report with the same folder name,
+ * whose source file ids would open another file's contents.
+ * Which files its Source buttons found goes too, as a file may have been restored since.
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
     Promise.all([
-        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY].map((key) =>
+        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
             queryClient.resetQueries({ queryKey: [key, path], exact: true }),
         ),
         queryClient.resetQueries({ queryKey: getSourceFileAvailabilityReportKey(path) }),
@@ -1055,12 +1055,46 @@ export const useReportMetadata = () => {
     });
 };
 
+export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
+
+/** Each path's id, leaving out a path paired with two ids; `paths` holds every path seen. */
+const uniqueIdsByPath = (pairs: [string, number][]) => {
+    const ids = new Map<string, number>();
+    const shared = new Set<string>();
+    pairs.forEach(([path, id]) => {
+        const known = ids.get(path);
+        if (known === undefined && !shared.has(path)) {
+            ids.set(path, id);
+        } else if (known !== undefined && known !== id) {
+            ids.delete(path);
+            shared.add(path);
+        }
+    });
+    return { ids, paths: new Set(pairs.map(([path]) => path)) };
+};
+
 export const fetchReportSourceFiles = async (reportId: string | null): Promise<ReportSourceFiles> => {
     const data = await fetchMemoryReportData<SourceFileResponse[]>(Endpoints.SOURCE_FILES, reportId);
 
+    // A stored path names its own file, so an alias equal to one, which the server already leaves
+    // out, never takes it. A path two ids share otherwise is left out: validation trims stored
+    // paths, so two rows can read alike, and a frame then reads by its exact path rather than a
+    // guessed id.
+    const storedIdsByPath = uniqueIdsByPath(data.map(({ id, path }) => [path, id]));
+    const aliasIdsByPath = uniqueIdsByPath(
+        data.flatMap(({ id, aliases }) => (aliases ?? []).map((alias): [string, number] => [alias, id])),
+    );
+    const idsByPath = new Map(storedIdsByPath.ids);
+    aliasIdsByPath.ids.forEach((id, alias) => {
+        if (!storedIdsByPath.paths.has(alias)) {
+            idsByPath.set(alias, id);
+        }
+    });
+
     return {
         ids: new Set<number>(data.map(({ id }) => id)),
-        paths: new Set<string>(data.map(({ path }) => path)),
+        idsByPath,
+        storedPaths: storedIdsByPath.paths,
     };
 };
 
@@ -1072,7 +1106,7 @@ export const useReportSourceFiles = () => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
 
     return useQuery<ReportSourceFiles, AxiosError>({
-        queryKey: ['get-report-source-files', activeProfilerReport?.path],
+        queryKey: [REPORT_SOURCE_FILES_QUERY_KEY, activeProfilerReport?.path],
         queryFn: () => fetchReportSourceFiles(getFolderReportId(activeProfilerReport)),
         enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
@@ -1300,11 +1334,27 @@ export const useL1PressureByOperation = (): L1PressureResult => {
     );
 };
 
+/**
+ * @description One report's device metadata: the active report's without a name, or the
+ * named report's. The key names the report either way, so an unnamed read is not served
+ * the previous active report's after a switch, and a comparison carries the folder it was
+ * picked from, as `usePerfMetas` does, so a namesake in another folder is asked for afresh.
+ */
 export const usePerfMeta = (name?: string | null) => {
-    const key = name || null;
+    const requestedName = name || null;
+    const activeName = useAtomValue(activePerformanceReportFolderNameAtom);
+    const location = useAtomValue(performanceReportLocationAtom);
+    const comparisonDirectory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
+    const isActiveReport = requestedName === null || requestedName === activeName;
+
     return useQuery<MetaData, AxiosError>({
-        queryFn: () => fetchDeviceMeta(key),
-        queryKey: getDeviceMetaQueryKey(key),
+        queryFn: () => fetchDeviceMeta(requestedName),
+        queryKey: getDeviceMetaQueryKey({
+            name: requestedName ?? activeName,
+            instanceId: getOrCreateInstanceId(),
+            location,
+            directory: isActiveReport ? null : comparisonDirectory,
+        }),
         staleTime: Infinity,
     });
 };
@@ -1316,14 +1366,16 @@ const EMPTY_DEVICE_METAS: (MetaData | null)[] = [];
 export const usePerfMetas = (reportNames: string[] | null | undefined): (MetaData | null)[] => {
     // Stable empty list when unset so `queries` / `combine` keep referential equality across renders.
     const names = reportNames ?? EMPTY_REPORT_NAMES;
+    const location = useAtomValue(performanceReportLocationAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const queries = useMemo(
         () =>
             names.map((name) => ({
-                queryKey: getDeviceMetaQueryKey(name),
+                queryKey: getDeviceMetaQueryKey({ name, instanceId: getOrCreateInstanceId(), location, directory }),
                 queryFn: () => fetchDeviceMeta(name),
                 staleTime: Infinity,
             })),
-        [names],
+        [names, location, directory],
     );
 
     return useQueries({
@@ -1473,6 +1525,7 @@ const NO_COMPARISON_FAILURES: AxiosError[] = [];
  */
 export const usePerformanceComparisonReport = () => {
     const rawReportNames = useAtomValue(comparisonPerformanceReportListAtom);
+    const directory = useAtomValue(comparisonPerformanceReportDirectoryAtom);
     const location = useAtomValue(performanceReportLocationAtom);
     const params = useViewPerformanceReportParams();
 
@@ -1500,6 +1553,7 @@ export const usePerformanceComparisonReport = () => {
             names: reportNames,
             instanceId: getOrCreateInstanceId(),
             location,
+            directory,
             params,
         }),
         staleTime: Infinity,
@@ -1697,6 +1751,33 @@ export const usePerfFolderList = () => {
         queryFn: () => fetchPerfFolderList(),
         queryKey: [PERFORMANCE_FOLDER_QUERY_KEY],
         initialData: null,
+    });
+};
+
+const PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY = 'fetch-performance-comparison-candidates';
+
+const fetchPerfComparisonCandidates = async () => {
+    const { data } = await axiosInstance.get<PerfComparisonCandidates>(Endpoints.PERFORMANCE_COMPARISON_CANDIDATES);
+
+    return data;
+};
+
+/**
+ * @description The reports a comparison can name: those beside the active performance
+ * report, which is where `?name=` reads them from. The local listing would offer reports
+ * from another directory whenever the active report is remote or was opened by path (#2433).
+ */
+export const usePerfComparisonCandidates = () => {
+    const activeReportId = useAtomValue(activePerformanceReportFolderNameAtom);
+    // A folder name is not unique across directories: a local and a synced report can share one.
+    const location = useAtomValue(performanceReportLocationAtom);
+    // The route is local-only, and comparison is hidden under SERVER_MODE.
+    const isServerMode = !!getServerConfig().SERVER_MODE;
+
+    return useQuery<PerfComparisonCandidates, AxiosError>({
+        queryFn: () => fetchPerfComparisonCandidates(),
+        queryKey: [PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY, getOrCreateInstanceId(), activeReportId, location],
+        enabled: activeReportId !== null && !isServerMode,
     });
 };
 

@@ -141,17 +141,45 @@ export const getPerformanceReportQueryKey = ({
     ...getFilterKeySegments(params),
 ];
 
+/**
+ * @description `directory` is the folder the comparisons were picked from. `?name=`
+ * reads from whichever folder holds the active report, and `location` does not tell
+ * two folders at one location apart, so a namesake picked in each would otherwise
+ * share an entry. A report opened by path restores with no location today (#2119),
+ * which keeps it from an upload's entries; once it stores one, this is what does.
+ */
 export const getPerformanceComparisonReportQueryKey = ({
     names,
     instanceId,
     location,
+    directory,
     params,
-}: PerformanceReportQueryKeyInput & { names: string[] | null }) => [
+}: PerformanceReportQueryKeyInput & { names: string[] | null; directory: string | null }) => [
     'get-performance-comparison-report',
     instanceId,
     location,
+    directory,
     names,
     ...getFilterKeySegments(params),
+];
+
+/**
+ * @description One report's device metadata, keyed as its rows are, so a namesake in
+ * another instance, location or folder is asked for afresh rather than answered with
+ * this one's architecture and core count. `directory` is the comparisons' folder, as
+ * in `getPerformanceComparisonReportQueryKey`, and null for the active report.
+ */
+export const getDeviceMetaQueryKey = ({
+    name,
+    instanceId,
+    location,
+    directory,
+}: Omit<PerformanceReportQueryKeyInput, 'params'> & { name: string | null; directory: string | null }) => [
+    'get-device-log-meta',
+    instanceId,
+    location,
+    directory,
+    name,
 ];
 
 /** One performance row's hardware counters, keyed on the report as its rows are. */

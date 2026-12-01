@@ -45,14 +45,14 @@ beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(axiosInstance.get).mockResolvedValue({
         data: [
-            { id: 1, path: '/a.py' },
+            { id: 1, path: '/a.py', aliases: ['/link/a.py'] },
             { id: 2, path: '/b.py' },
         ],
     });
 });
 
 describe('useReportSourceFiles', () => {
-    it("reads the report's source files into sets of ids and paths", async () => {
+    it("reads the report's source files into their ids, and ids by stored path and alias", async () => {
         const { result } = renderWithProfilerReport(PROFILER_REPORT);
 
         await waitFor(() => expect(result.current.sourceFiles.data).toBeDefined());
@@ -60,8 +60,45 @@ describe('useReportSourceFiles', () => {
         expect(axiosInstance.get).toHaveBeenCalledWith(Endpoints.SOURCE_FILES, undefined);
         expect(result.current.sourceFiles.data).toEqual({
             ids: new Set([1, 2]),
-            paths: new Set(['/a.py', '/b.py']),
+            idsByPath: new Map([
+                ['/link/a.py', 1],
+                ['/a.py', 1],
+                ['/b.py', 2],
+            ]),
+            storedPaths: new Set(['/a.py', '/b.py']),
         });
+    });
+
+    it('leaves out a path two ids share, so the frame reads by its exact path', async () => {
+        // Validation trims stored paths, so two rows can arrive with the same one
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: [
+                { id: 1, path: '/proj/a.py', aliases: [] },
+                { id: 2, path: '/proj/a.py', aliases: ['/link/a.py'] },
+                { id: 3, path: '/proj/c.py', aliases: ['/link/a.py'] },
+            ],
+        });
+        const { result } = renderWithProfilerReport(PROFILER_REPORT);
+
+        await waitFor(() => expect(result.current.sourceFiles.data).toBeDefined());
+
+        expect(result.current.sourceFiles.data?.idsByPath).toEqual(new Map([['/proj/c.py', 3]]));
+        // Still stored, so a frame naming it links and reads by that exact path
+        expect(result.current.sourceFiles.data?.storedPaths).toEqual(new Set(['/proj/a.py', '/proj/c.py']));
+    });
+
+    it('keeps a stored path for its own file when an alias of another file names it', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: [
+                { id: 1, path: '/proj/a.py', aliases: ['/proj/b.py'] },
+                { id: 2, path: '/proj/b.py', aliases: [] },
+            ],
+        });
+        const { result } = renderWithProfilerReport(PROFILER_REPORT);
+
+        await waitFor(() => expect(result.current.sourceFiles.data).toBeDefined());
+
+        expect(result.current.sourceFiles.data?.idsByPath.get('/proj/b.py')).toBe(2);
     });
 
     it('asks nothing while no memory report is open', () => {

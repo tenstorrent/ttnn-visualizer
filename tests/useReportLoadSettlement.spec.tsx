@@ -25,7 +25,7 @@ import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/defini
 import { TARGET_DB_VERSION_MAX } from '../src/definitions/Versions';
 import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
-import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/hooks/useAPI';
+import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY } from '../src/hooks/useAPI';
 import { getSourceFileAvailabilityReportKey } from '../src/definitions/StackTrace';
 import {
     SettledReportKind,
@@ -435,6 +435,7 @@ describe('marking a choice pending', () => {
     const METADATA_A = [REPORT_METADATA_QUERY_KEY, REPORT_A.path];
     const OPERATIONS_A = [OPERATIONS_QUERY_KEY, REPORT_A.path];
     const METADATA_B = [REPORT_METADATA_QUERY_KEY, REPORT_B.path];
+    const SOURCE_FILES_A = [REPORT_SOURCE_FILES_QUERY_KEY, REPORT_A.path];
 
     const renderMark = (queryClient: QueryClient) =>
         renderHook(() => useMarkReportLoadPending(), {
@@ -445,13 +446,18 @@ describe('marking a choice pending', () => {
             ),
         }).result.current;
 
-    // Both reads are keyed by folder path alone and never go stale. Left cached, a report chosen
+    // These reads are keyed by folder path alone and never go stale. Left cached, a report chosen
     // again would settle from an earlier attempt: an error since recovered from, or another
-    // location's report with the same folder name.
+    // location's report with the same folder name, whose source file ids name other files.
     it("forgets the chosen memory report's cached reads, and only its own", () => {
         const queryClient = new QueryClient();
         queryClient.setQueryData(METADATA_A, { version: { major: 1, minor: 0, patch: 0 } });
         queryClient.setQueryData(OPERATIONS_A, []);
+        queryClient.setQueryData(SOURCE_FILES_A, {
+            ids: new Set([1]),
+            idsByPath: new Map([['/a.py', 1]]),
+            storedPaths: new Set(['/a.py']),
+        });
         queryClient.setQueryData(METADATA_B, { version: { major: 1, minor: 0, patch: 0 } });
 
         const mark = renderMark(queryClient);
@@ -459,6 +465,7 @@ describe('marking a choice pending', () => {
 
         expect(queryClient.getQueryData(METADATA_A)).toBeUndefined();
         expect(queryClient.getQueryData(OPERATIONS_A)).toBeUndefined();
+        expect(queryClient.getQueryData(SOURCE_FILES_A)).toBeUndefined();
         expect(queryClient.getQueryData(METADATA_B)).toBeDefined();
         expect(store.get(pendingReportLoadsAtom)).toEqual({
             [ReportKind.PROFILER]: { path: REPORT_A.path, source: ReportSource.LOCAL_TT_METAL },

@@ -635,6 +635,23 @@ class DatabaseQueries:
         ):
             yield StackTrace(*row)
 
+    def iter_stack_trace_source_refs(self) -> Iterator[Tuple[int, object]]:
+        """``(source_file_id, stack_trace)`` of every trace the writer paired with a
+        source file, streamed: the traces are the largest text in a report.
+
+        A report without the table, or from before the column, pairs none, as does
+        one whose table lacks the trace column itself.
+        """
+        if not self._stack_traces_hold_traces():
+            return
+        if "source_file_id" not in self._get_table_columns("stack_traces"):
+            return
+        for row in self.query_runner.iter_query(
+            "SELECT source_file_id, stack_trace FROM stack_traces "
+            "WHERE source_file_id IS NOT NULL AND stack_trace IS NOT NULL"
+        ):
+            yield row[0], row[1]
+
     def query_source_files(
         self, filters: Optional[Dict[str, Any]] = None
     ) -> Generator[SourceFile, None, None]:
@@ -707,6 +724,17 @@ class DatabaseQueries:
             "ORDER BY id"
         )
         return [(row[0], row[1]) for row in rows]
+
+    def query_source_file_paths(self) -> List[str]:
+        """The path of every ``source_files`` row, readable or not, without reading
+        any contents: a path names its own file even where it has none to serve.
+        """
+        if not self._check_table_exists("source_files"):
+            return []
+        rows = self.query_runner.execute_query(
+            "SELECT path FROM source_files WHERE path IS NOT NULL"
+        )
+        return [row[0] for row in rows]
 
     def query_error_records(
         self, filters: Optional[Dict[str, Any]] = None
@@ -1127,6 +1155,56 @@ class DatabaseQueries:
         rows = self._query_table("devices", filters, select_clause=select_clause)
         for row in rows:
             yield Device(*row)
+
+    def query_tensor_storage(
+        self, filters: Optional[Dict[str, Any]] = None
+    ) -> List[Tuple[int, Any, Any, Any, Any, Any]]:
+        """``(tensor_id, layout, memory_config, address, buffer_type, device_id)`` of
+        each ``tensors`` row `filters` match, as stored; ``device_id`` is None where
+        the table has no such column.
+
+        `query_tensors` without its joins: `device_tensors` has no index on
+        ``tensor_id`` in real captures, so its join scans the table once per
+        tensor, and how a tensor is stored needs none of it.
+        """
+        device_column = (
+            "device_id"
+            if "device_id" in self._get_table_columns("tensors")
+            else "NULL AS device_id"
+        )
+        return [
+            tuple(row)
+            for row in self._query_table(
+                "tensors",
+                filters,
+                columns=[
+                    "tensor_id",
+                    "layout",
+                    "memory_config",
+                    "address",
+                    "buffer_type",
+                    device_column,
+                ],
+            )
+        ]
+
+    def iter_device_tensor_locations(
+        self, filters: Optional[Dict[str, Any]] = None
+    ) -> Iterator[Tuple[int, Any, Any]]:
+        """``(tensor_id, device_id, address)`` of each ``device_tensors`` row `filters`
+        match, streamed; none where the capture has no such table.
+
+        For a caller wanting many tensors' rows: with no index on ``tensor_id``, one
+        pass over the table costs less than a filtered read per batch of ids.
+        """
+        if not self._check_table_exists("device_tensors"):
+            return
+        for row in self.query_runner.iter_query(
+            *self._table_query(
+                "device_tensors", filters, columns=["tensor_id", "device_id", "address"]
+            )
+        ):
+            yield tuple(row)
 
     def query_producers_consumers(
         self, rank: Optional[int] = None
