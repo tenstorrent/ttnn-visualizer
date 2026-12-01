@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Button, ButtonGroup, ButtonVariant, Intent, RangeSlider, Size, Switch } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { useAtom } from 'jotai';
@@ -34,10 +34,10 @@ import isValidNumber from '../../functions/isValidNumber';
 import TensorVisualisationComponent from '../tensor-sharding-visualization/TensorVisualisationComponent';
 import GlobalSwitch from '../GlobalSwitch';
 import LateDeallocationControl from '../LateDeallocationControl';
-import GraphComponent from './DeviceOperationsGraphComponent';
 import { BufferType } from '../../model/BufferType';
 import DRAMPlots from './DRAMPlots';
 import L1Plots from './L1Plots';
+import { lazyWithReload } from '../../libs/lazyWithReload';
 import TensorDetailsList from './TensorDetailsList';
 import OperationArguments from '../OperationArguments';
 import DeviceOperationsFullRender from './DeviceOperationsFullRender';
@@ -56,6 +56,16 @@ import {
 } from '../../functions/lateDeallocation';
 import useMemoryZoomRange from '../../hooks/useMemoryZoomRange';
 import RemountOnResize from '../RemountOnResize';
+
+// vis-network is only needed once the device operations graph opens, so it loads then. #2459
+const loadDeviceOperationsGraph = () => import('./DeviceOperationsGraphComponent');
+const GraphComponent = lazyWithReload(loadDeviceOperationsGraph);
+
+// Warms the chunk when the pointer or focus reaches the button. A failure here is dropped rather
+// than reloading the tab; the click's own load handles it.
+const prefetchDeviceOperationsGraph = () => {
+    loadDeviceOperationsGraph().catch(() => {});
+};
 
 interface OperationDetailsProps {
     operationId: number;
@@ -482,6 +492,8 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                                         icon={IconNames.Graph}
                                         intent={Intent.PRIMARY}
                                         onClick={() => setDeviceOperationsGraphOpen(true)}
+                                        onMouseEnter={prefetchDeviceOperationsGraph}
+                                        onFocus={prefetchDeviceOperationsGraph}
                                     >
                                         Device operations graph view
                                     </Button>
@@ -504,12 +516,16 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                 ) : (
                     <p className='not-found-message'>Operation {operationId} not found</p>
                 )}
-                {deviceOperationsGraphOpen && details.device_operations && details.device_operations.length && (
-                    <GraphComponent
-                        data={details.device_operations}
-                        open={deviceOperationsGraphOpen}
-                        onClose={() => setDeviceOperationsGraphOpen(false)}
-                    />
+                {deviceOperationsGraphOpen && details.device_operations && details.device_operations.length > 0 && (
+                    // Its own boundary: without one, the dialog's load would suspend up to Layout and
+                    // swap this whole page for the route fallback. The dialog opens once it arrives.
+                    <Suspense fallback={null}>
+                        <GraphComponent
+                            data={details.device_operations}
+                            open={deviceOperationsGraphOpen}
+                            onClose={() => setDeviceOperationsGraphOpen(false)}
+                        />
+                    </Suspense>
                 )}
             </div>
         </>

@@ -39,6 +39,7 @@
     "lint:precommit": "pnpm exec lint-staged",
     "lint:scss:fix": "stylelint --fix \"src/**/*.scss\"",
     "lint:scss": "stylelint \"src/**/*.scss\"",
+    "lint:preloads": "node scripts/check-entry-preloads.mjs",
     "lint:spdx": "node scripts/check-spdx.mjs",
     "lint:ts": "pnpm exec tsc --noEmit",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",

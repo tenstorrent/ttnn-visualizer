@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { useEffect, useRef } from 'react';
+import { Suspense, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router';
 import { useAtomValue } from 'jotai';
 import { Helmet } from 'react-helmet-async';
@@ -20,6 +20,8 @@ import { activePerformanceReportAtom, activeProfilerReportAtom } from '../store/
 import { getFolderReportId } from '../functions/reportLinks';
 import ReportLinkRecorder from './ReportLinkRecorder';
 import ReportLoadRecorder from './ReportLoadRecorder';
+import PerformanceRoutePrefetch from './PerformanceRoutePrefetch';
+import RouteLoadingFallback from './RouteLoadingFallback';
 import ClusterRenderer from './cluster/ClusterRenderer';
 import { ModalAwareOutlet } from '../libs/ModalAwareOutlet';
 import FeedbackButton from './FeedbackButton';
@@ -97,7 +99,12 @@ function Layout() {
                 <SideNavigation />
 
                 <main ref={viewContainerRef}>
-                    <ModalAwareOutlet />
+                    {/* Pages load on first visit. A navigation keeps the previous page up until the
+                        next one arrives, so the fallback mostly shows on a cold load of a page URL.
+                        Here rather than in ModalAwareOutlet, which Layout.spec mocks away. */}
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                        <ModalAwareOutlet />
+                    </Suspense>
                     {isTopologyOpen && <ClusterRenderer />}
                 </main>
             </div>
@@ -107,6 +114,8 @@ function Layout() {
             <ReportLinkRecorder />
 
             <ReportLoadRecorder />
+
+            <PerformanceRoutePrefetch />
 
             <FeedbackButton />
 
