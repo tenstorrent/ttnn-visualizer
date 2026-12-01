@@ -10,7 +10,7 @@ import { indexedCases } from './helpers/parityGolden';
 import golden from './data/operationSummariesParity.json';
 
 // `GET /api/operation-summaries` derives these from each operation's graph and trace on the
-// server (#2460), so the app shell never downloads either. test_operation_summaries_parity.py
+// server (#2460), so the app shell need not download either. test_operation_summaries_parity.py
 // wrote this golden from the server's port; holding the app's functions to it fails a change on
 // either side. Regenerate with `pnpm run agent:parity-golden`.
 

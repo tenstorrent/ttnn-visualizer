@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 """
-API tests for ``GET /api/operation-summaries``, what the app shell reads of every
+API tests for ``GET /api/operation-summaries``, what the app shell needs of every
 operation without the graph and trace text of ``GET /api/operations``. #2460
 
 The derivations themselves are held to the app's by ``test_operation_summaries_parity.py``.
@@ -16,12 +16,12 @@ from http import HTTPStatus
 from typing import Dict, List
 
 import pytest
+from ttnn_visualizer import operation_summaries
 from ttnn_visualizer.decorators import ACTIVE_MEMORY_REPORT_HEADER
 from ttnn_visualizer.operation_summaries import (
     call_site,
-    device_operation_names,
-    graph_nodes,
     linkable_device_operations,
+    summarise_graph,
 )
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2, SCHEMA_V2_1
 
@@ -73,6 +73,8 @@ INSERT INTO captured_graph VALUES (3, '{_GRAPH_3}');
 INSERT INTO source_files VALUES (7, '/m/model.py', NULL);
 INSERT INTO stack_traces VALUES (2, '{_trace("/m/model.py", 42)}', 7);
 INSERT INTO errors VALUES (3, 'ttnn.matmul', 'RuntimeError', 'boom', 'trace', 't');
+-- At operation 1's id but naming another operation: an orphan, not operation 1's (#2082).
+INSERT INTO errors VALUES (1, 'ttnn.other', 'RuntimeError', 'orphan', 'trace', 't');
 """
 
 
@@ -142,16 +144,15 @@ def test_it_summarises_every_operation_in_id_order(client, make_report):
 
 
 def _expected_from_full_list(operation: Dict) -> Dict:
-    nodes = graph_nodes(json.dumps(operation["device_operations"]))
-    assert nodes is not None
+    graph = summarise_graph(json.dumps(operation["device_operations"]))
+    assert graph is not None
     return {
         "id": operation["id"],
         "name": operation["name"],
         "rank": operation["rank"],
         "call_site": call_site(operation["stack_trace"]),
         "stack_trace_source_file_id": operation["stack_trace_source_file_id"],
-        "device_operation_names": device_operation_names(nodes),
-        "linkable_device_operations": linkable_device_operations(nodes),
+        **graph,
         "has_error": operation["error"] is not None,
     }
 
@@ -173,6 +174,20 @@ INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);
 INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);
 INSERT INTO captured_graph VALUES (1, '{_GRAPH_2}');
 INSERT INTO stack_traces VALUES (1, '{_trace("/m/model.py", 9)}', NULL);
+INSERT INTO errors VALUES (1, 'ttnn.add', 'RuntimeError', 'boom', 'trace', 't', 0);
+"""
+# Graphs and traces ranked too. Rank 1's own rows win over rank 0's, even a NULL trace.
+_FULLY_RANKED_SCHEMA = _RANKED_SCHEMA + ("""
+ALTER TABLE captured_graph ADD COLUMN rank int NOT NULL DEFAULT 0;
+ALTER TABLE stack_traces ADD COLUMN rank int NOT NULL DEFAULT 0;
+""")
+_FULLY_RANKED_REPORT = f"""
+INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);
+INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);
+INSERT INTO captured_graph VALUES (1, '{_GRAPH_2}', 0);
+INSERT INTO captured_graph VALUES (1, '{_GRAPH_3}', 1);
+INSERT INTO stack_traces VALUES (1, '{_trace("/m/model.py", 1)}', NULL, 0);
+INSERT INTO stack_traces VALUES (1, NULL, NULL, 1);
 """
 # Rows repeating a key: the full list keeps the last of each.
 _REPEATED_REPORT = f"""
@@ -191,8 +206,17 @@ INSERT INTO stack_traces VALUES (1, '{_trace("/m/last.py", 2)}', NULL);
         (_RANKED_SCHEMA, _RANKED_REPORT, {}),
         (_RANKED_SCHEMA, _RANKED_REPORT, {"rank": "1"}),
         (SCHEMA_V2_1, _REPEATED_REPORT, {}),
+        (_FULLY_RANKED_SCHEMA, _FULLY_RANKED_REPORT, {}),
+        (_FULLY_RANKED_SCHEMA, _FULLY_RANKED_REPORT, {"rank": "1"}),
     ],
-    ids=["single-host", "rank-0", "rank-1-falls-back-to-rank-0", "repeated-rows"],
+    ids=[
+        "single-host",
+        "rank-0",
+        "rank-1-falls-back-to-rank-0",
+        "repeated-rows",
+        "ranked-rows-rank-0",
+        "ranked-rows-rank-1",
+    ],
 )
 def test_each_summary_reads_the_graph_and_trace_the_full_list_sends(
     client, make_report, schema, report, query
@@ -217,6 +241,34 @@ def test_another_rank_reads_rank_zero_graph_and_trace_from_unranked_tables(
 
     assert summary["rank"] == 1
     assert summary["call_site"] == {"file": "/m/model.py", "line": 9}
+    assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
+
+
+def test_another_rank_reads_its_own_graph_and_trace_over_rank_zeros(
+    client, make_report
+):
+    instance_id = make_report(_FULLY_RANKED_REPORT, schema_sql=_FULLY_RANKED_SCHEMA)
+
+    [summary] = _summaries(client, instance_id, rank="1")["operations"]
+
+    assert summary["call_site"] is None
+    assert summary["device_operation_names"] == ["MatmulDeviceOperation"]
+    assert summary["linkable_device_operations"] == {"starts": [], "ends": []}
+
+
+def test_an_unreadable_graph_another_rank_falls_back_past_is_not_refused(
+    client, make_report
+):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
+        "INSERT INTO captured_graph VALUES (1, '[{', 0);"
+        f"INSERT INTO captured_graph VALUES (1, '{_GRAPH_2}', 1);",
+        schema_sql=_FULLY_RANKED_SCHEMA,
+    )
+
+    [summary] = _summaries(client, instance_id, rank="1")["operations"]
+
     assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
 
 
@@ -249,7 +301,7 @@ def test_a_report_from_before_source_files_has_no_source_file_ids(client, make_r
     assert summary["stack_trace_source_file_id"] is None
 
 
-@pytest.mark.parametrize("graph", ["", "{}", '"text"'])
+@pytest.mark.parametrize("graph", ["", "{}", '"text"', "null", '[1, "x"]'])
 def test_a_graph_that_is_empty_or_not_a_list_has_no_device_operations(
     client, make_report, graph
 ):
@@ -279,6 +331,73 @@ def test_a_graph_that_is_not_json_is_refused(client, make_report):
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Operation 1" in response.get_json()["error"]
+
+
+def test_a_graph_held_as_a_blob_is_read_as_its_text(client, make_report):
+    blob = _GRAPH_2.replace("''", "'").encode("utf-8").hex()
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, X'{blob}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    [summary] = _summaries(client, instance_id)["operations"]
+
+    assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
+
+
+@pytest.mark.parametrize(
+    "graph",
+    [
+        pytest.param("X'ff'", id="blob-not-utf-8"),
+        pytest.param("'" + "[" * 100_000 + "]" * 100_000 + "'", id="nested-too-deep"),
+    ],
+)
+def test_a_graph_that_cannot_be_read_as_json_text_is_refused(
+    client, make_report, graph
+):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, {graph});",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "Operation 1" in response.get_json()["error"]
+
+
+def test_a_graph_over_the_length_cap_is_refused_unparsed(
+    client, make_report, monkeypatch
+):
+    """Hosted reports are uploaded: one graph's text must not become unbounded objects."""
+    monkeypatch.setattr(operation_summaries, "MAX_GRAPH_LENGTH", len(_GRAPH_2) - 1)
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{_GRAPH_2}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "Operation 1" in response.get_json()["error"]
+
+
+def test_scopes_of_different_names_pair_in_linear_time():
+    """An end walked past every open start of another name, which made a crafted graph
+    of N starts then N ends quadratic. At this size that took minutes."""
+    count = 20_000
+    nodes = [
+        {"id": index, "node_type": "function_start", "params": {"name": "A"}}
+        for index in range(count)
+    ] + [
+        {"id": count + index, "node_type": "function_end", "params": {"name": "B"}}
+        for index in range(count)
+    ]
+
+    assert linkable_device_operations(nodes) == {"starts": [], "ends": []}
 
 
 def test_a_graph_no_operation_reads_is_not_refused(client, make_report):

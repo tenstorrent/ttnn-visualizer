@@ -13,6 +13,7 @@ from ttnn_visualizer.models import (
     Operation,
     TensorComparisonRecord,
 )
+from ttnn_visualizer.operation_summaries import EMPTY_GRAPH_SUMMARY, GraphSummary
 
 _EMPTY_DEVICE_OPERATIONS = orjson.Fragment(b"[]")
 
@@ -198,22 +199,18 @@ def serialize_operations(
     return results
 
 
-GraphSummary = Dict[str, object]
 TraceSummary = Tuple[Optional[Dict[str, object]], Optional[int]]
 
-_EMPTY_GRAPH_SUMMARY: GraphSummary = {
-    "device_operation_names": [],
-    "linkable_device_operations": {"starts": [], "ends": []},
-}
 _EMPTY_TRACE_SUMMARY: TraceSummary = (None, None)
 
 
 class UnreadableOperationGraphError(ValueError):
-    """An operation's captured graph is not JSON, so the full list could not be read."""
+    """An operation's captured graph is not JSON, or too large to read."""
 
     def __init__(self, operation_id: int):
         super().__init__(
-            f"Operation {operation_id}'s captured graph is not valid JSON."
+            f"Operation {operation_id}'s captured graph is not valid JSON, or is too "
+            "large to read."
         )
         self.operation_id = operation_id
 
@@ -224,12 +221,12 @@ def serialize_operation_summaries(
     trace_summaries_by_key: Mapping[Tuple[int, int], TraceSummary],
     error_records: Iterable[ErrorRecord],
 ) -> Dict[str, object]:
-    """`GET /api/operation-summaries`: per operation, the fields the app shell reads. #2460
+    """`GET /api/operation-summaries`: per operation, the fields the app shell needs. #2460
 
     Each operation's graph and trace are chosen as `serialize_operations` chooses them,
     at its rank and else at rank 0, so a multi-host report summarises the graph and
-    trace the full list sends. A graph summary of `None` is a graph that is not JSON,
-    raised as `UnreadableOperationGraphError`.
+    trace the full list sends. A graph summary of `None` is a graph `summarise_graph`
+    could not read, raised as `UnreadableOperationGraphError`.
 
     The envelope is #1574's paginated one, so paging can follow without a new shape;
     every operation is one page for now.
@@ -239,7 +236,7 @@ def serialize_operation_summaries(
 
     results = []
     for operation in operations:
-        graph = _for_operation(graph_summaries_by_key, operation, _EMPTY_GRAPH_SUMMARY)
+        graph = _for_operation(graph_summaries_by_key, operation, EMPTY_GRAPH_SUMMARY)
         if graph is None:
             raise UnreadableOperationGraphError(operation.operation_id)
         site, source_file_id = _for_operation(

@@ -71,7 +71,7 @@ from ttnn_visualizer.agent.op_configurations import (
     answer_configurations,
     read_configurations,
 )
-from ttnn_visualizer.agent.scope_outcomes import is_device_operation, scope_pairing
+from ttnn_visualizer.agent.scope_outcomes import completed_scopes, is_device_operation
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.queries import DatabaseQueries
 
@@ -290,7 +290,9 @@ def _device_operation_names(raw: Optional[str]) -> Dict[NodeOrder, List[str]]:
     close a failed scope with a `function_end` marked `aborted`; older ones leave the
     `function_start` unclosed. Each end closes the latest open start of its name.
     Mirrors `getLinkableDeviceOperations` in
-    `src/functions/linkableDeviceOperations.ts`.
+    `src/functions/linkableDeviceOperations.ts`, as `linkable_device_operations` in
+    `operation_summaries.py` does for the app shell, but strict where both are lenient:
+    see the nameless node below.
     """
     names: Dict[NodeOrder, List[str]] = {order: [] for order in NodeOrder}
     if not raw:
@@ -307,9 +309,8 @@ def _device_operation_names(raw: Optional[str]) -> Dict[NodeOrder, List[str]]:
             continue
         # A lifecycle node without a name is refused, not skipped: dropping it
         # shortens the order, and a prefix match can still mark the link linked
-        # with later rows on the wrong operation. The app differs here. A nameless
-        # `function_start` breaks it outright, since `getDeviceOperationNameList`
-        # (`src/hooks/useAPI.tsx`) reads `params.name` unguarded. A nameless
+        # with later rows on the wrong operation. The app and the operation
+        # summaries differ here: they skip a nameless node, and a nameless
         # `function_end` closes nothing there, so its start is quietly left out
         # rather than refused. tt-metal copies the start's name onto the end, so no
         # real capture takes either path.
@@ -319,11 +320,9 @@ def _device_operation_names(raw: Optional[str]) -> Dict[NodeOrder, List[str]]:
             raise UnreadableGraphError(f"a {order.value} node carries no name")
         lifecycle.append((order, name, node))
 
-    start_by_end, aborted_ends = scope_pairing([node for _, _, node in lifecycle])
     completed: Set[int] = {
         index
-        for end, start in start_by_end.items()
-        if end not in aborted_ends
+        for end, start in completed_scopes([node for _, _, node in lifecycle]).items()
         for index in (start, end)
     }
 

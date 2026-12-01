@@ -123,10 +123,9 @@ from ttnn_visualizer.npe_index import (
     read_window,
 )
 from ttnn_visualizer.operation_summaries import (
+    GraphSummary,
     call_site,
-    device_operation_names,
-    graph_nodes,
-    linkable_device_operations,
+    summarise_graph,
 )
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
@@ -139,7 +138,6 @@ from ttnn_visualizer.report_source_file import (
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
-    GraphSummary,
     UnreadableOperationGraphError,
     select_error_for_operation,
     serialize_buffer,
@@ -583,7 +581,7 @@ def operation_list(instance: Instance):
 def operation_summaries(instance: Instance):
     """Every operation's id, name, call site, device operations and error flag. #2460
 
-    What the app shell reads of each operation, without the captured graph and stack
+    What the app shell needs of each operation, without the captured graph and stack
     trace text that make up most of `GET /operations`. Graphs and traces are streamed
     and reduced row by row, so the route holds one of each at a time.
     """
@@ -597,37 +595,41 @@ def operation_summaries(instance: Instance):
         )
         operations.sort(key=lambda o: o.operation_id)
 
-        # Keyed and overwritten in table order, so a repeated key keeps its last
-        # row, as `serialize_operations`' dicts do.
-        graph_summaries: Dict[Tuple[int, int], Optional[GraphSummary]] = {}
-        for device_operation in db.iter_device_operations(
-            db.merge_rank_filter("captured_graph", None, rank)
-        ):
-            nodes = graph_nodes(device_operation.captured_graph)
-            graph_summaries[(device_operation.operation_id, device_operation.rank)] = (
-                None
-                if nodes is None
-                else {
-                    "device_operation_names": device_operation_names(nodes),
-                    "linkable_device_operations": linkable_device_operations(nodes),
-                }
+        # Only the keys an operation can read, at its rank or else at rank 0: a row
+        # no operation reads is never parsed. Keyed and overwritten in table order,
+        # so a repeated key keeps its last row, as `serialize_operations`' dicts do.
+        wanted_keys = {
+            key
+            for operation in operations
+            for key in (
+                (operation.operation_id, operation.rank),
+                (operation.operation_id, 0),
             )
-
-        trace_summaries = {
-            (trace.operation_id, trace.rank): (
-                call_site(trace.stack_trace),
-                trace.source_file_id,
+        }
+        graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
+            key: summarise_graph(device_operation.captured_graph)
+            for device_operation in db.iter_device_operations(
+                db.merge_rank_filter("captured_graph", None, rank)
             )
+            if (key := (device_operation.operation_id, device_operation.rank))
+            in wanted_keys
+        }
+        trace_summaries_by_key = {
+            key: (call_site(trace.stack_trace), trace.source_file_id)
             for trace in db.iter_stack_traces(
                 db.merge_rank_filter("stack_traces", None, rank)
             )
+            if (key := (trace.operation_id, trace.rank)) in wanted_keys
         }
 
         error_records = _query_error_records(db, None, rank)
 
         try:
             summaries = serialize_operation_summaries(
-                operations, graph_summaries, trace_summaries, error_records
+                operations,
+                graph_summaries_by_key,
+                trace_summaries_by_key,
+                error_records,
             )
         except UnreadableOperationGraphError as error:
             return response_unprocessable_entity(str(error))

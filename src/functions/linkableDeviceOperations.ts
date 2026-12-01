@@ -160,7 +160,7 @@ export interface LinkableDeviceOperations {
  * filter and the graph panel are where a user goes looking for the failed one.
  *
  * Mirrored as `linkable_device_operations` in `backend/ttnn_visualizer/operation_summaries.py`, which
- * the operation summaries the app shell reads are built with, and as `_device_operation_names` in
+ * `GET /api/operation-summaries` is built with, and as `_device_operation_names` in
  * `backend/ttnn_visualizer/agent/linking.py`, which refuses a nameless scope where this skips it.
  */
 export const getLinkableDeviceOperations = (nodes: Node[] | null | undefined): LinkableDeviceOperations => {
@@ -183,7 +183,7 @@ export const getLinkableDeviceOperations = (nodes: Node[] | null | undefined): L
  * is where a user goes looking for the failed one, which is why this is not
  * `getLinkableDeviceOperations`. A start without a name is no device operation.
  *
- * Mirrored as `device_operation_names` in `backend/ttnn_visualizer/operation_summaries.py`.
+ * Mirrored as `device_operation_names` in `backend/ttnn_visualizer/agent/scope_outcomes.py`.
  */
 export const getDeviceOperationNames = (nodes: Node[] | null | undefined): string[] => {
     if (!Array.isArray(nodes)) {

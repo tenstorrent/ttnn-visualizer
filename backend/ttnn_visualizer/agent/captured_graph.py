@@ -13,9 +13,15 @@ reading node ids never meets an older capture's `counter` on its own.
 import json
 from typing import List
 
+import orjson
+
 
 class UnreadableGraphError(ValueError):
     """A captured graph that is not a JSON list of nodes."""
+
+
+class GraphNotAListError(UnreadableGraphError):
+    """A captured graph that is JSON, but not a list of nodes."""
 
 
 def parse_graph(raw: str) -> List[object]:
@@ -25,11 +31,16 @@ def parse_graph(raw: str) -> List[object]:
     the app does: the nodes are this call's own.
     """
     try:
-        nodes = json.loads(raw)
-    except ValueError as error:
-        raise UnreadableGraphError(str(error)) from None
+        nodes = orjson.loads(raw)
+    except orjson.JSONDecodeError:
+        # orjson refuses what `json` reads (`NaN`, integers past 64 bits, nesting past
+        # 1,024), so only a graph it refuses pays for the slower parse.
+        try:
+            nodes = json.loads(raw)
+        except (ValueError, RecursionError) as error:
+            raise UnreadableGraphError(str(error)) from None
     if not isinstance(nodes, list):
-        raise UnreadableGraphError("not a list of nodes")
+        raise GraphNotAListError("not a list of nodes")
     for node in nodes:
         if isinstance(node, dict) and "counter" in node:
             counter = node.pop("counter")

@@ -4,9 +4,10 @@
 
 """Parity between the operation summaries and what the app derives from the full list. #2460
 
-`operation_summaries.py` restates, for `GET /api/operation-summaries`, three things the app
-computes at fetch from `GET /api/operations`: `getLinkableDeviceOperations` and
-`getDeviceOperationNames` (`src/functions/linkableDeviceOperations.ts`), which the
+`summarise_graph` and `call_site` in `operation_summaries.py` restate, for
+`GET /api/operation-summaries`, three things the app computes at fetch from
+`GET /api/operations`: `getLinkableDeviceOperations` and `getDeviceOperationNames`
+(`src/functions/linkableDeviceOperations.ts`), which the
 report link and the operations filter read, and `getCallSiteFrame`
 (`src/functions/stackTraceSource.ts`), which labels and opens an operation's source.
 This test feeds the port curated and seeded graphs and traces and writes its answers to
@@ -26,12 +27,7 @@ import json
 import random
 from typing import Dict, List, Optional
 
-from ttnn_visualizer.operation_summaries import (
-    call_site,
-    device_operation_names,
-    graph_nodes,
-    linkable_device_operations,
-)
+from ttnn_visualizer.operation_summaries import call_site, graph_nodes, summarise_graph
 from ttnn_visualizer.tests.parity_golden import Golden
 
 GOLDEN = Golden("operationSummariesParity", __file__)
@@ -206,13 +202,11 @@ _CURATED_TRACES: List[Optional[str]] = [
 
 def _graph_case(nodes: List[Dict]) -> Dict[str, object]:
     # As the app holds the graph: the route reads the same text through `graph_nodes`.
-    read = graph_nodes(json.dumps(nodes))
-    assert read is not None
-    return {
-        "graph": read,
-        "linkable_device_operations": linkable_device_operations(read),
-        "device_operation_names": device_operation_names(read),
-    }
+    text = json.dumps(nodes)
+    read = graph_nodes(text)
+    summary = summarise_graph(text)
+    assert read is not None and summary is not None
+    return {"graph": read, **summary}
 
 
 def _generate_golden() -> Dict[str, object]:

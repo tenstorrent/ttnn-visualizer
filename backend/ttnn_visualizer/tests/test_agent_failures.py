@@ -758,7 +758,9 @@ class TestL1Peak:
             ],
         )
 
-        with patch.object(captured_graph.json, "loads", wraps=json.loads) as parse:
+        with patch.object(
+            captured_graph.orjson, "loads", wraps=captured_graph.orjson.loads
+        ) as parse:
             peak = failures.l1_peak(registry, handle)["peak"]
 
         assert parse.call_count == 2
