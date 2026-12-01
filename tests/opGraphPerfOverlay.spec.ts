@@ -320,25 +320,58 @@ describe('getPerfHoverLabel', () => {
     it('gives the duration, the rank and the share of total', () => {
         const overlay = buildOpGraphPerfOverlay(rows([1, 30], [2, 10]), true, [1, 2]);
 
-        expect(getPerfHoverLabel(overlay, 1)).toBe(`${formatDuration(30_000)} · #1 of 2 · 75.0% of total`);
+        expect(getPerfHoverLabel(overlay, { operationId: 1 })).toBe(
+            `${formatDuration(30_000)} · #1 of 2 · 75.0% of total`,
+        );
     });
 
     it('says so plainly when the op carries no perf row', () => {
         const overlay = buildOpGraphPerfOverlay(rows([1, 30]), true, [1, 2]);
 
-        expect(getPerfHoverLabel(overlay, 2)).toBe(NO_PERF_DATA_LABEL);
+        expect(getPerfHoverLabel(overlay, { operationId: 2 })).toBe(NO_PERF_DATA_LABEL);
     });
 
     it('ranks against the linked ops, not every op on the canvas', () => {
         // "#1 of 40" with two linked ops would overstate the report's coverage.
         const overlay = buildOpGraphPerfOverlay(rows([1, 30], [2, 10]), true, [1, 2, 3, 4]);
 
-        expect(getPerfHoverLabel(overlay, 1)).toContain('#1 of 2');
+        expect(getPerfHoverLabel(overlay, { operationId: 1 })).toContain('#1 of 2');
     });
 
     it('reports a whole-budget op as the whole budget', () => {
         const overlay = buildOpGraphPerfOverlay(rows([1, 30]), true, [1]);
 
-        expect(getPerfHoverLabel(overlay, 1)).toContain('100.0% of total');
+        expect(getPerfHoverLabel(overlay, { operationId: 1 })).toContain('100.0% of total');
+    });
+
+    describe('on a folded block', () => {
+        const overlay = buildOpGraphPerfOverlay(rows([1, 40], [2, 20], [3, 30], [4, 10]), true, [1, 2, 3, 4]);
+
+        it('sums its members, as its bar does, and ranks it by its slowest member', () => {
+            // The node's own `operationId` is its first member's, which the chip used to report.
+            const block = { operationId: 2, memberOperationIds: [2, 3] };
+
+            expect(getPerfHoverLabel(overlay, block)).toBe(
+                `${formatDuration(50_000)} across 2 ops · slowest op #2 of 4 · 50.0% of total`,
+            );
+        });
+
+        it('counts the members that have perf data when some do not', () => {
+            const block = { operationId: 5, memberOperationIds: [5, 3] };
+
+            expect(getPerfHoverLabel(overlay, block)).toBe(
+                `${formatDuration(30_000)} across 1 of 2 ops · slowest op #2 of 4 · 30.0% of total`,
+            );
+        });
+
+        it('says no perf data when none of its members has any', () => {
+            expect(getPerfHoverLabel(overlay, { operationId: 5, memberOperationIds: [5, 6] })).toBe(NO_PERF_DATA_LABEL);
+        });
+
+        it('says op, not ops, for a single member', () => {
+            expect(getPerfHoverLabel(overlay, { operationId: 4, memberOperationIds: [4] })).toContain(
+                `${formatDuration(10_000)} across 1 op ·`,
+            );
+        });
     });
 });

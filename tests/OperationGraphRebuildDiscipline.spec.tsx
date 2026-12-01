@@ -3814,6 +3814,24 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(swatch?.style.backgroundColor).toBe(drawnColor('6'));
         });
 
+        it('gives a hovered block the total its bar and the panel show, not its first member', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            // Layers 2 and 3 at 20 and 30 µs, of 210 µs across the six ops; op 3 is the fourth slowest.
+            const chip = document.querySelector<HTMLElement>('.op-graph-perf-hover');
+            expect(chip).toHaveTextContent(
+                `${formatDuration(50_000)} across 2 ops · slowest op #4 of 6 · 23.8% of total`,
+            );
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(formatDuration(50_000));
+        });
+
         it("unrolls the block a row's op is folded into, and leads to the op itself (#2086)", () => {
             renderFoldedWithPerf();
             enableOverlay();

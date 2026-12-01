@@ -34,6 +34,22 @@
     opacity: 0.75;
 }
 
+.perf-overlay-legend-unmapped {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    opacity: 0.75;
+}
+
+// An op node with nothing drawn on it, so the key matches what the canvas shows.
+.perf-overlay-legend-unmapped-swatch {
+    flex-shrink: 0;
+    width: 18px;
+    height: 10px;
+    border-radius: 2px;
+    background-color: var(--graph-normal);
+}
+
 .perf-overlay-op-metric {
     display: flex;
     align-items: baseline;

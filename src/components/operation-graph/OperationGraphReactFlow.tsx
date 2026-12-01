@@ -364,6 +364,7 @@ interface OperationGraphReactFlowProps {
 
 interface PerfHover {
     operationId: number;
+    memberOperationIds?: number[];
     x: number;
     y: number;
 }
@@ -1907,6 +1908,7 @@ const OperationGraphInner = ({
         }
         setPerfHover({
             operationId: node.data.operationId,
+            memberOperationIds: node.data.memberOperationIds,
             x: event.clientX - bounds.left,
             y: event.clientY - bounds.top,
         });
@@ -1927,8 +1929,7 @@ const OperationGraphInner = ({
     );
 
     const perfHoverLabel = useMemo(
-        () =>
-            isPerfOverlayActive && perfHover !== null ? getPerfHoverLabel(perfOverlay, perfHover.operationId) : null,
+        () => (isPerfOverlayActive && perfHover !== null ? getPerfHoverLabel(perfOverlay, perfHover) : null),
         [isPerfOverlayActive, perfHover, perfOverlay],
     );
 

@@ -26,6 +26,13 @@ const PerfOverlayLegend = ({ minNs, maxNs }: PerfOverlayLegendProps) => (
             <span>{formatDuration(minNs)}</span>
             <span>{formatDuration(maxNs)}</span>
         </div>
+        <div className='perf-overlay-legend-unmapped'>
+            <span
+                className='perf-overlay-legend-unmapped-swatch'
+                aria-hidden='true'
+            />
+            No bar: no perf data
+        </div>
     </div>
 );
 
