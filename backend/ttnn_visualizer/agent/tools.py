@@ -196,7 +196,7 @@ def is_signpost_row(row: Dict) -> bool:
 
 
 def csv_position(row: Dict) -> Optional[int]:
-    """The CSV data row a report row's id names, as the generator numbers them, or None
+    """The CSV data row a report row's id names, as tt-perf-report numbers them, or None
     for an id that is not a whole number."""
     row_id = whole_number(row.get("id"))
     return None if row_id is None else row_id - REPORT_ROW_ID_OFFSET
