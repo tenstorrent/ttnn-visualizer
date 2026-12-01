@@ -969,15 +969,15 @@ const OperationGraphInner = ({
             const start = startNode === undefined ? graph : (boundsOfNodes([startNode], at) ?? graph);
             const topInset = paneChromeInset(pane);
             const framed = entryViewport(graph, start, pane, topInset);
-            // A graph that fits is framed whole, which can leave a named op under the details opening with it.
+            // A graph that fits is framed whole, which can leave the op the URL names under the details opening with it.
             const { dx, dy } =
-                startNode === undefined
+                startNode === undefined || startId !== operationId
                     ? { dx: 0, dy: 0 }
                     : revealPanShift(start, framed, pane, topInset, paneSideInset(pane));
             void setViewport({ ...framed, x: framed.x + dx, y: framed.y + dy }, { duration: FOCUS_DURATION_MS });
             return true;
         },
-        [setViewport, paneChromeInset, paneSideInset],
+        [setViewport, paneChromeInset, paneSideInset, operationId],
     );
 
     useEffect(() => {

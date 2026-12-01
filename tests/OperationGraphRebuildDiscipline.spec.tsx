@@ -311,11 +311,14 @@ import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
 import {
+    type GraphBounds,
     REVEALED_NODE_CLASS,
     REVEAL_MARGIN_PX,
     SIDE_CLASS,
     SIDE_STRETCHED_CLASS,
     absolutePositionsOf,
+    boundsOfNodes,
+    entryViewport,
 } from '../src/components/operation-graph/opGraphRevealPan';
 import { weightFanIdCovers } from '../src/components/operation-graph/opGraphWeightFans';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
@@ -1893,22 +1896,47 @@ describe('OperationGraphReactFlow selection with no side column open', () => {
         expectPannedClearOfDetails();
     });
 
-    it('frames a graph that fits with the operation the URL names clear of the details', () => {
-        // Five branches side by side: the graph fits the pane, so entry frames all of it.
-        const wide = [
-            operation(1, 'split_a', [2, 3, 4, 5, 6]),
-            ...[2, 3, 4, 5, 6].map((id) => operation(id, `branch_${id}`, [7])),
-            operation(7, 'join_g', []),
+    describe('framing on entry', () => {
+        // Five sources side by side over one join: the graph fits the pane, so entry frames all of it. The
+        // builder lays op 1, the first node, at the top right and op 5 at the left.
+        const FANNED_IN = [
+            ...[1, 2, 3, 4, 5].map((id) => operation(id, `source_${id}`, [6])),
+            operation(6, 'join_f', []),
         ];
-        const rightmost = buildOpGraph(sourceFor(wide), { hideDeallocate: true, deviceSubgraphs: [] }).nodes.reduce(
-            (far, node) => (node.position.x > far.position.x ? node : far),
-        );
+        const frameWithoutColumn = () => {
+            const { nodes } = buildOpGraph(sourceFor(FANNED_IN), { hideDeallocate: true, deviceSubgraphs: [] });
+            const graph = boundsOfNodes(nodes, absolutePositionsOf(nodes)) as GraphBounds;
+            return entryViewport(graph, graph, PANE, TOOLBAR_HEIGHT);
+        };
 
-        renderGraph(wide, undefined, rightmost.data.operationId);
+        it('pans the operation the URL names out from under the details, by no more than it needs', () => {
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, undefined, 1);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
 
-        expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-        expect(setViewport).toHaveBeenCalledTimes(1);
-        expectClearOfSide(paneRightEdge(rightmost.id, firstPan()));
+            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toMatchObject({ y: unshifted.y, zoom: unshifted.zoom });
+            expect(paneRightEdge('1', firstPan())).toBeCloseTo(PANE.width - SIDE_WIDTH - REVEAL_MARGIN_PX);
+        });
+
+        it('leaves the frame alone for a named operation already clear of the details', () => {
+            renderGraph(FANNED_IN, undefined, 5);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(frameWithoutColumn());
+        });
+
+        it('leaves the frame alone when no operation is named, though the list covers the first', () => {
+            getDefaultStore().set(isHotOpsEnabledAtom, true);
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, perfRowsFor(FANNED_IN));
+            expect(sideColumn()).not.toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(unshifted);
+        });
     });
 
     it('still pans when the selected operation is asked for again', () => {
