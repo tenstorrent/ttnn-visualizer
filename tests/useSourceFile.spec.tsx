@@ -310,6 +310,22 @@ describe('useSourceFile availability', () => {
         await expect(probing).resolves.toBe(false);
     });
 
+    it('answers false to a probe whose file changed and changed back before the answer came', async () => {
+        const answer = deferred<typeof AVAILABLE>();
+        isSourceFileAvailable.mockReturnValueOnce(answer.promise);
+        const { result, rerender } = renderSourceFile({ eager: false });
+        const probing = result.current.probe();
+
+        rerender({ filePath: FILE_B, sourceFileId: SOURCE_FILE_ID, eager: false });
+        rerender({ filePath: FILE_A, sourceFileId: SOURCE_FILE_ID, eager: false });
+        await act(async () => {
+            answer.resolve(AVAILABLE);
+            await answer.promise;
+        });
+
+        await expect(probing).resolves.toBe(false);
+    });
+
     it('answers false to a probe whose Source button unmounted before the answer came', async () => {
         const answer = deferred<typeof AVAILABLE>();
         isSourceFileAvailable.mockReturnValueOnce(answer.promise);

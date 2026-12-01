@@ -70,13 +70,16 @@ export function useSourceFile(
         [isSourceFileAvailable, instanceId, activeProfilerReport, profilerReportLocation, filePath, sourceFileId],
     );
     const availabilityKeyHash = useMemo(() => hashKey(availabilityQuery.queryKey), [availabilityQuery]);
-    const latestKeyHashRef = useRef<string | null>(availabilityKeyHash);
+    // A new object each time a file is shown, so a probe it outlived never matches it again.
+    const shownFileRef = useRef<{ keyHash: string } | null>({ keyHash: availabilityKeyHash });
 
     useEffect(() => {
-        latestKeyHashRef.current = availabilityKeyHash;
+        if (shownFileRef.current?.keyHash !== availabilityKeyHash) {
+            shownFileRef.current = { keyHash: availabilityKeyHash };
+        }
 
         return () => {
-            latestKeyHashRef.current = null;
+            shownFileRef.current = null;
         };
     }, [availabilityKeyHash]);
 
@@ -111,12 +114,13 @@ export function useSourceFile(
             return false;
         }
 
+        const shownFile = shownFileRef.current;
         setProbedKeyHash(availabilityKeyHash);
 
         try {
             const { available } = await queryClient.fetchQuery(availabilityQuery);
-            // An answer about a file the button no longer shows, or for a button gone, opens nothing.
-            return available && latestKeyHashRef.current === availabilityKeyHash;
+            // An answer about a file the button has left since, even to come back, or for a button gone, opens nothing.
+            return available && shownFile?.keyHash === availabilityKeyHash && shownFileRef.current === shownFile;
         } catch {
             return false;
         }

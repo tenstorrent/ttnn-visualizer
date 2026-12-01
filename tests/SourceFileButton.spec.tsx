@@ -256,6 +256,34 @@ describe('SourceFileButton', () => {
         expect(readRemoteFile).not.toHaveBeenCalled();
     });
 
+    it('reads nothing when its file changes and changes back before its click probe answers', async () => {
+        let answer!: (value: { available: boolean; source: StackSourceOrigin }) => void;
+        isSourceFileAvailable.mockReturnValueOnce(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        const { rerender } = renderButton();
+        fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(1));
+
+        rerender(
+            <SourceFileButton
+                {...DEFAULT_PROPS}
+                filePath='/models/y.py'
+            />,
+        );
+        rerender(<SourceFileButton {...DEFAULT_PROPS} />);
+        await act(async () => {
+            answer({ available: true, source: StackSourceOrigin.Path });
+            await new Promise((resolve) => {
+                setTimeout(resolve, 0);
+            });
+        });
+
+        expect(readRemoteFile).not.toHaveBeenCalled();
+    });
+
     it('is disabled when there is neither a file path nor a source file id', () => {
         renderButton({ filePath: '', sourceFileId: null });
 
