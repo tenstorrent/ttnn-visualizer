@@ -548,6 +548,18 @@ class TestTransport:
             ]
         )
 
+    def test_load_report_finds_the_counters_past_a_blank_line_before_the_header(
+        self, tmp_path
+    ):
+        path = write_counter_capture(tmp_path / "edited")
+        path.write_text(" \t \n" + path.read_text())
+
+        loaded = load_report(
+            ReportRegistry(), performance_path=str(tmp_path / "edited")
+        )
+
+        assert "hw_utilisation" in loaded["answerable"]
+
     def test_it_is_registered_and_answers_a_call(self, counted):
         registry, handle = counted
         table = server._tool_table(registry)

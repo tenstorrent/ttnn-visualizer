@@ -42,6 +42,7 @@ from ttnn_visualizer.csv_queries import (
     DeviceLogProfilerQueries,
     OpsPerformanceQueries,
 )
+from ttnn_visualizer.csv_rows import pandas_rows
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
@@ -482,7 +483,7 @@ def _csv_columns(path: Optional[Path]) -> frozenset:
         return frozenset()
     try:
         with path.open(newline="") as source:
-            return frozenset(next(csv.reader(source), []))
+            return frozenset(next(pandas_rows(source), []))
     except (OSError, UnicodeDecodeError, csv.Error):
         return frozenset()
 

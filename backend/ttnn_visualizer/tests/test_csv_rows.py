@@ -64,7 +64,7 @@ def test_a_line_pandas_skips_is_no_row(line):
         pytest.param('"  "  \n', ["    "], id="quoted-blanks-then-blanks"),
         pytest.param('  "  "\n', ['  "  "'], id="blanks-then-quoted-blanks"),
         pytest.param("\f\n", ["\f"], id="form-feed"),
-        pytest.param(" \n", [" "], id="no-break-space"),
+        pytest.param("\u00a0\n", ["\u00a0"], id="no-break-space"),
     ],
 )
 def test_a_line_pandas_keeps_is_a_row(line, cells):
@@ -86,7 +86,7 @@ def test_a_quoted_newline_stays_in_its_row_with_its_blank_lines():
 
 
 @pytest.mark.parametrize(
-    "tail, rows",
+    "tail, count",
     [
         pytest.param(" \t", 2, id="blanks-without-a-newline"),
         pytest.param(" \t\n", 2, id="blanks"),
@@ -94,10 +94,10 @@ def test_a_quoted_newline_stays_in_its_row_with_its_blank_lines():
         pytest.param('" \t "', 3, id="quoted-blanks"),
     ],
 )
-def test_a_last_line_is_read_as_pandas_reads_it(tail, rows):
+def test_a_last_line_is_read_as_pandas_reads_it(tail, count):
     text = HEADER + BEFORE + AFTER + tail
 
-    assert len(_rows(text)) - 1 == len(_pandas_rows(text)) - 1 == rows
+    assert len(_rows(text)) - 1 == len(_pandas_rows(text)) - 1 == count
 
 
 def test_the_header_is_the_first_line_pandas_does_not_skip():
@@ -107,4 +107,8 @@ def test_the_header_is_the_first_line_pandas_does_not_skip():
 
 
 def test_a_csv_of_blank_lines_has_no_rows():
-    assert _rows("\n \t \n\t") == []
+    text = "\n \t \n\t"
+
+    assert _rows(text) == []
+    with pytest.raises(pd.errors.EmptyDataError):
+        pd.read_csv(io.StringIO(text))
