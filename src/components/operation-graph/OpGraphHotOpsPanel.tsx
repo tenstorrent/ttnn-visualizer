@@ -37,6 +37,7 @@ const limitFromOption = (value: string) =>
         ? null
         : (HOT_OPS_LIMITS.find((limit) => String(limit) === value) ?? DEFAULT_HOT_OPS_SETTINGS.limit);
 
+// Also how focus finds the rows after a build, so a rename in the styles alone breaks that. #2142
 const ROW_CLASS = 'op-graph-hot-ops-row';
 
 const getRowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(`.${ROW_CLASS}`));
@@ -152,7 +153,7 @@ const OpGraphHotOpsPanel = ({
         }
     }, [isInert]);
 
-    // A click on nothing focusable leaves focus on the page just as the build does, so it is watched for itself.
+    // A click or a focus move during the build means the reader moved on, even if focus is on the page when it lands.
     useEffect(() => {
         if (!isInert) {
             return undefined;
@@ -161,7 +162,11 @@ const OpGraphHotOpsPanel = ({
             heldFocusRef.current = null;
         };
         document.addEventListener('pointerdown', forgetHeldFocus, true);
-        return () => document.removeEventListener('pointerdown', forgetHeldFocus, true);
+        document.addEventListener('focusin', forgetHeldFocus, true);
+        return () => {
+            document.removeEventListener('pointerdown', forgetHeldFocus, true);
+            document.removeEventListener('focusin', forgetHeldFocus, true);
+        };
     }, [isInert]);
 
     return (

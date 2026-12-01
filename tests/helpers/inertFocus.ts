@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 /**
  * jsdom has no `inert`. Makes `focus()` ignore a node inside `[inert]`, as Chromium does, and returns the
  * restore, so `beforeEach(ignoreFocusOnInert)` undoes it after each test.
+ * Register it only that way: called inline, nothing restores the spy and it leaks into later tests.
  */
 export function ignoreFocusOnInert() {
     const { focus } = HTMLElement.prototype;

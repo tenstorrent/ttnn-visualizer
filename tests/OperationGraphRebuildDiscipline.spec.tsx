@@ -1824,13 +1824,17 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         describe('keyboard focus (#2142)', () => {
             beforeEach(ignoreFocusOnInert);
 
-            it('puts focus back on the focused row once the build lands', () => {
+            // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
+            const focusRowThroughBuild = (title: string) => {
                 renderGraph(OPERATION_LIST, PERF_ROWS);
                 fireEvent.click(hotOpsSwitch());
-                slowestRow('3 matmul_c').focus();
-
+                slowestRow(title).focus();
                 startBuild();
                 dropFocusFromInert();
+            };
+
+            it('puts focus back on the focused row once the build lands', () => {
+                focusRowThroughBuild('3 matmul_c');
                 expect(document.body).toHaveFocus();
 
                 finishBuild();
@@ -1838,11 +1842,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
             });
 
             it('puts focus back on the row when the build ends without a graph', () => {
-                renderGraph(OPERATION_LIST, PERF_ROWS);
-                fireEvent.click(hotOpsSwitch());
-                slowestRow('3 matmul_c').focus();
-                startBuild();
-                dropFocusFromInert();
+                focusRowThroughBuild('3 matmul_c');
 
                 // A failed build, or a reply for a superseded report, ends the build with no graph.
                 act(() => {
@@ -1853,12 +1853,8 @@ describe('OperationGraphReactFlow slowest operations list', () => {
             });
 
             it("moves focus to the row that takes the focused row's place when the build drops its op", () => {
-                renderGraph(OPERATION_LIST, PERF_ROWS);
-                fireEvent.click(hotOpsSwitch());
                 // Slowest first, so op 1 is the last row.
-                slowestRow('1 matmul_a').focus();
-                startBuild();
-                dropFocusFromInert();
+                focusRowThroughBuild('1 matmul_a');
 
                 replyWith(sourceFor(OPERATION_LIST.slice(1)));
 

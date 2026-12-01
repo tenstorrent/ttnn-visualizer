@@ -10,7 +10,7 @@ import { Provider, createStore } from 'jotai';
 import OpGraphHotOpsPanel from '../src/components/operation-graph/OpGraphHotOpsPanel';
 import { buildHotOpRows } from '../src/components/operation-graph/opGraphHotOps';
 import { buildOpGraphPerfOverlay, getPerfColorForNs } from '../src/components/operation-graph/opGraphPerfOverlay';
-import { HOT_OPS_SETTINGS_STORAGE_KEY } from '../src/definitions/HotOps';
+import { HOT_OPS_SETTINGS_STORAGE_KEY, HOT_OPS_TITLE } from '../src/definitions/HotOps';
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
@@ -224,7 +224,7 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         return button;
     };
 
-    const list = () => within(screen.getByRole('region', { name: 'Slowest operations' })).getByRole('list');
+    const list = () => within(screen.getByRole('region', { name: HOT_OPS_TITLE })).getByRole('list');
 
     it('puts focus back on the row that had it once the build lands', () => {
         const { goInert, setInert } = renderPanel();
@@ -310,7 +310,7 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
 
         expect(listedIds()).toEqual([]);
         expect(list()).toHaveFocus();
-        expect(list()).toHaveAccessibleName('Slowest operations');
+        expect(list()).toHaveAccessibleName(HOT_OPS_TITLE);
     });
 
     it('moves focus to the list when the control that had it goes with the build', () => {
@@ -322,6 +322,17 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         land(LINKED_IDS);
 
         expect(screen.queryByLabelText('Hide ops without perf data')).not.toBeInTheDocument();
+        expect(list()).toHaveFocus();
+    });
+
+    it('puts focus back on the list when the list itself had it', () => {
+        const { goInert, land } = renderPanel({ graphOperationIds: [] });
+        list().focus();
+        goInert();
+
+        land(LINKED_IDS);
+
+        expect(listedIds()).toHaveLength(10);
         expect(list()).toHaveFocus();
     });
 
@@ -337,6 +348,19 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         expect(outside).toHaveFocus();
     });
 
+    it('leaves focus on the page when the reader moved elsewhere and that control went before the build landed', () => {
+        const { goInert, setInert } = renderPanel();
+        const outside = outsideButton();
+        rowFor(5).focus();
+        goInert();
+
+        outside.focus();
+        outside.remove();
+        setInert(false);
+
+        expect(document.body).toHaveFocus();
+    });
+
     it('leaves focus on the page after a click during the build', () => {
         const { goInert, setInert } = renderPanel();
         rowFor(5).focus();
@@ -346,6 +370,21 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         setInert(false);
 
         expect(document.body).toHaveFocus();
+    });
+
+    it('holds focus through the next build after a click let one go', () => {
+        const { goInert, setInert } = renderPanel();
+        rowFor(5).focus();
+        goInert();
+        fireEvent.pointerDown(document.body);
+        setInert(false);
+        expect(document.body).toHaveFocus();
+
+        rowFor(7).focus();
+        goInert();
+        setInert(false);
+
+        expect(rowFor(7)).toHaveFocus();
     });
 
     it.each<[string, () => HTMLElement]>([
@@ -371,7 +410,7 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
     it.each<[string, (view: ReturnType<typeof renderPanel>) => void]>([
         ['the build lands', ({ setInert }) => setInert(false)],
         ['the list unmounts mid-build', ({ unmount }) => unmount()],
-    ])('stops watching for clicks once %s', (_, end) => {
+    ])('stops watching for clicks and focus moves once %s', (_, end) => {
         const addListener = vi.spyOn(document, 'addEventListener');
         const removeListener = vi.spyOn(document, 'removeEventListener');
         onTestFinished(() => {
@@ -380,12 +419,14 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         });
         const view = renderPanel();
         view.setInert(true);
-        const watch = addListener.mock.calls.find(([type, , options]) => type === 'pointerdown' && options === true);
-        expect(watch).toBeDefined();
+        const watches = ['pointerdown', 'focusin'].map((watched) =>
+            addListener.mock.calls.find(([type, , options]) => type === watched && options === true),
+        );
+        expect(watches).not.toContain(undefined);
 
         end(view);
 
-        expect(removeListener).toHaveBeenCalledWith('pointerdown', watch?.[1], true);
+        watches.forEach((watch) => expect(removeListener).toHaveBeenCalledWith(watch?.[0], watch?.[1], true));
     });
 });
 
