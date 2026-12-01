@@ -39,27 +39,34 @@ const limitFromOption = (value: string) =>
 
 const ROW_CLASS = 'op-graph-hot-ops-row';
 
-const rowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(`.${ROW_CLASS}`));
+const getRowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(`.${ROW_CLASS}`));
 
-/** What had focus in the list as it went inert, and its place among the rows: -1 when it isn't a row. */
+/** What had focus in the list as it went inert, and its place among the rows when it is one. */
 interface HeldFocus {
     element: HTMLElement;
-    rowIndex: number;
+    rowIndex: number | null;
 }
 
-const holdFocusIn = (section: HTMLElement, list: HTMLElement): HeldFocus | null => {
+const getFocusToHold = (section: HTMLElement, list: HTMLElement): HeldFocus | null => {
     const focused = document.activeElement;
-    return focused instanceof HTMLElement && section.contains(focused)
-        ? { element: focused, rowIndex: rowsIn(list).indexOf(focused) }
-        : null;
+    if (!(focused instanceof HTMLElement) || !section.contains(focused)) {
+        return null;
+    }
+    return {
+        element: focused,
+        rowIndex: focused.classList.contains(ROW_CLASS) ? getRowsIn(list).indexOf(focused) : null,
+    };
 };
 
-const focusTargetFor = ({ element, rowIndex }: HeldFocus, section: HTMLElement, list: HTMLElement): HTMLElement => {
+const getFocusTarget = ({ element, rowIndex }: HeldFocus, section: HTMLElement, list: HTMLElement): HTMLElement => {
     if (section.contains(element)) {
         return element;
     }
-    const rows = rowsIn(list);
-    return rows[Math.min(rowIndex, rows.length - 1)] ?? list;
+    const rows = getRowsIn(list);
+    if (rowIndex === null || rows.length === 0) {
+        return list;
+    }
+    return rows[Math.min(rowIndex, rows.length - 1)];
 };
 
 const isFocusOnPage = () => document.activeElement === null || document.activeElement === document.body;
@@ -132,7 +139,7 @@ const OpGraphHotOpsPanel = ({
             return;
         }
         if (isInert) {
-            heldFocusRef.current = holdFocusIn(section, list);
+            heldFocusRef.current = getFocusToHold(section, list);
         }
         // React 18 has no `inert` prop; on React 19 this becomes `inert={isInert}`.
         section.toggleAttribute('inert', isInert);
@@ -140,7 +147,7 @@ const OpGraphHotOpsPanel = ({
         if (!isInert && held !== null) {
             heldFocusRef.current = null;
             if (isFocusOnPage()) {
-                focusTargetFor(held, section, list).focus({ preventScroll: true });
+                getFocusTarget(held, section, list).focus({ preventScroll: true });
             }
         }
     }, [isInert]);
@@ -207,6 +214,7 @@ const OpGraphHotOpsPanel = ({
             <ol
                 ref={listRef}
                 className='op-graph-hot-ops-list'
+                aria-labelledby={titleId}
                 tabIndex={-1}
             >
                 {visibleRows.map((row) => (

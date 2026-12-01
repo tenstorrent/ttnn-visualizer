@@ -54,16 +54,23 @@ const renderPanel = ({
             />
         </Provider>
     );
-    const { rerender } = render(panel());
+    const { rerender, unmount } = render(panel());
+    const setInert = (isInert: boolean) => {
+        state.isInert = isInert;
+        rerender(panel());
+    };
     return {
         overlay: state.overlay,
+        unmount,
         select: (operationId: number | null) => {
             state.selected = operationId;
             rerender(panel());
         },
-        setInert: (isInert: boolean) => {
-            state.isInert = isInert;
-            rerender(panel());
+        setInert,
+        // A build past the spinner delay, once the browser has taken focus off the inert list.
+        goInert: () => {
+            setInert(true);
+            dropFocusFromInert();
         },
         // A build landing: the new graph's rows arrive in the same render that ends the build.
         land: (nextGraphOperationIds: number[]) => {
@@ -220,22 +227,30 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
     const list = () => within(screen.getByRole('region', { name: 'Slowest operations' })).getByRole('list');
 
     it('puts focus back on the row that had it once the build lands', () => {
-        const { setInert } = renderPanel();
+        const { goInert, setInert } = renderPanel();
         rowFor(5).focus();
 
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
         expect(document.body).toHaveFocus();
 
         setInert(false);
         expect(rowFor(5)).toHaveFocus();
     });
 
-    it('puts focus back on the same row when the build moves it', () => {
-        const { setInert, land } = renderPanel();
+    it('puts focus back without scrolling, so the list keeps its scroll (#2088)', () => {
+        const { goInert, setInert } = renderPanel();
         rowFor(5).focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
+
+        setInert(false);
+
+        expect(HTMLElement.prototype.focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    });
+
+    it('puts focus back on the same row when the build moves it', () => {
+        const { goInert, land } = renderPanel();
+        rowFor(5).focus();
+        goInert();
 
         // Without op 12, op 5 moves up a place.
         land(LINKED_IDS.filter((id) => id !== 12));
@@ -245,22 +260,20 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
     });
 
     it('puts focus back on a control that had it', () => {
-        const { setInert } = renderPanel();
+        const { goInert, setInert } = renderPanel();
         const mark = screen.getByRole('checkbox', { name: 'Mark on graph' });
         mark.focus();
 
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
         setInert(false);
 
         expect(mark).toHaveFocus();
     });
 
     it('moves focus to the row that takes its place when the build drops its op', () => {
-        const { setInert, land } = renderPanel();
+        const { goInert, land } = renderPanel();
         rowFor(10).focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
 
         land(LINKED_IDS.filter((id) => id !== 10));
 
@@ -268,35 +281,43 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         expect(rowFor(9)).toHaveFocus();
     });
 
-    it('moves focus to the new last row when the build drops the last one', () => {
-        const { setInert, land } = renderPanel({ graphOperationIds: [1, 2, 3] });
-        rowFor(1).focus();
+    it('moves focus to the row in its place when the build lands before the browser drops focus', () => {
+        const { setInert, land } = renderPanel();
+        rowFor(10).focus();
         setInert(true);
-        dropFocusFromInert();
+
+        land(LINKED_IDS.filter((id) => id !== 10));
+
+        expect(rowFor(9)).toHaveFocus();
+    });
+
+    it('moves focus to the new last row when the build drops the last one', () => {
+        const { goInert, land } = renderPanel({ graphOperationIds: [1, 2, 3] });
+        rowFor(1).focus();
+        goInert();
 
         land([2, 3]);
 
         expect(rowFor(2)).toHaveFocus();
     });
 
-    it('moves focus to the list when the build leaves it no rows', () => {
-        const { setInert, land } = renderPanel();
+    it('moves focus to the list, which is named for the panel, when the build leaves it no rows', () => {
+        const { goInert, land } = renderPanel();
         rowFor(12).focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
 
         land([]);
 
         expect(listedIds()).toEqual([]);
         expect(list()).toHaveFocus();
+        expect(list()).toHaveAccessibleName('Slowest operations');
     });
 
     it('moves focus to the list when the control that had it goes with the build', () => {
         // Op 40 has no perf data, so the hide checkbox is offered until the build drops it.
-        const { setInert, land } = renderPanel({ graphOperationIds: [...LINKED_IDS, 40] });
+        const { goInert, land } = renderPanel({ graphOperationIds: [...LINKED_IDS, 40] });
         screen.getByLabelText('Hide ops without perf data').focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
 
         land(LINKED_IDS);
 
@@ -305,11 +326,10 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
     });
 
     it('leaves focus the reader moved elsewhere during the build', () => {
-        const { setInert } = renderPanel();
+        const { goInert, setInert } = renderPanel();
         const outside = outsideButton();
         rowFor(5).focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
 
         outside.focus();
         setInert(false);
@@ -318,10 +338,9 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
     });
 
     it('leaves focus on the page after a click during the build', () => {
-        const { setInert } = renderPanel();
+        const { goInert, setInert } = renderPanel();
         rowFor(5).focus();
-        setInert(true);
-        dropFocusFromInert();
+        goInert();
 
         fireEvent.pointerDown(document.body);
         setInert(false);
@@ -347,6 +366,26 @@ describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
         setInert(false);
 
         expect(focused).toHaveFocus();
+    });
+
+    it.each<[string, (view: ReturnType<typeof renderPanel>) => void]>([
+        ['the build lands', ({ setInert }) => setInert(false)],
+        ['the list unmounts mid-build', ({ unmount }) => unmount()],
+    ])('stops watching for clicks once %s', (_, end) => {
+        const addListener = vi.spyOn(document, 'addEventListener');
+        const removeListener = vi.spyOn(document, 'removeEventListener');
+        onTestFinished(() => {
+            addListener.mockRestore();
+            removeListener.mockRestore();
+        });
+        const view = renderPanel();
+        view.setInert(true);
+        const watch = addListener.mock.calls.find(([type, , options]) => type === 'pointerdown' && options === true);
+        expect(watch).toBeDefined();
+
+        end(view);
+
+        expect(removeListener).toHaveBeenCalledWith('pointerdown', watch?.[1], true);
     });
 });
 

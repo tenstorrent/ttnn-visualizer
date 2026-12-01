@@ -1837,6 +1837,21 @@ describe('OperationGraphReactFlow slowest operations list', () => {
                 expect(slowestRow('3 matmul_c')).toHaveFocus();
             });
 
+            it('puts focus back on the row when the build ends without a graph', () => {
+                renderGraph(OPERATION_LIST, PERF_ROWS);
+                fireEvent.click(hotOpsSwitch());
+                slowestRow('3 matmul_c').focus();
+                startBuild();
+                dropFocusFromInert();
+
+                // A failed build, or a reply for a superseded report, ends the build with no graph.
+                act(() => {
+                    harness.setIsBuilding?.(false);
+                });
+
+                expect(slowestRow('3 matmul_c')).toHaveFocus();
+            });
+
             it("moves focus to the row that takes the focused row's place when the build drops its op", () => {
                 renderGraph(OPERATION_LIST, PERF_ROWS);
                 fireEvent.click(hotOpsSwitch());
