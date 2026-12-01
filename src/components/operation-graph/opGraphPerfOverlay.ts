@@ -117,9 +117,9 @@ interface RenderedPerfNode extends MemberBearingNode {
 }
 
 /**
- * Device time per rendered node, a folded block summing its members. Nodes with
- * no linked row — or only zero-duration ones — are absent rather than zero, so
- * they neither take a bar nor drag the scale's floor down to nothing.
+ * Device time per rendered node, a folded block summing its members. Nodes with no
+ * linked row (the aggregator already drops non-positive durations) are absent rather
+ * than zero, so they neither take a bar nor drag the scale's floor down to nothing.
  */
 const sumNsByRenderedNode = (overlay: OpGraphPerfOverlay, nodes: readonly RenderedPerfNode[]): Map<string, number> => {
     const nsByNodeId = new Map<string, number>();

@@ -378,6 +378,7 @@ describe('getPerfHoverLabel', () => {
         });
 
         it('counts a member whose row took no time as without perf data, and still draws the bar', () => {
+            // The aggregator drops member 3's zero row, so it arrives here unlinked.
             const partOverlay = buildOpGraphPerfOverlay(rows([1, 40], [2, 20], [3, 0]), true, [1, 2, 3]);
             const block = { id: 'block:2', operationId: 2, memberOperationIds: [2, 3] };
 
