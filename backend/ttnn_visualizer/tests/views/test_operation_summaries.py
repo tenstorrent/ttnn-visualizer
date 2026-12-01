@@ -244,9 +244,7 @@ def test_another_rank_reads_rank_zero_graph_and_trace_from_unranked_tables(
     assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
 
 
-def test_another_rank_reads_its_own_graph_and_trace_over_rank_zeros(
-    client, make_report
-):
+def test_another_rank_reads_its_own_graph_and_trace(client, make_report):
     instance_id = make_report(_FULLY_RANKED_REPORT, schema_sql=_FULLY_RANKED_SCHEMA)
 
     [summary] = _summaries(client, instance_id, rank="1")["operations"]
@@ -256,9 +254,7 @@ def test_another_rank_reads_its_own_graph_and_trace_over_rank_zeros(
     assert summary["linkable_device_operations"] == {"starts": [], "ends": []}
 
 
-def test_an_unreadable_graph_another_rank_falls_back_past_is_not_refused(
-    client, make_report
-):
+def test_an_unreadable_graph_at_another_rank_is_not_refused(client, make_report):
     instance_id = make_report(
         "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
         "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
@@ -270,6 +266,44 @@ def test_an_unreadable_graph_another_rank_falls_back_past_is_not_refused(
     [summary] = _summaries(client, instance_id, rank="1")["operations"]
 
     assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
+
+
+def test_ranked_tables_are_read_at_the_requested_rank_only(client, make_report):
+    """A table with a rank column has every rank's rows, so rank 0's are not rank 1's:
+    an operation without rows of its own has no graph, trace or error."""
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
+        f"INSERT INTO captured_graph VALUES (1, '{_GRAPH_2}', 0);"
+        f"INSERT INTO stack_traces VALUES (1, '{_trace('/m/model.py', 1)}', NULL, 0);"
+        "INSERT INTO errors VALUES (1, 'ttnn.add', 'RuntimeError', 'boom', 'trace',"
+        " 't', 0);",
+        schema_sql=_FULLY_RANKED_SCHEMA,
+    )
+
+    [summary] = _summaries(client, instance_id, rank="1")["operations"]
+
+    assert summary["call_site"] is None
+    assert summary["device_operation_names"] == []
+    assert summary["has_error"] is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["0", str(2**31), "9" * 5_000],
+    ids=["zero", "past-2-to-the-31", "past-python-int-string-limit"],
+)
+def test_a_call_site_on_a_line_no_file_has_is_none(client, make_report, line):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f'INSERT INTO stack_traces VALUES (1, \'  File "/m/model.py", line {line},'
+        " in f', NULL);",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    [summary] = _summaries(client, instance_id)["operations"]
+
+    assert summary["call_site"] is None
 
 
 def test_a_report_without_graph_or_trace_tables_summarises_neither(client, make_report):
@@ -351,6 +385,9 @@ def test_a_graph_held_as_a_blob_is_read_as_its_text(client, make_report):
     [
         pytest.param("X'ff'", id="blob-not-utf-8"),
         pytest.param("'" + "[" * 100_000 + "]" * 100_000 + "'", id="nested-too-deep"),
+        # `JSON.parse` refuses these, so the full list's body could not be read.
+        pytest.param("'[{\"id\": NaN}]'", id="nan"),
+        pytest.param("'[{\"id\": Infinity}]'", id="infinity"),
     ],
 )
 def test_a_graph_that_cannot_be_read_as_json_text_is_refused(
@@ -385,19 +422,75 @@ def test_a_graph_over_the_length_cap_is_refused_unparsed(
     assert "Operation 1" in response.get_json()["error"]
 
 
-def test_scopes_of_different_names_pair_in_linear_time():
-    """An end walked past every open start of another name, which made a crafted graph
-    of N starts then N ends quadratic. At this size that took minutes."""
-    count = 20_000
+class _CountedName(str):
+    """A name that counts how often it is compared."""
+
+    comparisons = 0
+
+    def __eq__(self, other):
+        _CountedName.comparisons += 1
+        return str.__eq__(self, other)
+
+    def __ne__(self, other):
+        _CountedName.comparisons += 1
+        return str.__ne__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def test_scopes_of_different_names_pair_in_linear_time(monkeypatch):
+    """An end once walked past every open start of another name, so a crafted graph of
+    N starts then N ends took N² comparisons: minutes at the length cap."""
+    monkeypatch.setattr(_CountedName, "comparisons", 0)
+    count = 2_000
+    start_name, end_name = _CountedName("BinaryDeviceOperation"), _CountedName("B")
     nodes = [
-        {"id": index, "node_type": "function_start", "params": {"name": "A"}}
+        {"id": index, "node_type": "function_start", "params": {"name": start_name}}
         for index in range(count)
     ] + [
-        {"id": count + index, "node_type": "function_end", "params": {"name": "B"}}
+        {"id": count + index, "node_type": "function_end", "params": {"name": end_name}}
         for index in range(count)
     ]
 
     assert linkable_device_operations(nodes) == {"starts": [], "ends": []}
+    assert _CountedName.comparisons < 10 * count
+
+
+@pytest.mark.parametrize(
+    "node_id, status, start_node_id",
+    [
+        # Read as a float, as `JSON.parse` reads it.
+        pytest.param("18446744073709551616", HTTPStatus.OK, 2.0**64, id="past-64-bits"),
+        pytest.param(
+            "1" + "0" * 400, HTTPStatus.UNPROCESSABLE_ENTITY, None, id="past-a-double"
+        ),
+        pytest.param("[" * 300 + "]" * 300, HTTPStatus.OK, None, id="nested"),
+    ],
+)
+def test_a_start_node_id_that_cannot_be_written_back_is_not_a_500(
+    client, make_report, node_id, status, start_node_id
+):
+    """Real ids are small integers. One orjson cannot read is refused; one it reads but
+    cannot write back is sent as no id."""
+    graph = (
+        f'[{{"id": {node_id}, "node_type": "function_start",'
+        ' "params": {"name": "BinaryDeviceOperation"}},'
+        ' {"id": 1, "node_type": "function_end",'
+        ' "params": {"name": "BinaryDeviceOperation"}}]'
+    )
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == status
+    if status == HTTPStatus.OK:
+        [summary] = response.get_json()["operations"]
+        [start] = summary["linkable_device_operations"]["starts"]
+        assert start["start_node_id"] == start_node_id
 
 
 def test_a_graph_no_operation_reads_is_not_refused(client, make_report):

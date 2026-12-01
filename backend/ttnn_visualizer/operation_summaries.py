@@ -65,8 +65,13 @@ def graph_nodes(raw: object) -> Optional[List[Dict]]:
     Read as the app reads the full list's graph: empty text is no nodes (the list sends
     `[]`), and JSON that is not a list is no nodes (`Array.isArray` guards every walk).
     Text that is not JSON at all makes the full list's body unparseable, so it is
-    reported rather than read as no nodes. Entries that are not objects are dropped;
-    the app has never met one, since the capture writes only objects.
+    reported rather than read as no nodes, as is text with `NaN` or `Infinity`, which
+    `JSON.parse` refuses too. Entries that are not objects are dropped; the app has
+    never met one, since the capture writes only objects.
+
+    Read strictly (see `parse_graph`), so a number past a double's range or nesting
+    past 1,024 levels is unreadable here, where the app would read it; no real capture
+    has either.
     """
     if not raw:
         return []
@@ -80,12 +85,19 @@ def graph_nodes(raw: object) -> Optional[List[Dict]]:
     if not isinstance(raw, str) or len(raw) > MAX_GRAPH_LENGTH:
         return None
     try:
-        nodes = parse_graph(raw)
+        nodes = parse_graph(raw, strict=True)
     except GraphNotAListError:
         return []
     except UnreadableGraphError:
         return None
     return [node for node in nodes if isinstance(node, dict)]
+
+
+def _node_id(node: Dict) -> object:
+    """A node's `id`, or `None` for one that is a list or object. Real ids are integers;
+    a nested one could be read here but too deep to write back."""
+    node_id = node.get("id")
+    return None if isinstance(node_id, (list, dict)) else node_id
 
 
 def linkable_device_operations(nodes: List[Dict]) -> Dict[str, List[Dict[str, object]]]:
@@ -114,7 +126,7 @@ def linkable_device_operations(nodes: List[Dict]) -> Dict[str, List[Dict[str, ob
             continue
         name = node_name(node)
         if name is not None and is_device_operation(name):
-            scopes.append({"name": name, "start_node_id": nodes[start].get("id")})
+            scopes.append({"name": name, "start_node_id": _node_id(nodes[start])})
     return {"starts": starts, "ends": ends}
 
 
