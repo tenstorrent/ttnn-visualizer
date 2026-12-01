@@ -756,6 +756,39 @@ describe('Performance route', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_SIGNPOST_RANGE_IGNORED)).not.toBeInTheDocument();
     });
 
+    // A comparison added beside loaded ones refetches the set, but leaves something to show (#2458).
+    it('keeps the table and the loaded comparisons up while an added comparison fetches', () => {
+        (usePerformanceReport as Mock).mockReturnValue({
+            data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
+            isLoading: false,
+            error: null,
+        });
+        (usePerformanceComparisonReport as Mock).mockReturnValue({
+            data: [{ report: [{ ...DRAM_PERF_ROW, id: '2' }], stacked_report: [] }],
+            isLoading: false,
+            isFetching: true,
+            failures: [],
+        });
+        (usePerformanceRange as Mock).mockReturnValue([1, 2]);
+        (usePerfMetas as Mock).mockReturnValue([null]);
+
+        render(
+            <TestProviders
+                initialAtomValues={[
+                    [activePerformanceReportAtom, REPORT_A],
+                    [selectedPerformanceRangeAtom, [1, 2]],
+                ]}
+            >
+                <Performance />
+            </TestProviders>,
+        );
+
+        const lastProps = perfReportProps.mock.calls.at(-1)?.[0];
+        expect(lastProps?.isLoading).toBe(false);
+        expect(lastProps?.isComparisonLoading).toBe(false);
+        expect(lastProps?.comparisonData).toHaveLength(1);
+    });
+
     it('shows no comparison error when the comparisons load', () => {
         (usePerformanceReport as Mock).mockReturnValue({
             data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },

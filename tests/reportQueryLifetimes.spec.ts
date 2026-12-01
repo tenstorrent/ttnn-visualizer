@@ -2,8 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { QueryClient } from '@tanstack/react-query';
-import { describe, expect, it } from 'vitest';
+import { QueryClient, QueryKey, QueryObserver } from '@tanstack/react-query';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     WHOLE_REPORT_GC_TIME_MS,
     WHOLE_REPORT_QUERY_KEYS,
@@ -16,7 +16,38 @@ import {
     PERFORMANCE_REPORT_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
 
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+// Reads a query once through an observer, as a mounted hook would, then lets go of it.
+const readAndRelease = async (queryClient: QueryClient, queryKey: QueryKey) => {
+    const observer = new QueryObserver(queryClient, { queryKey, queryFn: () => ({ rows: [] }), staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+};
+
 describe('applyReportQueryLifetimes', () => {
+    it('removes a whole report 30 seconds after its last reader leaves, and keeps a small query', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+        const reportKey = [PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run'];
+        const devicesKey = [DEVICES_QUERY_KEY, '/reports/r'];
+
+        applyReportQueryLifetimes(queryClient);
+        await readAndRelease(queryClient, reportKey);
+        await readAndRelease(queryClient, devicesKey);
+
+        await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS - 1);
+        expect(queryClient.getQueryData(reportKey)).toEqual({ rows: [] });
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(queryClient.getQueryCache().find({ queryKey: reportKey })).toBeUndefined();
+        expect(queryClient.getQueryData(devicesKey)).toEqual({ rows: [] });
+    });
+
     it('releases a whole report 30 seconds after nothing reads it', () => {
         const queryClient = new QueryClient();
 

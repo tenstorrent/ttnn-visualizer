@@ -139,6 +139,37 @@ describe('dropReportCaches', () => {
         expect(sidesOf(key)).toEqual([ReportKind.PERFORMANCE]);
     });
 
+    it.each([
+        [ReportKind.PROFILER, MEMORY_KEYS[0], PERFORMANCE_KEYS[0]],
+        [ReportKind.PERFORMANCE, PERFORMANCE_KEYS[0], MEMORY_KEYS[0]],
+    ] as const)('cancels in-flight requests on the %s side only', async (kind, droppedKey, keptKey) => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const signals = new Map<QueryKey, AbortSignal>();
+        const fetchPending = (queryKey: QueryKey) =>
+            queryClient
+                .fetchQuery({
+                    queryKey,
+                    queryFn: ({ signal }) => {
+                        signals.set(queryKey, signal);
+                        return new Promise((resolve) => {
+                            setTimeout(() => resolve({ fetched: true }), 0);
+                        });
+                    },
+                })
+                .catch(() => undefined);
+
+        const dropped = fetchPending(droppedKey);
+        const kept = fetchPending(keptKey);
+
+        dropReportCaches(queryClient, kind);
+        await Promise.all([dropped, kept]);
+
+        expect(signals.get(droppedKey)?.aborted).toBe(true);
+        expect(signals.get(keptKey)?.aborted).toBe(false);
+        expect(queryClient.getQueryData(droppedKey)).toBeUndefined();
+        expect(queryClient.getQueryData(keptKey)).toEqual({ fetched: true });
+    });
+
     it.each([ReportKind.PROFILER, ReportKind.PERFORMANCE] as const)(
         'releases the linked report device-time total on a %s switch',
         (kind) => {
