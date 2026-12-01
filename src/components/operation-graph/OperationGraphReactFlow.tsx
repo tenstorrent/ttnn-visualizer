@@ -347,13 +347,8 @@ const isDetailsPanelOpen = (selectedOperationId: number | null, isBuilding: bool
     selectedOperationId !== null && !isBuilding;
 
 // Down the pane while an op is selected, held through a build so the list keeps its height while
-// the details are closed. Shared by the column's class and by the selection's pan. #2088
+// the details are closed. #2088
 const isSideStretchedFor = (selectedOperationId: number | null): boolean => selectedOperationId !== null;
-
-interface PanOptions {
-    /** The side column is about to span the pane, though its class hasn't landed yet. */
-    sideSpansPane?: boolean;
-}
 
 interface OperationGraphReactFlowProps {
     operationList: OperationDescription[];
@@ -485,6 +480,8 @@ const OperationGraphInner = ({
     const pendingEmptyPaneCheckRef = useRef(false);
     // The op the URL last moved to, so a rebuild does not pan back to it.
     const focusedUrlOperationRef = useRef<number | null>(null);
+    // Spent by the commit that opens the details, so the pan measures the column they take. #2137
+    const pendingSelectionPanRef = useRef<number | null>(null);
     const { getInternalNode, getViewport, setViewport } = useReactFlow<OpGraphFlowNode, OpGraphFlowEdge>();
     const flowStore = useStoreApi();
 
@@ -881,36 +878,29 @@ const OperationGraphInner = ({
     }, []);
 
     // The side column floats over the pane's right edge the same way, so a node the list locates must not
-    // land behind it. Its class says whether it spans the pane, unless a pan is measured before that lands.
-    const paneSideInset = useCallback((pane: DOMRect, sideSpansPane?: boolean): Readonly<PaneSideInset> => {
+    // land behind it. Its class says whether it spans the pane.
+    const paneSideInset = useCallback((pane: DOMRect): Readonly<PaneSideInset> => {
         const side = containerRef.current?.querySelector(`.${SIDE_CLASS}`);
         if (!side) {
             return NO_SIDE_INSET;
         }
         const rect = side.getBoundingClientRect();
-        const spansPane = sideSpansPane ?? side.classList.contains(SIDE_STRETCHED_CLASS);
         return {
             width: Math.max(0, pane.right - rect.left),
-            bottom: spansPane ? pane.height : Math.max(0, rect.bottom - pane.top),
+            bottom: side.classList.contains(SIDE_STRETCHED_CLASS) ? pane.height : Math.max(0, rect.bottom - pane.top),
         };
     }, []);
 
     // Pans, never zooms, and does nothing when the target is already on screen: the
     // viewport is the user's place in the graph, and only they may change its scale.
     const panIntoView = useCallback(
-        (bounds: GraphBounds | null, { sideSpansPane }: PanOptions = {}) => {
+        (bounds: GraphBounds | null) => {
             const pane = containerRef.current?.getBoundingClientRect();
             if (bounds === null || pane === undefined) {
                 return;
             }
             const viewport = getViewport();
-            const { dx, dy } = revealPanShift(
-                bounds,
-                viewport,
-                pane,
-                paneChromeInset(pane),
-                paneSideInset(pane, sideSpansPane),
-            );
+            const { dx, dy } = revealPanShift(bounds, viewport, pane, paneChromeInset(pane), paneSideInset(pane));
             if (dx === 0 && dy === 0) {
                 return;
             }
@@ -931,9 +921,9 @@ const OperationGraphInner = ({
     );
 
     const focusOperation = useCallback(
-        (id: number, options?: PanOptions) => {
+        (id: number) => {
             const node = pannableNodeAt(nodeIdByOperationId.get(id) ?? String(id));
-            panIntoView(node === undefined ? null : boundsOfNodes([node]), options);
+            panIntoView(node === undefined ? null : boundsOfNodes([node]));
         },
         [pannableNodeAt, nodeIdByOperationId, panIntoView],
     );
@@ -1333,13 +1323,25 @@ const OperationGraphInner = ({
 
     const selectOperation = useCallback(
         (id: number) => {
+            // An unchanged selection commits nothing to carry the pan, and its column is already in place.
+            if (id === selectedOperationIdRef.current) {
+                focusOperation(id);
+                return;
+            }
+            pendingSelectionPanRef.current = id;
             setSelectedOperationId(id);
-            // Measured before the selection stretches the side column down the pane;
-            // with no column mounted yet there is nothing to stretch (#2137).
-            focusOperation(id, { sideSpansPane: isSideStretchedFor(id) });
         },
         [focusOperation],
     );
+
+    useEffect(() => {
+        const id = pendingSelectionPanRef.current;
+        if (id === null) {
+            return;
+        }
+        pendingSelectionPanRef.current = null;
+        focusOperation(id);
+    }, [selectedOperationId, focusOperation]);
 
     // A row for an op inside a folded owner unrolls toward the op, so the row, the
     // details and the bar all describe its own node once the rebuild lands. #2086

@@ -1822,6 +1822,99 @@ describe('OperationGraphReactFlow slowest operations list', () => {
     });
 });
 
+// With nothing selected and the list off, no column is mounted until the selection opens the details. #2137
+describe('OperationGraphReactFlow selection with no side column open', () => {
+    const sideColumn = () => document.querySelector(`.${SIDE_CLASS}`);
+
+    // On screen at x 800–850 and clear of the pane edge, but inside the band the details will take from 700.
+    const renderWithNodeInColumnBand = (nodeId: string) => {
+        absolutePositionById.set(nodeId, { x: 1600, y: 800 });
+        const view = renderGraph();
+        expect(sideColumn()).toBeNull();
+        setViewport.mockClear();
+        return view;
+    };
+
+    const expectPannedClearOfDetails = () => {
+        expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        expectClearOfSide(storeNodeRightEdge(1600));
+        expect(firstPan().y).toBe(0);
+    };
+
+    it('clears the details for a node clicked on the graph', () => {
+        renderWithNodeInColumnBand('3');
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected from the keyboard', () => {
+        renderWithNodeInColumnBand('3');
+
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for the operation the toolbar steps to', () => {
+        // With nothing selected, Next goes to the first operation.
+        renderWithNodeInColumnBand('1');
+
+        fireEvent.click(screen.getByLabelText('Go to next operation 1'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected again after they were closed', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        act(() => {
+            harness.onPaneClick?.();
+        });
+        expect(sideColumn()).toBeNull();
+        setViewport.mockClear();
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for an operation the URL names', () => {
+        const { rerender } = renderWithNodeInColumnBand('3');
+
+        rerender(graphElement(OPERATION_LIST, undefined, 3));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('still pans when the selected operation is asked for again', () => {
+        // The selection doesn't change, so no commit follows to carry the pan.
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('pans once per selection, not again on a rebuild', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(setViewport).not.toHaveBeenCalled();
+    });
+});
+
 describe('OperationGraphReactFlow perf overlay chrome', () => {
     const legend = () => screen.queryByLabelText('Perf overlay legend');
     const hoverChip = () => document.querySelector<HTMLElement>('.op-graph-perf-hover');
