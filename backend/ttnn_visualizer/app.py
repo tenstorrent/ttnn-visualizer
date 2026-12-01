@@ -216,7 +216,8 @@ def create_app(settings_override=None):
 
     _validate_startup_requirements(app.config)
     middleware(app)
-    register_static_asset_caching(app)
+    # Only production serves the built SPA, so only it has bundles worth warming.
+    register_static_asset_caching(app, warm=flask_env == "production")
 
     app.register_blueprint(api, url_prefix=f"{app.config['BASE_PATH']}api")
 

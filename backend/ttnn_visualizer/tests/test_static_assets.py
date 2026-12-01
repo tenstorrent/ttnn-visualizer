@@ -6,13 +6,17 @@
 
 import gzip
 import os
+from pathlib import Path
 
+import flask
 import pytest
 import zstd
+from ttnn_visualizer import static_assets
 from ttnn_visualizer.static_assets import (
     IMMUTABLE_CACHE_CONTROL,
     clear_compressed_assets,
     is_hashed_asset,
+    register_static_asset_caching,
 )
 
 _HASHED_SCRIPT = "assets/index-Da3np4qB.js"
@@ -200,3 +204,128 @@ def test_an_api_response_is_left_alone(client):
 
     assert "Content-Encoding" not in response.headers
     assert "immutable" not in response.headers.get("Cache-Control", "")
+
+
+@pytest.fixture
+def compressions(monkeypatch):
+    """How many times each encoding ran, with the real compressors behind it."""
+    calls = {encoding: 0 for encoding in static_assets.SUPPORTED_ENCODINGS}
+    for encoding, compress in list(static_assets._COMPRESSOR_BY_ENCODING.items()):
+
+        def _counted(raw, encoding=encoding, compress=compress):
+            calls[encoding] += 1
+            return compress(raw)
+
+        monkeypatch.setitem(static_assets._COMPRESSOR_BY_ENCODING, encoding, _counted)
+    return calls
+
+
+def test_a_missing_hashed_asset_is_not_cached_as_immutable(client, app, static_dir):
+    response = _get(client, app, "assets/missing-Da3np4qB.js")
+
+    assert response.status_code == 404
+    assert "immutable" not in response.headers.get("Cache-Control", "")
+
+
+def test_a_static_file_never_reissues_the_session_cookie(client, app, static_dir):
+    with client.session_transaction() as session:
+        session.permanent = True
+        session["instance_owner"] = "owner"
+
+    asset = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": "gzip"})
+    api = client.get("/api/up")
+
+    assert asset.headers["Cache-Control"] == IMMUTABLE_CACHE_CONTROL
+    assert "Set-Cookie" not in asset.headers
+    # The same session is refreshed on any other response, so the asset's lack of
+    # a cookie is the static rule, not a session that had nothing to send.
+    assert "Set-Cookie" in api.headers
+
+
+def test_a_compressed_asset_is_compressed_once(client, app, static_dir, compressions):
+    first = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": "gzip"})
+    second = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": "gzip"})
+
+    assert compressions["gzip"] == 1
+    assert gzip.decompress(first.data) == gzip.decompress(second.data) == _SCRIPT_BODY
+
+
+def test_each_encoding_is_memoised_apart(client, app, static_dir, compressions):
+    for accepted, decode in (
+        ("gzip", gzip.decompress),
+        ("zstd", zstd.decompress),
+        ("gzip", gzip.decompress),
+    ):
+        response = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": accepted})
+        assert response.headers["Content-Encoding"] == accepted
+        assert decode(response.data) == _SCRIPT_BODY
+
+    assert compressions == {"zstd": 1, "gzip": 1}
+
+
+def test_the_memo_evicts_the_least_recently_served(
+    client, app, static_dir, compressions, monkeypatch
+):
+    other = "assets/other-Ab12Cd34.js"
+    (static_dir / other).write_bytes(_SCRIPT_BODY)
+    one_entry = len(gzip.compress(_SCRIPT_BODY, compresslevel=static_assets.GZIP_LEVEL))
+    monkeypatch.setattr(static_assets, "MAX_MEMOISED_COMPRESSED_BYTES", one_entry)
+
+    for name in (_HASHED_SCRIPT, other, other, _HASHED_SCRIPT):
+        response = _get(client, app, name, **{"Accept-Encoding": "gzip"})
+        assert gzip.decompress(response.data) == _SCRIPT_BODY
+
+    # The second `other` was a hit; the last script had been evicted by `other`.
+    assert compressions["gzip"] == 3
+
+
+def test_an_unreadable_asset_is_served_as_it_is(client, app, static_dir, monkeypatch):
+    def _unreadable(self):
+        raise OSError("gone")
+
+    monkeypatch.setattr(Path, "read_bytes", _unreadable)
+
+    response = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": "gzip"})
+
+    assert "Content-Encoding" not in response.headers
+    assert response.data == _SCRIPT_BODY
+    assert response.headers["Cache-Control"] == IMMUTABLE_CACHE_CONTROL
+
+
+def test_an_identity_etag_revalidates_a_compressed_request(client, app, static_dir):
+    identity = _get(client, app, _HASHED_SCRIPT)
+
+    revalidated = _get(
+        client,
+        app,
+        _HASHED_SCRIPT,
+        **{"Accept-Encoding": "gzip", "If-None-Match": identity.headers["ETag"]},
+    )
+
+    assert revalidated.status_code == 304
+
+
+def test_a_head_request_reports_the_encoded_length(client, app, static_dir):
+    body = _get(client, app, _HASHED_SCRIPT, **{"Accept-Encoding": "gzip"}).data
+
+    response = client.head(
+        _static_url(app, _HASHED_SCRIPT), headers={"Accept-Encoding": "gzip"}
+    )
+
+    assert response.headers["Content-Encoding"] == "gzip"
+    assert int(response.headers["Content-Length"]) == len(body)
+    assert response.data == b""
+
+
+def test_warming_compresses_every_bundle_before_any_request(static_dir, compressions):
+    warmed = flask.Flask(__name__, static_folder=str(static_dir))
+
+    register_static_asset_caching(warmed, warm=True)
+    with warmed.test_client() as client:
+        response = client.get(
+            f"/static/{_HASHED_SCRIPT}", headers={"Accept-Encoding": "zstd"}
+        )
+
+    assert response.headers["Content-Encoding"] == "zstd"
+    # The script alone: the image is not compressible and the rest are unhashed.
+    assert compressions == {"zstd": 1, "gzip": 1}

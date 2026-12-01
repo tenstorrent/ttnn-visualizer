@@ -16,13 +16,16 @@ Nothing in front of the hosted deployment compresses (its load balancer passed a
 
 import gzip
 import logging
+import mimetypes
 import re
 import threading
+from collections import OrderedDict
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import flask
 import zstd
+from flask.sessions import SecureCookieSessionInterface, SessionMixin
 from werkzeug.security import safe_join
 
 logger = logging.getLogger(__name__)
@@ -31,39 +34,66 @@ logger = logging.getLogger(__name__)
 HASHED_ASSET_PATTERN = re.compile(r"assets/[^/]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+")
 # A year is the longest max-age caches honour; `immutable` stops reload revalidation.
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+# Only a response that is the file, or a part or revalidation of it, may be kept for
+# a year: a 404 for a bundle a newer worker serves would outlive the deploy.
+IMMUTABLE_STATUSES = frozenset({200, 206, 304})
 
-ZSTD_ENCODING = "zstd"
-GZIP_ENCODING = "gzip"
-# zstd first: it decodes faster at a similar ratio. Safari and most scripts accept
-# only gzip, and a client naming neither gets the file as it is.
-SUPPORTED_ENCODINGS = (ZSTD_ENCODING, GZIP_ENCODING)
-# Compressed on the request that first asks, which holds the gevent loop: every
-# bundle at these levels took 0.12 s (zstd) and 0.17 s (gzip) in all, where zstd 19
-# took 0.83 s for plotly alone for 8% less. zstd's window never outgrows the file it
-# compresses, so a bundle under the 8 MiB window browsers accept decodes everywhere;
-# the largest, plotly, is 4.7 MB.
+# Every bundle at these levels took 0.12 s (zstd) and 0.17 s (gzip) in all, where
+# zstd 19 took 0.83 s for plotly alone for 8% less. zstd's window never outgrows the
+# file it compresses, so a bundle under the 8 MiB window browsers accept decodes
+# everywhere; the largest, plotly, is 4.7 MB.
 ZSTD_LEVEL = 10
 GZIP_LEVEL = 6
+# In preference order: zstd decodes faster at a similar ratio. Safari and most
+# scripts accept only gzip, and a client naming neither gets the file as it is.
+_COMPRESSOR_BY_ENCODING: Dict[str, Callable[[bytes], bytes]] = {
+    "zstd": lambda raw: zstd.compress(raw, ZSTD_LEVEL),
+    "gzip": lambda raw: gzip.compress(raw, compresslevel=GZIP_LEVEL, mtime=0),
+}
+SUPPORTED_ENCODINGS = tuple(_COMPRESSOR_BY_ENCODING)
 # Images and fonts in `assets/` are already compressed.
 COMPRESSIBLE_MIMETYPES = frozenset(
     {"text/css", "text/javascript", "application/javascript", "image/svg+xml"}
 )
 # Room for every bundle in both encodings several times over (about 2.5 MB per
-# encoding today), so the memo never stops serving a build it already holds.
+# encoding today). Past it the least recently served go, which only a process that
+# outlives many rebuilds of `static/` reaches.
 MAX_MEMOISED_COMPRESSED_BYTES = 64 * 1024 * 1024
 
 _CompressedKey = Tuple[str, int, int, str]
-_compressed_by_key: Dict[_CompressedKey, bytes] = {}
+_compressed_by_key: "OrderedDict[_CompressedKey, bytes]" = OrderedDict()
 _memoised_bytes = 0
 _memo_lock = threading.Lock()
+
+
+class _StaticKeepsSessionCookieInterface(SecureCookieSessionInterface):
+    """Never re-issue the session cookie on a static file.
+
+    A permanent session (hosted) is re-sent on every response, and its cookie carries
+    `instance_owner`. On a response marked `public` for a year, any shared cache put
+    in front later could replay one visitor's session to the next.
+    """
+
+    def should_set_cookie(self, app: flask.Flask, session: SessionMixin) -> bool:
+        if flask.request.endpoint == "static" and not session.modified:
+            return False
+        return super().should_set_cookie(app, session)
 
 
 def is_hashed_asset(filename: str) -> bool:
     return HASHED_ASSET_PATTERN.fullmatch(filename) is not None
 
 
-def register_static_asset_caching(app: flask.Flask) -> None:
+def register_static_asset_caching(app: flask.Flask, warm: bool = False) -> None:
+    """Install the caching hook. With `warm`, compress every bundle now.
+
+    Warming runs before the worker accepts a connection, so no request holds the
+    gevent loop while a bundle is compressed.
+    """
+    app.session_interface = _StaticKeepsSessionCookieInterface()
     app.after_request(_cache_hashed_assets)
+    if warm and app.static_folder:
+        _warm(Path(app.static_folder))
 
 
 def clear_compressed_assets() -> None:
@@ -73,6 +103,19 @@ def clear_compressed_assets() -> None:
         _memoised_bytes = 0
 
 
+def _warm(static_folder: Path) -> None:
+    assets = static_folder / "assets"
+    if not assets.is_dir():
+        return
+    for path in sorted(assets.iterdir()):
+        name = f"assets/{path.name}"
+        mimetype, _ = mimetypes.guess_type(path.name)
+        if not is_hashed_asset(name) or mimetype not in COMPRESSIBLE_MIMETYPES:
+            continue
+        for encoding in SUPPORTED_ENCODINGS:
+            _compressed(path, encoding)
+
+
 def _cache_hashed_assets(response: flask.Response) -> flask.Response:
     request = flask.request
     if request.endpoint != "static" or not request.view_args:
@@ -80,8 +123,10 @@ def _cache_hashed_assets(response: flask.Response) -> flask.Response:
     filename = request.view_args.get("filename")
     if not isinstance(filename, str) or not is_hashed_asset(filename):
         return response
+    if response.status_code not in IMMUTABLE_STATUSES:
+        return response
 
-    # Both the 200 and a 304 carry it: a 304's headers refresh the cached entry's.
+    # A 304's headers refresh the cached entry's, so it carries them too.
     response.headers["Cache-Control"] = IMMUTABLE_CACHE_CONTROL
     if response.mimetype not in COMPRESSIBLE_MIMETYPES:
         return response
@@ -102,6 +147,9 @@ def _cache_hashed_assets(response: flask.Response) -> flask.Response:
     if body is None:
         return response
 
+    # The file `send_from_directory` opened is replaced, so close it now.
+    if hasattr(response.response, "close"):
+        response.response.close()
     response.direct_passthrough = False
     response.set_data(body)
     response.headers["Content-Encoding"] = encoding
@@ -119,25 +167,31 @@ def _compressed(path: Path, encoding: str) -> Optional[bytes]:
     try:
         found = path.stat()
     except OSError:
+        logger.warning("Could not stat %s to compress it", path, exc_info=True)
         return None
     key = (str(path), found.st_mtime_ns, found.st_size, encoding)
     with _memo_lock:
         cached = _compressed_by_key.get(key)
-    if cached is not None:
-        return cached
+        if cached is not None:
+            _compressed_by_key.move_to_end(key)
+            return cached
 
     try:
         raw = path.read_bytes()
     except OSError:
-        logger.warning("Could not read %s to compress it", path)
+        logger.warning("Could not read %s to compress it", path, exc_info=True)
         return None
-    body = (
-        zstd.compress(raw, ZSTD_LEVEL)
-        if encoding == ZSTD_ENCODING
-        else gzip.compress(raw, compresslevel=GZIP_LEVEL, mtime=0)
+    body = _COMPRESSOR_BY_ENCODING[encoding](raw)
+    logger.debug(
+        "Compressed %s with %s: %d to %d bytes", path, encoding, len(raw), len(body)
     )
+    if len(body) > MAX_MEMOISED_COMPRESSED_BYTES:
+        return body
     with _memo_lock:
-        if _memoised_bytes + len(body) <= MAX_MEMOISED_COMPRESSED_BYTES:
+        while _memoised_bytes + len(body) > MAX_MEMOISED_COMPRESSED_BYTES:
+            _, evicted = _compressed_by_key.popitem(last=False)
+            _memoised_bytes -= len(evicted)
+        if key not in _compressed_by_key:
             _compressed_by_key[key] = body
             _memoised_bytes += len(body)
     return body
