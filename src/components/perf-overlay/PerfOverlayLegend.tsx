@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { NO_PERF_BAR_LABEL } from '../../definitions/PerfOverlayStatus';
 import { formatDuration } from '../../functions/formatting';
 import { PERF_GRADIENT_CSS } from '../../functions/perfOverlay';
 import 'styles/components/PerfOverlay.scss';
@@ -25,6 +26,13 @@ const PerfOverlayLegend = ({ minNs, maxNs }: PerfOverlayLegendProps) => (
         <div className='perf-overlay-legend-bounds'>
             <span>{formatDuration(minNs)}</span>
             <span>{formatDuration(maxNs)}</span>
+        </div>
+        <div className='perf-overlay-legend-unmapped'>
+            <span
+                className='perf-overlay-legend-unmapped-swatch'
+                aria-hidden='true'
+            />
+            <span className='perf-overlay-legend-unmapped-label'>{NO_PERF_BAR_LABEL}</span>
         </div>
     </div>
 );

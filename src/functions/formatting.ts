@@ -135,6 +135,8 @@ export const getSshConfigHostLabel = (host: SshConfigHost): string =>
 
 export const getCoreCountText = (numCores: number): string => `${numCores} ${numCores === 1 ? 'core' : 'cores'}`;
 
+export const getOpCountText = (opCount: number): string => `${opCount} ${opCount === 1 ? 'op' : 'ops'}`;
+
 /** A node grid as "columns x rows", the way SoC descriptors size it. */
 export const formatGridSize = (grid: { x_size: number; y_size: number }): string => `${grid.x_size}x${grid.y_size}`;
 

@@ -4148,6 +4148,54 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(swatch?.style.backgroundColor).toBe(drawnColor('6'));
         });
 
+        it('gives a hovered block the total the panel shows, not its first member', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            // Layers 2 and 3 at 20 and 30 µs, of 210 µs across the six ops; op 3 is the fourth slowest.
+            const chip = document.querySelector<HTMLElement>('.op-graph-perf-hover');
+            expect(chip).toHaveTextContent(
+                `${formatDuration(50_000)} across 2 ops · slowest op #4 of 6 · 23.8% of total`,
+            );
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(formatDuration(50_000));
+        });
+
+        it('says no perf data on the hover and in the panel for a block none of whose members has any', () => {
+            // Only the prefix and suffix have rows, so the overlay is ready and both blocks are unmapped.
+            renderGraph(
+                REPEAT_OPERATION_LIST,
+                REPEAT_PERF_ROWS.filter((row) => row.id === 1 || row.id === 6),
+            );
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [] });
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent(NO_PERF_DATA_LABEL);
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(NO_PERF_DATA_LABEL);
+        });
+
+        it('ranks a hovered block as its slowest-operations badge does', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+            enableHotOpsMarking();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            expect(hotRankOf(FIRST_BLOCK_ID)).toBe(4);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent('slowest op #4 of 6');
+        });
+
         it("unrolls the block a row's op is folded into, and leads to the op itself (#2086)", () => {
             renderFoldedWithPerf();
             enableOverlay();

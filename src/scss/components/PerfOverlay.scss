@@ -5,6 +5,10 @@
 @use '../definitions/colours' as *;
 @use '../mixins/graphChromeChip' as *;
 
+$legend-mark-height: 10px;
+$legend-mark-radius: 2px;
+$legend-secondary-opacity: 0.75;
+
 // Appearance only. Placement stays with each graph view, whose panel widths and
 // stacking contexts differ, so the legend is positioned where it's used.
 .perf-overlay-legend {
@@ -23,15 +27,34 @@
 
 .perf-overlay-legend-gradient {
     width: 160px;
-    height: 10px;
-    border-radius: 2px;
+    height: $legend-mark-height;
+    border-radius: $legend-mark-radius;
 }
 
 .perf-overlay-legend-bounds {
     display: flex;
     justify-content: space-between;
     width: 160px;
-    opacity: 0.75;
+    opacity: $legend-secondary-opacity;
+}
+
+.perf-overlay-legend-unmapped {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.perf-overlay-legend-unmapped-label {
+    opacity: $legend-secondary-opacity;
+}
+
+// An op node with nothing drawn on it, so the key matches what the canvas shows.
+.perf-overlay-legend-unmapped-swatch {
+    flex-shrink: 0;
+    width: 18px;
+    height: $legend-mark-height;
+    border-radius: $legend-mark-radius;
+    background-color: var(--graph-normal);
 }
 
 .perf-overlay-op-metric {
