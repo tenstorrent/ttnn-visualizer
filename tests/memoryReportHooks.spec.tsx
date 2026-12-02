@@ -25,13 +25,18 @@ import {
     useGetL1SmallMarker,
     useOperationBuffers,
     useOperationDetails,
+    useOperationSummaries,
     useOperationsList,
     useReportErrors,
     useReportMetadata,
     useReportSourceFiles,
     useTensors,
 } from '../src/hooks/useAPI';
-import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import {
+    OPERATIONS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 import { activeProfilerReportAtom } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
@@ -63,6 +68,7 @@ const BODIES: Record<string, unknown> = {
         buffers: [],
     },
     [`${Endpoints.OPERATION_BUFFERS}/${OPERATION_ID}`]: { id: OPERATION_ID, buffers: [] },
+    [Endpoints.OPERATION_SUMMARIES]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
     [Endpoints.REPORT_METADATA]: {},
     [Endpoints.DEVICES]: [{ device_id: 0 }],
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
@@ -90,6 +96,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useGetClusterDescription', () => useGetClusterDescription(), ['get-cluster-description', REMOTE_REPORT.path]],
     ['useOperationsList', () => useOperationsList(), [OPERATIONS_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useOperationSummaries', () => useOperationSummaries(), [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportErrors', () => useReportErrors(), ['get-report-errors', REMOTE_REPORT.path]],
     [
         'useOperationDetails',

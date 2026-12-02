@@ -79,7 +79,7 @@ vi.mock('../src/hooks/useAPI', async (importOriginal) => ({
     useGetDeviceOperationListPerf: () => [],
     useOpToPerfIdFiltered: () => [],
     useOperationListRange: () => null,
-    useOperationsList: () => {
+    useOperationSummaries: () => {
         useAtomValue(responsesAtom);
         const path = useAtomValue(activeProfilerReportAtom)?.path;
 

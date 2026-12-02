@@ -12,8 +12,11 @@ export interface DeviceOperationMapping {
     name: string;
     id: number;
     operationName: string;
-    /** The `function_start` node of the device operation's scope in the operation's captured graph. */
-    startNodeId: number;
+    /**
+     * The `function_start` node of the device operation's scope in the operation's captured graph,
+     * or `null` when that node has no usable id.
+     */
+    startNodeId: number | null;
     perfData?: PerfTableRow;
 }
 

@@ -28,6 +28,8 @@ import {
     Instance,
     OperationDescription,
     OperationDetailsData,
+    OperationSummariesResponse,
+    OperationSummary,
     ReportError,
     ReportMetadataResponse,
     ReportSourceFiles,
@@ -60,7 +62,7 @@ import { OperationHardwareCounters } from '../model/HardwareCounters';
 import { L1PressureResult } from '../model/L1Pressure';
 import { buildL1PressureResult } from '../functions/l1Pressure';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
-import { getDeviceOperationNames, getLinkableDeviceOperations } from '../functions/linkableDeviceOperations';
+import { getDeviceOperationNames } from '../functions/linkableDeviceOperations';
 import { normalizeBufferPagesResponse } from '../functions/normalizeBufferPagesResponse';
 import { filterByOperationRange, isInOperationRange } from '../functions/filterByOperationRange';
 import {
@@ -117,6 +119,7 @@ import {
     OPERATIONS_QUERY_KEY,
     OPERATION_BUFFERS_QUERY_KEY,
     OPERATION_DETAIL_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
     PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     PERFORMANCE_REPORT_QUERY_KEYS,
@@ -692,6 +695,28 @@ export const useOperationsList = () => {
     });
 };
 
+// The server sends every operation as one page until #1574, which must follow the cursor here
+const fetchOperationSummaries = async (reportId: string | null): Promise<OperationSummary[]> =>
+    (await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId)).operations;
+
+/**
+ * @description What the app shell reads of every operation: no captured graphs or stack trace
+ * text, so a route that shows no per-op detail never downloads them. Reach for
+ * `useOperationsList` only where a view renders more than these fields. #2460
+ */
+export const useOperationSummaries = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<OperationSummary[], AxiosError>({
+        queryFn: () =>
+            activeProfilerReport !== null
+                ? fetchOperationSummaries(getFolderReportId(activeProfilerReport))
+                : Promise.resolve([]),
+        queryKey: [OPERATION_SUMMARIES_QUERY_KEY, activeProfilerReport?.path],
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
 const fetchReportErrors = async (reportId: string | null): Promise<ReportError[]> =>
     fetchMemoryReportData<ReportError[]>(Endpoints.ERRORS, reportId);
 
@@ -707,7 +732,7 @@ export const useReportErrors = () => {
 };
 
 export const useOperationListRange = (): NumberRange | null => {
-    const response = useOperationsList();
+    const response = useOperationSummaries();
 
     return useMemo(
         () => (response?.data?.length ? [response.data?.[0].id, response.data?.[response.data.length - 1].id] : null),
@@ -899,34 +924,36 @@ export const useGetDeviceOperationsListByOp = () => {
 // instance per virtualised row, so `useMemo` would rebuild both order candidates
 // and rerun the O(rows) match for each. The inputs are shared React Query results.
 // Callers must not mutate the derived values — they share them now.
+// The linkable device operations come from the operation summaries, which the server derives
+// with the port of `getLinkableDeviceOperations`, so the link needs no captured graph (#2460).
 // The agent tools build the same two orders in `device_operation_orders`
 // (`backend/ttnn_visualizer/agent/linking.py`); mirror a change there.
 const getDeviceOperationOrderCandidates = memoiseLatest(
-    (operations?: OperationDescription[]): DeviceOperationOrderCandidates => {
+    (summaries?: OperationSummary[]): DeviceOperationOrderCandidates => {
         const functionStartOperations: DeviceOperationMapping[] = [];
         const functionEndOperations: DeviceOperationMapping[] = [];
 
-        if (!operations) {
+        if (!summaries) {
             return { functionStartOperations, functionEndOperations };
         }
 
-        for (const operation of operations) {
-            const { starts, ends } = getLinkableDeviceOperations(operation.device_operations);
+        for (const summary of summaries) {
+            const { starts, ends } = summary.linkable_device_operations;
 
-            for (const { name, startNodeId } of starts) {
+            for (const { name, start_node_id: startNodeId } of starts) {
                 functionStartOperations.push({
                     name,
-                    id: operation.id,
-                    operationName: operation.name,
+                    id: summary.id,
+                    operationName: summary.name,
                     startNodeId,
                 });
             }
 
-            for (const { name, startNodeId } of ends) {
+            for (const { name, start_node_id: startNodeId } of ends) {
                 functionEndOperations.push({
                     name,
-                    id: operation.id,
-                    operationName: operation.name,
+                    id: summary.id,
+                    operationName: summary.name,
                     startNodeId,
                 });
             }
@@ -1065,7 +1092,7 @@ export const refreshLocalComparisonReport = (queryClient: QueryClient, name: str
 };
 
 /**
- * Forgets what is cached of one memory report's operations, metadata and source files, so the
+ * Forgets what is cached of one memory report's operations, their summaries, metadata and source files, so the
  * next read of each asks the server again. All are keyed by folder path alone and never go
  * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
  * the server has since recovered from, or another location's report with the same folder name,
@@ -1077,15 +1104,18 @@ export const refreshLocalComparisonReport = (queryClient: QueryClient, name: str
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
     Promise.all([
-        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
-            queryClient.resetQueries({ queryKey: [key, path], exact: true }),
-        ),
+        ...[
+            OPERATIONS_QUERY_KEY,
+            OPERATION_SUMMARIES_QUERY_KEY,
+            REPORT_METADATA_QUERY_KEY,
+            REPORT_SOURCE_FILES_QUERY_KEY,
+        ].map((key) => queryClient.resetQueries({ queryKey: [key, path], exact: true })),
         queryClient.resetQueries({ queryKey: getSourceFileAvailabilityReportKey(path) }),
     ]);
 
 export const useGetDeviceOperationListPerf = () => {
-    const { data: operations } = useOperationsList();
-    const deviceOperationOrderCandidates = getDeviceOperationOrderCandidates(operations);
+    const { data: summaries } = useOperationSummaries();
+    const deviceOperationOrderCandidates = getDeviceOperationOrderCandidates(summaries);
     const { data: devices } = useDevices();
     const { data } = useLinkedPerformanceReport();
 
