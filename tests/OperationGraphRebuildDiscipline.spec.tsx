@@ -313,7 +313,7 @@ import {
 } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
-import { NODE_ZOOM_VAR } from '../src/components/operation-graph/opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
@@ -933,11 +933,11 @@ describe('OperationGraphReactFlow perf overlay report scope', () => {
 // The SCSS divides the perf bar's floor and the rank badge's size by this property to hold an
 // on-screen size at overview zoom. `opGraphPerfBarStyles.spec.ts` asserts the stylesheet reads it;
 // these assert something writes it, so the compensation cannot go dead silently.
-describe('OperationGraphReactFlow node zoom compensation', () => {
+describe('OperationGraphReactFlow zoom compensation', () => {
     const graphRoot = (container: HTMLElement) =>
         container.querySelector<HTMLElement>('.operation-graph-react-flow') as HTMLElement;
 
-    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(NODE_ZOOM_VAR);
+    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(GRAPH_ZOOM_VAR);
 
     it('publishes the current zoom when the overlay turns on', () => {
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
@@ -1028,7 +1028,7 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
     });
 
     it('never publishes a zero, which would invalidate the bar geometry', () => {
-        // The bar sizes with `calc(2px / var(--op-graph-node-zoom))`: invalid at 0,
+        // The bar sizes with `calc(2px / var(--op-graph-zoom))`: invalid at 0,
         // so the declaration would drop and the bar vanish at MIN_ZOOM. Absolute
         // quantisation steps round the whole overview range to zero.
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);

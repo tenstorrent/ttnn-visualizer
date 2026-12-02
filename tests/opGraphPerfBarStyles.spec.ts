@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { getRuleBody, getStylesheet } from './helpers/stylesheets';
 
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
-import { NODE_ZOOM_VAR } from '../src/components/operation-graph/opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 
 // jsdom doesn't compile SCSS, so a rendered node carries the class but none of
 // its declarations. Same approach as `opGraphNodeStyles.spec.ts`.
@@ -24,7 +24,7 @@ const varRef = (name: string, fallback?: string) =>
 
 // `prop` set to a pixel size divided by the published zoom, unscaled when none is.
 const dividesByZoom = (prop: string) =>
-    new RegExp(`${prop}:.*calc\\(\\s*\\d+px\\s*/\\s*${varRef(NODE_ZOOM_VAR, '1')}\\s*\\)`);
+    new RegExp(`${prop}:.*calc\\(\\s*\\d+px\\s*/\\s*${varRef(GRAPH_ZOOM_VAR, '1')}\\s*\\)`);
 
 describe('perf overlay bar geometry', () => {
     it('is taken out of the node flow so toggling the overlay cannot relayout the graph', () => {
@@ -91,8 +91,8 @@ describe('perf overlay bar zoom floor', () => {
         // fallback is the resting state: 1:1 size, not a collapse to zero.
         const body = ruleBody(PERF_BAR);
 
-        expect(body).not.toMatch(new RegExp(varRef(NODE_ZOOM_VAR)));
-        expect(body).toMatch(new RegExp(varRef(NODE_ZOOM_VAR, '1')));
+        expect(body).not.toMatch(new RegExp(varRef(GRAPH_ZOOM_VAR)));
+        expect(body).toMatch(new RegExp(varRef(GRAPH_ZOOM_VAR, '1')));
     });
 });
 

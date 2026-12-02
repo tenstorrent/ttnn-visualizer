@@ -103,7 +103,7 @@ import {
     type OpGraphSourceOperation,
 } from './opGraphTypes';
 import { fusedActivationOf } from './opGraphFusedActivation';
-import { NODE_ZOOM_VAR, getQuantisedNodeZoom } from './opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR, getQuantisedGraphZoom } from './opGraphZoom';
 import { fanIdOf, fanIdsCovering, weightFanMembersOf } from './opGraphWeightFans';
 import { type MemberBearingNode, summariseMemberDeviceTime } from './opGraphMemberTime';
 import { OpGraphGrouping } from './opGraphTypes';
@@ -1635,25 +1635,25 @@ const OperationGraphInner = ({
     // Zoom goes straight to the DOM: it changes every wheel frame, and through
     // state it would re-render the whole graph per frame to move one bar or badge.
     // `OpGraphEdge` can afford `useStore` only because it selects a boolean.
-    const isNodeZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive;
+    const isGraphZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive;
     useEffect(() => {
         const container = containerRef.current;
-        if (container === null || !isNodeZoomPublished) {
+        if (container === null || !isGraphZoomPublished) {
             return undefined;
         }
         let lastZoom: number | null = null;
         const writeZoom = (zoom: number) => {
-            const quantised = getQuantisedNodeZoom(zoom);
+            const quantised = getQuantisedGraphZoom(zoom);
             if (quantised !== lastZoom) {
                 lastZoom = quantised;
-                container.style.setProperty(NODE_ZOOM_VAR, String(quantised));
+                container.style.setProperty(GRAPH_ZOOM_VAR, String(quantised));
             }
         };
         writeZoom(flowStore.getState().transform[2]);
         // No selector support in the vanilla store, so every change calls back
         // and the guard above keeps it to one write per zoom bucket.
         return flowStore.subscribe((state) => writeZoom(state.transform[2]));
-    }, [isNodeZoomPublished, flowStore]);
+    }, [isGraphZoomPublished, flowStore]);
 
     const isCriticalPathActive = isCriticalPathEnabled && isPerfReady;
 
