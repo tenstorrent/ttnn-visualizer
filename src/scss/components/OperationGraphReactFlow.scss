@@ -19,6 +19,9 @@ $panel-margin: 15px;
 $minimap-margin-left: 56px;
 $minimap-width: 200px;
 
+// In graph units at working zoom, and in screen px once the path is held at overview. #1902
+$critical-path-edge-width: 3;
+
 .operation-graph-react-flow {
     position: relative;
     width: 100%;
@@ -92,11 +95,11 @@ $minimap-width: 200px;
             // Dividing by live zoom holds the on-screen size, and the 100%
             // ceiling degrades to a full-node fill rather than vanishing — so at
             // overview zoom perf deliberately outranks the I/O highlight. #1610
-            min-width: max(3px, calc(2px / var(--op-graph-node-zoom, 1)));
+            min-width: max(3px, calc(2px / var(--op-graph-zoom, 1)));
             width: calc(var(--op-graph-perf-scale, 0) * 100%);
 
             // The node's 4px bottom padding, before the bar clips descenders.
-            height: min(100%, max(4px, calc(4px / var(--op-graph-node-zoom, 1))));
+            height: min(100%, max(4px, calc(4px / var(--op-graph-zoom, 1))));
 
             // No custom property means no perf row, so no bar — "no data" must
             // not read as "fastest op".
@@ -366,7 +369,7 @@ $minimap-width: 200px;
         border-radius: 999px;
         background-color: var(--graph-hot-rank);
         color: var(--graph-hot-rank-ink);
-        font-size: clamp(11px, calc(11px / var(--op-graph-node-zoom, 1)), 40px);
+        font-size: clamp(11px, calc(11px / var(--op-graph-zoom, 1)), 40px);
         font-variant-numeric: tabular-nums;
         font-weight: 700;
         line-height: 1.1;
@@ -460,7 +463,15 @@ $minimap-width: 200px;
     // input/output colour instead of the path recolouring them mid-click.
     .react-flow__edge.op-graph-edge-critical-path .react-flow__edge-path {
         stroke: var(--graph-critical-path-edge);
-        stroke-width: 3;
+        stroke-width: $critical-path-edge-width;
+    }
+
+    // 3 graph units is 0.06px at MIN_ZOOM, so below the edge-label zoom the path holds 3 screen px instead. #1902
+    .react-flow__edge.op-graph-edge-critical-path .react-flow__edge-path.op-graph-edge-overview {
+        stroke-width: calc($critical-path-edge-width * 1px / var(--op-graph-zoom, 1));
+
+        // Every edge shares one marker sized in stroke widths, so the arrowhead would balloon with it.
+        marker-end: none;
     }
 
     .react-flow__edge.op-graph-edge-input .react-flow__edge-path {
