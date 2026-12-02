@@ -25,6 +25,9 @@ type BucketCustomData = [string, number, string];
 
 const PLOT_CONFIG = { displayModeBar: false, responsive: true };
 
+// Without a size of its own, Plotly's container collapses to nothing when a selection redraws the chart.
+const PLOT_STYLE = { width: '100%', height: ALLOCATION_SIZE_HISTOGRAM_HEIGHT };
+
 // Hover text is Plotly's pseudo-HTML, and operation names can carry C++ template brackets.
 const escapeHoverText = (text: string): string =>
     text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -180,6 +183,7 @@ function AllocationSizeHistogram({
                 config={PLOT_CONFIG}
                 onClick={handleClick}
                 useResizeHandler
+                style={PLOT_STYLE}
             />
         </div>
     );

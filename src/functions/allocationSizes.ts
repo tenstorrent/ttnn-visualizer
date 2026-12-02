@@ -136,10 +136,28 @@ export const getSizeBucketExponent = (bytes: number): number => {
 export const isSmallAllocationBucket = (bucket: Pick<AllocationSizeBucket, 'maxBytes'>): boolean =>
     bucket.maxBytes <= SMALL_ALLOCATION_THRESHOLD_BYTES;
 
-const recordOfKinds = <T>(makeValue: () => T): Record<AllocationKind, T> =>
-    Object.fromEntries(ALLOCATION_KINDS.map((kind) => [kind, makeValue()])) as Record<AllocationKind, T>;
+const recordOfKinds = <T>(makeValue: (kind: AllocationKind) => T): Record<AllocationKind, T> =>
+    Object.fromEntries(ALLOCATION_KINDS.map((kind) => [kind, makeValue(kind)])) as Record<AllocationKind, T>;
 
-/** Samples keep input order, so allocations listed chronologically sample the earliest of each kind. */
+/**
+ * The earliest few of each kind, those holding a tensor first: a hover listing "Buffer" three
+ * times says less than one naming a tensor. Input order is chronological within each kind.
+ */
+const getSamples = (allocations: readonly Allocation[]): Record<AllocationKind, Allocation[]> => {
+    const withTensor = recordOfKinds<Allocation[]>(() => []);
+    const withoutTensor = recordOfKinds<Allocation[]>(() => []);
+
+    allocations.forEach((allocation) => {
+        const samples = (allocation.tensorId !== null ? withTensor : withoutTensor)[allocation.kind];
+
+        if (samples.length < SAMPLES_PER_BUCKET_SEGMENT) {
+            samples.push(allocation);
+        }
+    });
+
+    return recordOfKinds((kind) => [...withTensor[kind], ...withoutTensor[kind]].slice(0, SAMPLES_PER_BUCKET_SEGMENT));
+};
+
 export const buildAllocationSizeHistogram = (allocations: readonly Allocation[]): AllocationSizeHistogram => {
     if (allocations.length === 0) {
         return { buckets: [], totalCount: 0, smallCount: 0, kinds: [] };
@@ -155,28 +173,21 @@ export const buildAllocationSizeHistogram = (allocations: readonly Allocation[])
         maxExponent = Math.max(maxExponent, exponent);
     });
 
-    const buckets: AllocationSizeBucket[] = Array.from({ length: maxExponent - minExponent + 1 }, (_, offset) => ({
+    const allocationsByBucket = Array.from({ length: maxExponent - minExponent + 1 }, (): Allocation[] => []);
+
+    allocations.forEach((allocation, index) => {
+        allocationsByBucket[exponents[index] - minExponent].push(allocation);
+    });
+
+    const buckets: AllocationSizeBucket[] = allocationsByBucket.map((bucketAllocations, offset) => ({
         exponent: minExponent + offset,
         minBytes: 2 ** (minExponent + offset),
         maxBytes: 2 ** (minExponent + offset + 1),
-        allocations: [],
-        countByKind: recordOfKinds(() => 0),
-        samplesByKind: recordOfKinds<Allocation[]>(() => []),
+        allocations: bucketAllocations,
+        countByKind: recordOfKinds((kind) => bucketAllocations.filter((allocation) => allocation.kind === kind).length),
+        samplesByKind: getSamples(bucketAllocations),
     }));
-    const presentKinds = new Set<AllocationKind>();
-
-    allocations.forEach((allocation, index) => {
-        const bucket = buckets[exponents[index] - minExponent];
-        const samples = bucket.samplesByKind[allocation.kind];
-
-        bucket.allocations.push(allocation);
-        bucket.countByKind[allocation.kind] += 1;
-        presentKinds.add(allocation.kind);
-
-        if (samples.length < SAMPLES_PER_BUCKET_SEGMENT) {
-            samples.push(allocation);
-        }
-    });
+    const presentKinds = new Set(allocations.map((allocation) => allocation.kind));
 
     const smallCount = buckets
         .filter(isSmallAllocationBucket)
