@@ -7,6 +7,7 @@ import { buildVisibleGraph } from '../src/components/mlir/mlirGraphBuilder';
 import { buildGraphIndex } from '../src/components/mlir/mlirGraphIndexBuilder';
 import type { BuiltGraph, WorkerEdge, WorkerNode } from '../src/components/mlir/mlirGraphTypes';
 import { assertBuiltGraphInvariants } from './mlirFixtures/invariants';
+import { makeNode } from './mlirFixtures/builders';
 import {
     aboveSectionThreshold,
     crossNamespaceEdge,
@@ -147,6 +148,27 @@ test('buildVisibleGraph chains parentId for nested expanded namespaces', () => {
     // Middle group's parentId points at the outer group.
     const middleGroup = graph.nodes.find((n) => n.id === 'group:func.func_main/stablehlo.while_0')!;
     expect(middleGroup.parentId).toBe('group:func.func_main');
+});
+
+// Every expanded group nested in an expanded parent is placed inside it, not
+// only the first one found. #1748
+test('buildVisibleGraph nests every expanded sibling group inside its expanded parent', () => {
+    const graph = build(
+        [
+            makeNode({ id: 'func_op', label: 'func.func', namespace: 'func.func_main' }),
+            makeNode({ id: 'while_a', label: 'stablehlo.while', namespace: 'func.func_main/stablehlo.while_0' }),
+            makeNode({ id: 'body_a', label: 'stablehlo.add', namespace: 'func.func_main/stablehlo.while_0' }),
+            makeNode({ id: 'while_b', label: 'stablehlo.while', namespace: 'func.func_main/stablehlo.while_1' }),
+            makeNode({ id: 'body_b', label: 'stablehlo.add', namespace: 'func.func_main/stablehlo.while_1' }),
+        ],
+        ['func.func_main', 'func.func_main/stablehlo.while_0', 'func.func_main/stablehlo.while_1'],
+    );
+
+    const nestedGroups = getGroupNodes(graph).filter((n) => n.parentId === 'group:func.func_main');
+    expect(nestedGroups.map((n) => n.id).sort()).toEqual([
+        'group:func.func_main/stablehlo.while_0',
+        'group:func.func_main/stablehlo.while_1',
+    ]);
 });
 
 // 4.2.9 — group nodes expose nodeCount + displayName for header rendering.
