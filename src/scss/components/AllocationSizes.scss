@@ -24,6 +24,11 @@
         display: flex;
         align-items: center;
         gap: 12px;
+
+        // A switch keeps Blueprint's control margin below it, which lifts it off the row's centre line.
+        .global-switch {
+            margin-bottom: 0;
+        }
     }
 
     .allocation-sizes-count {
