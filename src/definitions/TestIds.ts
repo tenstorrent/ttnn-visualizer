@@ -119,6 +119,7 @@ export const TEST_IDS = Object.freeze({
 
     // General UI
     LOADING_SPINNER: 'loading-spinner',
+    ROUTE_LOADING_FALLBACK: 'route-loading-fallback',
     ERROR_MESSAGE: 'error-message',
     SUCCESS_MESSAGE: 'success-message',
     TOAST_FILENAME: 'toast-filename',

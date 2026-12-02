@@ -34,7 +34,6 @@ import {
     useNodesState,
     useReactFlow,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
 import { useAtom } from 'jotai';
 
 import { GraphBundle } from '../../model/MLIRJsonModel';
