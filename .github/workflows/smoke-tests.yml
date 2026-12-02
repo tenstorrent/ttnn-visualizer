@@ -178,7 +178,10 @@ jobs:
       - name: Generate a conforming SECRET_KEY
         run: |
           set -euo pipefail
-          echo "SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" >> "${GITHUB_ENV}"
+          # Throwaway key for this run only; masked so it never appears in the log.
+          key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          echo "::add-mask::${key}"
+          echo "SECRET_KEY=${key}" >> "${GITHUB_ENV}"
 
       - name: Preflight accepts a conforming hosted environment
         run: |
