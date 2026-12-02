@@ -313,7 +313,7 @@ import {
 } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
-import { NODE_ZOOM_VAR } from '../src/components/operation-graph/opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
@@ -930,14 +930,20 @@ describe('OperationGraphReactFlow perf overlay report scope', () => {
     });
 });
 
-// The SCSS divides the perf bar's floor and the rank badge's size by this property to hold an
-// on-screen size at overview zoom. `opGraphPerfBarStyles.spec.ts` asserts the stylesheet reads it;
-// these assert something writes it, so the compensation cannot go dead silently.
-describe('OperationGraphReactFlow node zoom compensation', () => {
+// The perf bar, the rank badge and the critical path's overview stroke divide by this to hold a screen size.
+// `opGraphPerfBarStyles.spec.ts` and `opGraphNodeStyles.spec.ts` check the SCSS reads it; these, that something writes it.
+describe('OperationGraphReactFlow zoom compensation', () => {
     const graphRoot = (container: HTMLElement) =>
         container.querySelector<HTMLElement>('.operation-graph-react-flow') as HTMLElement;
 
-    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(NODE_ZOOM_VAR);
+    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(GRAPH_ZOOM_VAR);
+
+    // Bucketed, so near the zoom rather than equal to it: the contract is the tolerance, not the bucket boundaries.
+    const expectPublishedNear = (container: HTMLElement, zoom: number) => {
+        const published = Number(publishedZoom(container));
+        expect(published).toBeGreaterThan(zoom * 0.95);
+        expect(published).toBeLessThan(zoom * 1.05);
+    };
 
     it('publishes the current zoom when the overlay turns on', () => {
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
@@ -975,11 +981,7 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.3);
 
-        // Bucketed, so the nearest bucket rather than 0.3 exactly. The contract is
-        // the tolerance, not the bucket boundaries.
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
     });
 
     it('republishes for the badges alone when a gesture crosses a bucket', () => {
@@ -988,22 +990,21 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.3);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
     });
 
-    it('keeps publishing for the badges once the overlay is switched off', () => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
+    it.each<[string, () => void]>([
+        ['the badges', enableHotOpsMarking],
+        ['the critical path', enableCriticalPath],
+    ])('keeps publishing for %s once the overlay is switched off', (_, turnOn) => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
         enableOverlay();
-        enableHotOpsMarking();
+        turnOn();
 
         fireEvent.click(overlaySwitch());
         setFlowZoom(0.3);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
         // The input that kept it changed, so it must neither drop nor double the subscription.
         expect(flowStoreListeners.size).toBe(1);
     });
@@ -1028,7 +1029,7 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
     });
 
     it('never publishes a zero, which would invalidate the bar geometry', () => {
-        // The bar sizes with `calc(2px / var(--op-graph-node-zoom))`: invalid at 0,
+        // The bar sizes with `calc(2px / var(--op-graph-zoom))`: invalid at 0,
         // so the declaration would drop and the bar vanish at MIN_ZOOM. Absolute
         // quantisation steps round the whole overview range to zero.
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
@@ -1036,38 +1037,58 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.02);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0);
-        expect(published).toBeLessThan(0.02 * 1.05);
+        expectPublishedNear(container, 0.02);
     });
 
-    it('unsubscribes when the overlay is switched off', () => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
-        enableOverlay();
+    it.each<[string, () => void, () => void]>([
+        ['the overlay is switched off', enableOverlay, () => fireEvent.click(overlaySwitch())],
+        ['marking is unticked with the overlay off', enableHotOpsMarking, () => fireEvent.click(markSwitch())],
+        ['the list goes off with marking on', enableHotOpsMarking, () => fireEvent.click(hotOpsSwitch())],
+        ['the critical path is switched off', enableCriticalPath, () => fireEvent.click(criticalPathSwitch())],
+    ])('unsubscribes when %s', (_, turnOn, turnOff) => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        turnOn();
         setFlowZoom(2);
         const lastPublished = publishedZoom(container);
-
-        fireEvent.click(overlaySwitch());
-        setFlowZoom(0.5);
-
-        expect(flowStoreListeners.size).toBe(0);
-        expect(publishedZoom(container)).toBe(lastPublished);
-    });
-
-    it.each<[string, () => void]>([
-        ['marking is unticked with the overlay off', () => fireEvent.click(markSwitch())],
-        ['the list goes off with marking on', () => fireEvent.click(hotOpsSwitch())],
-    ])('unsubscribes when %s', (_, turnOff) => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
-        enableHotOpsMarking();
-        setFlowZoom(2);
-        const lastPublished = publishedZoom(container);
+        expect(lastPublished).not.toBe('');
 
         turnOff();
         setFlowZoom(0.5);
 
         expect(flowStoreListeners.size).toBe(0);
         expect(publishedZoom(container)).toBe(lastPublished);
+    });
+
+    it('publishes the current zoom as the critical path turns on, which holds its width with it (#1902)', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        setFlowZoom(0.05);
+        expect(publishedZoom(container)).toBe('');
+
+        enableCriticalPath();
+
+        // No zoom event since the switch, so this is the toggle's own write rather than the subscriber's.
+        expectPublishedNear(container, 0.05);
+    });
+
+    it('republishes for the critical path alone when a gesture crosses a bucket', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+
+        setFlowZoom(0.05);
+
+        expectPublishedNear(container, 0.05);
+    });
+
+    it('hands React Flow nothing new when a zoom takes the path into overview', () => {
+        // Only the subscription is live here (`useStore` is a static stub), so this pins that it sets no state.
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        const rendersBefore = flowRenders.length;
+
+        setFlowZoom(0.05);
+        setFlowZoom(1);
+
+        expect(flowRenders).toHaveLength(rendersBefore);
     });
 
     it('drops the badges and the subscription when the perf data goes', () => {
@@ -1078,6 +1099,16 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
         rerender(graphElement(OPERATION_LIST));
 
         expect(hotRankBadges()).toEqual([]);
+        expect(flowStoreListeners.size).toBe(0);
+    });
+
+    it('drops the subscription for the critical path when the perf data goes', () => {
+        const { rerender } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        expect(flowStoreListeners.size).toBe(1);
+
+        rerender(graphElement(BRANCHING_OPERATION_LIST));
+
         expect(flowStoreListeners.size).toBe(0);
     });
 });
@@ -2215,6 +2246,22 @@ describe('OperationGraphReactFlow critical path rendering', () => {
         expect(nodes.some((node) => hasClass(node, 'op-graph-node-critical-path'))).toBe(false);
         expect(edges.some((edge) => hasClass(edge, 'op-graph-edge-critical-path'))).toBe(false);
         expect(screen.queryByLabelText('Critical path summary')).toBeNull();
+    });
+
+    it('re-creates only the edges on the path, and keeps their shared arrowhead', () => {
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        const before = lastFlowRender().edges;
+
+        enableCriticalPath();
+
+        const after = lastFlowRender().edges;
+        expect(edgeBetween(after, '1', '3')).not.toBe(edgeBetween(before, '1', '3'));
+        expect(edgeBetween(after, '3', '4')).not.toBe(edgeBetween(before, '3', '4'));
+        expect(edgeBetween(after, '1', '2')).toBe(edgeBetween(before, '1', '2'));
+        expect(edgeBetween(after, '2', '4')).toBe(edgeBetween(before, '2', '4'));
+        // A per-edge marker would mean a fresh object per path edge on each toggle; the stylesheet drops it instead. #1902
+        expect(edgeBetween(after, '1', '3').markerEnd).toBe(edgeBetween(before, '1', '3').markerEnd);
+        expect(edgeBetween(after, '3', '4').markerEnd).toBe(edgeBetween(before, '3', '4').markerEnd);
     });
 
     it('does not retraverse the graph when React Flow replaces the edge array', () => {
