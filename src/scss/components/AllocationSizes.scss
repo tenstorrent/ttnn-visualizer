@@ -50,24 +50,29 @@
         vertical-align: middle;
     }
 
-    .allocation-table-sort {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 0;
-        border: 0;
-        background: none;
-        color: inherit;
-        font: inherit;
-        cursor: pointer;
-
-        .bp6-icon {
-            opacity: 0.3;
+    .allocation-table-header {
+        .bp6-button {
+            width: 100%;
+            padding-left: 2px;
+            padding-right: 2px;
+            background-color: transparent;
         }
 
-        .is-active,
-        &:hover .bp6-icon,
-        &:focus-visible .bp6-icon {
+        .bp6-button-text {
+            display: flex;
+            flex-grow: 1;
+            justify-content: space-between;
+        }
+
+        .header-label {
+            font-weight: 600;
+        }
+    }
+
+    .sort-icon {
+        opacity: 0.2;
+
+        &.is-active {
             opacity: 1;
         }
     }

@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { formatSize } from './math';
+import { BINARY_SIZE_UNITS, formatSize } from './math';
 import { TensorMemoryLayout } from '../model/MemoryConfig';
 import { SshConfigHost } from '../model/SshConfigHost';
 
@@ -126,7 +126,6 @@ export const formatNonZeroShareOfTotal = (part: number, total: number): string =
         : formatShareOfTotal(part, total);
 };
 
-const BINARY_SIZE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
 const BINARY_UNIT_EXPONENT_STEP = 10;
 
 /** 2^exponent bytes, exact: `formatMemorySize` prints 2^20 as "1.00 MiB", which reads as rounded. */
@@ -139,6 +138,14 @@ export const formatPowerOfTwoBytes = (exponent: number): string => {
 /** The half-open range [2^exponent, 2^(exponent + 1)) one log2 size bucket covers. */
 export const formatPowerOfTwoBytesRange = (exponent: number): string =>
     `${formatPowerOfTwoBytes(exponent)} – ${formatPowerOfTwoBytes(exponent + 1)}`;
+
+/** Plotly reads hover and label text as pseudo-HTML, and operation names can carry C++ template brackets. */
+export const escapePlotlyText = (text: string): string =>
+    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/** "40 ttnn.add", or the bare id when the report names no such operation. */
+export const formatOperationIdAndName = (operationId: number, name: string | undefined): string =>
+    name === undefined ? String(operationId) : `${operationId} ${name}`;
 
 /** Remote folder sync timestamps are Unix epoch seconds. */
 export const getUTCFromEpoch = (epoch: number): Date => new Date(epoch * 1000);

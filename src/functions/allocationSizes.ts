@@ -9,9 +9,11 @@ import {
     SAMPLES_PER_BUCKET_SEGMENT,
     SMALL_ALLOCATION_THRESHOLD_BYTES,
 } from '../definitions/AllocationSizes';
-import { Allocation, AllocationSizeBucket, AllocationSizeHistogram } from '../model/AllocationSizes';
+import { Allocation, AllocationSizeBucket, AllocationSizeHistogramData } from '../model/AllocationSizes';
 import { Buffer, BuffersByOperation, NodeType, Operation } from '../model/APIData';
 import { TensorsByOperationByAddress } from '../model/BufferSummary';
+import { formatOperationIdAndName } from './formatting';
+import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
 export interface BufferAllocationSource {
     kind: BufferAllocationKind;
@@ -86,7 +88,6 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
     return allocations;
 };
 
-/** A `globally_allocated` CB is a view onto an L1 tensor already counted as a buffer, not an allocation. #1651 */
 export const getCircularBufferAllocations = (
     operations: readonly Pick<Operation, 'id' | 'device_operations'>[],
 ): Allocation[] => {
@@ -98,11 +99,10 @@ export const getCircularBufferAllocations = (
                 return;
             }
 
-            const { address: rawAddress, size: rawSize, globally_allocated: globallyAllocated } = node.params;
-            const address = rawAddress === null || rawAddress === undefined ? Number.NaN : Number(rawAddress);
-            const size = Number(rawSize);
+            const address = getGraphNodeAddress(node.params);
+            const size = Number(node.params.size);
 
-            if (Number(globallyAllocated) === 1 || !Number.isFinite(address) || !isAllocatableSize(size)) {
+            if (isGloballyAllocatedCircularBuffer(node.params) || address === null || !isAllocatableSize(size)) {
                 return;
             }
 
@@ -158,7 +158,7 @@ const getSamples = (allocations: readonly Allocation[]): Record<AllocationKind, 
     return recordOfKinds((kind) => [...withTensor[kind], ...withoutTensor[kind]].slice(0, SAMPLES_PER_BUCKET_SEGMENT));
 };
 
-export const buildAllocationSizeHistogram = (allocations: readonly Allocation[]): AllocationSizeHistogram => {
+export const buildAllocationSizeHistogram = (allocations: readonly Allocation[]): AllocationSizeHistogramData => {
     if (allocations.length === 0) {
         return { buckets: [], totalCount: 0, smallCount: 0, kinds: [] };
     }
@@ -215,9 +215,6 @@ export const getAllocationSampleLabel = (
 ): string => {
     const subject =
         allocation.tensorId !== null ? `Tensor ${allocation.tensorId}` : SAMPLE_SUBJECT_BY_KIND[allocation.kind];
-    const operationName = operationNamesById.get(allocation.firstOperationId);
-    const operation =
-        operationName !== undefined ? `${allocation.firstOperationId} ${operationName}` : allocation.firstOperationId;
 
-    return `${subject} · ${operation}`;
+    return `${subject} · ${formatOperationIdAndName(allocation.firstOperationId, operationNamesById.get(allocation.firstOperationId))}`;
 };

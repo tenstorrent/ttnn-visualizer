@@ -18,7 +18,7 @@ import {
 import { formatMemorySize, prettyPrintAddress } from '../../functions/math';
 import { showHexAtom } from '../../store/app';
 import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
-import { getPerfChartChrome } from '../../definitions/PlotConfigurations';
+import { getPerfChartChrome, getPerfChartHoverLabel } from '../../definitions/PlotConfigurations';
 import { useL1PeakDecomposition } from '../../hooks/useL1PeakDecomposition';
 import { getTopL1PeakOperations } from '../../functions/l1PeakDecomposition';
 import { useDevices, useOperationsList } from '../../hooks/useAPI';
@@ -212,13 +212,7 @@ function L1PeakComposition() {
                         rangemode: 'tozero',
                         zeroline: false,
                     },
-                    // Plotly's default hover label is a light surface, which on this page
-                    // renders pale grey text on white.
-                    hoverlabel: {
-                        bgcolor: chrome.surface,
-                        bordercolor: chrome.line,
-                        font: { color: chrome.text },
-                    },
+                    hoverlabel: getPerfChartHoverLabel(chrome),
                     legend: { orientation: 'h', y: -0.2 },
                     // A stacked composition is only readable if hovering reports every class at
                     // that operation. Per-trace hover picks whichever band is nearest, which on a

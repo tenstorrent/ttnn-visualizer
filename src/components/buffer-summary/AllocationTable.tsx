@@ -6,16 +6,17 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { Link } from 'react-router';
 import { Cell, Column, ColumnHeaderCell, Table2 } from '@blueprintjs/table';
-import { HotkeysProvider, Icon } from '@blueprintjs/core';
-import { IconNames } from '@blueprintjs/icons';
+import { HotkeysProvider } from '@blueprintjs/core';
 import '@blueprintjs/table/lib/css/table.css';
 import { ALLOCATION_KIND_LABEL, getAllocationKindColours } from '../../definitions/AllocationSizes';
 import ROUTES from '../../definitions/Routes';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { formatMemorySize, toHex } from '../../functions/math';
-import useSortTable, { SortingDirection } from '../../hooks/useSortTable';
+import { formatOperationIdAndName } from '../../functions/formatting';
+import useSortTable from '../../hooks/useSortTable';
 import { Allocation } from '../../model/AllocationSizes';
 import { showHexAtom } from '../../store/app';
+import SortableHeaderLabel from '../performance/SortableHeaderLabel';
 
 enum AllocationColumnKey {
     KIND = 'kind',
@@ -34,7 +35,7 @@ interface AllocationColumn {
 
 const COLUMNS: readonly AllocationColumn[] = [
     { key: AllocationColumnKey.KIND, name: 'Type', width: 150 },
-    { key: AllocationColumnKey.SIZE, name: 'Size per bank', width: 130 },
+    { key: AllocationColumnKey.SIZE, name: 'Size', width: 130 },
     { key: AllocationColumnKey.ADDRESS, name: 'Address', width: 120 },
     { key: AllocationColumnKey.TENSOR_ID, name: 'Tensor', width: 120 },
     { key: AllocationColumnKey.FIRST_OPERATION_ID, name: 'First operation', width: 300 },
@@ -57,12 +58,6 @@ function AllocationTable({ allocations, operationNamesById }: AllocationTablePro
     );
 
     const rows = useMemo(() => sortTableFields<AllocationRow>([...allocations]), [allocations, sortTableFields]);
-
-    const getOperationLabel = (operationId: number) => {
-        const name = operationNamesById.get(operationId);
-
-        return name === undefined ? String(operationId) : `${operationId} ${name}`;
-    };
 
     const renderCell = (key: AllocationColumnKey) => (rowIndex: number) => {
         const allocation = rows[rowIndex];
@@ -90,7 +85,9 @@ function AllocationTable({ allocations, operationNamesById }: AllocationTablePro
 
                 return (
                     <Cell interactive>
-                        <Link to={`${ROUTES.OPERATIONS}/${operationId}`}>{getOperationLabel(operationId)}</Link>
+                        <Link to={`${ROUTES.OPERATIONS}/${operationId}`}>
+                            {formatOperationIdAndName(operationId, operationNamesById.get(operationId))}
+                        </Link>
                     </Cell>
                 );
             }
@@ -99,34 +96,21 @@ function AllocationTable({ allocations, operationNamesById }: AllocationTablePro
         }
     };
 
-    const renderHeader = ({ key, name }: AllocationColumn) => {
-        const isActive = sortingColumn === key;
-        const nextDirection =
-            isActive && sortDirection === SortingDirection.ASC ? SortingDirection.DESC : SortingDirection.ASC;
-
-        return (
-            <ColumnHeaderCell
-                nameRenderer={() => (
-                    <button
-                        type='button'
-                        className='allocation-table-sort'
-                        onClick={() => changeSorting(key)(nextDirection)}
-                        aria-label={`Sort by ${name}`}
-                    >
-                        {name}
-                        <Icon
-                            className={isActive ? 'is-active' : undefined}
-                            icon={
-                                isActive && sortDirection === SortingDirection.DESC
-                                    ? IconNames.SORT_DESC
-                                    : IconNames.SORT_ASC
-                            }
-                        />
-                    </button>
-                )}
-            />
-        );
-    };
+    const renderHeader = ({ key, name }: AllocationColumn) => (
+        <ColumnHeaderCell
+            className='allocation-table-header'
+            nameRenderer={() => (
+                <SortableHeaderLabel
+                    columnKey={key}
+                    label={name}
+                    sortable
+                    sortingColumn={sortingColumn}
+                    sortDirection={sortDirection}
+                    onSort={changeSorting}
+                />
+            )}
+        />
+    );
 
     return (
         <HotkeysProvider>

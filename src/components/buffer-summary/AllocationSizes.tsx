@@ -72,14 +72,14 @@ function AllocationSizes() {
                 <strong>{formatSize(histogram.totalCount)}</strong> allocations over the run,{' '}
                 <strong>{formatSize(histogram.smallCount)}</strong> (
                 {formatShareOfTotal(histogram.smallCount, histogram.totalCount)}) under{' '}
-                {formatMemorySize(SMALL_ALLOCATION_THRESHOLD_BYTES)} per bank
+                {formatMemorySize(SMALL_ALLOCATION_THRESHOLD_BYTES)}
             </p>
 
             <p className='allocation-sizes-note'>
                 A buffer counts once from the operation it first appears at until it leaves the snapshot, merged across
                 devices; a circular buffer counts once per allocation in the captured graph. Buffers an operation
-                allocates and frees itself never reach a snapshot, so they are not counted. Click a column to list its
-                allocations.
+                allocates and frees itself never reach a snapshot, so they are not counted. Sizes are per bank, or per
+                core for a circular buffer. Click a column to list its allocations.
             </p>
 
             <AllocationSizeHistogram

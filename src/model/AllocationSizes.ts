@@ -29,7 +29,7 @@ export interface AllocationSizeBucket {
     samplesByKind: Record<AllocationKind, Allocation[]>;
 }
 
-export interface AllocationSizeHistogram {
+export interface AllocationSizeHistogramData {
     /** Contiguous from the smallest to the largest bucket, so a gap in the middle is drawn empty. */
     buckets: AllocationSizeBucket[];
     totalCount: number;

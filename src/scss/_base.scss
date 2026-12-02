@@ -27,7 +27,7 @@
     // a stacked band. The widest-apart set is not achievable here: yellow and vermilion sit
     // 30 degrees apart and become adjacent whenever persistent is zero, which two of the
     // corpus reports do -- they stay distinguishable on lightness rather than hue.
-    --l1-peak-cb: #{$tt-purple-accent};
+    --l1-peak-cb: var(--buffer-type-cb);
     --l1-peak-intermediate: #{$tt-yellow};
     --l1-peak-persistent: #{$tt-teal};
     --l1-peak-stale: #{$tt-red-accent};
@@ -36,12 +36,11 @@
     // the stack, and $tt-red shares vermilion's hue exactly.
     --l1-peak-capacity: #{$tt-grey-5};
 
-    /* Buffer type colours, read by the memory tags and by the allocation-size histogram.
-     * A circular buffer takes the peak composition's CB band so the two views agree. */
+    /* Buffer type colours, read by the memory tags, the allocation-size histogram and the peak composition's CB band. */
     --buffer-type-l1: #{$tt-yellow-accent};
     --buffer-type-l1-small: #{$tt-yellow-tint-1};
     --buffer-type-dram: #{$tt-teal-shade};
-    --buffer-type-cb: var(--l1-peak-cb);
+    --buffer-type-cb: #{$tt-purple-accent};
     --graph-focused-node: #f6bc42;
 
     /* Magenta so it stays separable from the warm perf ramp it draws on top of,

@@ -120,7 +120,7 @@ describe('AllocationSizes', () => {
         mount();
 
         expect(screen.getByText(/allocations over the run/)).toHaveTextContent(
-            '5 allocations over the run, 2 (40.0%) under 1 KiB per bank',
+            '5 allocations over the run, 2 (40.0%) under 1 KiB',
         );
     });
 
@@ -154,6 +154,15 @@ describe('AllocationSizes', () => {
 
         expect(samples).toContain('CB · 2 ttnn.conv2d&lt;float&gt;');
         expect(cb?.customdata?.[0]).toEqual(['16 B – 32 B', 2, 'CB · 2 ttnn.conv2d&lt;float&gt;']);
+    });
+
+    it('says a CB size is per core and a buffer size per bank', () => {
+        mount();
+
+        const hoverOf = (name: string) => plotProps.current?.data.find((trace) => trace.name === name)?.hovertemplate;
+
+        expect(hoverOf('Circular buffer')).toContain('per core');
+        expect(hoverOf('DRAM')).toContain('per bank');
     });
 
     it('lists only the clicked column, and lists everything again on a second click', () => {

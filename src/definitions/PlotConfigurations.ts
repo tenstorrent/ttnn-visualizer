@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Annotations, Config, Layout } from 'plotly.js';
+import { Annotations, Config, HoverLabel, Layout, LayoutAxis } from 'plotly.js';
 import { cssVar } from '../functions/colour';
 
 export const L1RenderConfiguration: PlotConfiguration = {
@@ -202,15 +202,25 @@ export const getPerfChartChrome = (): PerfChartChrome => ({
     surface: cssVar('--perf-chart-surface'),
 });
 
+/** Axis colours for a chart drawn on the page surface; fixed range, since these charts do not zoom. */
+export const getPerfChartAxisChrome = (chrome: PerfChartChrome): Partial<LayoutAxis> => ({
+    gridcolor: chrome.line,
+    linecolor: chrome.line,
+    color: chrome.text,
+    fixedrange: true,
+    zeroline: false,
+});
+
+/** Plotly's default hover label is a light surface, which on these pages renders pale grey text on white. */
+export const getPerfChartHoverLabel = (chrome: PerfChartChrome): Partial<HoverLabel> => ({
+    bgcolor: chrome.surface,
+    bordercolor: chrome.line,
+    font: { color: chrome.text },
+});
+
 export const getPerfChartLayout = (): Partial<Layout> => {
     const chrome = getPerfChartChrome();
-    const axisChrome = {
-        gridcolor: chrome.line,
-        linecolor: chrome.line,
-        color: chrome.text,
-        fixedrange: true,
-        zeroline: false,
-    };
+    const axisChrome = getPerfChartAxisChrome(chrome);
 
     return {
         autosize: true,

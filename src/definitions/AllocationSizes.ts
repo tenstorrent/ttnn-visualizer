@@ -36,6 +36,14 @@ export const ALLOCATION_KIND_LABEL: Readonly<Record<AllocationKind, string>> = {
     [AllocationKind.DRAM]: BufferTypeLabel[BufferType.DRAM],
 };
 
+/** A buffer's size is what one bank holds; a circular buffer's is what one core holds. */
+export const SIZE_BASIS_BY_ALLOCATION_KIND: Readonly<Record<AllocationKind, string>> = {
+    [AllocationKind.L1]: 'per bank',
+    [AllocationKind.L1_SMALL]: 'per bank',
+    [AllocationKind.CIRCULAR_BUFFER]: 'per core',
+    [AllocationKind.DRAM]: 'per bank',
+};
+
 /**
  * Resolved on use, not at import: `cssVar` reads the computed style, and this module is also
  * evaluated outside the app tree by `tests/allocationSizes.spec.ts`.

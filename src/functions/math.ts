@@ -206,8 +206,10 @@ export const getCoresInRange = (rangeString: string): number => getCoresInRangeL
  * @example convertBytes(163840) // "160 KiB"
  * @example convertBytes(22370304) // "21.33 MiB"
  */
+export const BINARY_SIZE_UNITS: readonly string[] = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+
 export const formatMemorySize = (bytes: number | undefined, decimals = 0): string => {
-    const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    const sizes = BINARY_SIZE_UNITS;
 
     if (bytes === undefined) {
         return 'N/A';

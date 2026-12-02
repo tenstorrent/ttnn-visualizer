@@ -8,29 +8,29 @@ import Plot from '../../libs/PlotComponent';
 import {
     ALLOCATION_KIND_LABEL,
     ALLOCATION_SIZE_HISTOGRAM_HEIGHT,
+    SIZE_BASIS_BY_ALLOCATION_KIND,
     SMALL_ALLOCATION_BAND_OPACITY,
     SMALL_ALLOCATION_THRESHOLD_BYTES,
     UNSELECTED_BUCKET_OPACITY,
     getAllocationKindColours,
 } from '../../definitions/AllocationSizes';
-import { getPerfChartChrome } from '../../definitions/PlotConfigurations';
+import {
+    PerfChartConfig,
+    getPerfChartAxisChrome,
+    getPerfChartChrome,
+    getPerfChartHoverLabel,
+} from '../../definitions/PlotConfigurations';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { getAllocationSampleLabel, isSmallAllocationBucket } from '../../functions/allocationSizes';
 import { formatMemorySize } from '../../functions/math';
-import { formatPowerOfTwoBytes, formatPowerOfTwoBytesRange } from '../../functions/formatting';
-import { AllocationSizeHistogram as AllocationSizeHistogramData } from '../../model/AllocationSizes';
+import { escapePlotlyText, formatPowerOfTwoBytes, formatPowerOfTwoBytesRange } from '../../functions/formatting';
+import { AllocationSizeHistogramData } from '../../model/AllocationSizes';
 
 /** Plotly hovertemplate indexes: [0]=bucket range, [1]=bucket total, [2]=sample lines */
 type BucketCustomData = [string, number, string];
 
-const PLOT_CONFIG = { displayModeBar: false, responsive: true };
-
 // Without a size of its own, Plotly's container collapses to nothing when a selection redraws the chart.
 const PLOT_STYLE = { width: '100%', height: ALLOCATION_SIZE_HISTOGRAM_HEIGHT };
-
-// Hover text is Plotly's pseudo-HTML, and operation names can carry C++ template brackets.
-const escapeHoverText = (text: string): string =>
-    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 interface AllocationSizeHistogramProps {
     histogram: AllocationSizeHistogramData;
@@ -65,7 +65,7 @@ function AllocationSizeHistogram({
                 formatPowerOfTwoBytesRange(bucket.exponent),
                 bucket.allocations.length,
                 bucket.samplesByKind[kind]
-                    .map((allocation) => escapeHoverText(getAllocationSampleLabel(allocation, operationNamesById)))
+                    .map((allocation) => escapePlotlyText(getAllocationSampleLabel(allocation, operationNamesById)))
                     .join('<br>'),
             ]);
 
@@ -77,7 +77,7 @@ function AllocationSizeHistogram({
                 name: label,
                 marker: { color: colours[kind], opacity, line: { color: chrome.line, width: 1 } },
                 customdata: customdata as unknown as PlotData['customdata'],
-                hovertemplate: `<b>%{customdata[0]}</b> per bank<br>${label}: %{y:,} of %{customdata[1]:,}<br>%{customdata[2]}<extra></extra>`,
+                hovertemplate: `<b>%{customdata[0]}</b> ${SIZE_BASIS_BY_ALLOCATION_KIND[kind]}<br>${label}: %{y:,} of %{customdata[1]:,}<br>%{customdata[2]}<extra></extra>`,
             };
         });
     }, [buckets, kinds, selectedExponent, colours, chrome.line, operationNamesById]);
@@ -134,23 +134,17 @@ function AllocationSizeHistogram({
             bargap: 0.15,
             dragmode: false,
             xaxis: {
-                title: { text: 'Size per bank (each column runs to double its label)' },
+                ...getPerfChartAxisChrome(chrome),
+                title: { text: 'Size (each column runs to double its label)' },
                 type: 'category',
-                linecolor: chrome.line,
-                color: chrome.text,
-                fixedrange: true,
+                showgrid: false,
             },
             yaxis: {
+                ...getPerfChartAxisChrome(chrome),
                 title: { text: 'Allocations' },
-                gridcolor: chrome.line,
-                linecolor: chrome.line,
-                color: chrome.text,
                 rangemode: 'tozero',
-                zeroline: false,
-                fixedrange: true,
             },
-            // Plotly's default hover label is a light surface, which on this page renders pale grey text on white.
-            hoverlabel: { bgcolor: chrome.surface, bordercolor: chrome.line, font: { color: chrome.text } },
+            hoverlabel: getPerfChartHoverLabel(chrome),
             hovermode: 'closest',
             legend: { orientation: 'h', x: 1, xanchor: 'right', y: 1, yanchor: 'bottom' },
             shapes,
@@ -180,7 +174,7 @@ function AllocationSizeHistogram({
                 className='allocation-size-plot'
                 data={chartData}
                 layout={layout}
-                config={PLOT_CONFIG}
+                config={PerfChartConfig}
                 onClick={handleClick}
                 useResizeHandler
                 style={PLOT_STYLE}
