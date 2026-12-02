@@ -1322,8 +1322,16 @@ def update_last_synced(directory: Path) -> None:
 MEMORY_CONFIG_PATTERN = re.compile(r"(?:tt::tt_metal::)?MemoryConfig\((.*)\)$")
 MEMORY_LAYOUT_PATTERN = re.compile(r"memory_layout=([A-Za-z_:]+)")
 MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
+# The older printer. Later reports of this form drop `halo` for `mode=` and
+# `physical_shard_shape=`, so only the fields up to orientation are required.
 SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+),halo=(\d+)\)"
+    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
+)
+# The newer printer, whose grid is a JSON list of core ranges, e.g.
+# `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
+# No range holds a `]`, so the lazy match ends at the list's own.
+DEVICE_SHARD_SPEC_PATTERN = re.compile(
+    r"shard_spec=ShardSpec\{grid=(\[.*?\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
 )
 
 
@@ -1333,6 +1341,22 @@ def _memory_config_body(memory_config: object) -> Optional[str]:
         return None
     memory_config_match = MEMORY_CONFIG_PATTERN.match(memory_config)
     return memory_config_match.group(1) if memory_config_match else None
+
+
+def _format_core_ranges(grid: str) -> str:
+    """A JSON core range list in the older printer's notation, so a grid reads the
+    same whichever printer wrote it: `[(x=0,y=0) - (x=3,y=0)]`, ranges joined by
+    `, `. A list that is not one comes back as written rather than lost."""
+    try:
+        ranges = json.loads(grid)
+        formatted = ", ".join(
+            f"[(x={r['start']['x']},y={r['start']['y']}) - "
+            f"(x={r['end']['x']},y={r['end']['y']})]"
+            for r in ranges
+        )
+        return formatted or grid
+    except (ValueError, TypeError, KeyError):
+        return grid
 
 
 def parse_memory_config_buffer_type(memory_config: object) -> Optional[str]:
@@ -1357,17 +1381,26 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
     memory_layout_match = MEMORY_LAYOUT_PATTERN.search(captured_string)
     memory_layout = memory_layout_match.group(1) if memory_layout_match else None
 
+    shard_spec: str | dict[str, Any] = "std::nullopt"
     shard_spec_match = SHARD_SPEC_PATTERN.search(captured_string)
-    shard_spec: str | dict[str, Any]
+    device_shard_spec_match = DEVICE_SHARD_SPEC_PATTERN.search(captured_string)
     if shard_spec_match:
         shard_spec = {
             "grid": shard_spec_match.group(1),
             "shape": [int(shard_spec_match.group(2)), int(shard_spec_match.group(3))],
             "orientation": shard_spec_match.group(4),
-            "halo": int(shard_spec_match.group(5)),
         }
-    else:
-        shard_spec = "std::nullopt"
+        if shard_spec_match.group(5) is not None:
+            shard_spec["halo"] = int(shard_spec_match.group(5))
+    elif device_shard_spec_match:
+        shard_spec = {
+            "grid": _format_core_ranges(device_shard_spec_match.group(1)),
+            "shape": [
+                int(device_shard_spec_match.group(2)),
+                int(device_shard_spec_match.group(3)),
+            ],
+            "orientation": device_shard_spec_match.group(4),
+        }
 
     return {
         "memory_layout": memory_layout,

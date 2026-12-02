@@ -1174,3 +1174,88 @@ def test_parse_memory_config_reads_the_layout_and_shard_spec(memory_config):
             "halo": 0,
         },
     }
+
+
+# Verbatim from a January 2026 capture: the newer printer, with a JSON grid and an
+# `nd_shard_spec` whose own grid must not be read as the shard spec's.
+_DEVICE_HEIGHT_SHARDED_L1 = (
+    "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+    "buffer_type=BufferType::L1,shard_spec=ShardSpec{grid="
+    '[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}], shape=[32, 32], '
+    "orientation=ShardOrientation::ROW_MAJOR},nd_shard_spec="
+    '{"shard_shape":[32, 32],"grid":[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}],'
+    '"orientation":"ShardOrientation::ROW_MAJOR",'
+    '"shard_distribution_strategy":"ShardDistributionStrategy::ROUND_ROBIN_1D"},'
+    "created_with_nd_shard_spec=0)"
+)
+
+
+@pytest.mark.parametrize(
+    "memory_config",
+    [
+        _DEVICE_HEIGHT_SHARDED_L1,
+        # Later captures append a field.
+        f"{_DEVICE_HEIGHT_SHARDED_L1[:-1]},per_core_allocation=0)",
+    ],
+)
+def test_parse_memory_config_reads_the_newer_shard_spec(memory_config):
+    assert parse_memory_config(memory_config) == {
+        "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
+        "shard_spec": {
+            "grid": "[(x=0,y=0) - (x=3,y=0)]",
+            "shape": [32, 32],
+            "orientation": "ROW_MAJOR",
+        },
+    }
+
+
+def test_parse_memory_config_joins_each_range_of_a_newer_grid():
+    memory_config = (
+        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
+        "buffer_type=BufferType::L1,shard_spec=ShardSpec{grid="
+        '[{"start":{"x":0,"y":0},"end":{"x":7,"y":3}},'
+        '{"start":{"x":0,"y":4},"end":{"x":3,"y":4}}], shape=[64, 128], '
+        "orientation=ShardOrientation::COL_MAJOR},nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0)"
+    )
+    assert parse_memory_config(memory_config)["shard_spec"] == {
+        "grid": "[(x=0,y=0) - (x=7,y=3)], [(x=0,y=4) - (x=3,y=4)]",
+        "shape": [64, 128],
+        "orientation": "COL_MAJOR",
+    }
+
+
+def test_parse_memory_config_keeps_a_newer_grid_it_cannot_read_as_written():
+    memory_config = (
+        "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+        'buffer_type=BufferType::L1,shard_spec=ShardSpec{grid=[{"start":0}], '
+        "shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR},"
+        "nd_shard_spec=std::nullopt,created_with_nd_shard_spec=0)"
+    )
+    assert parse_memory_config(memory_config)["shard_spec"]["grid"] == ('[{"start":0}]')
+
+
+def test_parse_memory_config_reads_an_older_shard_spec_without_a_halo():
+    memory_config = (
+        "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+        "buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=0,y=0)]},"
+        "shape={32, 32},orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,"
+        "physical_shard_shape=std::nullopt))"
+    )
+    assert parse_memory_config(memory_config)["shard_spec"] == {
+        "grid": "[(x=0,y=0) - (x=0,y=0)]",
+        "shape": [32, 32],
+        "orientation": "ROW_MAJOR",
+    }
+
+
+def test_parse_memory_config_reads_an_interleaved_newer_config_as_unsharded():
+    memory_config = (
+        "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,"
+        "buffer_type=BufferType::DRAM,shard_spec=std::nullopt,nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0,per_core_allocation=0)"
+    )
+    assert parse_memory_config(memory_config) == {
+        "memory_layout": "TensorMemoryLayout::INTERLEAVED",
+        "shard_spec": "std::nullopt",
+    }
