@@ -5,10 +5,12 @@
 import { QueryClient, QueryKey, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    STANDALONE_PAYLOAD_QUERY_KEYS,
     WHOLE_REPORT_GC_TIME_MS,
     WHOLE_REPORT_QUERY_KEYS,
     applyReportQueryLifetimes,
 } from '../src/functions/reportQueryLifetimes';
+import { MLIR_QUERY_KEY } from '../src/definitions/MLIRData';
 import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
@@ -87,6 +89,15 @@ describe('applyReportQueryLifetimes', () => {
         expect(queryClient.getQueryDefaults([BUFFERS_BY_OPERATION_QUERY_KEY, 'L1', '/reports/r']).gcTime).toBe(
             WHOLE_REPORT_GC_TIME_MS,
         );
+    });
+
+    it('gives standalone whole payloads the whole-report lifetime', () => {
+        const queryClient = new QueryClient();
+
+        applyReportQueryLifetimes(queryClient);
+
+        expect([...STANDALONE_PAYLOAD_QUERY_KEYS]).toEqual([MLIR_QUERY_KEY]);
+        expect(queryClient.getQueryDefaults([MLIR_QUERY_KEY, 'graph.mlir']).gcTime).toBe(WHOLE_REPORT_GC_TIME_MS);
     });
 
     it('leaves small report queries on the default lifetime', () => {
