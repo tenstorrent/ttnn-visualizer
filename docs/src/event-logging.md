@@ -92,7 +92,7 @@ Recorded by the server once during a successful local launch.
 
 ### `report_loaded`
 
-Recorded once a report chosen inside the visualizer has had its data read: for a memory report, its operations, and its metadata at a supported version, or no metadata at all for a legacy report without the metadata table; for a performance report, its rows. Choosing a report records nothing on its own, so a choice abandoned or replaced before its data arrives records no event. Restoring the active report when the page is reloaded records no `report_loaded`. Neither does opening a report by path: the first page load after launching with `--memory-report-path` or `--performance-path`, or following a link from the agent tools. So counts are reports chosen inside the visualizer, not report sessions.
+Recorded once a report chosen inside the visualizer has had its data read: for a memory report, its operation summaries, and its metadata at a supported version, or no metadata at all for a legacy report without the metadata table; for a performance report, its rows. Choosing a report records nothing on its own, so a choice abandoned or replaced before its data arrives records no event. Restoring the active report when the page is reloaded records no `report_loaded`. Neither does opening a report by path: the first page load after launching with `--memory-report-path` or `--performance-path`, or following a link from the agent tools. So counts are reports chosen inside the visualizer, not report sessions.
 
 - `kind`: `profiler` (the memory report), `performance`, `npe`, `mlir`, `cluster_descriptor`.
 - `source`: `upload`, `remote_sync`, `local_tt_metal`, `demo`.
@@ -102,6 +102,8 @@ Recorded once a report chosen inside the visualizer has had its data read: for a
   - `demo`: a bundled demo report. That is any NPE demo, and, under `SERVER_MODE`, any memory or performance report in one of the folders unpacked from `demo-reports/`, such as `WH_DEMO_N300-LLAMA` or `BH_DEMO_bge_m3`. The exact folder names are listed in `DEMO_PROFILER_DIRECTORY_NAMES` and `DEMO_PERFORMANCE_DIRECTORY_NAMES` in `views.py`.
 
 Because reselected uploads count as `upload` when hosted but as `local_tt_metal` locally, do not compare upload share between hosted and local logs.
+
+From 0.113.0 until 0.115.0, a memory report counted as loaded once its whole operations list was read, captured graphs and stack traces included. It is now judged by the operation summaries the app shell reads, so a report too large for the browser to read the whole list can record `report_loaded` where it settled as a failure, or not at all, before.
 
 Before 0.113.0, `report_loaded` was recorded as soon as a report was chosen, before its data was read. Earlier counts include choices that then failed to load, which recorded no `report_load_failed`: memory reports with an unsupported version, memory reports whose operations or metadata could not be read, and performance reports that failed for any reason, including those the server could not parse. They also include choices abandoned before their data arrived: the page reloaded, the tab closed, or another report chosen.
 

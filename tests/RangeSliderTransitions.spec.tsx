@@ -44,7 +44,7 @@ vi.mock('../src/hooks/useAPI', () => ({
     useGetDeviceOperationListPerf: () => mocks.deviceOperations,
     useOpToPerfIdFiltered: () => mocks.opToPerfIds,
     useOperationListRange: () => mocks.operationRange,
-    useOperationsList: () => ({ data: undefined }),
+    useOperationSummaries: () => ({ data: undefined }),
     usePerformanceRange: () => mocks.performanceRange,
     usePerformanceReport: () => ({ data: mocks.performanceReport, error: null }),
 }));

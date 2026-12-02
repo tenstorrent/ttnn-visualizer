@@ -36,8 +36,11 @@ const NO_REPORT_ROWS: PerfTableRow[] = [];
 export const useLinkedReportDeviceTimeTotalUs = (): number =>
     sumLinkedReportDeviceTimeUs(useLinkedPerformanceReport().data?.report ?? NO_REPORT_ROWS);
 
-const hasPerfRow = (mapping: DeviceOperationMapping): mapping is DeviceOperationMapping & { perfData: PerfTableRow } =>
-    mapping.perfData !== undefined;
+// A scope whose start node has no id cannot be looked up by node, so it gets no row
+const hasPerfRow = (
+    mapping: DeviceOperationMapping,
+): mapping is DeviceOperationMapping & { perfData: PerfTableRow; startNodeId: number } =>
+    mapping.perfData !== undefined && mapping.startNodeId !== null;
 
 /** @description One operation's device-operation perf rows, from the report linked to the memory report. */
 export const useDeviceOperationPerf = (operationId: number): DeviceOperationPerf => {
