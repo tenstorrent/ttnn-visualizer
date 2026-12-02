@@ -10,6 +10,7 @@ import { FileTransferSource } from '../src/definitions/FileTransferSource';
 import Endpoints from '../src/definitions/Endpoints';
 import { NO_MEMORY_REPORT_PATH_MESSAGE, NO_PERFORMANCE_PATH_MESSAGE } from '../src/definitions/RemoteConnection';
 import { REMOTE_SYNC_REQUEST_TIMEOUT_MS } from '../src/definitions/RemoteSync';
+import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { StackSourceOrigin } from '../src/definitions/StackTrace';
 import {
     clearAllFileTransferProgress,
@@ -17,6 +18,7 @@ import {
     getInactiveFileTransferProgress,
     setFileTransferProgressForSource,
 } from '../src/store/app';
+import { isReportChangedError } from '../src/functions/memoryReportRequest';
 import { abortActiveRemoteSyncRequest } from '../src/functions/remoteSyncRequest';
 import useRemoteConnection, {
     LOCAL_STORAGE_KEY_CONNECTIONS,
@@ -49,7 +51,7 @@ afterEach(() => {
 });
 
 describe('useRemoteConnection - stack source GETs', () => {
-    it('isSourceFileAvailable issues GET /api/remote/stack-trace/test with filePath query and forwards signal', async () => {
+    it('isSourceFileAvailable issues GET /api/remote/stack-trace/test with filePath query', async () => {
         const axiosInstance = await import('../src/libs/axiosInstance');
         const mockGet = vi.mocked(axiosInstance.default.get);
         mockGet.mockResolvedValue({
@@ -57,28 +59,52 @@ describe('useRemoteConnection - stack source GETs', () => {
         } as AxiosResponse);
 
         const { result } = renderHook(() => useRemoteConnection());
-        const controller = new AbortController();
-        const availability = await result.current.isSourceFileAvailable('/some/file.py', controller.signal);
+        const availability = await result.current.isSourceFileAvailable('/some/file.py', null);
 
         expect(availability).toEqual({ available: true, source: StackSourceOrigin.Path });
-        expect(mockGet).toHaveBeenCalledTimes(1);
-        const [url, config] = mockGet.mock.calls[0];
-        expect(url).toBe('/api/remote/stack-trace/test');
-        expect(config).toMatchObject({
+        expect(mockGet).toHaveBeenCalledExactlyOnceWith('/api/remote/stack-trace/test', {
             params: { filePath: '/some/file.py' },
-            signal: controller.signal,
         });
     });
 
-    it('isSourceFileAvailable returns unavailable when the request rejects', async () => {
+    it('isSourceFileAvailable rejects when the request fails, rather than answer unavailable', async () => {
         const axiosInstance = await import('../src/libs/axiosInstance');
         const mockGet = vi.mocked(axiosInstance.default.get);
         mockGet.mockRejectedValue(new Error('boom'));
 
         const { result } = renderHook(() => useRemoteConnection());
-        const availability = await result.current.isSourceFileAvailable('/x');
 
-        expect(availability).toEqual({ available: false, source: null });
+        await expect(result.current.isSourceFileAvailable('/x', null)).rejects.toThrow('boom');
+    });
+
+    it('isSourceFileAvailable rejects an answer for another memory report', async () => {
+        const axiosInstance = await import('../src/libs/axiosInstance');
+        const mockGet = vi.mocked(axiosInstance.default.get);
+        mockGet.mockResolvedValue({
+            data: { available: true, source: StackSourceOrigin.Database },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: 'run-b' },
+        } as unknown as AxiosResponse);
+
+        const { result } = renderHook(() => useRemoteConnection());
+        const answer = result.current.isSourceFileAvailable('/x', 'run-a');
+
+        await expect(answer).rejects.toSatisfy(isReportChangedError);
+    });
+
+    it('isSourceFileAvailable accepts an answer for the memory report it asked about', async () => {
+        const axiosInstance = await import('../src/libs/axiosInstance');
+        const mockGet = vi.mocked(axiosInstance.default.get);
+        mockGet.mockResolvedValue({
+            data: { available: true, source: StackSourceOrigin.Database },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: 'run-a' },
+        } as unknown as AxiosResponse);
+
+        const { result } = renderHook(() => useRemoteConnection());
+
+        await expect(result.current.isSourceFileAvailable('/x', 'run-a')).resolves.toEqual({
+            available: true,
+            source: StackSourceOrigin.Database,
+        });
     });
 
     it('isSourceFileAvailable returns unavailable when the response shape is unexpected', async () => {
@@ -87,7 +113,7 @@ describe('useRemoteConnection - stack source GETs', () => {
         mockGet.mockResolvedValue({ data: { available: 'maybe' } } as AxiosResponse);
 
         const { result } = renderHook(() => useRemoteConnection());
-        const availability = await result.current.isSourceFileAvailable('/x');
+        const availability = await result.current.isSourceFileAvailable('/x', null);
 
         expect(availability).toEqual({ available: false, source: null });
     });
@@ -100,7 +126,7 @@ describe('useRemoteConnection - stack source GETs', () => {
         } as AxiosResponse);
 
         const { result } = renderHook(() => useRemoteConnection());
-        const availability = await result.current.isSourceFileAvailable('', undefined, 42);
+        const availability = await result.current.isSourceFileAvailable('', null, 42);
 
         expect(availability).toEqual({ available: true, source: StackSourceOrigin.Database });
         expect(mockGet).toHaveBeenCalledWith('/api/remote/stack-trace/test', {
@@ -116,7 +142,7 @@ describe('useRemoteConnection - stack source GETs', () => {
         } as AxiosResponse);
 
         const { result } = renderHook(() => useRemoteConnection());
-        await result.current.isSourceFileAvailable('/proj/model.py', undefined, 1);
+        await result.current.isSourceFileAvailable('/proj/model.py', null, 1);
 
         expect(mockGet).toHaveBeenCalledWith('/api/remote/stack-trace/test', {
             params: { filePath: '/proj/model.py', sourceFileId: 1 },
@@ -131,7 +157,7 @@ describe('useRemoteConnection - stack source GETs', () => {
         } as AxiosResponse);
 
         const { result } = renderHook(() => useRemoteConnection());
-        const availability = await result.current.isSourceFileAvailable('/x');
+        const availability = await result.current.isSourceFileAvailable('/x', null);
 
         expect(availability).toEqual({ available: true, source: null });
     });

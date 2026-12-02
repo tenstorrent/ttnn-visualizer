@@ -21,6 +21,7 @@ export const OPERATION_DETAIL_QUERY_KEY = 'get-operation-detail';
 export const BUFFER_CHUNKS_QUERY_KEY = 'get-buffer-chunks';
 export const TENSORS_QUERY_KEY = 'get-tensors';
 export const DEVICES_QUERY_KEY = 'get-devices';
+export const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability';
 
 export const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     OPERATIONS_QUERY_KEY,
@@ -36,6 +37,7 @@ export const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     BUFFER_CHUNKS_QUERY_KEY,
     TENSORS_QUERY_KEY,
     DEVICES_QUERY_KEY,
+    SOURCE_FILE_AVAILABILITY_QUERY_KEY,
 ]);
 
 // Performance report queries. `performanceReportQueryKey.ts` builds the first four keys.

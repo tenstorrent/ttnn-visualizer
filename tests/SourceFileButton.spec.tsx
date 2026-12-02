@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SourceFileButton from '../src/components/operation-details/SourceFileButton';
@@ -44,16 +44,22 @@ vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => {
     };
 });
 
+type SourceFileButtonProps = Partial<ComponentProps<typeof SourceFileButton>>;
+
+const DEFAULT_PROPS = {
+    filePath: '/models/x.py',
+    sourceFileId: null,
+    lineNumber: 2,
+    language: StackTraceLanguage.PYTHON,
+} satisfies SourceFileButtonProps;
+
 const renderButton = (
-    props: Partial<ComponentProps<typeof SourceFileButton>> = {},
+    props: SourceFileButtonProps = {},
     initialAtomValues: Parameters<typeof TestProviders>[0]['initialAtomValues'] = [],
 ) =>
     render(
         <SourceFileButton
-            filePath='/models/x.py'
-            sourceFileId={null}
-            lineNumber={2}
-            language={StackTraceLanguage.PYTHON}
+            {...DEFAULT_PROPS}
             {...props}
         />,
         {
@@ -164,6 +170,118 @@ describe('SourceFileButton', () => {
         expect(readRemoteFile).not.toHaveBeenCalled();
         expect(screen.queryByText('/models/x.py')).not.toBeInTheDocument();
         expect(mockUseReportMetadata).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['hover', (button: HTMLElement) => fireEvent.mouseEnter(button)],
+        ['focus', (button: HTMLElement) => act(() => button.focus())],
+    ])('disables the button with the unavailable tooltip when its %s probe fails', async (_, probeBy) => {
+        isSourceFileAvailable.mockRejectedValue(new Error('Network Error'));
+        renderButton();
+
+        const button = screen.getByRole('button', { name: 'Source' });
+        probeBy(button);
+
+        await waitFor(() => expect(button).toBeDisabled());
+        expect(await screen.findByText('Source file is not available')).toBeInTheDocument();
+    });
+
+    // A failed hover probe disables the button, so it asks again only once remounted, as on dev.
+    // `rerender` keeps the provider's QueryClient, so the remount sees the cached error.
+    it('asks again once it remounts after its hover probe failed', async () => {
+        isSourceFileAvailable.mockRejectedValueOnce(new Error('Network Error'));
+        const sourceButton = (key: string) => (
+            <SourceFileButton
+                key={key}
+                {...DEFAULT_PROPS}
+            />
+        );
+        const { rerender } = render(sourceButton('first'), { wrapper: TestProviders });
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Source' })).toBeDisabled());
+
+        rerender(sourceButton('remounted'));
+        const button = screen.getByRole('button', { name: 'Source' });
+        expect(button).toBeEnabled();
+        fireEvent.click(button);
+
+        expect(await screen.findByText('/models/x.py')).toBeInTheDocument();
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(2);
+    });
+
+    it("opens a hover button's file on the answer an eager button already has", async () => {
+        render(
+            <>
+                <SourceFileButton
+                    {...DEFAULT_PROPS}
+                    testId='eager-source'
+                    eagerProbe
+                />
+                <SourceFileButton
+                    {...DEFAULT_PROPS}
+                    testId='hover-source'
+                />
+            </>,
+            { wrapper: TestProviders },
+        );
+        await waitFor(() => expect(screen.getByTestId('eager-source')).toBeEnabled());
+
+        const hoverButton = screen.getByTestId('hover-source');
+        expect(hoverButton).toBeEnabled();
+        fireEvent.click(hoverButton);
+
+        expect(await screen.findByText('/models/x.py')).toBeInTheDocument();
+        expect(isSourceFileAvailable).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads nothing when it unmounts before its click probe answers', async () => {
+        let answer!: (value: { available: boolean; source: StackSourceOrigin }) => void;
+        isSourceFileAvailable.mockReturnValue(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        const { unmount } = renderButton();
+        fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(1));
+
+        unmount();
+        await act(async () => {
+            answer({ available: true, source: StackSourceOrigin.Path });
+            await new Promise((resolve) => {
+                setTimeout(resolve, 0);
+            });
+        });
+
+        expect(readRemoteFile).not.toHaveBeenCalled();
+    });
+
+    it('reads nothing when its file changes and changes back before its click probe answers', async () => {
+        let answer!: (value: { available: boolean; source: StackSourceOrigin }) => void;
+        isSourceFileAvailable.mockReturnValueOnce(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        const { rerender } = renderButton();
+        fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+        await waitFor(() => expect(isSourceFileAvailable).toHaveBeenCalledTimes(1));
+
+        rerender(
+            <SourceFileButton
+                {...DEFAULT_PROPS}
+                filePath='/models/y.py'
+            />,
+        );
+        rerender(<SourceFileButton {...DEFAULT_PROPS} />);
+        await act(async () => {
+            answer({ available: true, source: StackSourceOrigin.Path });
+            await new Promise((resolve) => {
+                setTimeout(resolve, 0);
+            });
+        });
+
+        expect(readRemoteFile).not.toHaveBeenCalled();
     });
 
     it('is disabled when there is neither a file path nor a source file id', () => {

@@ -148,6 +148,10 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
+import {
+    getSourceFileAvailabilityReportKey,
+    resetSourceFileAvailability,
+} from '../functions/sourceFileAvailabilityQueryKey';
 
 const EMPTY_PERF_RETURN = { report: [], stacked_report: [], signposts: [] };
 
@@ -1024,6 +1028,11 @@ export const dropReportCaches = (
     void queryClient.cancelQueries(filter);
     queryClient.removeQueries(filter);
     resetDerivedReportCaches(kind);
+
+    if (kind === ReportKind.PERFORMANCE) {
+        // A remote pick or an upload changes the connection the memory report's Source buttons used.
+        void resetSourceFileAvailability(queryClient);
+    }
 };
 
 /**
@@ -1061,16 +1070,18 @@ export const refreshLocalComparisonReport = (queryClient: QueryClient, name: str
  * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
  * the server has since recovered from, or another location's report with the same folder name,
  * whose source file ids would open another file's contents.
+ * Which files its Source buttons found goes too, as a file may have been restored since.
  *
  * Deliberately narrower than `MEMORY_REPORT_QUERY_KEYS`: these are the reads a load's outcome
  * is judged by, reset for one path. Dropping a whole side is `dropReportCaches`.
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
-    Promise.all(
-        [OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
+    Promise.all([
+        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
             queryClient.resetQueries({ queryKey: [key, path], exact: true }),
         ),
-    );
+        queryClient.resetQueries({ queryKey: getSourceFileAvailabilityReportKey(path) }),
+    ]);
 
 export const useGetDeviceOperationListPerf = () => {
     const { data: operations } = useOperationsList();

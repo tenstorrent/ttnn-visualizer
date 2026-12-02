@@ -13,12 +13,13 @@ import { REMOTE_SYNC_REQUEST_TIMEOUT_MS } from '../definitions/RemoteSync';
 import { StackSourceOrigin } from '../definitions/StackTrace';
 import { clearFileTransferProgressForSource } from '../store/app';
 import { isSameConnection, remoteConnectionKey } from '../functions/remoteConnection';
+import { fetchMemoryReportData } from '../functions/memoryReportRequest';
 import { beginRemoteSyncRequest, endRemoteSyncRequest } from '../functions/remoteSyncRequest';
 import { normaliseReportFolder } from '../functions/validateReportFolder';
 import axiosInstance from '../libs/axiosInstance';
 import useAppConfig from './useAppConfig';
 
-interface StackSourceAvailability {
+export interface StackSourceAvailability {
     available: boolean;
     source: StackSourceOrigin | null;
 }
@@ -27,6 +28,11 @@ interface StackSourceReadResponse {
     content?: string;
     resolved_path?: string | null;
 }
+
+const getStackSourceParams = (filePath: string, sourceFileId?: number | null) => ({
+    ...(filePath ? { filePath } : {}),
+    ...(sourceFileId != null ? { sourceFileId } : {}),
+});
 
 export const LOCAL_STORAGE_KEY_CONNECTIONS = 'remoteConnections';
 export const LOCAL_STORAGE_KEY_SELECTED = 'selectedConnection';
@@ -298,41 +304,30 @@ const useRemoteConnection = () => {
         setAppConfig(LOCAL_STORAGE_KEY_CONNECTIONS, safeJsonStringify(connectionList, '[]'));
     };
 
+    // Rejects when the request fails, so a cached answer is never a failure taken for "unavailable".
     const isSourceFileAvailable = useCallback(
         async (
             filePath: string,
-            signal?: AbortSignal,
+            reportId: string | null,
             sourceFileId?: number | null,
         ): Promise<StackSourceAvailability> => {
-            try {
-                const params: { filePath?: string; sourceFileId?: number } = {};
-                if (filePath) {
-                    params.filePath = filePath;
-                }
-                if (sourceFileId != null) {
-                    params.sourceFileId = sourceFileId;
-                }
-                const { data } = await axiosInstance.get<{
-                    available?: boolean;
-                    source?: StackSourceOrigin | null;
-                }>(`${Endpoints.REMOTE}/stack-trace/test`, {
-                    signal,
-                    params,
-                });
+            const data = await fetchMemoryReportData<{
+                available?: boolean;
+                source?: StackSourceOrigin | null;
+            }>(`${Endpoints.REMOTE}/stack-trace/test`, reportId, {
+                params: getStackSourceParams(filePath, sourceFileId),
+            });
 
-                const available = data?.available === true;
-                const rawSource = data?.source;
-                const knownSource =
-                    typeof rawSource === 'string' && (Object.values(StackSourceOrigin) as string[]).includes(rawSource)
-                        ? (rawSource as StackSourceOrigin)
-                        : null;
-                return {
-                    available,
-                    source: available ? knownSource : null,
-                };
-            } catch {
-                return { available: false, source: null };
-            }
+            const available = data?.available === true;
+            const rawSource = data?.source;
+            const knownSource =
+                typeof rawSource === 'string' && (Object.values(StackSourceOrigin) as string[]).includes(rawSource)
+                    ? (rawSource as StackSourceOrigin)
+                    : null;
+            return {
+                available,
+                source: available ? knownSource : null,
+            };
         },
         [],
     );
@@ -341,15 +336,9 @@ const useRemoteConnection = () => {
     // without reading the file again on every render.
     const readRemoteFile = useCallback(async (filePath: string, sourceFileId?: number | null) => {
         try {
-            const params: { filePath?: string; sourceFileId?: number } = {};
-            if (filePath) {
-                params.filePath = filePath;
-            }
-            if (sourceFileId != null) {
-                params.sourceFileId = sourceFileId;
-            }
+            // No report check: a read isn't cached, so its answer goes only to the viewer that asked.
             const { data } = await axiosInstance.get<StackSourceReadResponse>(`${Endpoints.REMOTE}/stack-trace/read`, {
-                params,
+                params: getStackSourceParams(filePath, sourceFileId),
             });
 
             const content = typeof data?.content === 'string' ? data.content : null;

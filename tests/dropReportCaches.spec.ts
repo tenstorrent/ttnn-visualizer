@@ -28,6 +28,7 @@ import {
     getPerformanceReportQueryKey,
 } from '../src/functions/performanceReportQueryKey';
 import { SettledReportKind } from '../src/store/app';
+import { getSourceFileAvailabilityQueryKey } from '../src/functions/sourceFileAvailabilityQueryKey';
 import { ReportLocation } from '../src/definitions/Reports';
 import { NPE_QUERY_KEY } from '../src/definitions/NPEData';
 import sumLinkedReportDeviceTimeUs from '../src/functions/linkedReportDeviceTime';
@@ -35,6 +36,14 @@ import { makeRawPerfRow } from './helpers/perfRowFixtures';
 
 const MEMORY_PATH = '/reports/memory-a';
 const PERFORMANCE_NAME = 'performance-a';
+
+const SOURCE_FILE_AVAILABILITY_KEY = getSourceFileAvailabilityQueryKey({
+    reportPath: MEMORY_PATH,
+    instanceId: 'instance',
+    location: ReportLocation.REMOTE,
+    filePath: '/models/x.py',
+    sourceFileId: null,
+});
 
 const MEMORY_KEYS: QueryKey[] = [
     [ReportQueryKeys.OPERATIONS_QUERY_KEY, MEMORY_PATH],
@@ -50,6 +59,7 @@ const MEMORY_KEYS: QueryKey[] = [
     [ReportQueryKeys.BUFFER_CHUNKS_QUERY_KEY, 3, 1024, 'L1', MEMORY_PATH],
     [ReportQueryKeys.TENSORS_QUERY_KEY, MEMORY_PATH, 'all'],
     [ReportQueryKeys.DEVICES_QUERY_KEY, MEMORY_PATH],
+    SOURCE_FILE_AVAILABILITY_KEY,
     [ReportQueryKeys.REPORT_FINGERPRINTS_QUERY_KEY, ReportLinkRole.PROFILER, MEMORY_PATH, MEMORY_PATH],
 ];
 
@@ -154,6 +164,24 @@ describe('dropReportCaches', () => {
         refreshReportCaches(queryClient, ReportKind.PERFORMANCE);
 
         await vi.waitFor(() => expect(observer.getCurrentResult().data).toBe('after the upload'));
+        unsubscribe();
+    });
+
+    it('has mounted Source buttons ask again on a performance pick, which can change their remote connection', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        let available = true;
+        const observer = new QueryObserver(queryClient, {
+            queryKey: SOURCE_FILE_AVAILABILITY_KEY,
+            queryFn: () => Promise.resolve({ available }),
+            staleTime: Infinity,
+        });
+        const unsubscribe = observer.subscribe(() => {});
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ available: true }));
+
+        available = false;
+        dropReportCaches(queryClient, ReportKind.PERFORMANCE);
+
+        await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ available: false }));
         unsubscribe();
     });
 
