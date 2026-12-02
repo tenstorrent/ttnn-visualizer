@@ -11,7 +11,8 @@ import {
 } from '../definitions/AllocationSizes';
 import { Allocation, AllocationSizeBucket, AllocationSizeHistogramData } from '../model/AllocationSizes';
 import { Buffer, BuffersByOperation, NodeType, Operation } from '../model/APIData';
-import { TensorsByOperationByAddress } from '../model/BufferSummary';
+import { BufferType } from '../model/BufferType';
+import { isDeallocate } from '../definitions/Deallocate';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
@@ -19,12 +20,36 @@ export interface BufferAllocationSource {
     kind: BufferAllocationKind;
     /** One buffer per address per operation, as `getUniqueBuffersByOperation` leaves them. */
     uniqueBuffersByOperation: readonly BuffersByOperation[];
-    tensorsByOperationByAddress: TensorsByOperationByAddress;
+    /** The tensor a buffer holds at the operation that allocated it, or null. */
+    getTensorId: (operationId: number, address: number) => number | null;
 }
 
 const NO_BUFFERS: readonly Buffer[] = [];
 
 const isAllocatableSize = (size: number): boolean => Number.isFinite(size) && size >= 1;
+
+/** The tensor the allocating operation itself places at the address, as the holder rule would, matching the buffer type. */
+export const getAllocatedTensorId = (
+    operation: Pick<Operation, 'name' | 'inputs' | 'outputs'> | undefined,
+    address: number,
+    bufferType: BufferType,
+): number | null => {
+    if (operation === undefined) {
+        return null;
+    }
+
+    const freedInputs = isDeallocate(operation.name);
+    let tensorId: number | null = null;
+
+    // Inputs then outputs with the last match winning, as `buildTensorsByOperationByAddress` takes holders.
+    [...(freedInputs ? [] : (operation.inputs ?? [])), ...(operation.outputs ?? [])].forEach((tensor) => {
+        if (tensor?.address === address && (tensor.buffer_type === null || tensor.buffer_type === bufferType)) {
+            tensorId = tensor.id;
+        }
+    });
+
+    return tensorId;
+};
 
 /** A buffer seen at consecutive recorded operations is one allocation; an operation that recorded nothing is skipped. */
 export const getBufferAllocations = (sources: readonly BufferAllocationSource[]): Allocation[] => {
@@ -41,26 +66,26 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
     const orderedOperationIds = [...recordedOperationIds].sort((left, right) => left - right);
     const allocations: Allocation[] = [];
 
-    sources.forEach(({ kind, uniqueBuffersByOperation, tensorsByOperationByAddress }) => {
+    sources.forEach(({ kind, uniqueBuffersByOperation, getTensorId }) => {
         const buffersByOperationId = new Map<number, readonly Buffer[]>(
             uniqueBuffersByOperation.map(({ id, buffers }) => [id, buffers]),
         );
-        let liveByKey = new Map<string, Allocation>();
+        // Keyed by address alone: the device merge leaves one buffer per address per operation.
+        let liveByAddress = new Map<number, Allocation>();
 
         orderedOperationIds.forEach((operationId) => {
-            const nextLiveByKey = new Map<string, Allocation>();
+            const nextLiveByAddress = new Map<number, Allocation>();
 
             (buffersByOperationId.get(operationId) ?? NO_BUFFERS).forEach(({ address, size }) => {
                 if (!isAllocatableSize(size)) {
                     return;
                 }
 
-                const key = `${address}:${size}`;
-                const live = liveByKey.get(key);
+                const live = liveByAddress.get(address);
 
-                if (live) {
+                if (live?.size === size) {
                     live.lastOperationId = operationId;
-                    nextLiveByKey.set(key, live);
+                    nextLiveByAddress.set(address, live);
                     return;
                 }
 
@@ -70,14 +95,14 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
                     size,
                     firstOperationId: operationId,
                     lastOperationId: operationId,
-                    tensorId: tensorsByOperationByAddress.get(operationId)?.get(address)?.id ?? null,
+                    tensorId: getTensorId(operationId, address),
                 };
 
                 allocations.push(allocation);
-                nextLiveByKey.set(key, allocation);
+                nextLiveByAddress.set(address, allocation);
             });
 
-            liveByKey = nextLiveByKey;
+            liveByAddress = nextLiveByAddress;
         });
     });
 

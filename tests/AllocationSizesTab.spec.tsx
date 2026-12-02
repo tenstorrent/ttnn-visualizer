@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { AxiosError } from 'axios';
 import { useSetAtom } from 'jotai';
 import '@testing-library/jest-dom/vitest';
 import type { PlotData, PlotMouseEvent } from 'plotly.js';
@@ -87,7 +88,7 @@ const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasRe
     vi.mocked(useAllocationSizes).mockReturnValue({
         allocations: ALLOCATIONS,
         isLoading: false,
-        isError: false,
+        error: null,
         ...state,
     });
     vi.mocked(useOperationsList).mockReturnValue({
@@ -248,9 +249,13 @@ describe('AllocationSizes', () => {
     });
 
     it('says a query failed rather than that the report has no allocations', () => {
-        mount({ isError: true, allocations: null });
+        mount({
+            error: new AxiosError('Invalid response: data is invalid or too large to render.'),
+            allocations: null,
+        });
 
         expect(screen.getByText('Could not count allocations')).toBeInTheDocument();
+        expect(screen.getByText(/too large to render/)).toBeInTheDocument();
         expect(screen.queryByText(/records no allocations/)).not.toBeInTheDocument();
     });
 

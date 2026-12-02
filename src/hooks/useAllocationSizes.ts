@@ -3,11 +3,17 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { useMemo } from 'react';
-import { AllocationKind, BufferAllocationKind } from '../definitions/AllocationSizes';
-import { getBufferAllocations, getCircularBufferAllocations } from '../functions/allocationSizes';
-import { buildTensorsByOperationByAddress, getUniqueBuffersByOperation } from '../functions/lateDeallocation';
+import { AxiosError } from 'axios';
+import { AllocationKind, BUFFER_TYPE_BY_ALLOCATION_KIND, BufferAllocationKind } from '../definitions/AllocationSizes';
+import {
+    BufferAllocationSource,
+    getAllocatedTensorId,
+    getBufferAllocations,
+    getCircularBufferAllocations,
+} from '../functions/allocationSizes';
+import { getUniqueBuffersByOperation } from '../functions/lateDeallocation';
 import { Allocation } from '../model/AllocationSizes';
-import { BuffersByOperation } from '../model/APIData';
+import { BuffersByOperation, OperationDescription } from '../model/APIData';
 import { BufferType } from '../model/BufferType';
 import { useBuffers, useOperationsList } from './useAPI';
 
@@ -15,10 +21,11 @@ export interface AllocationSizesState {
     /** Null until every query has settled. */
     allocations: Allocation[] | null;
     isLoading: boolean;
-    isError: boolean;
+    /** The first failed query's error, or null. */
+    error: AxiosError | null;
 }
 
-/** Every allocation over the run, read from the whole-run queries the other buffer summary tabs already share. */
+/** Every allocation over the run, read from the whole-run queries the other buffer summary tabs share. */
 export const useAllocationSizes = (): AllocationSizesState => {
     const operationsQuery = useOperationsList();
     const l1Query = useBuffers(BufferType.L1, false);
@@ -26,7 +33,7 @@ export const useAllocationSizes = (): AllocationSizesState => {
     const dramQuery = useBuffers(BufferType.DRAM, false);
 
     const queries = [operationsQuery, l1Query, l1SmallQuery, dramQuery];
-    const isError = queries.some((query) => query.isError);
+    const error = queries.find((query) => query.error)?.error ?? null;
     const isLoading = queries.some((query) => query.isLoading);
 
     const operations = operationsQuery.data;
@@ -39,25 +46,31 @@ export const useAllocationSizes = (): AllocationSizesState => {
             return null;
         }
 
+        const operationsById = new Map<number, OperationDescription>(
+            operations.map((operation) => [operation.id, operation]),
+        );
         const buffersByKind: [BufferAllocationKind, BuffersByOperation[]][] = [
             [AllocationKind.L1, l1],
             [AllocationKind.L1_SMALL, l1Small],
             [AllocationKind.DRAM, dram],
         ];
 
-        const sources = buffersByKind.map(([kind, buffersByOperation]) => {
-            // Merges devices the way the buffer summary plot does, keeping the largest buffer at an address.
-            const uniqueBuffersByOperation = getUniqueBuffersByOperation(buffersByOperation);
-
-            return {
+        const sources = buffersByKind.map(
+            ([kind, buffersByOperation]): BufferAllocationSource => ({
                 kind,
-                uniqueBuffersByOperation,
-                tensorsByOperationByAddress: buildTensorsByOperationByAddress(operations, uniqueBuffersByOperation),
-            };
-        });
+                // Merges devices the way the buffer summary plot does, keeping the largest buffer at an address.
+                uniqueBuffersByOperation: getUniqueBuffersByOperation(buffersByOperation),
+                getTensorId: (operationId, address) =>
+                    getAllocatedTensorId(
+                        operationsById.get(operationId),
+                        address,
+                        BUFFER_TYPE_BY_ALLOCATION_KIND[kind],
+                    ),
+            }),
+        );
 
         return [...getBufferAllocations(sources), ...getCircularBufferAllocations(operations)];
     }, [operations, l1, l1Small, dram]);
 
-    return { allocations, isLoading, isError };
+    return { allocations, isLoading, error };
 };

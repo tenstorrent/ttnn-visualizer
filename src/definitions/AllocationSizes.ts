@@ -23,6 +23,12 @@ export const ALLOCATION_KINDS: readonly AllocationKind[] = [
 
 export type BufferAllocationKind = Exclude<AllocationKind, AllocationKind.CIRCULAR_BUFFER>;
 
+export const BUFFER_TYPE_BY_ALLOCATION_KIND: Readonly<Record<BufferAllocationKind, BufferType>> = {
+    [AllocationKind.L1]: BufferType.L1,
+    [AllocationKind.L1_SMALL]: BufferType.L1_SMALL,
+    [AllocationKind.DRAM]: BufferType.DRAM,
+};
+
 export const ALLOCATION_KIND_LABEL: Readonly<Record<AllocationKind, string>> = {
     [AllocationKind.L1]: BufferTypeLabel[BufferType.L1],
     [AllocationKind.L1_SMALL]: BufferTypeLabel[BufferType.L1_SMALL],

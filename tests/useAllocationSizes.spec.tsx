@@ -15,7 +15,7 @@ vi.mock('../src/hooks/useAPI', () => ({ useBuffers: vi.fn(), useOperationsList: 
 interface QueryState {
     data?: unknown;
     isLoading?: boolean;
-    isError?: boolean;
+    error?: unknown;
 }
 
 const snapshot = (bufferType: BufferType, buffers: [address: number, size: number, deviceId: number][]) => [
@@ -34,7 +34,7 @@ const snapshot = (bufferType: BufferType, buffers: [address: number, size: numbe
 const BUFFERS_BY_TYPE: Partial<Record<BufferType, BuffersByOperation[]>> = {
     [BufferType.L1]: snapshot(BufferType.L1, [
         [100, 2048, 0],
-        [100, 2048, 1],
+        [100, 4096, 1],
     ]),
     [BufferType.L1_SMALL]: snapshot(BufferType.L1_SMALL, [[200, 16, 0]]),
     [BufferType.DRAM]: snapshot(BufferType.DRAM, [[300, 4096, 0]]),
@@ -45,7 +45,10 @@ const OPERATIONS = [
         id: 1,
         name: 'ttnn.op',
         inputs: [],
-        outputs: [],
+        outputs: [
+            { id: 7, address: 100, buffer_type: BufferType.L1 },
+            { id: 8, address: 300, buffer_type: BufferType.DRAM },
+        ],
         device_operations: [
             { node_type: NodeType.circular_buffer_allocate, id: 5, params: { address: '400', size: '64' } },
         ],
@@ -58,14 +61,14 @@ const mockQueries = (overridesByType: Partial<Record<BufferType, QueryState>> = 
             ({
                 data: BUFFERS_BY_TYPE[bufferType as BufferType],
                 isLoading: false,
-                isError: false,
+                error: null,
                 ...overridesByType[bufferType as BufferType],
             }) as never,
     );
     vi.mocked(useOperationsList).mockReturnValue({
         data: OPERATIONS,
         isLoading: false,
-        isError: false,
+        error: null,
         ...operations,
     } as never);
 };
@@ -78,23 +81,25 @@ describe('useAllocationSizes', () => {
 
         const { result } = renderHook(() => useAllocationSizes());
 
-        expect(result.current.allocations?.map(({ kind, size }) => [kind, size])).toEqual([
-            [AllocationKind.L1, 2048],
-            [AllocationKind.L1_SMALL, 16],
-            [AllocationKind.DRAM, 4096],
-            [AllocationKind.CIRCULAR_BUFFER, 64],
+        expect(result.current.allocations?.map(({ kind, size, tensorId }) => [kind, size, tensorId])).toEqual([
+            [AllocationKind.L1, 4096, 7],
+            [AllocationKind.L1_SMALL, 16, null],
+            [AllocationKind.DRAM, 4096, 8],
+            [AllocationKind.CIRCULAR_BUFFER, 64, null],
         ]);
         expect(useBuffers).toHaveBeenCalledWith(BufferType.L1, false);
         expect(useBuffers).toHaveBeenCalledWith(BufferType.L1_SMALL, false);
         expect(useBuffers).toHaveBeenCalledWith(BufferType.DRAM, false);
     });
 
-    it('reports an error when any one query fails', () => {
-        mockQueries({ [BufferType.DRAM]: { data: undefined, isError: true } });
+    it('reports the error when any one query fails', () => {
+        const error = new Error('Invalid response');
+
+        mockQueries({ [BufferType.DRAM]: { data: undefined, error } });
 
         const { result } = renderHook(() => useAllocationSizes());
 
-        expect(result.current).toEqual({ allocations: null, isLoading: false, isError: true });
+        expect(result.current).toEqual({ allocations: null, isLoading: false, error });
     });
 
     it('counts nothing until every query has settled', () => {
@@ -102,6 +107,6 @@ describe('useAllocationSizes', () => {
 
         const { result } = renderHook(() => useAllocationSizes());
 
-        expect(result.current).toEqual({ allocations: null, isLoading: true, isError: false });
+        expect(result.current).toEqual({ allocations: null, isLoading: true, error: null });
     });
 });

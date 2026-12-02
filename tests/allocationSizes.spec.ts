@@ -7,6 +7,7 @@ import { AllocationKind, SAMPLES_PER_BUCKET_SEGMENT } from '../src/definitions/A
 import {
     BufferAllocationSource,
     buildAllocationSizeHistogram,
+    getAllocatedTensorId,
     getAllocationSampleLabel,
     getBufferAllocations,
     getCircularBufferAllocations,
@@ -17,7 +18,6 @@ import { getUniqueBuffersByOperation } from '../src/functions/lateDeallocation';
 import { Allocation } from '../src/model/AllocationSizes';
 import { BuffersByOperation, Node, NodeType, Operation, Tensor } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
-import { TensorsByOperationByAddress } from '../src/model/BufferSummary';
 
 type BufferSpec = [address: number, size: number, deviceId?: number];
 
@@ -33,21 +33,23 @@ const buffersByOperation = (bufferType: BufferType, snapshots: Record<number, Bu
         })),
     }));
 
-const NO_TENSORS: TensorsByOperationByAddress = new Map();
+type TensorIdLookup = BufferAllocationSource['getTensorId'];
+
+const NO_TENSOR: TensorIdLookup = () => null;
 
 const source = (
     kind: BufferAllocationSource['kind'],
     bufferType: BufferType,
     snapshots: Record<number, BufferSpec[]>,
-    tensorsByOperationByAddress: TensorsByOperationByAddress = NO_TENSORS,
+    getTensorId: TensorIdLookup = NO_TENSOR,
 ): BufferAllocationSource => ({
     kind,
     uniqueBuffersByOperation: getUniqueBuffersByOperation(buffersByOperation(bufferType, snapshots)),
-    tensorsByOperationByAddress,
+    getTensorId,
 });
 
-const l1 = (snapshots: Record<number, BufferSpec[]>, tensors?: TensorsByOperationByAddress) =>
-    source(AllocationKind.L1, BufferType.L1, snapshots, tensors);
+const l1 = (snapshots: Record<number, BufferSpec[]>, getTensorId?: TensorIdLookup) =>
+    source(AllocationKind.L1, BufferType.L1, snapshots, getTensorId);
 
 const allocation = (overrides: Partial<Allocation> = {}): Allocation => ({
     kind: AllocationKind.L1,
@@ -136,19 +138,55 @@ describe('getBufferAllocations', () => {
         expect(allocations).toHaveLength(1);
     });
 
-    it('takes the tensor held at the operation that first shows the buffer', () => {
-        const tensors: TensorsByOperationByAddress = new Map([
-            [1, new Map([[1000, { id: 7 } as Tensor]])],
-            [2, new Map([[1000, { id: 8 } as Tensor]])],
+    it('asks for the tensor only at the operation that first shows the buffer', () => {
+        const lookups: [number, number][] = [];
+        const getTensorId: TensorIdLookup = (operationId, address) => {
+            lookups.push([operationId, address]);
+
+            return operationId * 10;
+        };
+
+        const [first] = getBufferAllocations([l1({ 1: [[1000, 2048]], 2: [[1000, 2048]] }, getTensorId)]);
+
+        expect(first.tensorId).toBe(10);
+        expect(lookups).toEqual([[1, 1000]]);
+    });
+
+    it('orders operations numerically, so operation 10 follows operation 9', () => {
+        const allocations = getBufferAllocations([
+            l1({ 9: [[1000, 2048]], 10: [[1000, 2048]], 11: [[1000, 2048]], 100: [[1000, 2048]] }),
         ]);
 
-        const [first] = getBufferAllocations([l1({ 1: [[1000, 2048]], 2: [[1000, 2048]] }, tensors)]);
-
-        expect(first.tensorId).toBe(7);
+        expect(allocations).toEqual([allocation({ firstOperationId: 9, lastOperationId: 100 })]);
     });
 
     it('drops a buffer with no size, which no log bucket can hold', () => {
         expect(getBufferAllocations([l1({ 1: [[1000, 0]] })])).toEqual([]);
+    });
+});
+
+describe('getAllocatedTensorId', () => {
+    const tensor = (id: number, address: number | null, bufferType: BufferType | null = BufferType.L1) =>
+        ({ id, address, buffer_type: bufferType }) as Tensor;
+
+    it("takes the operation's output over an input at the same address", () => {
+        const operation = { name: 'ttnn.add', inputs: [tensor(1, 1000)], outputs: [tensor(2, 1000)] };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBe(2);
+    });
+
+    it('ignores a tensor of another buffer type at the same address', () => {
+        const operation = { name: 'ttnn.add', inputs: [], outputs: [tensor(2, 1000, BufferType.DRAM)] };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBeNull();
+        expect(getAllocatedTensorId(operation, 1000, BufferType.DRAM)).toBe(2);
+    });
+
+    it('ignores what a deallocate frees, and an operation it does not know', () => {
+        const operation = { name: 'ttnn.deallocate', inputs: [tensor(1, 1000)], outputs: [] };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBeNull();
+        expect(getAllocatedTensorId(undefined, 1000, BufferType.L1)).toBeNull();
     });
 });
 

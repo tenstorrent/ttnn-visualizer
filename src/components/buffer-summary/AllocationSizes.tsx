@@ -3,11 +3,12 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { useCallback, useMemo, useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { Button, ButtonVariant, Callout, HTMLSelect, Intent, Size } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import AllocationSizeHistogram from './AllocationSizeHistogram';
 import AllocationTable from './AllocationTable';
+import GlobalSwitch from '../GlobalSwitch';
 import LoadingSpinner from '../LoadingSpinner';
 import { SMALL_ALLOCATION_THRESHOLD_BYTES } from '../../definitions/AllocationSizes';
 import { TEST_IDS } from '../../definitions/TestIds';
@@ -16,7 +17,7 @@ import { formatOperationLabel, formatPowerOfTwoBytesRange, formatShareOfTotal } 
 import { formatMemorySize, formatSize } from '../../functions/math';
 import { useOperationsList } from '../../hooks/useAPI';
 import { useAllocationSizes } from '../../hooks/useAllocationSizes';
-import { activeProfilerReportAtom } from '../../store/app';
+import { activeProfilerReportAtom, showHexAtom } from '../../store/app';
 import 'styles/components/AllocationSizes.scss';
 
 const ALL_SIZES_VALUE = '';
@@ -28,7 +29,8 @@ interface BucketSelection {
 
 function AllocationSizes() {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
-    const { allocations, isLoading, isError } = useAllocationSizes();
+    const { allocations, isLoading, error } = useAllocationSizes();
+    const [showHex, setShowHex] = useAtom(showHexAtom);
     const { data: operations } = useOperationsList();
     const [selection, setSelection] = useState<BucketSelection | null>(null);
     const reportPath = activeProfilerReport?.path;
@@ -63,14 +65,17 @@ function AllocationSizes() {
         return <p className='allocation-sizes-empty'>Select a memory report to see its allocation sizes.</p>;
     }
 
-    if (isError) {
+    if (error) {
         return (
             <Callout
                 intent={Intent.WARNING}
                 title='Could not count allocations'
             >
-                One of the buffer or operation queries this view reads failed. The buffer endpoint declines payloads it
-                considers too large to render.
+                <p>
+                    {`We've been unable to load the buffer or operation data for /${activeProfilerReport.path}.`}
+                    <br />
+                    {error.message}
+                </p>
             </Callout>
         );
     }
@@ -96,10 +101,10 @@ function AllocationSizes() {
             </p>
 
             <p className='allocation-sizes-note'>
-                A buffer counts once from the operation it first appears at until it leaves the snapshot, merged across
-                devices; a circular buffer counts once per allocation in the captured graph, merged across devices.
-                Snapshots miss a buffer an operation allocates and frees itself, and read a buffer replaced by one of
-                the same size at the same address between two operations as one allocation. Sizes are per bank, or per
+                Counts L1, L1 Small and DRAM buffers from the per-operation snapshots and circular buffers from the
+                captured graph, merging devices. A buffer counts once from the operation it first appears at until it
+                leaves the snapshot. Snapshots miss a buffer an operation allocates and frees itself, and read one
+                replaced by a same-sized buffer at the same address as a single allocation. Sizes are per bank, or per
                 core for a circular buffer. Click a column to list its allocations.
             </p>
 
@@ -139,6 +144,12 @@ function AllocationSizes() {
                 >
                     Clear size filter
                 </Button>
+
+                <GlobalSwitch
+                    label='Use Hex'
+                    checked={showHex}
+                    onChange={setShowHex}
+                />
 
                 <span
                     className='allocation-sizes-count'
