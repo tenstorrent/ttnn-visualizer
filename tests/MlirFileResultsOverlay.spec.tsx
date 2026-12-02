@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -477,7 +477,7 @@ describe('MlirFileResultsOverlay', () => {
         expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
-    it('drops the files kept for retry when the overlay closes', async () => {
+    it('drops the files kept for retry when the overlay closes, so a reopen offers no Retry', async () => {
         getDefaultStore().set(mlirRetryFilesAtom, [new File(['module {}'], 'failed.mlir')]);
         getDefaultStore().set(mlirServersAtom, [SERVER]);
 
@@ -492,10 +492,17 @@ describe('MlirFileResultsOverlay', () => {
             },
         ]);
 
+        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+
         fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
         await waitFor(() => expect(getDefaultStore().get(mlirFileResultsOpenAtom)).toBe(false));
         expect(getDefaultStore().get(mlirRetryFilesAtom)).toBeNull();
+
+        act(() => getDefaultStore().set(mlirFileResultsOpenAtom, true));
+
+        await waitFor(() => expect(screen.getByText('failed.mlir')).toBeInTheDocument());
+        expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
     it('retries using the first listed server when selection is still null', async () => {

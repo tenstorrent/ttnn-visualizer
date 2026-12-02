@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react';
+import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useMlir } from '../src/hooks/useAPI';
 import axiosInstance from '../src/libs/axiosInstance';
@@ -22,7 +22,12 @@ const mockedGet = vi.mocked(axiosInstance.get);
 const bundle = (id: string): GraphBundle => ({ graphs: [{ id, nodes: [] }] });
 const mlirKey = (fileName: string) => [MLIR_QUERY_KEY, fileName];
 
+let client: QueryClient | null = null;
+
 afterEach(() => {
+    cleanup();
+    client?.clear();
+    client = null;
     vi.useRealTimers();
     vi.clearAllMocks();
 });
@@ -31,10 +36,11 @@ describe('useMlir', () => {
     // A graph bundle can be large, so a file switched away from must not stay
     // cached for React Query's 5-minute default. #1745
     it('releases a file switched away from once a whole report would be released', async () => {
-        const client = new QueryClient();
-        applyReportQueryLifetimes(client);
+        const queryClient = new QueryClient();
+        client = queryClient;
+        applyReportQueryLifetimes(queryClient);
         const wrapper = ({ children }: { children: React.ReactNode }) => (
-            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+            <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         );
         mockedGet.mockResolvedValueOnce({ data: bundle('a') }).mockResolvedValueOnce({ data: bundle('b') });
 
@@ -50,10 +56,10 @@ describe('useMlir', () => {
 
         await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS - 1);
         expect(result.current.data).toEqual(bundle('b'));
-        expect(client.getQueryData(mlirKey('a.mlir'))).toEqual(bundle('a'));
+        expect(queryClient.getQueryData(mlirKey('a.mlir'))).toEqual(bundle('a'));
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(client.getQueryCache().find({ queryKey: mlirKey('a.mlir') })).toBeUndefined();
-        expect(client.getQueryData(mlirKey('b.mlir'))).toEqual(bundle('b'));
+        expect(queryClient.getQueryCache().find({ queryKey: mlirKey('a.mlir') })).toBeUndefined();
+        expect(queryClient.getQueryData(mlirKey('b.mlir'))).toEqual(bundle('b'));
     });
 });

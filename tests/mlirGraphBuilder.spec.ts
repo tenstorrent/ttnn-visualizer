@@ -165,7 +165,7 @@ test('buildVisibleGraph nests every expanded sibling group inside its expanded p
     );
 
     const nestedGroups = getGroupNodes(graph).filter((n) => n.parentId === 'group:func.func_main');
-    expect(nestedGroups.map((n) => n.id).sort()).toEqual([
+    expect(nestedGroups.map((n) => n.id)).toEqual([
         'group:func.func_main/stablehlo.while_0',
         'group:func.func_main/stablehlo.while_1',
     ]);
