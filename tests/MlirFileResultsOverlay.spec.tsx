@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -475,6 +475,37 @@ describe('MlirFileResultsOverlay', () => {
         ]);
 
         expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+    });
+
+    // The files are disk-backed handles, so keeping them across a close is cheap
+    // and keeps Retry available after a reopen.
+    it('still offers Retry after the overlay is closed and reopened', async () => {
+        const failedFile = new File(['module {}'], 'failed.mlir');
+        getDefaultStore().set(mlirRetryFilesAtom, [failedFile]);
+        getDefaultStore().set(mlirServersAtom, [SERVER]);
+
+        renderOverlay([
+            {
+                filename: 'failed.mlir',
+                name: null,
+                status: ConnectionTestStates.FAILED,
+                message: 'Conversion failed',
+                graph: null,
+                persisted: true,
+            },
+        ]);
+
+        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+        await waitFor(() => expect(getDefaultStore().get(mlirFileResultsOpenAtom)).toBe(false));
+        expect(getDefaultStore().get(mlirRetryFilesAtom)).toEqual([failedFile]);
+
+        act(() => getDefaultStore().set(mlirFileResultsOpenAtom, true));
+
+        await waitFor(() => expect(screen.getByText('failed.mlir')).toBeInTheDocument());
+        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
     });
 
     it('retries using the first listed server when selection is still null', async () => {
