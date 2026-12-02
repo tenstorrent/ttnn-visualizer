@@ -463,6 +463,14 @@ $minimap-width: 200px;
         stroke-width: 3;
     }
 
+    // 3 graph units is 0.06px at MIN_ZOOM, so below the edge-label zoom the path holds 3 screen px instead. #1902
+    .react-flow__edge.op-graph-edge-critical-path .react-flow__edge-path.op-graph-edge-overview {
+        stroke-width: calc(3px / var(--op-graph-zoom, 1));
+
+        // Every edge shares one marker sized in stroke widths, so the arrowhead would balloon with it.
+        marker-end: none;
+    }
+
     .react-flow__edge.op-graph-edge-input .react-flow__edge-path {
         stroke: var(--graph-input-edge);
         stroke-width: 2;

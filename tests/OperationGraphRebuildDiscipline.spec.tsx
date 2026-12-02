@@ -1070,6 +1070,43 @@ describe('OperationGraphReactFlow zoom compensation', () => {
         expect(publishedZoom(container)).toBe(lastPublished);
     });
 
+    it('publishes it for the critical path alone, which holds its width with it (#1902)', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        expect(publishedZoom(container)).toBe('');
+
+        enableCriticalPath();
+        setFlowZoom(0.05);
+
+        const published = Number(publishedZoom(container));
+        expect(published).toBeGreaterThan(0.05 * 0.95);
+        expect(published).toBeLessThan(0.05 * 1.05);
+    });
+
+    it('unsubscribes when the critical path is switched off', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        setFlowZoom(2);
+        const lastPublished = publishedZoom(container);
+
+        fireEvent.click(criticalPathSwitch());
+        setFlowZoom(0.5);
+
+        expect(flowStoreListeners.size).toBe(0);
+        expect(publishedZoom(container)).toBe(lastPublished);
+    });
+
+    it('hands React Flow nothing new when a zoom takes the path into overview', () => {
+        // The overview switch lives in each edge and the stylesheet, so a crossing must not re-map the edges.
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        const rendersBefore = flowRenders.length;
+
+        setFlowZoom(0.05);
+        setFlowZoom(1);
+
+        expect(flowRenders).toHaveLength(rendersBefore);
+    });
+
     it('drops the badges and the subscription when the perf data goes', () => {
         const { rerender } = renderGraph(OPERATION_LIST, PERF_ROWS);
         enableHotOpsMarking();
@@ -2215,6 +2252,20 @@ describe('OperationGraphReactFlow critical path rendering', () => {
         expect(nodes.some((node) => hasClass(node, 'op-graph-node-critical-path'))).toBe(false);
         expect(edges.some((edge) => hasClass(edge, 'op-graph-edge-critical-path'))).toBe(false);
         expect(screen.queryByLabelText('Critical path summary')).toBeNull();
+    });
+
+    it('re-creates only the edges on the path, and keeps their shared arrowhead', () => {
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        const before = lastFlowRender().edges;
+
+        enableCriticalPath();
+
+        const after = lastFlowRender().edges;
+        expect(edgeBetween(after, '1', '2')).toBe(edgeBetween(before, '1', '2'));
+        expect(edgeBetween(after, '2', '4')).toBe(edgeBetween(before, '2', '4'));
+        // A per-edge marker would mean a fresh object per path edge on each toggle; the stylesheet drops it instead. #1902
+        expect(edgeBetween(after, '1', '3').markerEnd).toBe(edgeBetween(before, '1', '3').markerEnd);
+        expect(edgeBetween(after, '3', '4').markerEnd).toBe(edgeBetween(before, '3', '4').markerEnd);
     });
 
     it('does not retraverse the graph when React Flow replaces the edge array', () => {

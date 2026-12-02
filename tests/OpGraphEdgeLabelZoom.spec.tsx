@@ -14,14 +14,21 @@ import type { OpGraphFlowEdge } from '../src/components/operation-graph/opGraphT
 // which keeps the threshold under test rather than duplicated here.
 const zoom = vi.hoisted(() => ({ current: 1 }));
 
-vi.mock('@xyflow/react', () => ({
-    BaseEdge: () => null,
-    useStore: (selector: (state: { transform: [number, number, number] }) => unknown) =>
-        selector({ transform: [0, 0, zoom.current] }),
-}));
+// A bare path standing in for React Flow's, so a spec can read the class the edge hands it.
+vi.mock('@xyflow/react', async () => {
+    const { createElement } = await import('react');
+    return {
+        BaseEdge: ({ className }: { className?: string }) =>
+            createElement('path', { className: ['react-flow__edge-path', className].filter(Boolean).join(' ') }),
+        useStore: (selector: (state: { transform: [number, number, number] }) => unknown) =>
+            selector({ transform: [0, 0, zoom.current] }),
+    };
+});
 
-// eslint-disable-next-line import/first
+/* eslint-disable import/first */
 import OpGraphEdge from '../src/components/operation-graph/OpGraphEdge';
+import { EDGE_OVERVIEW_CLASS } from '../src/components/operation-graph/opGraphZoom';
+/* eslint-enable import/first */
 
 const EDGE_PROPS = {
     id: '1-2-0',
@@ -35,15 +42,18 @@ const EDGE_PROPS = {
     data: { parallelIndex: 0 },
 } as unknown as EdgeProps<OpGraphFlowEdge>;
 
-const renderAtZoom = (value: number) => {
+const renderEdgeAtZoom = (value: number) => {
     zoom.current = value;
-    const { container } = render(
+    return render(
         <svg>
             <OpGraphEdge {...EDGE_PROPS} />
         </svg>,
-    );
-    return container.querySelectorAll('.op-graph-edge-label');
+    ).container;
 };
+
+const renderAtZoom = (value: number) => renderEdgeAtZoom(value).querySelectorAll('.op-graph-edge-label');
+
+const edgePathAtZoom = (value: number) => renderEdgeAtZoom(value).querySelector('.react-flow__edge-path') as Element;
 
 afterEach(cleanup);
 
@@ -75,5 +85,26 @@ describe('OpGraphEdge label zoom gate', () => {
             </svg>,
         );
         expect(container.querySelectorAll('.op-graph-edge-label')).toHaveLength(0);
+    });
+});
+
+// The stylesheet widens the critical path and drops its arrowhead on this class; off-path edges
+// carry it too but match no rule, so they keep thinning with zoom. #1902
+describe('OpGraphEdge overview path', () => {
+    it('marks the path once zoomed past the labels', () => {
+        expect(edgePathAtZoom(0.05)).toHaveClass(EDGE_OVERVIEW_CLASS);
+    });
+
+    it('leaves the path as it was at working zoom', () => {
+        expect(edgePathAtZoom(1)).not.toHaveClass(EDGE_OVERVIEW_CLASS);
+    });
+
+    it('switches at the same zoom the label drops at', () => {
+        // One threshold for both, so overview is a single step rather than two.
+        expect(edgePathAtZoom(0.7)).not.toHaveClass(EDGE_OVERVIEW_CLASS);
+        expect(renderAtZoom(0.7)).toHaveLength(1);
+        cleanup();
+        expect(edgePathAtZoom(0.69)).toHaveClass(EDGE_OVERVIEW_CLASS);
+        expect(renderAtZoom(0.69)).toHaveLength(0);
     });
 });

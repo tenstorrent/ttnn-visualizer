@@ -1631,11 +1631,12 @@ const OperationGraphInner = ({
     const isPerfOverlayActive = isPerfOverlayEnabled && isPerfReady;
     const isHotOpsActive = isHotOpsEnabled && isPerfReady;
     const isHotOpsMarkingActive = isHotOpsActive && hotOpsMarking !== null;
+    const isCriticalPathActive = isCriticalPathEnabled && isPerfReady;
 
     // Zoom goes straight to the DOM: it changes every wheel frame, and through
-    // state it would re-render the whole graph per frame to move one bar or badge.
+    // state it would re-render the whole graph per frame to resize one bar, badge or path edge.
     // `OpGraphEdge` can afford `useStore` only because it selects a boolean.
-    const isGraphZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive;
+    const isGraphZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive || isCriticalPathActive;
     useEffect(() => {
         const container = containerRef.current;
         if (container === null || !isGraphZoomPublished) {
@@ -1654,8 +1655,6 @@ const OperationGraphInner = ({
         // and the guard above keeps it to one write per zoom bucket.
         return flowStore.subscribe((state) => writeZoom(state.transform[2]));
     }, [isGraphZoomPublished, flowStore]);
-
-    const isCriticalPathActive = isCriticalPathEnabled && isPerfReady;
 
     // The path runs over operations, so an edge rendering into an expanded node has
     // to be presented as reaching the node: `findCriticalPath` drops edges whose

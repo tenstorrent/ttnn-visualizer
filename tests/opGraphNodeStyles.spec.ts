@@ -3,7 +3,10 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
+import { getCompiledRules, getCompiledStylesheet } from './helpers/compiledStylesheets';
 import { getRuleBody, getStylesheet } from './helpers/stylesheets';
+
+import { EDGE_OVERVIEW_CLASS, GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 
 // Asserted against the stylesheet text because jsdom does not compile SCSS, so
 // a rendered node carries the class but none of its declarations.
@@ -129,6 +132,54 @@ describe('op graph critical path styling', () => {
 
         expect(ringWidth).toBeGreaterThan(0);
         expect(outlineOffset).toBeGreaterThan(ringWidth);
+    });
+});
+
+// Divided by the published zoom: `non-scaling-stroke` can't help, as the zoom is a CSS transform above the SVG. #1902
+describe('op graph critical path at overview zoom', () => {
+    const PATH_EDGE = '.react-flow__edge.op-graph-edge-critical-path .react-flow__edge-path';
+    const COMPILED_RULES = getCompiledRules(getCompiledStylesheet('src/scss/components/OperationGraphReactFlow.scss'));
+
+    const overviewRule = () => {
+        const matches = COMPILED_RULES.filter((rule) =>
+            rule.selectors.some(
+                (selector) =>
+                    selector.includes('.op-graph-edge-critical-path') && selector.includes(`.${EDGE_OVERVIEW_CLASS}`),
+            ),
+        );
+        expect(matches).toHaveLength(1);
+        return matches[0];
+    };
+
+    it('holds the working-zoom width on screen once the edge is in overview', () => {
+        const workingWidth = /stroke-width:\s*(\d+)\s*;/.exec(ruleBody(`${PATH_EDGE} {`))?.[1];
+        const heldWidth = new RegExp(
+            `stroke-width:\\s*calc\\(\\s*(\\d+)px\\s*/\\s*var\\(${GRAPH_ZOOM_VAR},\\s*1\\)\\s*\\)`,
+        ).exec(overviewRule().body)?.[1];
+
+        expect(workingWidth).toBeDefined();
+        expect(heldWidth).toBe(workingWidth);
+    });
+
+    it('drops the arrowhead where the width is held', () => {
+        // One marker sized in stroke widths serves every edge, so at MIN_ZOOM each arrowhead would be ~50x.
+        expect(overviewRule().body).toMatch(/marker-end:\s*none/);
+    });
+
+    it('leaves the working-zoom accent in graph units, arrowhead included', () => {
+        const body = ruleBody(`${PATH_EDGE} {`);
+
+        expect(body).toMatch(/stroke-width:\s*3\s*;/);
+        expect(body).not.toContain(GRAPH_ZOOM_VAR);
+        expect(body).not.toContain('marker-end');
+    });
+
+    it('leaves every other edge to thin out with zoom, so the path keeps its contrast', () => {
+        const zoomedOrUnmarked = COMPILED_RULES.filter(
+            (rule) => rule.body.includes('marker-end') || /stroke-width:[^;]*var\(/.test(rule.body),
+        );
+
+        expect(zoomedOrUnmarked).toEqual([overviewRule()]);
     });
 });
 
