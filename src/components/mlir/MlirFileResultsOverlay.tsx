@@ -48,7 +48,7 @@ const MAX_MLIR_FILE_SELECTION = 2;
 const MlirFileResultsOverlay = () => {
     const [results, setResults] = useAtom(mlirFileResultsAtom);
     const [isOpen, setIsOpen] = useAtom(mlirFileResultsOpenAtom);
-    const retryFiles = useAtomValue(mlirRetryFilesAtom);
+    const [retryFiles, setRetryFiles] = useAtom(mlirRetryFilesAtom);
     const servers = useAtomValue(mlirServersAtom);
     const selectedServer = useAtomValue(selectedMlirServerAtom);
     // Same resolution as MLIRFileSelector / uploads (selected, else first listed).
@@ -76,8 +76,10 @@ const MlirFileResultsOverlay = () => {
 
     // Reset the pending selection on close so it can't carry over to a reopen
     // or the next upload. The results themselves are retained so the overlay
-    // can be reopened. Every close path — Close, View, escape/outside click —
-    // routes through here.
+    // can be reopened, but the raw files kept for retry are dropped: they can be
+    // hundreds of MB and would otherwise stay in memory for the whole session,
+    // so a reopened overlay offers no retry. Every close path — Close, View,
+    // escape/outside click — routes through here. #1745
     const handleClose = () => {
         retrySessionRef.current += 1;
         const cancelledRetryIndices = Array.from(retryAbortControllersRef.current.keys());
@@ -108,6 +110,7 @@ const MlirFileResultsOverlay = () => {
         }
         setSelectedIndices([]);
         setRetryingIndices(new Set<number>());
+        setRetryFiles(null);
         setIsOpen(false);
     };
 

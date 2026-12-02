@@ -477,6 +477,27 @@ describe('MlirFileResultsOverlay', () => {
         expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
+    it('drops the files kept for retry when the overlay closes', async () => {
+        getDefaultStore().set(mlirRetryFilesAtom, [new File(['module {}'], 'failed.mlir')]);
+        getDefaultStore().set(mlirServersAtom, [SERVER]);
+
+        renderOverlay([
+            {
+                filename: 'failed.mlir',
+                name: null,
+                status: ConnectionTestStates.FAILED,
+                message: 'Conversion failed',
+                graph: null,
+                persisted: true,
+            },
+        ]);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+        await waitFor(() => expect(getDefaultStore().get(mlirFileResultsOpenAtom)).toBe(false));
+        expect(getDefaultStore().get(mlirRetryFilesAtom)).toBeNull();
+    });
+
     it('retries using the first listed server when selection is still null', async () => {
         const failedFile = new File(['module {}'], 'failed.mlir');
         getDefaultStore().set(mlirRetryFilesAtom, [failedFile]);
