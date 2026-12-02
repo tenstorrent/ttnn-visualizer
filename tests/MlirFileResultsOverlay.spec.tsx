@@ -477,8 +477,11 @@ describe('MlirFileResultsOverlay', () => {
         expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
     });
 
-    it('drops the files kept for retry when the overlay closes, so a reopen offers no Retry', async () => {
-        getDefaultStore().set(mlirRetryFilesAtom, [new File(['module {}'], 'failed.mlir')]);
+    // The files are disk-backed handles, so keeping them across a close is cheap
+    // and keeps Retry available after a reopen.
+    it('still offers Retry after the overlay is closed and reopened', async () => {
+        const failedFile = new File(['module {}'], 'failed.mlir');
+        getDefaultStore().set(mlirRetryFilesAtom, [failedFile]);
         getDefaultStore().set(mlirServersAtom, [SERVER]);
 
         renderOverlay([
@@ -497,12 +500,12 @@ describe('MlirFileResultsOverlay', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
         await waitFor(() => expect(getDefaultStore().get(mlirFileResultsOpenAtom)).toBe(false));
-        expect(getDefaultStore().get(mlirRetryFilesAtom)).toBeNull();
+        expect(getDefaultStore().get(mlirRetryFilesAtom)).toEqual([failedFile]);
 
         act(() => getDefaultStore().set(mlirFileResultsOpenAtom, true));
 
         await waitFor(() => expect(screen.getByText('failed.mlir')).toBeInTheDocument());
-        expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
     });
 
     it('retries using the first listed server when selection is still null', async () => {
