@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import TensorArgument from '../src/components/TensorArgument';
 import { withParsedMemoryConfig } from '../src/functions/parseMemoryConfig';
 import { makeTensorRepr } from './helpers/operationDescription';
+import { HEIGHT_SHARDED_L1 } from './helpers/deviceOperationArguments';
 
 const MEMORY_CONFIG =
     'MemoryConfig(memory_layout=TensorMemoryLayout::WIDTH_SHARDED,buffer_type=BufferType::L1,shard_spec=std::nullopt,nd_shard_spec=std::nullopt,created_with_nd_shard_spec=0)';
@@ -28,6 +29,13 @@ describe('TensorArgument', () => {
         expect(screen.getByRole('table')).toBeInTheDocument();
         expect(screen.getByText('MemoryLayout')).toBeInTheDocument();
         expect(screen.getByText('WIDTH_SHARDED')).toBeInTheDocument();
+    });
+
+    it("shows a newer report's device-form shard grid rather than std::nullopt", () => {
+        renderArgument('memory_config', HEIGHT_SHARDED_L1);
+
+        expect(screen.getByText('(0,0) – (3,0)')).toBeInTheDocument();
+        expect(screen.queryByText('std::nullopt')).not.toBeInTheDocument();
     });
 
     it('renders a tensor repr as its text, not as its memory config', () => {

@@ -11,9 +11,22 @@ export interface ShardSpec {
     physical_shard_shape?: string;
 }
 
+export interface NdShardSpec {
+    shard_shape: number[];
+    grid: string;
+    orientation: string;
+    shard_distribution_strategy: string;
+}
+
 export interface MemoryConfig {
     memory_layout: TensorMemoryLayout;
     shard_spec: ShardSpec | string;
+}
+
+/** A memory config as a device operation's arguments print it, with what the TT-NN side's parse leaves out. */
+export interface DeviceMemoryConfig extends MemoryConfig {
+    buffer_type: string;
+    nd_shard_spec?: NdShardSpec;
 }
 
 export enum TensorMemoryLayout {
@@ -38,4 +51,8 @@ export type MemoryKeys =
     | 'orientation'
     | 'halo'
     | 'mode'
-    | 'physical_shard_shape';
+    | 'physical_shard_shape'
+    | 'buffer_type'
+    | 'nd_shard_spec'
+    | 'shard_shape'
+    | 'shard_distribution_strategy';

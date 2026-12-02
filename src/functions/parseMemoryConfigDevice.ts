@@ -2,92 +2,193 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-interface Coord {
-    x: number;
-    y: number;
-}
+import { DeviceMemoryConfig, NdShardSpec, ShardSpec, TensorMemoryLayout } from '../model/MemoryConfig';
+import { CoreRange, stripEnum, toReadableCoreRangeSet } from './formatting';
 
-interface GridRange {
-    start: Coord;
-    end: Coord;
-}
+const CLOSER_BY_OPENER: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
+const CLOSERS = new Set(Object.values(CLOSER_BY_OPENER));
+const QUOTE = '"';
+const ESCAPE = '\\';
 
-interface NdShardSpec {
-    shard_shape: number[];
-    grid: GridRange[];
-    orientation: string;
-    shard_distribution_strategy: string;
-}
+const NO_SHARD_SPEC = 'std::nullopt';
+const MEMORY_CONFIG_PREFIX_PATTERN = /^(?:tt::tt_metal::)?MemoryConfig\(/;
+const MEMORY_LAYOUT_PATTERN = /^memory_layout=([A-Za-z_:]+)/;
+const BUFFER_TYPE_PATTERN = /(?:^|,)buffer_type=([A-Za-z0-9_:]+)/;
+const SHARD_SPEC_MARKER = 'shard_spec=ShardSpec{';
+const ND_SHARD_SPEC_MARKER = 'nd_shard_spec={';
+const GRID_MARKER = 'grid=[';
+const SHARD_SHAPE_PATTERN = /shape=\[(\d+),\s*(\d+)\]/;
+const SHARD_ORIENTATION_PATTERN = /orientation=ShardOrientation::(\w+)/;
+// One core range, matched without its own closing brace, which the printer omits.
+const CORE_RANGE_PATTERN = /\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}/g;
 
-interface ShardSpec {
-    grid: GridRange[];
-    shape: number[];
-    orientation: string;
-}
+/**
+ * The text from the bracket at `openIndex` through its matching closer, or null when it
+ * never closes. Tracks `()`, `{}` and `[]` together and skips quoted strings, because the
+ * JSON grids inside a memory config carry braces of their own.
+ *
+ * A closer for a bracket further down closes the ones left open above it, as HTML does an
+ * unclosed tag: tt-metal's `operator<<(const ShardSpec&)` leaves every core range one `}`
+ * short (`[{"start":{...},"end":{...}]`), and a strict match would reject every sharded config
+ * it prints. A closer that matches nothing still makes the span invalid.
+ */
+export const getBalancedSpan = (text: string, openIndex: number): string | null => {
+    if (!(text[openIndex] in CLOSER_BY_OPENER)) {
+        return null;
+    }
 
-interface MemoryConfig {
-    memory_layout: string;
-    buffer_type: string;
-    shard_spec?: ShardSpec;
-    nd_shard_spec?: NdShardSpec;
-    created_with_nd_shard_spec?: number;
-}
+    const expectedClosers: string[] = [];
+    let isInString = false;
 
-export function parseMemoryConfigDevice(input: string): MemoryConfig {
-    const get = (re: RegExp) => input.match(re)?.[1];
+    for (let index = openIndex; index < text.length; index++) {
+        const char = text[index];
 
-    const parseGrid = (text?: string): GridRange[] => {
-        if (!text) {
-            return [];
+        if (isInString) {
+            if (char === ESCAPE) {
+                index++;
+            } else if (char === QUOTE) {
+                isInString = false;
+            }
+        } else if (char === QUOTE) {
+            isInString = true;
+        } else if (char in CLOSER_BY_OPENER) {
+            expectedClosers.push(CLOSER_BY_OPENER[char]);
+        } else if (CLOSERS.has(char)) {
+            const matchIndex = expectedClosers.lastIndexOf(char);
+            if (matchIndex === -1) {
+                return null;
+            }
+            expectedClosers.length = matchIndex;
+            if (expectedClosers.length === 0) {
+                return text.slice(openIndex, index + 1);
+            }
         }
-        const matches = [...text.matchAll(/start":{"x":(\d+),"y":(\d+)},"end":{"x":(\d+),"y":(\d+)}/g)];
-        return matches.map((m) => ({
-            start: { x: Number(m[1]), y: Number(m[2]) },
-            end: { x: Number(m[3]), y: Number(m[4]) },
-        }));
-    };
-
-    const parseNums = (text?: string): number[] => (text ? text.split(',').map((n) => Number(n.trim())) : []);
-
-    const memoryLayout = get(/memory_layout=([^,]+)/);
-    const bufferType = get(/buffer_type=([^,]+)/);
-
-    const shardGridText = get(/shard_spec=.*?grid=\[(.*?)\]/);
-    const shardShapeText = get(/shape=\[(.*?)\]/);
-    const shardOrientation = get(/orientation=(ShardOrientation::\w+)/);
-
-    const ndShardShape = get(/"shard_shape":\[(.*?)\]/);
-    const ndGridText = get(/"grid":\[(.*?)\]/);
-    const ndOrientation = get(/"orientation":"([^"]+)"/);
-    const ndStrategy = get(/"shard_distribution_strategy":"([^"]+)"/);
-
-    const created = get(/created_with_nd_shard_spec=(\d+)/);
-
-    const config: MemoryConfig = {
-        memory_layout: memoryLayout ?? '',
-        buffer_type: bufferType ?? '',
-    };
-
-    if (shardGridText || shardShapeText) {
-        config.shard_spec = {
-            grid: parseGrid(shardGridText),
-            shape: parseNums(shardShapeText),
-            orientation: shardOrientation ?? '',
-        };
     }
 
-    if (ndShardShape || ndGridText) {
-        config.nd_shard_spec = {
-            shard_shape: parseNums(ndShardShape),
-            grid: parseGrid(ndGridText),
-            orientation: ndOrientation ?? '',
-            shard_distribution_strategy: ndStrategy ?? '',
-        };
+    return null;
+};
+
+/** The balanced span opened by the last character of `marker`, where `marker` first appears. */
+const getSpanAfter = (text: string, marker: string): string | null => {
+    const markerIndex = text.indexOf(marker);
+    return markerIndex === -1 ? null : getBalancedSpan(text, markerIndex + marker.length - 1);
+};
+
+const isCoordinate = (value: unknown): value is { x: number; y: number } =>
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { x: unknown }).x === 'number' &&
+    typeof (value as { y: unknown }).y === 'number';
+
+const isCoreRangeList = (value: unknown): value is CoreRange[] =>
+    Array.isArray(value) &&
+    value.every(
+        (range) =>
+            typeof range === 'object' &&
+            range !== null &&
+            isCoordinate((range as CoreRange).start) &&
+            isCoordinate((range as CoreRange).end),
+    );
+
+const parseJson = (text: string): unknown => {
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * A shard grid as readable ranges, or as written when no range reads, so it is never lost.
+ * Read by pattern, not `JSON.parse`, because the printer leaves each range one `}` short.
+ */
+const getReadableGrid = (gridText: string): string => {
+    const ranges: CoreRange[] = [...gridText.matchAll(CORE_RANGE_PATTERN)].map((match) => ({
+        start: { x: Number(match[1]), y: Number(match[2]) },
+        end: { x: Number(match[3]), y: Number(match[4]) },
+    }));
+    return ranges.length > 0 ? toReadableCoreRangeSet(ranges) : gridText;
+};
+
+const parseShardSpec = (body: string): ShardSpec | null => {
+    const shardSpecText = getSpanAfter(body, SHARD_SPEC_MARKER);
+    if (shardSpecText === null) {
+        return null;
     }
 
-    if (created) {
-        config.created_with_nd_shard_spec = Number(created);
+    const gridText = getSpanAfter(shardSpecText, GRID_MARKER);
+    const shapeMatch = shardSpecText.match(SHARD_SHAPE_PATTERN);
+    const orientationMatch = shardSpecText.match(SHARD_ORIENTATION_PATTERN);
+
+    return {
+        grid: gridText !== null ? getReadableGrid(gridText) : undefined,
+        shape: shapeMatch ? [Number(shapeMatch[1]), Number(shapeMatch[2])] : undefined,
+        orientation: orientationMatch?.[1],
+    };
+};
+
+const parseNdShardSpec = (body: string): NdShardSpec | null => {
+    const ndShardSpecText = getSpanAfter(body, ND_SHARD_SPEC_MARKER);
+    const value = ndShardSpecText !== null ? parseJson(ndShardSpecText) : null;
+    if (typeof value !== 'object' || value === null) {
+        return null;
+    }
+
+    const {
+        shard_shape: shardShape,
+        grid,
+        orientation,
+        shard_distribution_strategy: strategy,
+    } = value as Record<string, unknown>;
+    const isShardShape = Array.isArray(shardShape) && shardShape.every((size) => typeof size === 'number');
+
+    if (!isShardShape || !isCoreRangeList(grid) || typeof orientation !== 'string' || typeof strategy !== 'string') {
+        return null;
+    }
+
+    return {
+        shard_shape: shardShape,
+        grid: toReadableCoreRangeSet(grid),
+        orientation: stripEnum(orientation),
+        shard_distribution_strategy: stripEnum(strategy),
+    };
+};
+
+/**
+ * One device-side `MemoryConfig(...)`, as a device operation's arguments print it, or null
+ * when the text is not a whole, balanced one with a memory layout and a buffer type. Pass
+ * the config alone: a params struct or tensor that holds one is split first, by
+ * `parseDeviceOperationArgument`.
+ */
+export const parseMemoryConfigDevice = (input: string): DeviceMemoryConfig | null => {
+    const text = input.trim();
+    const prefixMatch = text.match(MEMORY_CONFIG_PREFIX_PATTERN);
+    if (!prefixMatch) {
+        return null;
+    }
+
+    const openIndex = prefixMatch[0].length - 1;
+    const span = getBalancedSpan(text, openIndex);
+    if (span === null || openIndex + span.length !== text.length) {
+        return null;
+    }
+
+    const body = span.slice(1, -1);
+    const memoryLayout = body.match(MEMORY_LAYOUT_PATTERN)?.[1];
+    const bufferType = body.match(BUFFER_TYPE_PATTERN)?.[1];
+    if (!memoryLayout || !bufferType) {
+        return null;
+    }
+
+    const config: DeviceMemoryConfig = {
+        memory_layout: memoryLayout as TensorMemoryLayout,
+        buffer_type: stripEnum(bufferType),
+        shard_spec: parseShardSpec(body) ?? NO_SHARD_SPEC,
+    };
+    const ndShardSpec = parseNdShardSpec(body);
+    if (ndShardSpec) {
+        config.nd_shard_spec = ndShardSpec;
     }
 
     return config;
-}
+};

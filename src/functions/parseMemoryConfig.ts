@@ -4,6 +4,7 @@
 
 import { MemoryConfig, MemoryKeys, ShardSpec, TensorMemoryLayout } from '../model/MemoryConfig';
 import { BufferType, toBufferType } from '../model/BufferType';
+import { parseMemoryConfigDevice } from './parseMemoryConfigDevice';
 
 // Anchored at both ends, like the backend's `re.match` with its `$`, so a tensor argument whose
 // repr merely contains a memory config is not read as one. Older reports namespace the type.
@@ -32,11 +33,12 @@ const parseMemoryConfig = (string: string | null | undefined): MemoryConfig | nu
                   grid: shardSpecMatch[1],
                   shape: [parseInt(shardSpecMatch[2], 10), parseInt(shardSpecMatch[3], 10)],
                   orientation: shardSpecMatch[4],
-                  halo: parseInt(shardSpecMatch[5], 10),
+                  halo: shardSpecMatch[5] !== undefined ? parseInt(shardSpecMatch[5], 10) : undefined,
                   mode: shardSpecMatch[6],
                   physical_shard_shape: shardSpecMatch[7],
               }
-            : 'std::nullopt';
+            : // Newer reports print the device-side form, `ShardSpec{grid=[...], ...}`.
+              (parseMemoryConfigDevice(string ?? '')?.shard_spec ?? 'std::nullopt');
 
         return {
             memory_layout: memoryLayout as TensorMemoryLayout,
@@ -68,7 +70,7 @@ export const isMemoryConfigValue = (value: string | null | undefined): value is 
 export const getMemoryConfigBufferType = (value: string | null | undefined): BufferType | null =>
     toBufferType(getMemoryConfigBody(value)?.match(bufferTypePattern)?.[1]);
 
-export const MEMORY_CONFIG_HEADERS = {
+export const MEMORY_CONFIG_HEADERS: Record<MemoryKeys, string> = {
     shard_spec: 'ShardSpec',
     memory_layout: 'MemoryLayout',
     grid: 'CoreRangeSet',
@@ -77,6 +79,10 @@ export const MEMORY_CONFIG_HEADERS = {
     halo: 'Halo',
     mode: 'Mode',
     physical_shard_shape: 'PhysicalShardShape',
+    buffer_type: 'BufferType',
+    nd_shard_spec: 'NdShardSpec',
+    shard_shape: 'ShardShape',
+    shard_distribution_strategy: 'ShardDistributionStrategy',
 };
 
 export function getMemoryConfigHeader(key: MemoryKeys) {

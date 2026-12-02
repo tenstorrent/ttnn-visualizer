@@ -9,7 +9,9 @@ import parseMemoryConfig, {
     withParsedMemoryConfig,
 } from '../src/functions/parseMemoryConfig';
 import { BufferType, StringBufferType } from '../src/model/BufferType';
+import { ShardSpec } from '../src/model/MemoryConfig';
 import { makeMemoryConfigArgument, makeTensorRepr } from './helpers/operationDescription';
+import { HEIGHT_SHARDED_L1 } from './helpers/deviceOperationArguments';
 
 // The older form, without the nd_shard_spec fields.
 const SHARDED_L1 =
@@ -68,6 +70,22 @@ describe('parseMemoryConfig', () => {
             memory_layout: 'TensorMemoryLayout::BLOCK_SHARDED',
             shard_spec: { grid: '[(x=0,y=0) - (x=7,y=7)]', shape: [2048, 40], orientation: 'ROW_MAJOR' },
         });
+    });
+
+    it('parses the device-side shard spec newer reports print, keeping only the TT-NN fields', () => {
+        expect(parseMemoryConfig(HEIGHT_SHARDED_L1)).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            shard_spec: { grid: '(0,0) – (3,0)', shape: [32, 32], orientation: 'ROW_MAJOR' },
+        });
+    });
+
+    it('gives a shard spec without a halo no halo, rather than NaN', () => {
+        const parsed = parseMemoryConfig(
+            'MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=0,y=0)]},shape={32, 32},orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,physical_shard_shape=std::nullopt))',
+        );
+
+        expect(parsed?.shard_spec).toMatchObject({ mode: 'PHYSICAL' });
+        expect((parsed?.shard_spec as ShardSpec).halo).toBeUndefined();
     });
 
     it.each([...NOT_A_MEMORY_CONFIG, ...EMPTY_VALUES])('is null for %s', (_label, value) => {

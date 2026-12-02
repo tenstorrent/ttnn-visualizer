@@ -14,6 +14,22 @@ export const toReadableShape = (input: string) => {
     return match[1];
 };
 
+/** One core range of a device-side shard grid, as the JSON in `ShardSpec{grid=[...]}` writes it. */
+export interface CoreRange {
+    start: { x: number; y: number };
+    end: { x: number; y: number };
+}
+
+/** A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `. */
+export const toReadableCoreRangeSet = (ranges: CoreRange[]) =>
+    ranges
+        .map(({ start, end }) =>
+            start.x === end.x && start.y === end.y
+                ? `(${start.x},${start.y})`
+                : `(${start.x},${start.y}) – (${end.x},${end.y})`,
+        )
+        .join(', ');
+
 export const toReadableType = (input: string) => {
     return toShortTypeLabel(stripEnum(input));
 };

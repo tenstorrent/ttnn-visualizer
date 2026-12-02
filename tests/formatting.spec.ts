@@ -17,6 +17,7 @@ import {
     getCoreCountText,
     getOpCountText,
     stripGitRemoteSuffix,
+    toReadableCoreRangeSet,
 } from '../src/functions/formatting';
 
 describe('formatShortSha', () => {
@@ -177,5 +178,23 @@ describe('formatOperationLabel', () => {
         ['missing', undefined],
     ])('returns the label alone when the identifier is %s', (_case, fileIdentifier) => {
         expect(formatOperationLabel('12 ttnn.matmul', fileIdentifier)).toBe('12 ttnn.matmul');
+    });
+});
+
+describe('toReadableCoreRangeSet', () => {
+    it.each([
+        ['a single core', [{ start: { x: 2, y: 1 }, end: { x: 2, y: 1 } }], '(2,1)'],
+        ['a range', [{ start: { x: 0, y: 0 }, end: { x: 3, y: 0 } }], '(0,0) – (3,0)'],
+        [
+            'several ranges',
+            [
+                { start: { x: 0, y: 0 }, end: { x: 7, y: 3 } },
+                { start: { x: 0, y: 4 }, end: { x: 0, y: 4 } },
+            ],
+            '(0,0) – (7,3), (0,4)',
+        ],
+        ['no ranges', [], ''],
+    ])('formats %s', (_label, ranges, expected) => {
+        expect(toReadableCoreRangeSet(ranges)).toBe(expected);
     });
 });

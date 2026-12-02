@@ -38,6 +38,10 @@
 
     .contents {
         width: calc(100vw - 100px);
+
+        // Structured tables make a long tensor tuple taller than the viewport.
+        max-height: calc(100vh - 100px);
+        overflow-y: auto;
         background-color: $tt-grey-4;
 
         .title {
@@ -58,6 +62,24 @@
                 .arg {
                     overflow-wrap: break-word;
                     text-wrap: auto;
+                }
+
+                .argument-label {
+                    margin: 0 0 5px;
+                }
+
+                .argument-tables {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 10px 20px;
+                    align-items: flex-start;
+                }
+
+                .argument-table caption {
+                    caption-side: top;
+                    text-align: left;
+                    font-weight: bold;
+                    padding-bottom: 3px;
                 }
             }
         }
