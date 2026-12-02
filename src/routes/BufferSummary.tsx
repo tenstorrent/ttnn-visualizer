@@ -13,6 +13,10 @@ import { TAB_IDS } from '../definitions/BufferSummary';
 import { selectedBufferSummaryTabAtom } from '../store/app';
 import L1PeakComposition from '../components/buffer-summary/L1PeakComposition';
 import BufferSummaryNavigation from '../components/buffer-summary/BufferSummaryNavigation';
+import AllocationSizes from '../components/buffer-summary/AllocationSizes';
+
+// Plot and Table are sections of these panels alone; on the other tabs both anchors scroll to nothing.
+const TABS_WITH_SECTIONS: ReadonlySet<TAB_IDS> = new Set([TAB_IDS.L1, TAB_IDS.DRAM]);
 
 function BufferSummary() {
     useBufferFocusDismissal();
@@ -25,9 +29,7 @@ function BufferSummary() {
 
             <h1 className='page-title'>Buffers by operation</h1>
 
-            {/* Plot and Table are sections of the buffer-type panels; the peak composition
-                renders neither, so on that tab both anchors scroll to nothing. */}
-            {selectedTabId !== TAB_IDS.PEAK && <BufferSummaryNavigation />}
+            {TABS_WITH_SECTIONS.has(selectedTabId) && <BufferSummaryNavigation />}
 
             <Tabs
                 id='performance-tabs'
@@ -55,6 +57,13 @@ function BufferSummary() {
                     title='DRAM'
                     icon={IconNames.PAGE_LAYOUT}
                     panel={<BufferSummaryTab />}
+                />
+
+                <Tab
+                    id={TAB_IDS.ALLOCATION_SIZES}
+                    title='Allocation sizes'
+                    icon={IconNames.STACKED_CHART}
+                    panel={<AllocationSizes />}
                 />
             </Tabs>
         </div>

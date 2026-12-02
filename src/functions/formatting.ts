@@ -126,6 +126,20 @@ export const formatNonZeroShareOfTotal = (part: number, total: number): string =
         : formatShareOfTotal(part, total);
 };
 
+const BINARY_SIZE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+const BINARY_UNIT_EXPONENT_STEP = 10;
+
+/** 2^exponent bytes, exact: `formatMemorySize` prints 2^20 as "1.00 MiB", which reads as rounded. */
+export const formatPowerOfTwoBytes = (exponent: number): string => {
+    const unitIndex = Math.min(Math.floor(exponent / BINARY_UNIT_EXPONENT_STEP), BINARY_SIZE_UNITS.length - 1);
+
+    return `${formatSize(2 ** (exponent - unitIndex * BINARY_UNIT_EXPONENT_STEP))} ${BINARY_SIZE_UNITS[unitIndex]}`;
+};
+
+/** The half-open range [2^exponent, 2^(exponent + 1)) one log2 size bucket covers. */
+export const formatPowerOfTwoBytesRange = (exponent: number): string =>
+    `${formatPowerOfTwoBytes(exponent)} – ${formatPowerOfTwoBytes(exponent + 1)}`;
+
 /** Remote folder sync timestamps are Unix epoch seconds. */
 export const getUTCFromEpoch = (epoch: number): Date => new Date(epoch * 1000);
 

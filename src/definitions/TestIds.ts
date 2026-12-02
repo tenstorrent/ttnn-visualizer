@@ -114,6 +114,13 @@ export const TEST_IDS = Object.freeze({
     TOP_N_RAIL: 'top-n-rail',
     TOP_N_RAIL_DOT: 'top-n-rail-dot',
 
+    // Buffer summary allocation sizes
+    ALLOCATION_SIZES: 'allocation-sizes',
+    ALLOCATION_SIZE_HISTOGRAM: 'allocation-size-histogram',
+    ALLOCATION_SIZE_FILTER_CLEAR: 'allocation-size-filter-clear',
+    ALLOCATION_SIZE_COUNT: 'allocation-size-count',
+    ALLOCATION_TABLE: 'allocation-table',
+
     // Operation list
     UNATTACHED_ERRORS: 'unattached-errors',
 
