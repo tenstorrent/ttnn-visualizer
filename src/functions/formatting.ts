@@ -20,7 +20,11 @@ export interface CoreRange {
     end: { x: number; y: number };
 }
 
-/** A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `. */
+/**
+ * A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `. Mirrored by
+ * `_readable_grid` in `backend/ttnn_visualizer/utils.py`, whose grids reach the tensor panels;
+ * change both.
+ */
 export const toReadableCoreRangeSet = (ranges: CoreRange[]) =>
     ranges
         .map(({ start, end }) =>

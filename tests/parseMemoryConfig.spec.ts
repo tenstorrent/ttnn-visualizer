@@ -39,7 +39,7 @@ const EMPTY_VALUES: [string, string | null | undefined][] = [
 describe('parseMemoryConfig', () => {
     const shardedL1 = {
         memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
-        shard_spec: { grid: '[(x=0,y=0) - (x=7,y=7)]', shape: [32, 64], orientation: 'ROW_MAJOR', halo: 0 },
+        shard_spec: { grid: '(0,0) – (7,7)', shape: [32, 64], orientation: 'ROW_MAJOR', halo: 0 },
     };
 
     it('parses a sharded config', () => {
@@ -68,7 +68,7 @@ describe('parseMemoryConfig', () => {
             ),
         ).toMatchObject({
             memory_layout: 'TensorMemoryLayout::BLOCK_SHARDED',
-            shard_spec: { grid: '[(x=0,y=0) - (x=7,y=7)]', shape: [2048, 40], orientation: 'ROW_MAJOR' },
+            shard_spec: { grid: '(0,0) – (7,7)', shape: [2048, 40], orientation: 'ROW_MAJOR' },
         });
     });
 
@@ -77,6 +77,14 @@ describe('parseMemoryConfig', () => {
             memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
             shard_spec: { grid: '(0,0) – (3,0)', shape: [32, 32], orientation: 'ROW_MAJOR' },
         });
+    });
+
+    it('reads each range of an older multi-range grid in the same notation as the newer form', () => {
+        const parsed = parseMemoryConfig(
+            'MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=6)], [(x=0,y=7) - (x=5,y=7)]},shape={32, 384},orientation=ShardOrientation::ROW_MAJOR,halo=0))',
+        );
+
+        expect((parsed?.shard_spec as ShardSpec).grid).toBe('(0,0) – (7,6), (0,7) – (5,7)');
     });
 
     it('gives a shard spec without a halo no halo, rather than NaN', () => {
