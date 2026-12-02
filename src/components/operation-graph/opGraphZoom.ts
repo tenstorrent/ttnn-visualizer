@@ -22,7 +22,7 @@ const GRAPH_ZOOM_BUCKET_RATIO = 1.1;
 /**
  * Zoom rounded to the nearest proportional bucket. Falls back to `1` — the
  * SCSS's own fallback — for non-positive or non-finite input, so a degenerate
- * transform can never write a value that invalidates the bar or badge geometry.
+ * transform can never write a value that invalidates the geometry dividing by it.
  */
 export const getQuantisedGraphZoom = (zoom: number): number => {
     if (!Number.isFinite(zoom) || zoom <= 0) {

@@ -24,6 +24,7 @@ import {
     memo,
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -1637,7 +1638,8 @@ const OperationGraphInner = ({
     // state it would re-render the whole graph per frame to resize one bar, badge or path edge.
     // `OpGraphEdge` can afford `useStore` only because it selects a boolean.
     const isGraphZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive || isCriticalPathActive;
-    useEffect(() => {
+    // Before paint, or the first frame divides by a missing or stale zoom.
+    useLayoutEffect(() => {
         const container = containerRef.current;
         if (container === null || !isGraphZoomPublished) {
             return undefined;

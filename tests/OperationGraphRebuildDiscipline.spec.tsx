@@ -1087,6 +1087,7 @@ describe('OperationGraphReactFlow zoom compensation', () => {
         enableCriticalPath();
         setFlowZoom(2);
         const lastPublished = publishedZoom(container);
+        expect(lastPublished).not.toBe('');
 
         fireEvent.click(criticalPathSwitch());
         setFlowZoom(0.5);
@@ -1096,7 +1097,7 @@ describe('OperationGraphReactFlow zoom compensation', () => {
     });
 
     it('hands React Flow nothing new when a zoom takes the path into overview', () => {
-        // The overview switch lives in each edge and the stylesheet, so a crossing must not re-map the edges.
+        // Only the subscription is live here (`useStore` is a static stub), so this pins that it sets no state.
         renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
         enableCriticalPath();
         const rendersBefore = flowRenders.length;
