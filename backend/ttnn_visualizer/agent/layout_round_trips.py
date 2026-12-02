@@ -72,9 +72,8 @@ def enum_suffix(value: Optional[str]) -> Optional[str]:
 
 @dataclass(frozen=True)
 class TensorState:
-    """Where and how a tensor is stored. The shard spec is not part of it: the parser
-    reads only the older `ShardSpec(...)` form, so a newer capture's would read as
-    absent on both sides of a reshard.
+    """Where and how a tensor is stored. The shard spec is not part of it, so a reshard
+    under one memory layout is not a move.
 
     A field is None where the report gives none: a host tensor has no buffer type or
     memory layout, and an unparsed memory config gives no memory layout."""

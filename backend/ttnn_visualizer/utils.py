@@ -1327,11 +1327,17 @@ MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
 SHARD_SPEC_PATTERN = re.compile(
     r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
 )
-# The newer printer, whose grid is a JSON list of core ranges, e.g.
-# `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
+# The newer printer, whose grid is a list of JSON-like core ranges, e.g.
+# `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
 # No range holds a `]`, so the lazy match ends at the list's own.
 DEVICE_SHARD_SPEC_PATTERN = re.compile(
     r"shard_spec=ShardSpec\{grid=(\[.*?\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
+)
+# One core range of that grid. tt-metal's `operator<<(const ShardSpec&)` closes `end`
+# but not the range itself, so the list is not JSON and the range's own `}` is not
+# required.
+CORE_RANGE_PATTERN = re.compile(
+    r'\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}'
 )
 
 
@@ -1344,19 +1350,15 @@ def _memory_config_body(memory_config: object) -> Optional[str]:
 
 
 def _format_core_ranges(grid: str) -> str:
-    """A JSON core range list in the older printer's notation, so a grid reads the
-    same whichever printer wrote it: `[(x=0,y=0) - (x=3,y=0)]`, ranges joined by
-    `, `. A list that is not one comes back as written rather than lost."""
-    try:
-        ranges = json.loads(grid)
-        formatted = ", ".join(
-            f"[(x={r['start']['x']},y={r['start']['y']}) - "
-            f"(x={r['end']['x']},y={r['end']['y']})]"
-            for r in ranges
-        )
-        return formatted or grid
-    except (ValueError, TypeError, KeyError):
-        return grid
+    """The newer printer's core range list in the older printer's notation, so a grid
+    reads the same whichever printer wrote it: `[(x=0,y=0) - (x=3,y=0)]`, ranges
+    joined by `, `. A list with no range it can read comes back as written rather than
+    lost."""
+    formatted = ", ".join(
+        f"[(x={start_x},y={start_y}) - (x={end_x},y={end_y})]"
+        for start_x, start_y, end_x, end_y in CORE_RANGE_PATTERN.findall(grid)
+    )
+    return formatted or grid
 
 
 def parse_memory_config_buffer_type(memory_config: object) -> Optional[str]:
@@ -1383,7 +1385,6 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
 
     shard_spec: str | dict[str, Any] = "std::nullopt"
     shard_spec_match = SHARD_SPEC_PATTERN.search(captured_string)
-    device_shard_spec_match = DEVICE_SHARD_SPEC_PATTERN.search(captured_string)
     if shard_spec_match:
         shard_spec = {
             "grid": shard_spec_match.group(1),
@@ -1392,7 +1393,7 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
         }
         if shard_spec_match.group(5) is not None:
             shard_spec["halo"] = int(shard_spec_match.group(5))
-    elif device_shard_spec_match:
+    elif device_shard_spec_match := DEVICE_SHARD_SPEC_PATTERN.search(captured_string):
         shard_spec = {
             "grid": _format_core_ranges(device_shard_spec_match.group(1)),
             "shape": [

@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import mock_open, patch
@@ -1176,14 +1177,28 @@ def test_parse_memory_config_reads_the_layout_and_shard_spec(memory_config):
     }
 
 
-# Verbatim from a January 2026 capture: the newer printer, with a JSON grid and an
-# `nd_shard_spec` whose own grid must not be read as the shard spec's.
+# Verbatim from a January 2026 capture. The newer printer leaves each `shard_spec`
+# core range one `}` short (`"end":{"x":3,"y":0}]`), so its grid is not JSON;
+# `nd_shard_spec` is.
 _DEVICE_HEIGHT_SHARDED_L1 = (
     "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
     "buffer_type=BufferType::L1,shard_spec=ShardSpec{grid="
-    '[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}], shape=[32, 32], '
+    '[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}], shape=[32, 32], '
     "orientation=ShardOrientation::ROW_MAJOR},nd_shard_spec="
     '{"shard_shape":[32, 32],"grid":[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}],'
+    '"orientation":"ShardOrientation::ROW_MAJOR",'
+    '"shard_distribution_strategy":"ShardDistributionStrategy::ROUND_ROBIN_1D"},'
+    "created_with_nd_shard_spec=0)"
+)
+# Verbatim from the same capture: the printer separates ranges with `, `.
+_DEVICE_WIDTH_SHARDED_L1_TWO_RANGES = (
+    "MemoryConfig(memory_layout=TensorMemoryLayout::WIDTH_SHARDED,"
+    "buffer_type=BufferType::L1,shard_spec=ShardSpec{grid="
+    '[{"start":{"x":0,"y":0},"end":{"x":7,"y":6}, '
+    '{"start":{"x":0,"y":7},"end":{"x":5,"y":7}], shape=[32, 384], '
+    "orientation=ShardOrientation::ROW_MAJOR},nd_shard_spec="
+    '{"shard_shape":[32, 384],"grid":[{"start":{"x":0,"y":0},"end":{"x":7,"y":6}}, '
+    '{"start":{"x":0,"y":7},"end":{"x":5,"y":7}}],'
     '"orientation":"ShardOrientation::ROW_MAJOR",'
     '"shard_distribution_strategy":"ShardDistributionStrategy::ROUND_ROBIN_1D"},'
     "created_with_nd_shard_spec=0)"
@@ -1196,6 +1211,8 @@ _DEVICE_HEIGHT_SHARDED_L1 = (
         _DEVICE_HEIGHT_SHARDED_L1,
         # Later captures append a field.
         f"{_DEVICE_HEIGHT_SHARDED_L1[:-1]},per_core_allocation=0)",
+        # A range that closes its own brace reads the same.
+        _DEVICE_HEIGHT_SHARDED_L1.replace('"y":0}], shape=', '"y":0}}], shape='),
     ],
 )
 def test_parse_memory_config_reads_the_newer_shard_spec(memory_config):
@@ -1210,19 +1227,34 @@ def test_parse_memory_config_reads_the_newer_shard_spec(memory_config):
 
 
 def test_parse_memory_config_joins_each_range_of_a_newer_grid():
-    memory_config = (
-        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
-        "buffer_type=BufferType::L1,shard_spec=ShardSpec{grid="
-        '[{"start":{"x":0,"y":0},"end":{"x":7,"y":3}},'
-        '{"start":{"x":0,"y":4},"end":{"x":3,"y":4}}], shape=[64, 128], '
-        "orientation=ShardOrientation::COL_MAJOR},nd_shard_spec=std::nullopt,"
-        "created_with_nd_shard_spec=0)"
-    )
-    assert parse_memory_config(memory_config)["shard_spec"] == {
-        "grid": "[(x=0,y=0) - (x=7,y=3)], [(x=0,y=4) - (x=3,y=4)]",
-        "shape": [64, 128],
-        "orientation": "COL_MAJOR",
+    assert parse_memory_config(_DEVICE_WIDTH_SHARDED_L1_TWO_RANGES)["shard_spec"] == {
+        "grid": "[(x=0,y=0) - (x=7,y=6)], [(x=0,y=7) - (x=5,y=7)]",
+        "shape": [32, 384],
+        "orientation": "ROW_MAJOR",
     }
+
+
+def test_parse_memory_config_reads_the_grid_from_shard_spec_not_nd_shard_spec():
+    nd_grid = '"grid":[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}]'
+    other_nd_grid = '"grid":[{"start":{"x":9,"y":9},"end":{"x":9,"y":9}}]'
+    memory_config = _DEVICE_HEIGHT_SHARDED_L1.replace(nd_grid, other_nd_grid)
+    assert other_nd_grid in memory_config
+
+    assert (
+        parse_memory_config(memory_config)["shard_spec"]["grid"]
+        == "[(x=0,y=0) - (x=3,y=0)]"
+    )
+
+
+def test_parse_memory_config_ignores_an_nd_shard_spec_without_a_shard_spec():
+    memory_config = re.sub(
+        r"shard_spec=ShardSpec\{.*?\},nd_shard_spec=",
+        "shard_spec=std::nullopt,nd_shard_spec=",
+        _DEVICE_HEIGHT_SHARDED_L1,
+    )
+    assert "nd_shard_spec={" in memory_config
+
+    assert parse_memory_config(memory_config)["shard_spec"] == "std::nullopt"
 
 
 def test_parse_memory_config_keeps_a_newer_grid_it_cannot_read_as_written():
