@@ -4,6 +4,10 @@
 
 import { ReportLoadFailureReason } from './EventLogEvent';
 
+// Not a report-bound key: an MLIR graph belongs to neither report side, so it is
+// absent from `ReportQueryKeys.ts` and only `gcTime` releases it.
+export const MLIR_QUERY_KEY = 'fetch-mlir';
+
 export enum MLIRValidationError {
     OK,
     DEFAULT,

@@ -8,7 +8,8 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useMlir } from '../src/hooks/useAPI';
 import axiosInstance from '../src/libs/axiosInstance';
-import { WHOLE_REPORT_GC_TIME_MS } from '../src/functions/reportQueryLifetimes';
+import { WHOLE_REPORT_GC_TIME_MS, applyReportQueryLifetimes } from '../src/functions/reportQueryLifetimes';
+import { MLIR_QUERY_KEY } from '../src/definitions/MLIRData';
 import { GraphBundle } from '../src/model/MLIRJsonModel';
 
 vi.mock('../src/libs/axiosInstance', () => ({
@@ -19,6 +20,7 @@ vi.mock('../src/libs/axiosInstance', () => ({
 const mockedGet = vi.mocked(axiosInstance.get);
 
 const bundle = (id: string): GraphBundle => ({ graphs: [{ id, nodes: [] }] });
+const mlirKey = (fileName: string) => [MLIR_QUERY_KEY, fileName];
 
 afterEach(() => {
     vi.useRealTimers();
@@ -30,6 +32,7 @@ describe('useMlir', () => {
     // cached for React Query's 5-minute default. #1745
     it('releases a file switched away from once a whole report would be released', async () => {
         const client = new QueryClient();
+        applyReportQueryLifetimes(client);
         const wrapper = ({ children }: { children: React.ReactNode }) => (
             <QueryClientProvider client={client}>{children}</QueryClientProvider>
         );
@@ -47,10 +50,10 @@ describe('useMlir', () => {
 
         await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS - 1);
         expect(result.current.data).toEqual(bundle('b'));
-        expect(client.getQueryData(['fetch-mlir', 'a.mlir'])).toEqual(bundle('a'));
+        expect(client.getQueryData(mlirKey('a.mlir'))).toEqual(bundle('a'));
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(client.getQueryCache().find({ queryKey: ['fetch-mlir', 'a.mlir'] })).toBeUndefined();
-        expect(client.getQueryData(['fetch-mlir', 'b.mlir'])).toEqual(bundle('b'));
+        expect(client.getQueryCache().find({ queryKey: mlirKey('a.mlir') })).toBeUndefined();
+        expect(client.getQueryData(mlirKey('b.mlir'))).toEqual(bundle('b'));
     });
 });
