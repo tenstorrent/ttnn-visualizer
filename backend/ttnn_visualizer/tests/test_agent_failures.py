@@ -52,6 +52,7 @@ CREATE TABLE errors (
     stack_trace text, timestamp text
 );
 """
+_ERRORS_WITHOUT_TRACE = _ERRORS.replace("stack_trace text, ", "")
 _ARGUMENTS = (
     "CREATE TABLE operation_arguments (operation_id int, name text, value text);"
 )
@@ -463,6 +464,35 @@ class TestErrors:
         assert result["errors"] == []
         assert "predates the errors table" in result["caveat"]
 
+    @pytest.mark.parametrize(
+        "errors_sql",
+        [
+            pytest.param(
+                "INSERT INTO errors VALUES (1, 'ttnn.add', 'TT_THROW', 'boom', NULL, '');",
+                id="null-value",
+            ),
+            pytest.param(
+                "DROP TABLE errors;"
+                + _ERRORS_WITHOUT_TRACE
+                + "INSERT INTO errors VALUES (1, 'ttnn.add', 'TT_THROW', 'boom', '');",
+                id="no-column",
+            ),
+        ],
+    )
+    def test_an_error_without_a_trace_lists_a_null_trace(self, tmp_path, errors_sql):
+        """As the app's endpoints send it. #2429"""
+        registry, handle = _report(tmp_path, operations=[(1, "ttnn.add")])
+        connection = sqlite3.connect(tmp_path / "profiler" / "db.sqlite")
+        try:
+            connection.executescript(errors_sql)
+            connection.commit()
+        finally:
+            connection.close()
+
+        error = failures.errors(registry, handle)["errors"][0]
+
+        assert (error["error_message"], error["stack_trace"]) == ("boom", None)
+
 
 class TestDramFallbacks:
     def test_an_op_that_asked_for_l1_and_landed_in_dram_is_listed_by_name(
@@ -728,7 +758,9 @@ class TestL1Peak:
             ],
         )
 
-        with patch.object(captured_graph.json, "loads", wraps=json.loads) as parse:
+        with patch.object(
+            captured_graph.orjson, "loads", wraps=captured_graph.orjson.loads
+        ) as parse:
             peak = failures.l1_peak(registry, handle)["peak"]
 
         assert parse.call_count == 2

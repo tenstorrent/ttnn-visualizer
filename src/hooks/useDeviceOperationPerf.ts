@@ -5,9 +5,8 @@
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { ReportLinkMatchResult } from '../definitions/ReportLinks';
-import { isCountableDeviceTime } from '../functions/durationBuckets';
 import { enrichRowData } from '../functions/enrichPerfRowData';
-import memoiseLatest from '../functions/memoiseLatest';
+import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
 import { DeviceOperationMapping } from '../model/DeviceOperationMapping';
 import { PerfTableRow, TypedPerfTableRow } from '../model/PerfTable';
 import { activePerformanceReportAtom } from '../store/app';
@@ -33,14 +32,9 @@ export interface DeviceOperationPerf {
 const NO_ROWS: ReadonlyMap<number, TypedPerfTableRow> = new Map();
 const NO_REPORT_ROWS: PerfTableRow[] = [];
 
-// Once per report rather than per mount: every operation's details divide by the same total.
-const sumDeviceTimeUs = memoiseLatest((rows: PerfTableRow[]): number =>
-    rows.reduce((total, row) => {
-        const deviceTime = parseFloat(row.device_time);
-
-        return isCountableDeviceTime(deviceTime) ? total + deviceTime : total;
-    }, 0),
-);
+/** The linked report's countable device time (µs), which every device operation's share divides by. */
+export const useLinkedReportDeviceTimeTotalUs = (): number =>
+    sumLinkedReportDeviceTimeUs(useLinkedPerformanceReport().data?.report ?? NO_REPORT_ROWS);
 
 const hasPerfRow = (mapping: DeviceOperationMapping): mapping is DeviceOperationMapping & { perfData: PerfTableRow } =>
     mapping.perfData !== undefined;
@@ -51,7 +45,7 @@ export const useDeviceOperationPerf = (operationId: number): DeviceOperationPerf
     const { data: perfReport } = useLinkedPerformanceReport();
     const mappings = useGetDeviceOperationListPerfByOpId().get(operationId);
     const hasPerformanceReport = useAtomValue(activePerformanceReportAtom) !== null;
-    const totalDeviceTimeUs = sumDeviceTimeUs(perfReport?.report ?? NO_REPORT_ROWS);
+    const totalDeviceTimeUs = useLinkedReportDeviceTimeTotalUs();
 
     const rowByStartNodeId = useMemo(() => {
         if (linkStatus !== ReportLinkMatchResult.LINKED) {

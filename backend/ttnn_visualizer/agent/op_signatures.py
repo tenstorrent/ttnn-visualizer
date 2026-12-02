@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from operator import itemgetter
 from typing import Dict, List, Optional, Sequence, TextIO, Tuple
 
+from ttnn_visualizer.csv_rows import pandas_rows
 from ttnn_visualizer.exceptions import DataFormatError
 
 # `INPUT_0_W` in older captures, `INPUT_0_W_PAD[LOGICAL]` in newer ones.
@@ -107,11 +108,6 @@ def _signature(row: Sequence[str], slots: Sequence[_Slot]) -> Optional[str]:
     return sys.intern("; ".join(tensors)) if tensors else None
 
 
-def _is_blank(row: Sequence[str]) -> bool:
-    """A line pandas skips, which tt-perf-report's row ids therefore do not count."""
-    return not row or (len(row) == 1 and not row[0].strip(" \t"))
-
-
 @dataclass(frozen=True)
 class Signatures:
     """Each data row's signature by its position, and whether the header records sizes
@@ -125,10 +121,10 @@ def read_signatures(source: TextIO) -> Optional[Signatures]:
     """Each data row's signature by its position in the file, or None when the header
     names no tensor column.
 
-    Positions count rows as tt-perf-report's pandas read does, which numbers a report
-    row's id: an empty or whitespace-only line is no row.
+    Positions count rows as tt-perf-report's pandas read does (`pandas_rows`), which
+    numbers a report row's id.
     """
-    reader = csv.reader(source)
+    reader = pandas_rows(source)
     try:
         header = next(reader, [])
         slots = _slots(header)
@@ -140,8 +136,6 @@ def read_signatures(source: TextIO) -> Optional[Signatures]:
         signature_by_cells: Dict[object, Optional[str]] = {}
         signatures: List[Optional[str]] = []
         for row in reader:
-            if _is_blank(row):
-                continue
             try:
                 cells = cells_of(row)
             except IndexError:

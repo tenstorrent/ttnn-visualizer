@@ -30,6 +30,13 @@ export const capitalizeString = (input: string) => {
 /** The last segment of a POSIX or Windows path: `/m/models/resnet.py` reads `resnet.py`. */
 export const getPathBasename = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
+/**
+ * `<label> (<file identifier>)`, or the label alone when the operation has no file identifier:
+ * `operationFileIdentifier` is `''` when its trace has no frame or its call site names no file.
+ */
+export const formatOperationLabel = (label: string, fileIdentifier: string | undefined): string =>
+    fileIdentifier ? `${label} (${fileIdentifier})` : label;
+
 export const stripEnum = (v: string) => {
     if (!v) {
         return v;
@@ -127,6 +134,8 @@ export const getSshConfigHostLabel = (host: SshConfigHost): string =>
     host.hostName ? `${host.host} — ${host.hostName}` : host.host;
 
 export const getCoreCountText = (numCores: number): string => `${numCores} ${numCores === 1 ? 'core' : 'cores'}`;
+
+export const getOpCountText = (opCount: number): string => `${opCount} ${opCount === 1 ? 'op' : 'ops'}`;
 
 /** A node grid as "columns x rows", the way SoC descriptors size it. */
 export const formatGridSize = (grid: { x_size: number; y_size: number }): string => `${grid.x_size}x${grid.y_size}`;

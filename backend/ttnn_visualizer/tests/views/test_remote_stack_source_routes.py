@@ -6,14 +6,25 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
+from ttnn_visualizer.exceptions import (
+    AuthenticationException,
+    ConnectionDroppedError,
+    HostKeyVerificationException,
+    NoValidConnectionsError,
+    RemoteCommandFailedError,
+    SSHException,
+    UnreachableHostException,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 
+HOST = "worker-01.internal"
 STORED_CONNECTION = {
     "name": "lab",
     "username": "tt",
-    "host": "worker-01.internal",
+    "host": HOST,
     "port": 22,
     "profilerPath": "/remote/reports",
 }
@@ -312,3 +323,204 @@ def test_stack_source_availability_reports_unavailable_when_origin_none(
         )
     assert response.status_code == HTTPStatus.OK
     assert response.get_json() == {"available": False, "source": None}
+
+
+def _ask_over_ssh(app, client, make_report, endpoint, file_path, execute_command):
+    instance_id = make_report()
+    _store_remote_connection(app, instance_id)
+    app.config["SERVER_MODE"] = False
+
+    with patch(
+        "ttnn_visualizer.views.SSHClient.execute_command", side_effect=execute_command
+    ):
+        return client.get(
+            f"/api/remote/stack-trace/{endpoint}",
+            query_string={"instanceId": instance_id, "filePath": file_path},
+        )
+
+
+def test_stack_source_availability_over_ssh_reports_a_missing_file_unavailable(
+    app, client, make_report
+):
+    missing = RemoteCommandFailedError("Command failed: ")
+
+    response = _ask_over_ssh(app, client, make_report, "test", "/any/path", missing)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {"available": False, "source": None}
+
+
+@pytest.mark.parametrize(
+    "file_path, execute_command, source",
+    [
+        ("/any/path", [""], "path"),
+        (
+            "/x/tt-metal/a.py",
+            [RemoteCommandFailedError(""), "/opt/tt-metal\n", ""],
+            "remapped",
+        ),
+    ],
+    ids=["literal", "remapped"],
+)
+def test_stack_source_availability_over_ssh_reports_a_found_file(
+    app, client, make_report, file_path, execute_command, source
+):
+    response = _ask_over_ssh(
+        app, client, make_report, "test", file_path, execute_command
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {"available": True, "source": source}
+
+
+@pytest.mark.parametrize(
+    "file_path, execute_command, resolved_path",
+    [
+        ("/any/path", ["print(1)\n"], "/any/path"),
+        (
+            "/x/tt-metal/a.py",
+            [
+                RemoteCommandFailedError(
+                    "cat: /x/tt-metal/a.py: No such file or directory"
+                ),
+                "/opt/tt-metal\n",
+                "print(1)\n",
+            ],
+            "/opt/tt-metal/a.py",
+        ),
+    ],
+    ids=["literal", "remapped"],
+)
+def test_stack_source_read_over_ssh_returns_a_found_file(
+    app, client, make_report, file_path, execute_command, resolved_path
+):
+    response = _ask_over_ssh(
+        app, client, make_report, "read", file_path, execute_command
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {
+        "content": "print(1)\n",
+        "resolved_path": resolved_path,
+    }
+
+
+UNREACHABLE = UnreachableHostException.for_host(HOST).message
+DROPPED = UnreachableHostException.for_dropped_connection(HOST).message
+
+
+# Clients keep an "unavailable" answer until the report is chosen again, so a host
+# that gave no answer is an error, asked again on the next mount, not a missing file.
+@pytest.mark.parametrize(
+    "file_path, execute_command, status, message",
+    [
+        (
+            "/any/path",
+            NoValidConnectionsError("SSH connection failed: Connection refused"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        (
+            "/any/path",
+            ConnectionDroppedError("SSH connection lost: Broken pipe"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            DROPPED,
+        ),
+        (
+            "/any/path",
+            AuthenticationException("Permission denied (publickey)"),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            SSH_AUTH_FAILURE_MESSAGE,
+        ),
+        (
+            "/any/path",
+            HostKeyVerificationException("Host key verification failed."),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            "Host key verification failed.",
+        ),
+        (
+            "/any/path",
+            SSHException("SSH command timed out: test -f /any/path"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "SSH connection error to worker-01.internal: SSH command timed out",
+        ),
+        # The literal path is missing, and the host goes while its tt-metal roots are listed
+        (
+            "/x/tt-metal/a.py",
+            [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        # A root was found, and the host goes while the remapped path is checked
+        (
+            "/x/tt-metal/a.py",
+            [
+                RemoteCommandFailedError(""),
+                "/opt/tt-metal\n",
+                NoValidConnectionsError("lost"),
+            ],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        # Listing the roots fails some other way, as a parse error would
+        (
+            "/x/tt-metal/a.py",
+            [RemoteCommandFailedError(""), RuntimeError("roots listing broke")],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "roots listing broke",
+        ),
+    ],
+    ids=[
+        "unreachable",
+        "dropped",
+        "auth",
+        "host-key",
+        "timeout",
+        "lost-listing-roots",
+        "lost-checking-remap",
+        "other-listing-roots",
+    ],
+)
+def test_stack_source_availability_is_an_error_when_the_remote_host_gives_no_answer(
+    app, client, make_report, file_path, execute_command, status, message
+):
+    response = _ask_over_ssh(
+        app, client, make_report, "test", file_path, execute_command
+    )
+
+    assert response.status_code == status
+    assert response.get_json()["error"].startswith(message)
+    assert "detail" not in response.get_json()
+
+
+def test_stack_source_read_is_an_error_when_the_host_goes_while_roots_are_listed(
+    app, client, make_report
+):
+    execute_command = [
+        RemoteCommandFailedError("cat: /x/tt-metal/a.py: No such file or directory"),
+        NoValidConnectionsError("lost"),
+    ]
+
+    response = _ask_over_ssh(
+        app, client, make_report, "read", "/x/tt-metal/a.py", execute_command
+    )
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert response.get_json()["error"].startswith(UNREACHABLE)
+
+
+# Until #2467: `read_file` maps SSH failures itself, so the handler never sees this one.
+def test_stack_source_read_answers_a_host_lost_mid_read_as_a_failed_read(
+    app, client, make_report
+):
+    response = _ask_over_ssh(
+        app,
+        client,
+        make_report,
+        "read",
+        "/any/path",
+        NoValidConnectionsError("lost"),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_GATEWAY
+    assert response.get_json()["error"] == "Failed to read remote file."

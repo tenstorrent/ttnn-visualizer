@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { memo } from 'react';
-import { formatDuration, formatShareOfTotal } from '../../functions/formatting';
+import { formatDuration, formatShareOfTotal, getOpCountText } from '../../functions/formatting';
 import 'styles/components/CriticalPathAnnotation.scss';
 
 interface CriticalPathAnnotationProps {
@@ -34,8 +34,8 @@ const CriticalPathAnnotation = memo(
                     aria-hidden='true'
                 />
                 <span>
-                    {isPartial ? 'Critical path (partial)' : 'Critical path'}: {opCount} {opCount === 1 ? 'op' : 'ops'}{' '}
-                    · {formatDuration(totalNs)}
+                    {isPartial ? 'Critical path (partial)' : 'Critical path'}: {getOpCountText(opCount)} ·{' '}
+                    {formatDuration(totalNs)}
                     {share === null ? null : ` · ${share}`}
                 </span>
             </div>

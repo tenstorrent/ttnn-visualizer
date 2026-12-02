@@ -20,6 +20,8 @@ from ttnn_visualizer.enums import HostKeyIssue
 from ttnn_visualizer.exceptions import (
     AuthenticationFailedException,
     HostKeyVerificationFailedException,
+    RemoteCommandFailedError,
+    SSHException,
 )
 from ttnn_visualizer.known_hosts import resolve_ssh_target
 from ttnn_visualizer.models import (
@@ -28,6 +30,7 @@ from ttnn_visualizer.models import (
     MlirServerConnection,
     RemoteConnection,
 )
+from ttnn_visualizer.remote_command import RemoteCommand
 from ttnn_visualizer.ssh_client import SSHClient
 from ttnn_visualizer.tests.test_ssh_host_key_errors import (
     CHANGED_HOST_STDERR,
@@ -380,3 +383,33 @@ class TestHostKeyFailuresAreTheConnectionsVerdict:
 
         assert with_identity.scan_host == "work-gpu"
         assert with_identity.alias is None
+
+
+def test_execute_command_tells_a_non_zero_remote_exit_apart_as_a_command_failure():
+    client = SSHClient(_connection())
+    error = subprocess.CalledProcessError(1, ["ssh"], output="", stderr="")
+
+    with patch("subprocess.run", side_effect=error):
+        with pytest.raises(RemoteCommandFailedError):
+            client.execute_command(RemoteCommand.of("test", "-f", "/src/a.py"))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.CalledProcessError(
+            255, ["ssh"], output="", stderr="ssh: connect to host h: Connection refused"
+        ),
+        subprocess.TimeoutExpired(["ssh"], 15),
+    ],
+)
+def test_execute_command_keeps_a_failed_connection_apart_from_a_command_failure(
+    error,
+):
+    client = SSHClient(_connection())
+
+    with patch("subprocess.run", side_effect=error):
+        with pytest.raises(SSHException) as excinfo:
+            client.execute_command(RemoteCommand.of("test", "-f", "/src/a.py"))
+
+    assert not isinstance(excinfo.value, RemoteCommandFailedError)

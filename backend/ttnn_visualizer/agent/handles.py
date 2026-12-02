@@ -42,6 +42,7 @@ from ttnn_visualizer.csv_queries import (
     DeviceLogProfilerQueries,
     OpsPerformanceQueries,
 )
+from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
@@ -98,6 +99,9 @@ class CacheVariant(str, Enum):
     OP_GRAPH = "op_graph"
     # Every call grouped into its configuration by rank, which `op_configurations` lists.
     OP_CONFIGURATIONS = "op_configurations"
+    # The layout moves and their round trips by rank, which `layout_round_trips`
+    # finds over every move's tensors and pages through.
+    LAYOUT_ROUND_TRIPS = "layout_round_trips"
     # Every hardware counter column by CSV position, which `hw_utilisation` ranks and
     # `stall_breakdown` reads.
     HARDWARE_COUNTERS = "hardware_counters"
@@ -350,10 +354,11 @@ TOOL_TABLES: Dict[str, frozenset] = {
     # Not `stack_traces`, even though `called_from` reads it: the raw `no such
     # table` that justified requiring it cannot happen any more, because
     # `query_operation_ids_by_stack_trace` and `query_stack_traces` each guard for
-    # the table now. Requiring it withdrew the name search from a capture that can
-    # answer it, which is the opposite of the call made for `operation_provenance`
-    # below — and that call is the better one. A `called_from` search on a capture
-    # with no traces says so in its caveat instead.
+    # the table now, and for a table without the `stack_trace` column. Requiring
+    # it withdrew the name search from a capture that can answer it, which is the
+    # opposite of the call made for `operation_provenance` below — and that call
+    # is the better one. A `called_from` search on a capture with no traces says
+    # so in its caveat instead.
     "find_operations": frozenset({"operations"}),
     "memory_profile": frozenset({"buffers", "operations"}),
     "operation_detail": frozenset(
@@ -361,6 +366,8 @@ TOOL_TABLES: Dict[str, frozenset] = {
     ),
     "tensor_flow": frozenset({"operations", *GRAPH_TABLES}),
     "subgraph_between": frozenset({"operations", *GRAPH_TABLES}),
+    # The performance report is optional: without a link the round trips carry no time.
+    "layout_round_trips": frozenset({"operations", *GRAPH_TABLES}),
     # `stack_traces` is not required, because the tool answers the argument half
     # without it and says in the response that the capture recorded no call site --
     # 8 of 86 local captures hold the table with no rows. That reasoning covers a
@@ -476,7 +483,7 @@ def _csv_columns(path: Optional[Path]) -> frozenset:
         return frozenset()
     try:
         with path.open(newline="") as source:
-            return frozenset(next(csv.reader(source), []))
+            return frozenset(next(pandas_rows(source), []))
     except (OSError, UnicodeDecodeError, csv.Error):
         return frozenset()
 
@@ -484,20 +491,17 @@ def _csv_columns(path: Optional[Path]) -> frozenset:
 def _scan_csv(
     path: Path, encoding: Optional[str], skip_preamble: bool
 ) -> Tuple[List[str], bool]:
-    """The header row, and whether any non-blank line follows it."""
+    """The header row pandas reads, and whether it reads a data row after it."""
     with path.open(encoding=encoding, newline="") as source:
         if skip_preamble:
             source.readline()
-        # Blank lines before the header are skipped, as pandas skips them.
-        header = next(
-            (row for row in csv.reader(source) if any(c.strip() for c in row)), []
-        )
+        header = next(pandas_rows(source), [])
         # Read to the end rather than stopping at the first row: the tools
         # decode the whole file, so a bad byte anywhere has to be found here.
         # Line by line, so a large capture is never held in memory.
         has_data_row = False
         for line in source:
-            has_data_row = has_data_row or bool(line.strip())
+            has_data_row = has_data_row or not is_blank_line(line)
     return header, has_data_row
 
 
@@ -531,7 +535,8 @@ def _checked_csv_header(
     if strip_header:
         header = [cell.strip() for cell in header]
     columns = frozenset(header)
-    if not header:
+    # pandas reads a line of commas as a header of no names: still an empty file.
+    if not has_data_row and all(is_blank_cell(cell) for cell in header):
         return "empty", columns
     absent = required - columns
     if absent:

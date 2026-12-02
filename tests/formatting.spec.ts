@@ -10,10 +10,12 @@ import {
     formatGridSize,
     formatGridSizes,
     formatNonZeroShareOfTotal,
+    formatOperationLabel,
     formatShareOfTotal,
     formatShortSha,
     getCoreCountLabel,
     getCoreCountText,
+    getOpCountText,
     stripGitRemoteSuffix,
 } from '../src/functions/formatting';
 
@@ -127,6 +129,14 @@ describe('getCoreCountText', () => {
     });
 });
 
+describe('getOpCountText', () => {
+    it('pluralises ops', () => {
+        expect(getOpCountText(1)).toBe('1 op');
+        expect(getOpCountText(13)).toBe('13 ops');
+        expect(getOpCountText(0)).toBe('0 ops');
+    });
+});
+
 describe('formatGridSize', () => {
     it('writes columns before rows, as SoC descriptors size a grid', () => {
         expect(formatGridSize({ x_size: 11, y_size: 8 })).toBe('11x8');
@@ -154,5 +164,18 @@ describe('describeBakedGrids', () => {
                 { x_size: 12, y_size: 19 },
             ]),
         ).toBe('descriptors are 11x8 and 12x19');
+    });
+});
+
+describe('formatOperationLabel', () => {
+    it('appends the file identifier in brackets', () => {
+        expect(formatOperationLabel('12 ttnn.matmul', 'model.py:3')).toBe('12 ttnn.matmul (model.py:3)');
+    });
+
+    it.each([
+        ['empty', ''],
+        ['missing', undefined],
+    ])('returns the label alone when the identifier is %s', (_case, fileIdentifier) => {
+        expect(formatOperationLabel('12 ttnn.matmul', fileIdentifier)).toBe('12 ttnn.matmul');
     });
 });

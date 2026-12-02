@@ -24,6 +24,7 @@ from typing import (
 )
 
 from ttnn_visualizer import hardware_counters
+from ttnn_visualizer.agent import row_cells
 from ttnn_visualizer.cells import finite_number, whole_number
 from ttnn_visualizer.csv_queries import PROGRAM_CACHE_HIT_COLUMN, PROGRAM_HASH_COLUMN
 from ttnn_visualizer.device_architecture import DeviceArchitecture
@@ -59,6 +60,39 @@ def _number(value: object) -> Optional[float]:
     return None if number is None else round(number, 3)
 
 
+def _as_app_reads(column: str) -> Callable[[object], Optional[float]]:
+    """`column`'s reader, as the app reads the cell (`row_cells`), so a detail field
+    reports the number the row's metric does."""
+
+    def read(value: object) -> Optional[float]:
+        number = row_cells.cell_number(column, value)
+        return None if number is None else round(number, 3)
+
+    return read
+
+
+def _as_app_reads_microseconds(column: str) -> Callable[[object], Optional[float]]:
+    """`column`'s reader for a nanosecond column the app reads with `nsToUs`
+    (`src/functions/math.ts`): its cell as `row_cells` reads it, in microseconds."""
+
+    def read(value: object) -> Optional[float]:
+        number = row_cells.cell_number(column, value)
+        return None if number is None else round(number / 1000, 3)
+
+    return read
+
+
+def _as_app_reads_whole(column: str) -> Callable[[object], Optional[int]]:
+    """`column`'s reader for a count the app reads with `parseInt`, as `row_cells` reads
+    it, kept an int so a count does not reach the client as `64.0`."""
+
+    def read(value: object) -> Optional[int]:
+        number = row_cells.cell_number(column, value)
+        return None if number is None else int(number)
+
+    return read
+
+
 def _microseconds(nanoseconds: object) -> Optional[float]:
     """The raw columns are nanoseconds; `device_time` beside them is microseconds."""
     number = _number(nanoseconds)
@@ -73,6 +107,9 @@ _UNMODELLED_NS = 1.0
 def is_unmodelled(nanoseconds: object) -> bool:
     """Exactly 1 ns, as `isUnmodelledIdealTime` (`src/functions/isUnmodelledIdealTime.ts`)
     reads an ideal time; it also nulls the perf model's compute and bandwidth fields here.
+
+    It takes a cell or a time already parsed: `pm_ideal_ns` reaches it parsed as the app
+    parses it (`row_cells`), so `"1_0"` and `"1abc"` are the placeholder, as in the view.
     """
     return finite_number(nanoseconds) == _UNMODELLED_NS
 
@@ -131,7 +168,9 @@ class _Field(NamedTuple):
     counter_label: Optional[str] = None
 
     def value(self, row: Dict) -> object:
-        if self.model_column and is_unmodelled(row.get(self.model_column)):
+        if self.model_column and is_unmodelled(
+            row_cells.column_number(self.model_column, row.get(self.model_column))
+        ):
             return None
         return self.read(row.get(self.column))
 
@@ -157,11 +196,16 @@ _FIELDS: Dict[DetailGroup, Tuple[_Field, ...]] = {
         _Field("output_subblock_w", "output_subblock_w", whole_number),
     ),
     DetailGroup.UTILISATION: (
-        _Field("dram_gb_per_s", "dram", _number),
-        _Field("dram_percent", "dram_percent", _number),
-        _Field("tflops", "flops", _number),
-        _Field("flops_percent", "flops_percent", _number),
-        _Field("ideal_us", "pm_ideal_ns", _microseconds, "pm_ideal_ns"),
+        _Field("dram_gb_per_s", "dram", _as_app_reads("dram")),
+        _Field("dram_percent", "dram_percent", _as_app_reads("dram_percent")),
+        _Field("tflops", "flops", _as_app_reads("flops")),
+        _Field("flops_percent", "flops_percent", _as_app_reads("flops_percent")),
+        _Field(
+            "ideal_us",
+            "pm_ideal_ns",
+            _as_app_reads_microseconds("pm_ideal_ns"),
+            "pm_ideal_ns",
+        ),
         _Field("ideal_compute_us", "pm_compute_ns", _microseconds, "pm_compute_ns"),
         _Field(
             "ideal_bandwidth_us", "pm_bandwidth_ns", _microseconds, "pm_bandwidth_ns"
@@ -216,13 +260,23 @@ _FIELDS: Dict[DetailGroup, Tuple[_Field, ...]] = {
         ),
     ),
     DetailGroup.RISCS: (
-        _Field("kernel_us", "device_kernel_duration", _microseconds),
-        _Field("brisc_us", "brisc_kernel_duration", _microseconds),
-        _Field("ncrisc_us", "ncrisc_kernel_duration", _microseconds),
-        _Field("trisc0_us", "trisc0_kernel_duration", _microseconds),
-        _Field("trisc1_us", "trisc1_kernel_duration", _microseconds),
-        _Field("trisc2_us", "trisc2_kernel_duration", _microseconds),
-        _Field("erisc_us", "erisc_kernel_duration", _microseconds),
+        # The app parses these, so they read as it does, as the flags' columns do.
+        *(
+            _Field(name, column, _as_app_reads_microseconds(column))
+            for name, column in zip(
+                (
+                    "kernel_us",
+                    "brisc_us",
+                    "ncrisc_us",
+                    "trisc0_us",
+                    "trisc1_us",
+                    "trisc2_us",
+                    "erisc_us",
+                ),
+                row_cells.KERNEL_DURATION_COLUMNS,
+                strict=True,
+            )
+        ),
         _Field(
             "compute_cb_wait_front_us", "device_compute_cb_wait_front", _microseconds
         ),
@@ -233,7 +287,9 @@ _FIELDS: Dict[DetailGroup, Tuple[_Field, ...]] = {
         ),
     ),
     DetailGroup.CORES: (
-        _Field("available_cores", "available_cores", whole_number),
+        _Field(
+            "available_cores", "available_cores", _as_app_reads_whole("available_cores")
+        ),
         _Field(
             "first_to_last_start_us", "device_kernel_first_to_last_start", _microseconds
         ),
@@ -242,7 +298,7 @@ _FIELDS: Dict[DetailGroup, Tuple[_Field, ...]] = {
         _Field("per_core_avg_us", "device_kernel_duration_per_core_avg", _microseconds),
     ),
     DetailGroup.DISPATCH: (
-        _Field("op_to_op_gap_us", "op_to_op_gap", _number),
+        _Field("op_to_op_gap_us", "op_to_op_gap", _as_app_reads("op_to_op_gap")),
         _Field(
             "dispatch_cq_cmd_op_us",
             "dispatch_total_cq_cmd_op_time",

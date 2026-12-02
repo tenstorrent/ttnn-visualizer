@@ -5,6 +5,7 @@
 import dataclasses
 import json
 import logging
+import os
 import platform
 import re
 import shutil
@@ -34,6 +35,7 @@ from ttnn_visualizer.decorators import (
     hosted_instance_owner_required,
     local_only,
     refuse_in_direct_report_mode,
+    remote_exception_handler,
     with_instance,
 )
 from ttnn_visualizer.enums import (
@@ -115,7 +117,17 @@ from ttnn_visualizer.models import (
     sanitise_path_segment,
     sanitise_remote_host_segment,
 )
-from ttnn_visualizer.npe_index import ensure_index, read_summary, read_window
+from ttnn_visualizer.npe_index import (
+    ensure_index,
+    is_zstd_trace,
+    read_summary,
+    read_window,
+)
+from ttnn_visualizer.operation_summaries import (
+    GraphSummary,
+    call_site,
+    summarise_graph,
+)
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -127,6 +139,7 @@ from ttnn_visualizer.report_source_file import (
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
+    UnreadableOperationGraphError,
     select_error_for_operation,
     serialize_buffer,
     serialize_buffer_chunks,
@@ -134,6 +147,7 @@ from ttnn_visualizer.serializers import (
     serialize_error_records,
     serialize_operation,
     serialize_operation_buffers,
+    serialize_operation_summaries,
     serialize_operations,
     serialize_operations_buffers,
     serialize_tensors,
@@ -381,6 +395,22 @@ def _stack_source_availability_response(
     return resp
 
 
+@remote_exception_handler
+def _check_remote_stack_source(
+    remote_connection: RemoteConnection, file_path: str
+) -> Optional[bool]:
+    return check_stack_source_remote_with_origin(
+        SSHClient(remote_connection), file_path
+    )
+
+
+@remote_exception_handler
+def _read_remote_stack_source(
+    remote_connection: RemoteConnection, file_path: str
+) -> Tuple[str, str, bool]:
+    return read_stack_source_remote(SSHClient(remote_connection), file_path)
+
+
 def _remote_stack_source_path_availability(
     instance: Instance,
     file_path: Optional[str],
@@ -408,11 +438,11 @@ def _remote_stack_source_path_availability(
     remapped: Optional[bool] = None
     is_server_mode = bool(current_app.config.get("SERVER_MODE"))
     if remote_connection and not is_server_mode:
+        # Not "unavailable": clients cache that answer, and an unreached host gave none.
         try:
-            ssh_client = SSHClient(remote_connection)
-            remapped = check_stack_source_remote_with_origin(ssh_client, file_path)
-        except RemoteConnectionException:
-            return _stack_source_availability_response(False)
+            remapped = _check_remote_stack_source(remote_connection, file_path)
+        except RemoteConnectionException as e:
+            return error_response(e.http_status, e.message)
     elif not remote_connection and not is_server_mode:
         remapped = check_stack_source_local_with_origin(file_path)
 
@@ -455,9 +485,8 @@ def _remote_stack_source_read(
 
     if remote_connection:
         try:
-            ssh_client = SSHClient(remote_connection)
-            content, resolved, _remapped = read_stack_source_remote(
-                ssh_client, file_path
+            content, resolved, _remapped = _read_remote_stack_source(
+                remote_connection, file_path
             )
             return stack_source_response(content, resolved)
         except RemoteConnectionException as e:
@@ -560,6 +589,67 @@ def operation_list(instance: Instance):
             orjson.dumps(serialized_operations),
             mimetype="application/json",
         )
+
+
+@api.route("/operation-summaries", methods=["GET"])
+@with_instance
+@timer
+def operation_summaries(instance: Instance):
+    """Every operation's id, name, call site, device operations and error flag. #2460
+
+    What the app shell needs of each operation, without the captured graph and stack
+    trace text that make up most of `GET /operations`. Graphs and traces are streamed
+    and reduced row by row, so the route holds one of each at a time.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+        if rejected is not None:
+            return rejected
+        operations = list(
+            db.query_operations(db.merge_rank_filter("operations", None, rank))
+        )
+        operations.sort(key=lambda o: o.operation_id)
+
+        # Only the keys an operation can read, at its rank or else at rank 0: a row
+        # no operation reads is never parsed. Keyed and overwritten in table order,
+        # so a repeated key keeps its last row, as `serialize_operations`' dicts do.
+        wanted_keys = {
+            key
+            for operation in operations
+            for key in (
+                (operation.operation_id, operation.rank),
+                (operation.operation_id, 0),
+            )
+        }
+        graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
+            key: summarise_graph(device_operation.captured_graph)
+            for device_operation in db.iter_device_operations(
+                db.merge_rank_filter("captured_graph", None, rank)
+            )
+            if (key := (device_operation.operation_id, device_operation.rank))
+            in wanted_keys
+        }
+        trace_summaries_by_key = {
+            key: (call_site(trace.stack_trace), trace.source_file_id)
+            for trace in db.iter_stack_traces(
+                db.merge_rank_filter("stack_traces", None, rank)
+            )
+            if (key := (trace.operation_id, trace.rank)) in wanted_keys
+        }
+
+        error_records = _query_error_records(db, None, rank)
+
+        try:
+            summaries = serialize_operation_summaries(
+                operations,
+                graph_summaries_by_key,
+                trace_summaries_by_key,
+                error_records,
+            )
+        except UnreadableOperationGraphError as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(summaries), mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])
@@ -780,7 +870,8 @@ def source_files_list(instance: Instance):
     """The report's own source files, by id and path, without their contents.
 
     Not ``@local_only``: ``/remote/stack-trace/read`` already serves these files'
-    contents under ``SERVER_MODE``, and this names only their paths.
+    contents under ``SERVER_MODE``, and this names only their paths and the raw
+    trace paths their traces name them by, which ``/operations`` already serves.
     """
     with DatabaseQueries(instance) as db:
         return Response(
@@ -1286,6 +1377,58 @@ def delete_profiler_report(profiler_name, instance: Instance):
     )
 
 
+def _performance_report_rows(
+    path: Path, directory_names: List[str], demo_directory_names: List[str]
+) -> List[dict]:
+    """The listing rows for the valid performance reports among ``directory_names``."""
+    valid_dirs = []
+
+    # Most recent first; equal times fall back to the name so ties have one order,
+    # which under SERVER_MODE would otherwise come from hashing a set.
+    def get_modified_time(dir_name):
+        try:
+            return (Path(path) / dir_name).stat().st_mtime
+        except OSError:
+            return 0
+
+    directory_names.sort(key=lambda name: (-get_modified_time(name), name))
+
+    for dir_name in directory_names:
+        dir_path = Path(path) / dir_name
+        # Before Python 3.14, `Path.is_file()` raises on a folder the user cannot read
+        # rather than answering False, and one such folder must not sink the listing.
+        try:
+            if not dir_path.is_dir() or not is_valid_performance_report_dir(dir_path):
+                continue
+            run_fingerprint = performance_run_fingerprint(dir_path)
+        except OSError:
+            logger.warning("Skipping unreadable performance report folder %s", dir_path)
+            continue
+
+        valid_dirs.append(
+            {
+                "path": dir_path.name,
+                "reportName": dir_path.name,
+                "isDemo": dir_name in demo_directory_names,
+                "runFingerprint": run_fingerprint,
+            }
+        )
+
+    return valid_dirs
+
+
+def _is_addressable_by_name(folder_name: str) -> bool:
+    """Whether ``?name=folder_name`` resolves back to this same folder.
+
+    `sanitise_path_segment` trims whitespace and treats a backslash as a separator,
+    so a folder named `` run `` or ``a\\b`` would be read as a different one.
+    """
+    try:
+        return sanitise_path_segment(folder_name) == folder_name
+    except ValueError:
+        return False
+
+
 @api.route("/performance", methods=["GET"])
 @with_instance
 def get_performance_data_list(instance: Instance):
@@ -1314,33 +1457,58 @@ def get_performance_data_list(instance: Instance):
             else []
         )
 
-    valid_dirs = []
+    return Response(
+        orjson.dumps(
+            _performance_report_rows(path, directory_names, demo_directory_names)
+        ),
+        mimetype="application/json",
+    )
 
-    # Most recent first; equal times fall back to the name so ties have one order,
-    # which under SERVER_MODE would otherwise come from hashing a set.
-    def get_modified_time(dir_name):
-        dir_path = Path(path) / dir_name
-        if dir_path.exists():
-            return dir_path.stat().st_mtime
-        return 0
 
-    directory_names.sort(key=lambda name: (-get_modified_time(name), name))
+@api.route("/performance/comparison-candidates", methods=["GET"])
+@with_instance
+@local_only
+def get_performance_comparison_candidates(instance: Instance):
+    """The performance reports a comparison can name with ``?name=``.
 
-    for dir_name in directory_names:
-        dir_path = Path(path) / dir_name
-        if not dir_path.is_dir() or not is_valid_performance_report_dir(dir_path):
-            continue
+    Listed from the active report's own directory rather than the local data
+    directory: a remote report's siblings are the other reports synced from its
+    host, and a report opened by path has whatever sits beside it.
 
-        valid_dirs.append(
-            {
-                "path": dir_path.name,
-                "reportName": dir_path.name,
-                "isDemo": dir_name in demo_directory_names,
-                "runFingerprint": performance_run_fingerprint(dir_path),
-            }
-        )
+    ``directory`` names that directory, so the client can tell picks made against
+    one listing from another listing whose reports happen to share their names.
+    ``reports`` is null when the directory cannot be listed: that says nothing
+    about which reports it holds, but ``directory`` still settles whether picks
+    made elsewhere are read from here.
+    """
+    if not instance.performance_path:
+        raise PerformanceReportNotLoadedException()
 
-    return Response(orjson.dumps(valid_dirs), mimetype="application/json")
+    # The same parent `_apply_requested_performance_name` resolves `?name=` against.
+    # The two must stay in step, or a listed report is read from somewhere else.
+    parent = Path(instance.performance_path).parent
+
+    listing: Dict[str, Any] = {"directory": str(parent), "reports": None}
+
+    try:
+        # `os.path.isdir` answers False for a sibling it cannot stat, such as a
+        # symlink into an unreadable directory, where `Path.is_dir()` would raise.
+        directory_names = [
+            entry.name
+            for entry in parent.iterdir()
+            if os.path.isdir(entry)
+            and not entry.name.startswith(".")
+            and _is_addressable_by_name(entry.name)
+        ]
+    except OSError:
+        # A synced host directory can go away underneath an open report, and a
+        # parent can be searchable but unreadable, so `?name=` may still read
+        # from it. An empty list would read as "no siblings" and clear every pick.
+        logger.warning("Unable to list performance reports beside %s", parent)
+    else:
+        listing["reports"] = _performance_report_rows(parent, directory_names, [])
+
+    return Response(orjson.dumps(listing), mimetype="application/json")
 
 
 @api.route("/performance/device-log", methods=["GET"])
@@ -1407,6 +1575,8 @@ def _apply_requested_performance_name(instance: Instance) -> None:
 
     Every route that honours ``?name=`` comes through here, so the query value is
     collapsed to a single segment once rather than trusted at each caller.
+    ``get_performance_comparison_candidates`` lists the same parent directory, so
+    the names the selector offers are the ones resolved here.
     """
     name = request.args.get("name", None)
     if not name or current_app.config["SERVER_MODE"]:
@@ -1822,7 +1992,11 @@ def create_npe_files():
         if not file.filename.endswith(NPE_UPLOAD_EXTENSIONS):
             return StatusMessage(
                 status=ConnectionTestStates.FAILED,
-                message="NPE requires a valid .json or .zst file",
+                message=(
+                    "NPE requires a valid "
+                    f"{', '.join(NPE_UPLOAD_EXTENSIONS[:-1])} or "
+                    f"{NPE_UPLOAD_EXTENSIONS[-1]} file"
+                ),
             ).model_dump()
 
     npe_name = extract_uploaded_name(files)
@@ -3030,33 +3204,18 @@ def get_npe_data(instance: Instance):
         logger.error("NPE path is not set in the instance.")
         return response_not_found()
 
-    if instance.npe_path.endswith(".zst"):
-        compressed_path = Path(instance.npe_path)
-        uncompressed_path = None
-    elif instance.npe_path.endswith(".json") or instance.npe_path.endswith(".npeviz"):
-        compressed_path = None
-        uncompressed_path = Path(instance.npe_path)
-    else:
-        compressed_path = Path(instance.npe_path)
-        uncompressed_path = Path(instance.npe_path)
-
-    if not (compressed_path and compressed_path.exists()) and not (
-        uncompressed_path and uncompressed_path.exists()
-    ):
-        logger.error(
-            f"NPE file does not exist: {compressed_path} / {uncompressed_path}"
-        )
+    npe_path = Path(instance.npe_path)
+    if not npe_path.exists():
+        logger.error(f"NPE file does not exist: {npe_path}")
         return response_not_found()
 
     try:
-        if compressed_path and compressed_path.exists():
-            with open(compressed_path, "rb") as file:
-                compressed_data = file.read()
-                npe_data = zstd.uncompress(compressed_data)
+        # The rule `npe_index` reads the same file by, so /npe and the index agree.
+        if is_zstd_trace(npe_path):
+            with open(npe_path, "rb") as file:
+                npe_data = zstd.uncompress(file.read())
         else:
-            if uncompressed_path is None:
-                return response_not_found()
-            with open(uncompressed_path, "r") as file:
+            with open(npe_path, "r") as file:
                 npe_data = file.read()
     except Exception as e:
         logger.error(f"Error reading NPE file: {e}")

@@ -511,6 +511,7 @@ def _assert_scoped_to_rank_zero(payload: Any, path: str) -> None:
     "path,extra_query",
     [
         ("/api/operations", {}),
+        ("/api/operation-summaries", {}),
         ("/api/tensors", {}),
         ("/api/devices", {}),
         ("/api/buffers", {}),
@@ -800,6 +801,7 @@ def test_invalid_rank_query_returns_400(app, client, rank, reason):
     "path,extra_query",
     [
         ("/api/operations", {}),
+        ("/api/operation-summaries", {}),
         ("/api/tensors", {}),
         ("/api/devices", {}),
         ("/api/buffers", {}),

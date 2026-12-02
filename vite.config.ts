@@ -22,6 +22,7 @@ export default defineConfig(({ command }) => {
             reportCompressedSize: false,
             rollupOptions: {
                 output: {
+                    // scripts/check-entry-preloads.mjs checks plotly, vis and xyflow stay off the entry page by name.
                     manualChunks(id) {
                         if (!id.includes('node_modules')) {
                             return undefined;
@@ -36,7 +37,8 @@ export default defineConfig(({ command }) => {
                         ) {
                             return 'vis';
                         }
-                        if (id.includes('@xyflow')) {
+                        // React Flow's stylesheet is imported from main.tsx; in the xyflow chunk it would pull the JS onto the entry page.
+                        if (id.includes('@xyflow') && !/\.css(\?|$)/.test(id)) {
                             return 'xyflow';
                         }
                         if (id.includes('@blueprintjs')) {

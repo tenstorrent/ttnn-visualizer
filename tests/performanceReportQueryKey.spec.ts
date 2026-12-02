@@ -12,6 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     PerformanceReportParams,
+    getDeviceMetaQueryKey,
     getLinkedPerformanceReportParams,
     getPerformanceComparisonReportQueryKey,
     getPerformanceCountersQueryKey,
@@ -123,21 +124,24 @@ describe('getPerformanceReportQueryKey', () => {
 });
 
 describe('getPerformanceComparisonReportQueryKey', () => {
-    const COMPARISON_NAMES = [REPORT_NAME, '2026_08_14_11_00_00'];
+    const COMPARISON_NAME = '2026_08_14_11_00_00';
+    const COMPARISON_DIRECTORY = '/data/performance-reports';
 
     const comparisonKey = (
-        names: string[] | null,
+        name: string,
         params: PerformanceReportParams,
         instanceId = INSTANCE_ID,
         location: ReportLocation | null = ReportLocation.LOCAL,
-    ) => getPerformanceComparisonReportQueryKey({ names, instanceId, location, params });
+        directory: string | null = COMPARISON_DIRECTORY,
+    ) => getPerformanceComparisonReportQueryKey({ name, instanceId, location, directory, params });
 
-    it('names the reports and carries the same filter segments as the single-report key', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams)).toEqual([
+    it('names one report and carries the same filter segments as the single-report key', () => {
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams)).toEqual([
             'get-performance-comparison-report',
             INSTANCE_ID,
             ReportLocation.LOCAL,
-            COMPARISON_NAMES,
+            COMPARISON_DIRECTORY,
+            COMPARISON_NAME,
             'startSignpost:null',
             'endSignpost:null',
             'hideHostOps:true',
@@ -147,32 +151,68 @@ describe('getPerformanceComparisonReportQueryKey', () => {
         ]);
     });
 
-    it('never collides with the single-report key for the same filters', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams)).not.toEqual(reportKey(defaultViewParams));
+    it('never collides with the single-report key for the same report and filters', () => {
+        expect(comparisonKey(REPORT_NAME, defaultViewParams)).not.toEqual(reportKey(defaultViewParams));
     });
 
-    it('separates cache entries for different report selections', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams)).not.toEqual(
-            comparisonKey([REPORT_NAME], defaultViewParams),
+    // One entry per report, so adding a comparison leaves the loaded ones' entries alone (#2458).
+    it('gives each comparison report its own entry', () => {
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams)).not.toEqual(
+            comparisonKey(REPORT_NAME, defaultViewParams),
         );
     });
 
-    it('separates cache entries for the same selection in different instances', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams, 'instance-a')).not.toEqual(
-            comparisonKey(COMPARISON_NAMES, defaultViewParams, 'instance-b'),
+    it('separates cache entries for the same report in different instances', () => {
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams, 'instance-a')).not.toEqual(
+            comparisonKey(COMPARISON_NAME, defaultViewParams, 'instance-b'),
         );
     });
 
-    it('separates cache entries for the same selection in different locations', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams, INSTANCE_ID, ReportLocation.REMOTE)).not.toEqual(
-            comparisonKey(COMPARISON_NAMES, defaultViewParams, INSTANCE_ID, ReportLocation.LOCAL),
+    it('separates cache entries for the same report in different locations', () => {
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams, INSTANCE_ID, ReportLocation.REMOTE)).not.toEqual(
+            comparisonKey(COMPARISON_NAME, defaultViewParams, INSTANCE_ID, ReportLocation.LOCAL),
+        );
+    });
+
+    // Two folders at one location, as an upload and a report opened by path will be once #2119
+    // stores the latter's location.
+    it('separates cache entries for the same report picked in different folders', () => {
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams)).not.toEqual(
+            comparisonKey(COMPARISON_NAME, defaultViewParams, INSTANCE_ID, ReportLocation.LOCAL, '/tmp/runs'),
         );
     });
 
     it('separates cache entries when a filter changes', () => {
-        expect(comparisonKey(COMPARISON_NAMES, defaultViewParams)).not.toEqual(
-            comparisonKey(COMPARISON_NAMES, { ...defaultViewParams, mergeDevices: false }),
+        expect(comparisonKey(COMPARISON_NAME, defaultViewParams)).not.toEqual(
+            comparisonKey(COMPARISON_NAME, { ...defaultViewParams, mergeDevices: false }),
         );
+    });
+});
+
+describe('getDeviceMetaQueryKey', () => {
+    const metaKey = ({
+        name = REPORT_NAME,
+        instanceId = INSTANCE_ID,
+        location = ReportLocation.LOCAL as ReportLocation | null,
+        directory = null as string | null,
+    } = {}) => getDeviceMetaQueryKey({ name, instanceId, location, directory });
+
+    it('keys a report on its instance, location and folder as well as its name', () => {
+        expect(metaKey({ directory: '/data/performance-reports' })).toEqual([
+            'get-device-log-meta',
+            INSTANCE_ID,
+            ReportLocation.LOCAL,
+            '/data/performance-reports',
+            REPORT_NAME,
+        ]);
+    });
+
+    it.each([
+        ['instances', { instanceId: 'instance-b' }],
+        ['locations', { location: ReportLocation.REMOTE }],
+        ['folders', { directory: '/tmp/runs' }],
+    ])('separates one name in different %s', (_label, overrides) => {
+        expect(metaKey(overrides)).not.toEqual(metaKey());
     });
 });
 

@@ -9,9 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { getDefaultStore } from 'jotai';
 
+import { IconNames } from '@blueprintjs/icons';
 import type { NodeChange } from '@xyflow/react';
 
-import { type DeviceOperationNode, type Node, NodeType, type OperationDescription } from '../src/model/APIData';
+import type { OperationDescription } from '../src/model/APIData';
+import {
+    clickWithPointer,
+    operation,
+    pressEnterOn,
+    renderedNode,
+    withDeviceOperations,
+} from './helpers/opGraphFixtures';
 import type {
     OpGraphBuildOptions,
     OpGraphBuiltGraph,
@@ -225,12 +233,12 @@ vi.mock('@xyflow/react', async () => {
                 null,
                 nodes.map((node) => {
                     const NodeComponent = node.type === undefined ? undefined : nodeTypes?.[node.type];
-                    // Wrapped as React Flow wraps it, so a spec can scope a query to one node.
+                    // Wrapped as React Flow wraps it, focusable included, so a spec can scope a query to one node.
                     return NodeComponent === undefined
                         ? null
                         : createElement(
                               'div',
-                              { key: node.id, className: 'react-flow__node', 'data-id': node.id },
+                              { key: node.id, className: 'react-flow__node', 'data-id': node.id, tabIndex: 0 },
                               createElement(NodeComponent, { id: node.id, data: node.data, type: node.type }),
                           );
                 }),
@@ -310,11 +318,14 @@ import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
 import {
+    type GraphBounds,
     REVEALED_NODE_CLASS,
     REVEAL_MARGIN_PX,
     SIDE_CLASS,
     SIDE_STRETCHED_CLASS,
     absolutePositionsOf,
+    boundsOfNodes,
+    entryViewport,
 } from '../src/components/operation-graph/opGraphRevealPan';
 import { weightFanIdCovers } from '../src/components/operation-graph/opGraphWeightFans';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
@@ -332,26 +343,10 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
+import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
-
-const operation = (
-    id: number,
-    name: string,
-    consumers: number[],
-    fileIdentifier = `model.py:${id}`,
-): OperationDescription =>
-    ({
-        id,
-        name,
-        operationFileIdentifier: fileIdentifier,
-        // Tensor ids matter once an operation expands: they are how an edge finds
-        // the device operation at the far end of the boundary.
-        outputs: [{ id: id * 10, shape: 'Shape([1, 32])', consumers }],
-        inputs: [],
-        arguments: [],
-    }) as unknown as OperationDescription;
 
 // A chain, so every op is connected and survives the builder's isolated-op drop.
 // Two `matmul` names give a filter something to match that is a strict subset.
@@ -440,6 +435,27 @@ const firstPan = () => (setViewport.mock.calls[0] as unknown as [{ x: number; y:
 // How far right a store node at graph x `graphX` reaches on the pane after the first pan.
 const storeNodeRightEdge = (graphX: number) => (graphX + STORE_NODE.width) * PANNED_ZOOM + firstPan().x;
 const expectClearOfSide = (rightEdge: number) => expect(rightEdge).toBeLessThanOrEqual(PANE.width - SIDE_WIDTH);
+const sideColumn = () => document.querySelector(`.${SIDE_CLASS}`);
+// Puts `nodeId` at x 800–850, clear of the pane edge but in the band the column takes from 700. At y 400 it sits
+// below the list alone, so only a selection, which stretches the column down the pane, puts the column over it.
+const renderWithNodeInColumnBand = (nodeId: string, { withList = false } = {}) => {
+    absolutePositionById.set(nodeId, { x: 1600, y: 800 });
+    const view = renderGraph(OPERATION_LIST, withList ? PERF_ROWS : undefined);
+    if (withList) {
+        fireEvent.click(hotOpsSwitch());
+    } else {
+        expect(sideColumn()).toBeNull();
+    }
+    setViewport.mockClear();
+    return view;
+};
+// One pan, sideways only, that leaves the node `renderWithNodeInColumnBand` placed beside the stretched column.
+const expectPannedClearOfDetails = () => {
+    expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+    expect(setViewport).toHaveBeenCalledTimes(1);
+    expectClearOfSide(storeNodeRightEdge(1600));
+    expect(firstPan().y).toBe(0);
+};
 
 const emitNodeChanges = (changes: NodeChange<OpGraphFlowNode>[]) => {
     act(() => {
@@ -519,37 +535,6 @@ const rebuildWith = (operations: OperationDescription[], deviceSubgraphs: OpGrap
     replyWith(harness.sourceOperations ?? sourceFor(operations), deviceSubgraphs);
 };
 
-const tensorNode = (tensorId: number): Node =>
-    ({
-        id: tensorId,
-        node_type: NodeType.tensor,
-        params: { tensor_id: tensorId, shape: 'Shape([1, 32])' },
-        connections: [],
-        inputs: [],
-        outputs: [],
-        stacking_level: 0,
-    }) as unknown as Node;
-
-const deviceFrames = (...names: string[]): DeviceOperationNode[] =>
-    names.map((name, index) => {
-        const id = index + 1;
-        return {
-            id,
-            node_type: NodeType.function_start,
-            params: { name },
-            inputs: index === 0 ? [] : [tensorNode(index)],
-            outputs: [tensorNode(id)],
-            input_tensors: index === 0 ? [] : [index],
-            connections: [],
-            arguments: [],
-            stack_trace: [],
-            stacking_level: 0,
-        } as unknown as DeviceOperationNode;
-    });
-
-const withDeviceOperations = (op: OperationDescription, names: string[]): OperationDescription =>
-    ({ ...op, processedConnections: deviceFrames(...names) }) as OperationDescription;
-
 const hasClass = (element: { className?: string }, className: string) =>
     (element.className ?? '').split(' ').includes(className);
 
@@ -593,7 +578,12 @@ const hotRankOf = (id: string) => nodeById(lastFlowRender().nodes, id).data.hotR
 // Found by accessible name, which is what reads a badge out; the digits are what it shows.
 const hotRankBadges = () =>
     screen.queryAllByLabelText(new RegExp(`^${HOT_OPS_TITLE}: `)).map((badge) => badge.textContent);
-const renderedNode = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`);
+
+const nextFrame = () => {
+    act(() => {
+        vi.advanceTimersToNextFrame();
+    });
+};
 
 const criticalPathSwitch = () => screen.getByRole('checkbox', { name: /^Highlight critical path/ }) as HTMLInputElement;
 
@@ -1130,8 +1120,6 @@ describe('OperationGraphReactFlow slowest operations list', () => {
     const listHeading = () => screen.queryByRole('heading', { name: 'Slowest operations' });
     const listedIds = () =>
         Array.from(document.querySelectorAll('.op-graph-hot-ops-id'), (cell) => Number(cell.textContent));
-    const sideColumn = () => document.querySelector(`.${SIDE_CLASS}`);
-
     it('shows the list, slowest first, once its switch is on', () => {
         renderGraph(OPERATION_LIST, PERF_ROWS);
         expect(listHeading()).toBeNull();
@@ -1222,19 +1210,12 @@ describe('OperationGraphReactFlow slowest operations list', () => {
     });
 
     it('brings a located node out from behind the list', () => {
-        // On screen at x 800–850, inside the column's band from 700: clear of the pane
-        // edge, so a reveal that ignored the column would not move at all. At y 400 it is
-        // below the list alone, but the selection the click makes stretches the column past it.
-        absolutePositionById.set('3', { x: 1600, y: 800 });
-        renderGraph(OPERATION_LIST, PERF_ROWS);
-        fireEvent.click(hotOpsSwitch());
-        setViewport.mockClear();
+        // Clear of the pane edge, so a reveal that ignored the column would not move at all.
+        renderWithNodeInColumnBand('3', { withList: true });
 
         fireEvent.click(slowestRow('3 matmul_c'));
 
-        expect(setViewport).toHaveBeenCalledTimes(1);
-        expectClearOfSide(storeNodeRightEdge(1600));
-        expect(firstPan().y).toBe(0);
+        expectPannedClearOfDetails();
     });
 
     // The list alone no longer spans the pane, so the graph below it takes clicks and drags. #2087
@@ -1300,54 +1281,37 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         });
 
         it('clears the column for a selection made on the graph, which stretches it too', () => {
-            // Below the list alone but in the column's band, like the row-click case above.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            renderWithNodeInColumnBand('3', { withList: true });
 
             act(() => {
                 harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
             });
 
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for a selection made from the keyboard or a box', () => {
             // React Flow reports these as select changes, which reach the pan by another route than a click.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            renderWithNodeInColumnBand('3', { withList: true });
 
             emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for a selection made mid-build, which stretches it with the details shut', () => {
             // The list stays mounted through a build and the selection stretches it, though no details open. #2088
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
+            renderWithNodeInColumnBand('3', { withList: true });
             startBuild();
-            setViewport.mockClear();
 
             emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for an operation the toolbar steps to', () => {
             // Op 2 is selected, so stepping on to op 3 has to clear the column the selection stretches.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
+            renderWithNodeInColumnBand('3', { withList: true });
             act(() => {
                 harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '2'));
             });
@@ -1355,23 +1319,16 @@ describe('OperationGraphReactFlow slowest operations list', () => {
 
             fireEvent.click(screen.getByLabelText('Go to next operation 3'));
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('clears the column for an operation the URL names, whose details open as it renders', () => {
             // The URL's pan reads the column's class, so it holds only while the details open in that render.
-            absolutePositionById.set('3', { x: 1600, y: 800 });
-            const { rerender } = renderGraph(OPERATION_LIST, PERF_ROWS);
-            fireEvent.click(hotOpsSwitch());
-            setViewport.mockClear();
+            const { rerender } = renderWithNodeInColumnBand('3', { withList: true });
 
             rerender(graphElement(OPERATION_LIST, PERF_ROWS, 3));
 
-            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
-            expect(setViewport).toHaveBeenCalledTimes(1);
-            expectClearOfSide(storeNodeRightEdge(1600));
+            expectPannedClearOfDetails();
         });
 
         it('keeps a clicked row in view once the details open and shorten the list', () => {
@@ -1815,6 +1772,227 @@ describe('OperationGraphReactFlow slowest operations list', () => {
 
             expect(sideColumn()).toBeNull();
         });
+
+        describe('keyboard focus (#2142)', () => {
+            beforeEach(ignoreFocusOnInert);
+
+            // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
+            const focusRowThroughBuild = (title: string) => {
+                renderGraph(OPERATION_LIST, PERF_ROWS);
+                fireEvent.click(hotOpsSwitch());
+                slowestRow(title).focus();
+                startBuild();
+                dropFocusFromInert();
+            };
+
+            it('puts focus back on the focused row once the build lands', () => {
+                focusRowThroughBuild('3 matmul_c');
+                expect(document.body).toHaveFocus();
+
+                finishBuild();
+                expect(slowestRow('3 matmul_c')).toHaveFocus();
+            });
+
+            it('puts focus back on the row when the build ends without a graph', () => {
+                focusRowThroughBuild('3 matmul_c');
+
+                // A failed build, or a reply for a superseded report, ends the build with no graph.
+                act(() => {
+                    harness.setIsBuilding?.(false);
+                });
+
+                expect(slowestRow('3 matmul_c')).toHaveFocus();
+            });
+
+            it("moves focus to the row that takes the focused row's place when the build drops its op", () => {
+                // Slowest first, so op 1 is the last row.
+                focusRowThroughBuild('1 matmul_a');
+
+                replyWith(sourceFor(OPERATION_LIST.slice(1)));
+
+                expect(listedIds()).toEqual([5, 4, 3, 2]);
+                expect(slowestRow('2 add_b')).toHaveFocus();
+            });
+        });
+    });
+});
+
+// With nothing selected and the list off, no column is mounted until the selection opens the details. #2137
+describe('OperationGraphReactFlow selection with no side column open', () => {
+    it('clears the details for a node clicked on the graph', () => {
+        renderWithNodeInColumnBand('3');
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected from the keyboard', () => {
+        renderWithNodeInColumnBand('3');
+
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for the operation the toolbar steps to', () => {
+        // With nothing selected, Next goes to the first operation.
+        renderWithNodeInColumnBand('1');
+
+        fireEvent.click(screen.getByLabelText('Go to next operation 1'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for a node selected again after they were closed', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+        act(() => {
+            harness.onPaneClick?.();
+        });
+        expect(sideColumn()).toBeNull();
+        expect(setViewport).not.toHaveBeenCalled();
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+
+        expectPannedClearOfDetails();
+    });
+
+    it('clears the details for an operation the URL names', () => {
+        const { rerender } = renderWithNodeInColumnBand('3');
+
+        rerender(graphElement(OPERATION_LIST, undefined, 3));
+
+        expectPannedClearOfDetails();
+    });
+
+    describe('framing on entry', () => {
+        // Five sources side by side over one join: the graph fits the pane, so entry frames all of it. The
+        // builder lays op 1, the first node, at the top right and op 5 at the left.
+        const FANNED_IN = [
+            ...[1, 2, 3, 4, 5].map((id) => operation(id, `source_${id}`, [6])),
+            operation(6, 'join_f', []),
+        ];
+        const frameWithoutColumn = () => {
+            const { nodes } = buildOpGraph(sourceFor(FANNED_IN), { hideDeallocate: true, deviceSubgraphs: [] });
+            const graph = boundsOfNodes(nodes, absolutePositionsOf(nodes)) as GraphBounds;
+            return entryViewport(graph, graph, PANE, TOOLBAR_HEIGHT);
+        };
+
+        it('pans the operation the URL names out from under the details, by no more than it needs', () => {
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, undefined, 1);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
+
+            expect(sideColumn()).toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toMatchObject({ y: unshifted.y, zoom: unshifted.zoom });
+            expect(paneRightEdge('1', firstPan())).toBeCloseTo(PANE.width - SIDE_WIDTH - REVEAL_MARGIN_PX);
+        });
+
+        it('leaves the frame alone for a named operation already clear of the details', () => {
+            renderGraph(FANNED_IN, undefined, 5);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(frameWithoutColumn());
+        });
+
+        it('leaves the frame alone when no operation is named, though the list covers the first', () => {
+            getDefaultStore().set(isHotOpsEnabledAtom, true);
+            const unshifted = frameWithoutColumn();
+            renderGraph(FANNED_IN, perfRowsFor(FANNED_IN));
+            expect(sideColumn()).not.toHaveClass(SIDE_STRETCHED_CLASS);
+            expect(paneRightEdge('1', unshifted)).toBeGreaterThan(PANE.width - SIDE_WIDTH);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toEqual(unshifted);
+        });
+
+        it('frames the latest operation the URL names when it changes before the first build lands', () => {
+            const unshifted = frameWithoutColumn();
+            const { rerender } = render(graphElement(FANNED_IN, undefined, 5));
+            rerender(graphElement(FANNED_IN, undefined, 1));
+
+            replyWith(harness.sourceOperations ?? sourceFor(FANNED_IN));
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+            expect(firstPan()).toMatchObject({ y: unshifted.y, zoom: unshifted.zoom });
+            expect(paneRightEdge('1', firstPan())).toBeCloseTo(PANE.width - SIDE_WIDTH - REVEAL_MARGIN_PX);
+        });
+    });
+
+    describe('a selection made and cleared in one batch', () => {
+        // Off the pane, so a pan left over for op 5 would show as a call.
+        const selectFiveAndClear = () => {
+            absolutePositionById.set('5', { x: 3000, y: 800 });
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '5'));
+                harness.onPaneClick?.();
+            });
+        };
+
+        it('leaves no pan behind when it replaces a selection', () => {
+            renderWithNodeInColumnBand('1');
+            emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+            setViewport.mockClear();
+
+            selectFiveAndClear();
+            expect(setViewport).not.toHaveBeenCalled();
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '1'));
+            });
+
+            expectPannedClearOfDetails();
+        });
+
+        it('leaves no pan behind for a rebuild to spend', () => {
+            renderWithNodeInColumnBand('1');
+
+            selectFiveAndClear();
+            replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+            expect(setViewport).not.toHaveBeenCalled();
+        });
+    });
+
+    it('pans once for a selection made while a build is pending, before its spinner shows', () => {
+        renderWithNodeInColumnBand('3');
+        runBuild.mockClear();
+        fireEvent.click(screen.getByLabelText('Hide deallocate ops'));
+        expect(runBuild).toHaveBeenCalledTimes(1);
+
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('still pans when the selected operation is asked for again', () => {
+        // The selection doesn't change, so no commit follows to carry the pan.
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+
+        expectPannedClearOfDetails();
+    });
+
+    it('pans once per selection, not again on a rebuild', () => {
+        renderWithNodeInColumnBand('3');
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        setViewport.mockClear();
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(setViewport).not.toHaveBeenCalled();
     });
 });
 
@@ -2117,9 +2295,104 @@ describe('OperationGraphReactFlow device operation expansion', () => {
             );
         });
 
+        // The chip now sits in the expanded node's header, a different component.
+        const hideChip = screen.getByRole('button', { name: 'Hide device operations' });
+        expect(hideChip.querySelector('[data-icon]')).toHaveAttribute('data-icon', IconNames.CUBE_REMOVE);
+
         runBuild.mockClear();
-        fireEvent.click(screen.getByRole('button', { name: 'Hide device operations' }));
+        fireEvent.click(hideChip);
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ deviceSubgraphs: [] }));
+    });
+
+    describe('keyboard focus', () => {
+        const NAMES = ['AlphaDeviceOperation', 'BetaDeviceOperation', 'GammaDeviceOperation'];
+        const OPERATIONS = OPERATION_LIST.map((op) => (op.id === 3 ? withDeviceOperations(op, NAMES) : op));
+
+        const lastRequested = () => runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
+
+        const deliverRequested = (operations = OPERATIONS) => {
+            replyWith(sourceFor(operations), lastRequested().deviceSubgraphs);
+        };
+
+        it('moves to the chip on the rebuilt node as the operation opens and closes', () => {
+            // The node changes type both ways, so the chip that had focus unmounts with it.
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide device operations' }));
+
+            pressEnterOn(screen.getByRole('button', { name: 'Hide device operations' }));
+            deliverRequested();
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show 3 device operations' }));
+        });
+
+        it('stays where a pointer click left it', () => {
+            renderGraph(OPERATIONS);
+
+            clickWithPointer(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            nextFrame();
+
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('is not pulled back from where the reader moved it during the build', () => {
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            const filter = screen.getByPlaceholderText('Filter ops (substring)');
+            filter.focus();
+            deliverRequested();
+            nextFrame();
+
+            expect(document.activeElement).toBe(filter);
+        });
+
+        it('follows the last toggle, so a pointer click after a key leaves focus alone', () => {
+            const BOTH_EXPANDABLE = OPERATION_LIST.map((op) =>
+                op.id === 1 || op.id === 3 ? withDeviceOperations(op, NAMES) : op,
+            );
+            renderGraph(BOTH_EXPANDABLE);
+
+            pressEnterOn(within(renderedNode('1')!).getByRole('button', { name: 'Show 3 device operations' }));
+            clickWithPointer(within(renderedNode('3')!).getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested(BOTH_EXPANDABLE);
+            nextFrame();
+
+            expect(
+                within(renderedNode('1')!).getByRole('button', { name: 'Hide device operations' }),
+            ).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('is dropped when the report changes before the build lands', () => {
+            renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            const opened = lastRequested();
+            act(() => {
+                getDefaultStore().set(activeProfilerReportAtom, { path: '/reports/second' } as ReportFolder);
+            });
+            replyWith(sourceFor(OPERATIONS), opened.deviceSubgraphs);
+            nextFrame();
+
+            expect(screen.getByRole('button', { name: 'Hide device operations' })).toBeInTheDocument();
+            expect(document.activeElement).toBe(document.body);
+        });
+
+        it('does nothing once the graph has unmounted', () => {
+            const { unmount } = renderGraph(OPERATIONS);
+
+            pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            deliverRequested();
+            unmount();
+
+            expect(() => nextFrame()).not.toThrow();
+            expect(document.activeElement).toBe(document.body);
+        });
     });
 
     it('does not count device operations as operations on the path', () => {
@@ -2258,7 +2531,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     // the toolbar, so component state and the delivered graph agree. #1977
     const renderFolded = (operations = REPEAT_OPERATION_LIST) => {
         const view = renderGraph(operations);
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
         deliver(operations, { expandedBlockIds: [] });
         return view;
     };
@@ -2596,15 +2869,84 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         setCenter.mockClear();
         setViewport.mockClear();
 
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [FIRST_BLOCK_ID] });
 
         expect(setViewport).toHaveBeenCalledTimes(1);
         expect(setCenter).not.toHaveBeenCalled();
     });
 
-    it('does not refold a weight fan when Unroll all is clicked', () => {
-        // Unroll all owns grouping blocks, not fans, but both live in one expansion set.
+    describe('keyboard focus', () => {
+        const FAN_OPERATIONS: OperationDescription[] = [
+            operation(1, 'ttnn.to_device', [3]),
+            operation(2, 'ttnn.to_device', [3]),
+            operation(3, 'ttnn.linear', [4]),
+            operation(4, 'ttnn.layer_norm', []),
+        ];
+        const FAN_ID = 'weights:1-2';
+
+        it('moves to the chip on the container as a weight fan opens, and back as it folds', () => {
+            renderGraph(FAN_OPERATIONS);
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true });
+
+            pressEnterOn(screen.getByRole('button', { name: 'Expand 2 operations' }));
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true, expandedBlockIds: [FAN_ID] });
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+
+            pressEnterOn(screen.getByRole('button', { name: 'Collapse 2 operations' }));
+            deliver(FAN_OPERATIONS, { collapseWeightLoads: true, expandedBlockIds: [] });
+            nextFrame();
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand 2 operations' }));
+        });
+
+        it('moves to the first member when a repeat opens, since an open repeat has no chip', () => {
+            renderFolded();
+
+            pressEnterOn(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [FIRST_BLOCK_ID] });
+            nextFrame();
+
+            expect(document.activeElement).toBe(renderedNode('2'));
+        });
+
+        it('moves to the fan holding the first member when that fan forms as the repeat opens', () => {
+            const FIRST_MEMBER_IN_FAN: OperationDescription[] = [
+                operation(1, 'ttnn.to_device', [11]),
+                operation(2, 'ttnn.to_device', [11]),
+                operation(3, 'ttnn.to_device', [12]),
+                operation(4, 'ttnn.to_device', [12]),
+                operation(11, 'ttnn.linear', [12]),
+                operation(12, 'ttnn.relu', [21]),
+                operation(21, 'ttnn.linear', [22]),
+                operation(22, 'ttnn.relu', [30]),
+                operation(30, 'ttnn.softmax', []),
+            ];
+            renderGraph(FIRST_MEMBER_IN_FAN);
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
+            deliver(FIRST_MEMBER_IN_FAN, { collapseWeightLoads: true, expandedBlockIds: [] });
+
+            pressEnterOn(within(renderedNode('block:1')!).getByRole('button', { name: 'Expand 2 operations' }));
+            deliver(FIRST_MEMBER_IN_FAN, { collapseWeightLoads: true, expandedBlockIds: lastAskedExpandedIds() });
+            nextFrame();
+
+            expect(renderedNode('block:1')).toBeNull();
+            expect(document.activeElement).toBe(renderedNode('weights:1-2'));
+        });
+
+        it('stays where a pointer click left it', () => {
+            renderFolded();
+
+            clickWithPointer(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [FIRST_BLOCK_ID] });
+            nextFrame();
+
+            expect(document.activeElement).toBe(document.body);
+        });
+    });
+
+    it('does not refold a weight fan when Expand all is clicked', () => {
+        // Expand all owns grouping blocks, not fans, but both live in one expansion set.
         // Replacing that set dropped every fan the user had opened — and because
         // `areAllBlocksExpanded` only inspects the grouping blocks it then read true and
         // disabled the button, leaving no route back to a fully unrolled graph. #1980
@@ -2614,27 +2956,27 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             operation(8, 'ttnn.to_device', [6]),
         ];
         renderGraph(withFanAndRepeats);
-        // Fold first: with the blocks unrolled, opening a fan marks every grouping block
-        // expanded too, which disables Unroll all and puts the bug out of reach.
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        // Collapse first: with the blocks unrolled, opening a fan marks every grouping block
+        // expanded too, which disables Expand all and puts the bug out of reach.
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
         deliver(withFanAndRepeats, { collapseWeightLoads: true, expandedBlockIds: [] });
 
         act(() => {
             harness.onNodeDoubleClick?.(null, nodeById(lastFlowRender().nodes, 'weights:7-8'));
         });
         runBuild.mockClear();
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
 
         expect((runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds).toEqual(
             expect.arrayContaining(['weights:7-8']),
         );
     });
 
-    it('does not refold a weight fan when Fold all is clicked', () => {
+    it('does not refold a weight fan when Collapse all is clicked', () => {
         // The mirror of the case above, and it was still broken after that one was
-        // fixed: Fold all replaced the whole set, so a fan the user had opened folded
-        // itself along with the grouping blocks the button actually owns. Fold means
-        // "fold what this detector found". #1980
+        // fixed: Collapse all replaced the whole set, so a fan the user had opened folded
+        // itself along with the grouping blocks the button actually owns. Collapse means
+        // "collapse what this detector found". #1980
         const withFanAndRepeats: OperationDescription[] = [
             ...REPEAT_OPERATION_LIST,
             operation(7, 'ttnn.to_device', [6]),
@@ -2652,7 +2994,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         deliver(withFanAndRepeats, { collapseWeightLoads: true, expandedBlockIds: opened });
 
         runBuild.mockClear();
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
 
         expect((runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds).toEqual(['weights:7-8']);
     });
@@ -2924,7 +3266,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             // Until the rebuild lands, op 1 still reads as folded into its fan and its block. #2086
             const { rerender } = renderGraph(FAN_AND_REPEATS);
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true });
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
 
             rerender(
                 <MemoryRouter>
@@ -2943,7 +3285,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             // No fan exists to open at the click: the folded block keeps op 1 out of fan
             // detection, and unrolling it alone landed the row on a newly folded fan.
             renderGraph(FAN_AND_REPEATS, perfRowsFor(FAN_AND_REPEATS));
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true, expandedBlockIds: [] });
             expect(lastFlowRender().nodes.some((node) => node.id.startsWith('weights:'))).toBe(false);
             fireEvent.click(hotOpsSwitch());
@@ -2968,7 +3310,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // Op 1's row with repeats folded: it opens `block:1` and the fan op 1 joins there.
         const openRowIntoFoldedBlock = () => {
             renderGraph(FAN_AND_REPEATS, perfRowsFor(FAN_AND_REPEATS));
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true, expandedBlockIds: [] });
             fireEvent.click(hotOpsSwitch());
             fireEvent.click(slowestRow('1 ttnn.to_device'));
@@ -2981,7 +3323,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             renderGraph(FAN_AND_REPEATS, perfRowsFor(FAN_AND_REPEATS));
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true });
             fireEvent.click(hotOpsSwitch());
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
 
             fireEvent.click(slowestRow('1 ttnn.to_device'));
 
@@ -3029,11 +3371,11 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         it("reopens a row's fan with its block, as a decision the reader made", () => {
             // Fan decisions outlive grouping folds, and the row's is one: the reader asked to see op 1.
             openRowIntoFoldedBlock();
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true, expandedBlockIds: lastAskedExpandedIds() });
             expect(lastFlowRender().nodes.some((node) => node.id === '1')).toBe(false);
 
-            fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
             deliver(FAN_AND_REPEATS, { collapseWeightLoads: true, expandedBlockIds: lastAskedExpandedIds() });
 
             expect(nodeById(lastFlowRender().nodes, '1').parentId).toBe('weights:1-2');
@@ -3043,7 +3385,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             // Remembered, it would open op 1's fan the next time the switch folds weight loads.
             renderGraph(FAN_AND_REPEATS, perfRowsFor(FAN_AND_REPEATS));
             fireEvent.click(screen.getByLabelText('Collapse weight loads'));
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(FAN_AND_REPEATS, { expandedBlockIds: [] });
             fireEvent.click(hotOpsSwitch());
             runBuild.mockClear();
@@ -3102,7 +3444,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             ];
             renderGraph(chain);
             // Folded grouping merges the two consumers, so all four sources are one fan.
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(chain, { collapseWeightLoads: true, expandedBlockIds: [] });
             const merged = lastFlowRender().nodes.find((node) => node.id.startsWith('weights:'));
             expect(merged, 'a merged fan').toBeDefined();
@@ -3112,7 +3454,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             const openedMerged = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds ?? [];
 
             // Unrolling the grouping splits it in two, both open under that one id.
-            fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
             const openedSplit = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
             expect(openedSplit, 'the fan decision survives the grouping unroll').toEqual(
                 expect.arrayContaining([...openedMerged]),
@@ -3140,7 +3482,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             // unregistering the type or deleting the pill left the suite green.
             unrolledFan();
 
-            fireEvent.click(screen.getByRole('button', { name: 'Fold 2 operations' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse 2 operations' }));
 
             expect((runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds).toEqual([]);
         });
@@ -3225,7 +3567,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         // Folding the repeats merges 11 and 12, so op 1 joins the fan and it is
         // rebuilt as `weights:1-2-3` — an id nothing remembers.
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
         const folded = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
         deliver(chain, { collapseWeightLoads: true, grouping: OpGraphGrouping.REPEATS, expandedBlockIds: folded });
         expect(lastFlowRender().nodes.map((node) => node.id)).toEqual(expect.arrayContaining(['weights:1-2-3']));
@@ -3287,21 +3629,21 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         expect(selected.className).toContain('op-graph-node-selected');
     });
 
-    it('renders repeats unrolled on first layout and offers Fold', () => {
+    it('renders repeats unrolled on first layout and offers Collapse', () => {
         renderGraph(REPEAT_OPERATION_LIST);
 
         expect(lastFlowRender().nodes.map((node) => node.id)).toEqual(['1', '2', '3', '4', '5', '6']);
-        expect(screen.getByRole('button', { name: 'Unroll all repeats' })).toBeDisabled();
-        expect(screen.getByRole('button', { name: 'Fold all repeats' })).toBeEnabled();
-        expect(screen.queryAllByRole('button', { name: 'Unroll 2 operations' })).toHaveLength(0);
+        expect(screen.getByRole('button', { name: 'Expand all repeats' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Collapse all repeats' })).toBeEnabled();
+        expect(screen.queryAllByRole('button', { name: 'Expand 2 operations' })).toHaveLength(0);
     });
 
-    it('still reports the detections it did not apply, so Fold is offered', () => {
+    it('still reports the detections it did not apply, so Collapse is offered', () => {
         renderGraph(REPEAT_OPERATION_LIST);
 
         // The toolbar row is driven by the detections, not by the folded nodes, so an
         // unrolled first layout must still carry them or folding becomes unreachable.
-        expect(screen.getByRole('button', { name: 'Fold all repeats' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Collapse all repeats' })).toBeInTheDocument();
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ expandedBlockIds: undefined }));
     });
 
@@ -3309,7 +3651,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         renderFolded();
 
         expect(lastFlowRender().nodes.map((node) => node.id)).toEqual(['1', FIRST_BLOCK_ID, SECOND_BLOCK_ID, '6']);
-        expect(screen.getAllByRole('button', { name: 'Unroll 2 operations' })).toHaveLength(2);
+        expect(screen.getAllByRole('button', { name: 'Expand 2 operations' })).toHaveLength(2);
     });
 
     it('folds only the double-clicked instance, leaving its siblings unrolled', () => {
@@ -3330,25 +3672,25 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     it('does not show the Repeats row when nothing was detected', () => {
         renderGraph();
 
-        expect(screen.queryByRole('button', { name: 'Unroll all repeats' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Expand all repeats' })).toBeNull();
     });
 
     it('unrolls every instance from the toolbar and folds them back', () => {
         renderFolded();
         runBuild.mockClear();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         expect(unrolled.expandedBlockIds).toEqual(expect.arrayContaining([FIRST_BLOCK_ID, SECOND_BLOCK_ID]));
         expect(unrolled.expandedBlockIds).toHaveLength(2);
 
         deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: unrolled.expandedBlockIds });
         expect(lastFlowRender().nodes.map((node) => node.id)).toEqual(['1', '2', '3', '4', '5', '6']);
-        expect(screen.getByRole('button', { name: 'Unroll all repeats' })).toBeDisabled();
-        expect(screen.getByRole('button', { name: 'Fold all repeats' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Expand all repeats' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Collapse all repeats' })).toBeEnabled();
 
         runBuild.mockClear();
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ expandedBlockIds: [] }));
     });
 
@@ -3356,7 +3698,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         renderFolded();
         runBuild.mockClear();
 
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(
             expect.objectContaining({ expandedBlockIds: [FIRST_BLOCK_ID] }),
         );
@@ -3424,7 +3766,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         );
         renderFolded(operations);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         deliver(operations, { expandedBlockIds: unrolled.expandedBlockIds });
 
@@ -3434,7 +3776,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         expect(withSubgraph.deviceSubgraphs[0].operationId).toBe(2);
 
         runBuild.mockClear();
-        fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
         expect(runBuild.mock.calls.at(-1)?.[0]).toEqual(
             expect.objectContaining({ deviceSubgraphs: [], expandedBlockIds: [] }),
         );
@@ -3442,7 +3784,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     it('folds that instance when an unrolled member is double-clicked', () => {
         renderFolded();
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: unrolled.expandedBlockIds });
 
@@ -3467,7 +3809,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         );
         renderFolded(operations);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         deliver(operations, { expandedBlockIds: unrolled.expandedBlockIds });
 
@@ -3528,15 +3870,15 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     it('keeps an unrolled graph unrolled when the rebuild renames every instance', () => {
         // The mirror of the reported bug, and the one the fold-set cannot express by
-        // id: "fold all" is `[]` and names nothing, while "unroll all" is a list, so
+        // id: "Collapse all" is `[]` and names nothing, while "Expand all" is a list, so
         // only it can be lost. Every id here changes across the filter, every held
         // id misses, and a miss reads as folded — so this came back fully folded,
         // the opposite of the reader's last instruction. #2015
-        // Fold first: from the unrolled default the decision is still `null`, which
+        // Collapse first: from the unrolled default the decision is still `null`, which
         // survives any rebuild by itself. The bug needs an explicit set naming every
-        // instance, which is what fold-then-unroll produces.
+        // instance, which is what Collapse all then Expand all produces.
         renderFolded(RENAMING_OPERATION_LIST);
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         const unrolled = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
         expect(unrolled).toEqual(expect.arrayContaining(['block:3', 'block:6', 'block:9']));
 
@@ -3547,9 +3889,9 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         const carried = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
         expect(carried).toEqual(expect.arrayContaining(['block:2', 'block:5', 'block:8']));
-        // And the toolbar agrees the graph is unrolled: Unroll all is what goes
+        // And the toolbar agrees the graph is unrolled: Expand all is what goes
         // disabled when every detected instance is open.
-        expect(screen.getByRole('button', { name: 'Unroll all repeats' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Expand all repeats' })).toBeDisabled();
     });
 
     it('costs one extra build and one wrong frame when instances are renamed', () => {
@@ -3566,7 +3908,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // fan. The two sets need separating in the build options first, which is a
         // protocol change. Tracked separately; this test flips when it lands. #2017
         renderFolded(RENAMING_OPERATION_LIST);
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         const unrolled = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
 
         runBuild.mockClear();
@@ -3585,7 +3927,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // "unroll everything" — the ids that survive keep their state and nothing
         // else is invented.
         renderFolded(RENAMING_OPERATION_LIST);
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         const partial = (runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds;
         expect(partial).toHaveLength(1);
 
@@ -3635,7 +3977,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     it('forgets unrolled instances when the profiler report changes', () => {
         renderFolded();
-        fireEvent.click(screen.getByRole('button', { name: 'Unroll all repeats' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Expand all repeats' }));
         expect((runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions).expandedBlockIds).toHaveLength(2);
 
         runBuild.mockClear();
@@ -3688,7 +4030,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         renderGraph(LAYER_OPERATION_LIST);
 
         expect(screen.getByText('no repeats detected')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Fold all repeats' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Collapse all repeats' })).toBeNull();
     });
 
     it('asks the worker for layer grouping when the mode changes', () => {
@@ -3711,7 +4053,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     it('applies the grouping the moment it is picked', () => {
         // Leaving the graph unrolled here made the control look broken: both modes
-        // rendered identically and the difference only showed after a separate Fold.
+        // rendered identically and the difference only showed after a separate Collapse.
         // #1977 governs how a report *opens*; clicking a mode is the ask. #1976
         renderGraph(LAYER_OPERATION_LIST);
         runBuild.mockClear();
@@ -3727,7 +4069,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // Picking a mode applies it, but re-picking the mode already in use is not a
         // second ask. It went through the same path, and from the unrolled default that
         // path folds everything — so clicking the button that was already active folded
-        // the graph, which is the Fold button's job and nobody else's.
+        // the graph, which is the Collapse button's job and nobody else's.
         renderGraph(LAYER_OPERATION_LIST);
         runBuild.mockClear();
 
@@ -3739,7 +4081,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     it("discards the other detector's instance ids when the grouping changes", () => {
         // A kept fold decision would name blocks that do not exist in the new mode.
         renderFolded();
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         expect(unrolled.expandedBlockIds).toEqual([FIRST_BLOCK_ID]);
 
@@ -3761,7 +4103,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     it('keeps the selection on a folded block when the selected op is a non-first member', () => {
         renderFolded();
-        fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[0]);
+        fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[0]);
         const unrolled = runBuild.mock.calls.at(-1)?.[0] as OpGraphBuildOptions;
         deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: unrolled.expandedBlockIds });
 
@@ -3789,7 +4131,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         const renderFoldedWithPerf = () => {
             renderGraph(REPEAT_OPERATION_LIST, REPEAT_PERF_ROWS);
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [] });
         };
 
@@ -3804,6 +4146,54 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             const metric = screen.getByText('Kernel duration').nextElementSibling as HTMLElement;
             const swatch = metric.querySelector<HTMLElement>('.perf-overlay-op-metric-swatch');
             expect(swatch?.style.backgroundColor).toBe(drawnColor('6'));
+        });
+
+        it('gives a hovered block the total the panel shows, not its first member', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            // Layers 2 and 3 at 20 and 30 µs, of 210 µs across the six ops; op 3 is the fourth slowest.
+            const chip = document.querySelector<HTMLElement>('.op-graph-perf-hover');
+            expect(chip).toHaveTextContent(
+                `${formatDuration(50_000)} across 2 ops · slowest op #4 of 6 · 23.8% of total`,
+            );
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(formatDuration(50_000));
+        });
+
+        it('says no perf data on the hover and in the panel for a block none of whose members has any', () => {
+            // Only the prefix and suffix have rows, so the overlay is ready and both blocks are unmapped.
+            renderGraph(
+                REPEAT_OPERATION_LIST,
+                REPEAT_PERF_ROWS.filter((row) => row.id === 1 || row.id === 6),
+            );
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [] });
+            enableOverlay();
+
+            hoverNode(FIRST_BLOCK_ID);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent(NO_PERF_DATA_LABEL);
+
+            act(() => {
+                harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, FIRST_BLOCK_ID));
+            });
+            expect(screen.getByText('Kernel duration').nextElementSibling).toHaveTextContent(NO_PERF_DATA_LABEL);
+        });
+
+        it('ranks a hovered block as its slowest-operations badge does', () => {
+            renderFoldedWithPerf();
+            enableOverlay();
+            enableHotOpsMarking();
+
+            hoverNode(FIRST_BLOCK_ID);
+
+            expect(hotRankOf(FIRST_BLOCK_ID)).toBe(4);
+            expect(document.querySelector('.op-graph-perf-hover')).toHaveTextContent('slowest op #4 of 6');
         });
 
         it("unrolls the block a row's op is folded into, and leads to the op itself (#2086)", () => {
@@ -3896,7 +4286,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             fireEvent.click(hotOpsSwitch());
             setViewport.mockClear();
 
-            fireEvent.click(screen.getAllByRole('button', { name: 'Unroll 2 operations' })[1]);
+            fireEvent.click(screen.getAllByRole('button', { name: 'Expand 2 operations' })[1]);
             expect(lastAskedExpandedIds()).toEqual([SECOND_BLOCK_ID]);
             fireEvent.click(slowestRow('6 suffix'));
             expect(setViewport).not.toHaveBeenCalled();
@@ -3909,6 +4299,18 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(hasClass(nodeById(nodes, '5'), REVEALED_NODE_CLASS)).toBe(false);
             expect(screen.getByRole('heading', { name: '6 suffix' })).toBeInTheDocument();
             expect(setViewport).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves focus alone when a row unrolls the block around its op', () => {
+            renderFoldedWithPerf();
+            fireEvent.click(hotOpsSwitch());
+
+            fireEvent.click(slowestRow('3 layer_b'));
+            deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: lastAskedExpandedIds() });
+            nextFrame();
+
+            expect(renderedNode(FIRST_BLOCK_ID)).toBeNull();
+            expect(document.activeElement).toBe(document.body);
         });
 
         it('selects a row whose op has a node of its own without unrolling anything', () => {
@@ -3960,7 +4362,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
                 operation(6, 'suffix', []),
             ];
             renderGraph(buriedOperations, REPEAT_PERF_ROWS);
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(buriedOperations, { expandedBlockIds: [] });
             enableHotOpsMarking();
 
@@ -3979,7 +4381,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
                 REPEAT_OPERATION_LIST,
                 REPEAT_PERF_ROWS.filter((row) => row.id !== 2 && row.id !== 3),
             );
-            fireEvent.click(screen.getByRole('button', { name: 'Fold all repeats' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
             deliver(REPEAT_OPERATION_LIST, { expandedBlockIds: [] });
             enableHotOpsMarking();
 

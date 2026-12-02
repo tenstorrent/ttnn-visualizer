@@ -10,9 +10,10 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import csv_queries, hardware_counters, pipeline_stalls
-from ttnn_visualizer.agent import hw_utilisation
+from ttnn_visualizer.agent import hw_utilisation, tools
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -21,6 +22,7 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
+from ttnn_visualizer.hardware_counters import CounterStat
 from ttnn_visualizer.models import Instance, InstanceTable
 from ttnn_visualizer.tests.frontend_parity import typescript_interface_keys
 from ttnn_visualizer.tests.hardware_counter_capture import (
@@ -207,6 +209,37 @@ def test_the_panel_and_the_agent_say_alike_why_a_unit_has_no_value(
     assert panel == {
         unit: (agent[unit]["state"], agent[unit].get("fill_hint")) for unit in panel
     }
+
+
+def test_a_blank_line_shifts_no_later_rows_counters_for_the_panel_or_the_agent(
+    app, client, tmp_path
+):
+    """tt-perf-report's pandas read skips a line of blanks, so the ids after it count
+    past it, as the route and the agent's table must. #2388"""
+    rows = counter_rows()
+    directory = tmp_path / "edited"
+    directory.mkdir()
+    path = directory / "ops_perf_results.csv"
+    with path.open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows[:2])
+        out.write(" \t \n")
+        writer.writerows(rows[2:])
+    write_device_log(directory)
+    instance_id = _mount(app, directory)
+    registry = ReportRegistry()
+    handle = load_report(registry, performance_path=str(directory))["handle"]
+    table = tools.counter_table(registry, handle)
+    fpu = PERCENT_LABELS.index("FPU Util")
+
+    assert len(pd.read_csv(path, low_memory=False)) == len(rows)
+    for position in (2, 3, len(rows) - 2):
+        assert is_counted(position)
+        average = label_values(fpu, position)[3]
+        body = _get(client, instance_id, position + REPORT_ROW_ID_OFFSET).get_json()
+        assert _units(body)["fpu"]["avg"] == average
+        assert table.reader(position)("FPU Util", CounterStat.AVG) == average
 
 
 def test_a_label_this_version_does_not_know_is_listed_under_other(client, counted):

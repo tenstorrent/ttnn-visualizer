@@ -4,18 +4,26 @@
 
 import { matchPath } from 'react-router';
 import Home from './Home';
-import Operations from './Operations';
-import OperationDetails from './OperationDetails';
-import Tensors from './Tensors';
-import BufferSummary from './BufferSummary';
-import Styleguide from './Styleguide';
-import GraphView from './GraphView';
-import Performance from './Performance';
-import NPE from './NPE';
 import ROUTES, { ROUTE_PATTERNS } from '../definitions/Routes';
 import { NAVIGATION_ITEMS, NavRequirement } from '../definitions/NavigationItems';
-import MLIR from './MLIR';
-import MCP from './MCP';
+import { lazyWithReload } from '../libs/lazyWithReload';
+
+// Every page but Home loads on first visit, so the shell doesn't carry Plotly, vis-network or
+// React Flow. This module is in the shell (ProtectedRoute and ModalAwareOutlet import it), so a
+// page imported statically here would be loaded on every route again. #2459
+// Exported on its own so `ReportChunkPrefetch` warms the same chunk the route loads.
+export const loadPerformanceRoute = () => import('./Performance');
+
+const Operations = lazyWithReload(() => import('./Operations'));
+const OperationDetails = lazyWithReload(() => import('./OperationDetails'));
+const Tensors = lazyWithReload(() => import('./Tensors'));
+const BufferSummary = lazyWithReload(() => import('./BufferSummary'));
+const Styleguide = lazyWithReload(() => import('./Styleguide'));
+const GraphView = lazyWithReload(() => import('./GraphView'));
+const Performance = lazyWithReload(loadPerformanceRoute);
+const NPE = lazyWithReload(() => import('./NPE'));
+const MLIR = lazyWithReload(() => import('./MLIR'));
+const MCP = lazyWithReload(() => import('./MCP'));
 
 // Allows us to keep absolute paths in ROUTES while using relative paths in route objects
 const stripFirstSlash = (path: string) => {

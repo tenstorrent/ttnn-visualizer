@@ -34,7 +34,13 @@ from typing import (
 )
 
 from ttnn_visualizer import hardware_counters
-from ttnn_visualizer.agent import op_signatures, perf_detail, perf_flags, report_diff
+from ttnn_visualizer.agent import (
+    op_signatures,
+    perf_detail,
+    perf_flags,
+    report_diff,
+    row_cells,
+)
 from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
@@ -156,13 +162,27 @@ DEFAULT_METRIC = "device_time"
 ADDITIVE_METRICS = frozenset({"device_time", "op_to_op_gap", "total_percent"})
 
 
+def metric_number(row: Dict, metric: str = DEFAULT_METRIC) -> Optional[float]:
+    """A row's metric, unrounded, or None where it is blank, unreadable or not finite.
+
+    A text column is read as the app reads it (`row_cells`), so a row ranks, reports
+    and sums the number the app shows, and device time read this way is what
+    `countable_device_time` counts in a share. The counter metrics are not text: the
+    backend fills them as numbers (`hardware_counters.cell_value`), which the app takes
+    as they come. #2428 #2440
+    """
+    column = SORTABLE_METRICS[metric]
+    return row_cells.column_number(column, row.get(column))
+
+
 def countable_device_time(row: Dict) -> Optional[float]:
     """A row's device time, or None where it is blank, non-finite or not positive.
 
-    `isCountableDeviceTime` in `src/functions/durationBuckets.ts`, which the app
-    counts a share's device time with; mirror a change there.
+    `metric_number`'s read of the cell, then `isCountableDeviceTime` in
+    `src/functions/durationBuckets.ts`, which the app counts a share's device time
+    with; mirror a change there.
     """
-    value = finite_number(row.get("device_time"))
+    value = metric_number(row, "device_time")
     return value if value is not None and value > 0 else None
 
 
@@ -176,7 +196,7 @@ def is_signpost_row(row: Dict) -> bool:
 
 
 def csv_position(row: Dict) -> Optional[int]:
-    """The CSV data row a report row's id names, as the generator numbers them, or None
+    """The CSV data row a report row's id names, as tt-perf-report numbers them, or None
     for an id that is not a whole number."""
     row_id = whole_number(row.get("id"))
     return None if row_id is None else row_id - REPORT_ROW_ID_OFFSET
@@ -710,7 +730,7 @@ def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
         "id": row.get("id"),
         **cut_op_code("op_code", _display_op_code(row)),
         metric: metric_value(row, metric),
-        "cores": finite_number(row.get("cores")),
+        "cores": metric_number(row, "cores"),
         "bound": row.get("bound") or None,
         # Without it a null bound reads as "fine" when the op was never modelled (#2064).
         "bound_analysis": row.get("bound_analysis") or None,
@@ -720,7 +740,7 @@ def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
 
 def metric_value(row: Dict, metric: str = DEFAULT_METRIC) -> Optional[float]:
     """A row's metric as `project_row` gives it."""
-    return _rounded(finite_number(row.get(SORTABLE_METRICS[metric])))
+    return _rounded(metric_number(row, metric))
 
 
 def raw_op_code(row: Dict) -> str:
@@ -818,15 +838,13 @@ def top_ops(
     signposts = SignpostRange.of(start_signpost, end_signpost)
     report = canonical_report(registry, handle, signposts)
     rows = report.get("report", [])
-    field = SORTABLE_METRICS[by]
+    valued = [
+        (value, row) for row in rows if (value := metric_number(row, by)) is not None
+    ]
+    valued.sort(key=lambda entry: entry[0], reverse=True)
+    ranked = [row for _, row in valued[:count]]
 
-    ranked = sorted(
-        (row for row in rows if finite_number(row.get(field)) is not None),
-        key=lambda row: finite_number(row.get(field)) or 0.0,
-        reverse=True,
-    )[:count]
-
-    total: float = sum(finite_number(row.get(field)) or 0.0 for row in rows)
+    total: float = sum(value for value, _ in valued)
     empty = empty_detail_fields(registry, handle, groups)
     flag_inputs = read_flag_inputs(registry, handle, groups)
     ignored = bool(report.get("signpost_range_ignored"))
@@ -1208,8 +1226,8 @@ def _readable_signatures(
         return None
 
 
-# The report field behind each summable metric, all summed in one pass.
-_DIFF_FIELDS = {metric: SORTABLE_METRICS[metric] for metric in sorted(ADDITIVE_METRICS)}
+# The summable metrics, all summed in one pass.
+_DIFF_METRICS = tuple(sorted(ADDITIVE_METRICS))
 
 # By match; signature totals are None where the CSV's signatures could not be read.
 _DiffTotals = Dict[report_diff.DiffMatch, Optional[report_diff.CaptureTotals]]
@@ -1241,7 +1259,8 @@ def _diff_totals(
         rows = report.get("report", [])
         return report_diff.capture_totals(
             rows,
-            _DIFF_FIELDS,
+            _DIFF_METRICS,
+            metric_number,
             key_of,
             frozenset(_sub_devices(rows)),
             bool(report.get(_DEGRADED_KEY)),
@@ -1475,16 +1494,7 @@ def _spread_rows(
 ) -> List[Dict]:
     """The one row asked for, or the costliest device ops by device time."""
     if perf_id is None:
-        candidates = [
-            row
-            for row in rows
-            if _spannable(row) and finite_number(row.get("device_time")) is not None
-        ]
-        return sorted(
-            candidates,
-            key=lambda row: finite_number(row.get("device_time")) or 0.0,
-            reverse=True,
-        )[: bounded(limit, MAX_DETAILED_LIMIT)]
+        return costliest_rows(rows, _spannable)[: bounded(limit, MAX_DETAILED_LIMIT)]
 
     (row,) = perf_rows(rows, [perf_id])
     if not _spannable(row):
@@ -1604,7 +1614,8 @@ def core_spread(
     for row in rows:
         request = _span_request(row)
         figures = index.figures.get(request)
-        perf_cores = whole_number(row.get("cores"))
+        # As the entry reports it, so a caveat never counts cores the entry doesn't show.
+        perf_cores = metric_number(row, "cores")
         detail = perf_detail.detail_fields(row, (perf_detail.DetailGroup.CORES,))
         call_count, device = request.run
         entry: Dict[str, object] = {
@@ -2334,8 +2345,8 @@ class _Share:
     def add_row(self, row: Dict) -> None:
         self.count += 1
         self.device_time += countable_device_time(row) or 0.0
-        self.op_to_op_gap += finite_number(row.get("op_to_op_gap")) or 0.0
-        self.total_percent += finite_number(row.get("total_percent")) or 0.0
+        self.op_to_op_gap += metric_number(row, "op_to_op_gap") or 0.0
+        self.total_percent += metric_number(row, "total_percent") or 0.0
 
     def add(self, other: "_Share") -> None:
         self.count += other.count
@@ -2480,6 +2491,7 @@ __all__ = [
     "diff_reports",
     "empty_detail_fields",
     "is_signpost_row",
+    "metric_number",
     "metric_value",
     "op_breakdown",
     "partitioned_caveat",

@@ -3,13 +3,14 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode, act } from 'react';
 import type { ComponentType } from 'react';
 import { HelmetProvider } from 'react-helmet-async';
 import { type InitialEntry, MemoryRouter } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import ROUTES from '../src/definitions/Routes';
+import { TEST_IDS } from '../src/definitions/TestIds';
 import { EventLogEvent, EventLogView } from '../src/definitions/EventLogEvent';
 import { VIEW_ENGAGEMENT_THRESHOLD_MS } from '../src/definitions/ViewEngagement';
 
@@ -35,6 +36,8 @@ const settleReportLoads = vi.hoisted(() => vi.fn());
 const axiosPost = vi.hoisted(() => vi.fn());
 // Lets the footer-containment case make the footer stub throw
 const footerStub = vi.hoisted(() => ({ shouldThrow: false }));
+// Lets the page-loading case make the outlet suspend, as a lazy page does on a cold load
+const outletStub = vi.hoisted(() => ({ shouldSuspend: false }));
 
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent, initEventLogging }));
 
@@ -55,7 +58,20 @@ vi.mock('../src/components/cluster/ClusterRenderer', () => ({
     default: () => <div data-testid='stub-cluster-renderer' />,
 }));
 vi.mock('../src/components/mlir/MlirFileResultsOverlay', () => ({ default: () => null }));
-vi.mock('../src/libs/ModalAwareOutlet', () => ({ ModalAwareOutlet: () => null }));
+vi.mock('../src/libs/ModalAwareOutlet', () => ({
+    ModalAwareOutlet: () => {
+        if (outletStub.shouldSuspend) {
+            // A promise that never settles keeps the page loading for the whole case
+            throw new Promise(() => {});
+        }
+
+        return <div data-testid='stub-outlet' />;
+    },
+}));
+// The real one would prefetch the Performance page and Plotly into jsdom once a report is set.
+vi.mock('../src/components/ReportChunkPrefetch', () => ({
+    default: () => <div data-testid='stub-report-chunk-prefetch' />,
+}));
 // The real hook reads the query client and the report atoms; this spec only pins that
 // `Layout` mounts it (through `ReportLinkRecorder`), which is all that keeps report links recorded.
 vi.mock('../src/hooks/usePersistReportLinks', () => ({ default: persistReportLinks }));
@@ -303,6 +319,45 @@ describe('Layout report-link wiring', () => {
         renderLayout(Layout);
 
         expect(settleReportLoads).toHaveBeenCalled();
+    });
+
+    // The only host of the prefetch that loads a report's chart code before its first visit
+    it('mounts the report chunk prefetch', async () => {
+        const { default: Layout } = await import('../src/components/Layout');
+
+        renderLayout(Layout);
+
+        expect(screen.getByTestId('stub-report-chunk-prefetch')).toBeInTheDocument();
+    });
+});
+
+describe('Layout page loading', () => {
+    afterEach(() => {
+        cleanup();
+        outletStub.shouldSuspend = false;
+    });
+
+    // Pages are lazy, so the boundary that catches their load has to sit around the outlet,
+    // inside main: anywhere higher would blank the navigation and footer with it.
+    it('shows the loading fallback in place of a loading page, keeping the shell', async () => {
+        outletStub.shouldSuspend = true;
+        const { default: Layout } = await import('../src/components/Layout');
+
+        renderLayout(Layout);
+
+        const main = screen.getByRole('main');
+        expect(within(main).getByTestId(TEST_IDS.ROUTE_LOADING_FALLBACK)).toBeInTheDocument();
+        expect(screen.getByTestId('stub-side-navigation')).toBeInTheDocument();
+        expect(screen.getByTestId('stub-footer-infobar')).toBeInTheDocument();
+    });
+
+    it('shows the page once it has loaded', async () => {
+        const { default: Layout } = await import('../src/components/Layout');
+
+        renderLayout(Layout);
+
+        expect(within(screen.getByRole('main')).getByTestId('stub-outlet')).toBeInTheDocument();
+        expect(screen.queryByTestId(TEST_IDS.ROUTE_LOADING_FALLBACK)).toBeNull();
     });
 });
 

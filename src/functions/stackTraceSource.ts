@@ -51,14 +51,8 @@ const toStackTraceFrame = (match: RegExpExecArray, index: number, lineIndex: num
 
 export const splitStackTraceLines = (stackTrace: string): string[] => stackTrace.split(LINE_BREAK_REGEX);
 
-// `stackTrace` is typed `string`, but the operations endpoint sends `null` for an operation
-// with no captured trace, which reads as no frames rather than a crash in render.
 export const parseStackTraceFrames = (stackTrace: string): StackTraceFrame[] => {
     const frames: StackTraceFrame[] = [];
-
-    if (typeof stackTrace !== 'string') {
-        return frames;
-    }
 
     splitStackTraceLines(stackTrace).forEach((text, lineIndex) => {
         const match = TRACE_FRAME_REGEX.exec(text);
@@ -72,13 +66,16 @@ export const parseStackTraceFrames = (stackTrace: string): StackTraceFrame[] => 
 };
 
 /**
- * Frame 0, the `ttnn.<op>` call site, or `null` when the trace has no frame. The same frame
- * `parseStackTraceFrames(stackTrace)[0]` returns, but read one line at a time and stopping
- * there: traces average about 7 KB, and grouping a performance report by call site reads every
- * operation's, so splitting and matching every line of each would be wasted.
+ * Frame 0, the `ttnn.<op>` call site, or `null` when there is no trace or it has no frame. The
+ * same frame `parseStackTraceFrames(stackTrace)[0]` returns, but read one line at a time and
+ * stopping there: traces average about 7 KB, and grouping a performance report by call site reads
+ * every operation's, so splitting and matching every line of each would be wasted.
+ *
+ * Mirrored as `call_site` in `backend/ttnn_visualizer/operation_summaries.py`, which
+ * `GET /api/operation-summaries` is built with.
  */
-export const getCallSiteFrame = (stackTrace: string): StackTraceFrame | null => {
-    if (typeof stackTrace !== 'string') {
+export const getCallSiteFrame = (stackTrace: string | null): StackTraceFrame | null => {
+    if (stackTrace === null) {
         return null;
     }
 
@@ -116,11 +113,11 @@ export const formatFrameLabel = (frame: Pick<StackTraceFrame, 'file' | 'line'>):
 };
 
 /**
- * `formatFrameLabel` of the call site, the frame the Source button opens, or `''` when the trace
- * has no frame. Read through `getCallSiteFrame` so the label can never name a different frame
- * from the one `extractOperationSourceData` links to.
+ * `formatFrameLabel` of the call site, the frame the Source button opens, or `''` when there is
+ * no trace or it has no frame. Read through `getCallSiteFrame` so the label can never name a
+ * different frame from the one `extractOperationSourceData` links to.
  */
-export const getOperationFileIdentifier = (stackTrace: string): string => {
+export const getOperationFileIdentifier = (stackTrace: string | null): string => {
     const callSite = getCallSiteFrame(stackTrace);
 
     return callSite ? formatFrameLabel(callSite) : '';
@@ -130,23 +127,49 @@ export const getOperationFileIdentifier = (stackTrace: string): string => {
  * The report's source file id for a frame. `stack_traces.source_file_id` is one id per trace,
  * for frame 0's file: tt-metal's writer stores the first file the trace names
  * (`extract_stack_trace_file` in `ttnn/ttnn/stack_trace_source.py`). The backend tries the id
- * before the path, so sending it with any other frame's path would open frame 0's file instead.
+ * before the path, so any other frame sends its own file's id instead: the one the report maps
+ * its path to, by stored path or by a raw path other traces were stored with, or none.
+ *
+ * Frame 0 falls back to that mapping too when the trace has no id, or one the report does not
+ * list: the backend would then look the path up exactly, and an alias is no stored path, so the
+ * file `isFrameSourceInReport` linked it by would open as not found.
  */
-export const getFrameSourceFileId = (frame: StackTraceFrame, sourceFileId: number | null): number | null =>
-    frame.index === 0 ? sourceFileId : null;
+export const getFrameSourceFileId = (
+    frame: StackTraceFrame,
+    sourceFileId: number | null,
+    sourceFiles: ReportSourceFiles | undefined,
+): number | null => {
+    const mappedId = sourceFiles?.idsByPath.get(frame.file) ?? null;
+
+    if (frame.index !== 0) {
+        return mappedId;
+    }
+
+    if (sourceFileId != null && (!sourceFiles || sourceFiles.ids.has(sourceFileId))) {
+        return sourceFileId;
+    }
+
+    return mappedId ?? sourceFileId;
+};
 
 /**
- * Whether the report holds a frame's source file, by path or, for frame 0 only, by the
- * trace's source file id. Frame links are limited to these files; see `StackTraceFrameLine`.
+ * Whether the report holds a frame's source file: by a path it maps to a file, by a stored path
+ * two files share (the frame then reads by that exact path, with no id) or, for frame 0 only, by
+ * the trace's source file id. Frame links are limited to these files; see
+ * `StackTraceFrameLine`.
  */
 export const isFrameSourceInReport = (
     frame: StackTraceFrame,
     sourceFileId: number | null,
     sourceFiles: ReportSourceFiles,
 ): boolean => {
-    const frameSourceFileId = getFrameSourceFileId(frame, sourceFileId);
+    const callSiteSourceFileId = frame.index === 0 ? sourceFileId : null;
 
-    return sourceFiles.paths.has(frame.file) || (frameSourceFileId != null && sourceFiles.ids.has(frameSourceFileId));
+    return (
+        sourceFiles.idsByPath.has(frame.file) ||
+        sourceFiles.storedPaths.has(frame.file) ||
+        (callSiteSourceFileId != null && sourceFiles.ids.has(callSiteSourceFileId))
+    );
 };
 
 export const extractOperationSourceData = (operation: OperationStackTraceFields): OperationSourceData | null => {

@@ -14,9 +14,8 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional, Tuple
 
 from flask import Response, jsonify
-from ttnn_visualizer.exceptions import RemoteFileReadException
+from ttnn_visualizer.exceptions import RemoteCommandFailedError, RemoteFileReadException
 from ttnn_visualizer.remote_command import RemoteCommand, remote_arg
-from ttnn_visualizer.ssh_client import SSHException
 
 if TYPE_CHECKING:
     from ttnn_visualizer.ssh_client import SSHClient
@@ -286,11 +285,14 @@ def read_stack_source_local(raw_path: str) -> Tuple[str, str, bool]:
 
 
 def _discover_tt_metal_roots_remote(ssh_client: "SSHClient") -> list[str]:
-    """All existing remote tt-metal roots, same priority as local (deduped)."""
+    """All existing remote tt-metal roots, same priority as local (deduped).
+
+    Raises ``SSHException`` when the host gives no answer, as the existence check does.
+    """
     cmd = RemoteCommand.of("bash", "-lc", _REMOTE_LIST_ROOTS_SCRIPT)
     try:
         out = ssh_client.execute_command(cmd, timeout=30)
-    except Exception as e:
+    except RemoteCommandFailedError as e:
         logger.warning("Remote tt-metal roots discovery failed: %s", e)
         return []
     roots: list[str] = []
@@ -390,7 +392,11 @@ def read_stack_source_remote(
 
 
 def _remote_regular_file_exists(ssh_client: "SSHClient", posix_path: str) -> bool:
-    """True if remote path exists, is a regular file, and is readable (SSH test -f/-r)."""
+    """True if remote path exists, is a regular file, and is readable (SSH test -f/-r).
+
+    Raises ``SSHException`` when the host gives no answer, so a failed connection is
+    never reported as a missing file.
+    """
 
     quoted_path = remote_arg(posix_path)
     try:
@@ -401,7 +407,7 @@ def _remote_regular_file_exists(ssh_client: "SSHClient", posix_path: str) -> boo
             timeout=15,
         )
         return True
-    except SSHException:
+    except RemoteCommandFailedError:
         return False
 
 

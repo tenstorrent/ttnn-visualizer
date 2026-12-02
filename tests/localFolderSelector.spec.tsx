@@ -7,6 +7,7 @@ import { AxiosError, HttpStatusCode } from 'axios';
 import { QueryClient } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useStore } from 'jotai';
 import { TestProviders } from './helpers/TestProviders';
 import getAllButtonsWithText from './helpers/getAllButtonsWithText';
 import mockInstanceEmpty from './data/mockInstanceEmpty.json';
@@ -30,6 +31,7 @@ import {
     activePerformanceReportAtom,
     activeProfilerReportAtom,
     isActivatingReportAtom,
+    pendingReportLoadsAtom,
     performanceReportLocationAtom,
     profilerReportLocationAtom,
     reportLinksAtom,
@@ -41,6 +43,9 @@ import { createReportLink, getProbedReportLinks } from './helpers/reportLinkFixt
 import createMockFile, { MOCK_FOLDER } from './helpers/createMockFile';
 import { PendingReportLoadsProbe } from './helpers/PendingReportLoadsProbe';
 import { getProbedPendingReportLoads } from './helpers/pendingReportLoads';
+import { AtomProviderInitialValues } from './helpers/atomProvider';
+import { DroppedSide, getDroppedSides } from './helpers/droppedSides';
+import { PERFORMANCE_COMPARISON_REPORT_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
 
 const WAIT_FOR_OPTIONS = { timeout: 1000 };
@@ -1036,4 +1041,428 @@ it('surfaces an error toast and keeps the report when the performance delete fai
 
     expect(menuRows).toHaveLength(mockPerformanceReportFolders.length);
     expect(menuRows.some((row) => row?.includes(`/${deletedFolder.path}`))).toBe(true);
+});
+
+// A report's cached queries go only when another report of the same kind replaces it (#2458).
+describe('report caches', () => {
+    // `pendingAtDrop` is which kinds were already marked pending when the drop ran.
+    let drops: { sides: DroppedSide[]; pendingAtDrop: string[] }[] = [];
+    // Whether each drop took a loaded comparison report with it.
+    let comparisonDrops: boolean[] = [];
+    // The sides each reset asked again for in place, and whether it took the uploaded folder's comparison.
+    let refreshes: { sides: DroppedSide[]; uploadedComparison: boolean }[] = [];
+    // Read inside the drop, so the order is what the handler did rather than what has rendered.
+    let selectorStore: ReturnType<typeof useStore> | undefined;
+
+    const SelectorStoreProbe = () => {
+        selectorStore = useStore();
+        return null;
+    };
+
+    const COMPARISON_QUERY = { queryKey: [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', 'local', null, 'b'] };
+    const comparisonQuery = (location: ReportLocation, name: string) => ({
+        queryKey: [PERFORMANCE_COMPARISON_REPORT_QUERY_KEY, 'instance', location, '/reports', name],
+    });
+
+    beforeEach(() => {
+        drops = [];
+        comparisonDrops = [];
+        refreshes = [];
+        selectorStore = undefined;
+        vi.spyOn(QueryClient.prototype, 'clear');
+        vi.spyOn(QueryClient.prototype, 'removeQueries').mockImplementation(function record(filters) {
+            drops.push({
+                sides: getDroppedSides(filters),
+                pendingAtDrop: Object.keys(selectorStore?.get(pendingReportLoadsAtom) ?? {}),
+            });
+            comparisonDrops.push(
+                !!(filters?.predicate as ((query: unknown) => boolean) | undefined)?.(COMPARISON_QUERY),
+            );
+        });
+        vi.spyOn(QueryClient.prototype, 'resetQueries').mockImplementation(function record(filters) {
+            const predicate = filters?.predicate as ((query: unknown) => boolean) | undefined;
+
+            refreshes.push({
+                sides: getDroppedSides(filters),
+                uploadedComparison: !!predicate?.(comparisonQuery(ReportLocation.LOCAL, MOCK_FOLDER)),
+            });
+            // A remote namesake's files are elsewhere, and another local comparison's untouched.
+            expect(predicate?.(comparisonQuery(ReportLocation.REMOTE, MOCK_FOLDER))).toBeFalsy();
+            expect(predicate?.(comparisonQuery(ReportLocation.LOCAL, 'another-report'))).toBeFalsy();
+            return Promise.resolve();
+        });
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const renderSelector = (initialAtomValues: AtomProviderInitialValues = []) =>
+        render(
+            <TestProviders initialAtomValues={initialAtomValues}>
+                <LocalFolderSelector />
+                <PendingReportLoadsProbe />
+                <SelectorStoreProbe />
+            </TestProviders>,
+        );
+
+    const uploadMemoryReport = () =>
+        fireEvent.change(screen.getByTestId(TEST_IDS.LOCAL_PROFILER_UPLOAD), {
+            target: { files: [createMockFile('db.sqlite', 'text/x-sqlite3')] },
+        });
+
+    const uploadPerformanceReport = () =>
+        fireEvent.change(screen.getByTestId(TEST_IDS.LOCAL_PERFORMANCE_UPLOAD), {
+            target: {
+                files: [
+                    createMockFile('ops_perf_results_2025_05_02_01_23_09.csv', 'text/csv'),
+                    createMockFile('profile_log_device.csv', 'text/csv'),
+                ],
+            },
+        });
+
+    const refreshedSides = () => refreshes.flatMap(({ sides }) => (sides.length ? [sides] : []));
+
+    const expectNothingDropped = () => {
+        expect(drops).toEqual([]);
+        expect(refreshedSides()).toEqual([]);
+        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+    };
+
+    it.each([
+        [
+            'a failed status',
+            () =>
+                mockUploadLocalFolder.mockResolvedValueOnce({
+                    status: 200,
+                    data: { status: ConnectionTestStates.FAILED },
+                }),
+        ],
+        ['a thrown error', () => mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed'))],
+    ])('keeps the active reports cached when a memory upload ends in %s', async (_label, arrange) => {
+        arrange();
+        renderSelector();
+
+        uploadMemoryReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    it.each([
+        [
+            'a failed status',
+            () =>
+                mockUploadLocalPerformanceFolder.mockImplementationOnce(() => ({
+                    status: 200,
+                    data: { status: ConnectionTestStates.FAILED },
+                })),
+        ],
+        [
+            'a thrown error',
+            () => mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed'))),
+        ],
+    ])('keeps the active reports cached when a performance upload ends in %s', async (_label, arrange) => {
+        arrange();
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    // An upload lands under its folder name locally, so one into the active report's folder may
+    // have replaced some of its files before it failed.
+    const FAILED_UPLOADS = [
+        {
+            label: 'memory',
+            atoms: [activeProfilerReportAtom, profilerReportLocationAtom] as const,
+            fail: () => mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed')),
+            upload: () => uploadMemoryReport(),
+            sides: ['memory'],
+        },
+        {
+            label: 'performance',
+            atoms: [activePerformanceReportAtom, performanceReportLocationAtom] as const,
+            fail: () =>
+                mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed'))),
+            upload: () => uploadPerformanceReport(),
+            sides: ['performance'],
+        },
+    ];
+
+    it.each(FAILED_UPLOADS)(
+        'asks again for the active $label report when an upload into its folder fails',
+        async ({ atoms: [activeAtom, locationAtom], fail, upload, sides }) => {
+            fail();
+            renderSelector([
+                [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                [locationAtom, ReportLocation.LOCAL],
+            ]);
+
+            upload();
+
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+            // Asked again in place rather than dropped: the report stays active, so no key
+            // changes, and a removed query would leave its mounted readers on the old rows.
+            expect(drops).toEqual([]);
+            expect(refreshedSides()).toEqual([sides]);
+        },
+    );
+
+    // The report at stake is the one active when the upload fails, not when it started.
+    describe.each(FAILED_UPLOADS)('a $label report chosen while an upload runs', ({ label, atoms, upload, sides }) => {
+        const [activeAtom, locationAtom] = atoms;
+        let store: ReturnType<typeof useStore> | undefined;
+        let failUpload: () => void = () => {};
+
+        const StoreProbe = () => {
+            store = useStore();
+            return null;
+        };
+
+        beforeEach(() => {
+            const pending = new Promise((_resolve, reject) => {
+                failUpload = () => reject(new Error('upload failed'));
+            });
+            (label === 'memory' ? mockUploadLocalFolder : mockUploadLocalPerformanceFolder).mockReturnValueOnce(
+                pending,
+            );
+        });
+
+        const runUpload = async (initialAtomValues: AtomProviderInitialValues, chosen: ReportFolder) => {
+            render(
+                <TestProviders initialAtomValues={initialAtomValues}>
+                    <LocalFolderSelector />
+                    <StoreProbe />
+                </TestProviders>,
+            );
+            upload();
+            act(() => {
+                store!.set(activeAtom, chosen);
+                store!.set(locationAtom, ReportLocation.LOCAL);
+            });
+            failUpload();
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        };
+
+        it('asks again for it when the upload into its folder fails', async () => {
+            await runUpload([], { path: MOCK_FOLDER, reportName: MOCK_FOLDER });
+
+            expect(drops).toEqual([]);
+            expect(refreshedSides()).toEqual([sides]);
+        });
+
+        it('keeps it when the upload into the folder it replaced fails', async () => {
+            await runUpload(
+                [
+                    [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                    [locationAtom, ReportLocation.LOCAL],
+                ],
+                { path: 'another-report', reportName: 'another-report' },
+            );
+
+            expectNothingDropped();
+        });
+    });
+
+    // The remote copy lives in another folder, which the upload cannot have touched.
+    it.each(FAILED_UPLOADS)(
+        'keeps a remote $label report of the same name cached when an upload fails',
+        async ({ atoms: [activeAtom, locationAtom], fail, upload }) => {
+            fail();
+            renderSelector([
+                [activeAtom, { path: MOCK_FOLDER, reportName: MOCK_FOLDER }],
+                [locationAtom, ReportLocation.REMOTE],
+            ]);
+
+            upload();
+
+            await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+            expectNothingDropped();
+        },
+    );
+
+    // Marking a memory report pending refetches its mounted reads; a drop after would ask twice.
+    it.each([
+        ['a new report', []],
+        [
+            'the active report again',
+            [
+                [activeProfilerReportAtom, mockProfilerFolderList[0]],
+                [profilerReportLocationAtom, ReportLocation.LOCAL],
+            ],
+        ],
+    ] as [string, AtomProviderInitialValues][])(
+        'drops only the memory report on a memory upload of %s, before marking it pending',
+        async (_label, initialAtomValues) => {
+            renderSelector(initialAtomValues);
+
+            uploadMemoryReport();
+
+            await waitFor(
+                () => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(),
+                WAIT_FOR_OPTIONS,
+            );
+            expect(drops).toEqual([{ sides: ['memory'], pendingAtDrop: [] }]);
+            expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+        },
+    );
+
+    it('drops only the performance report on a performance upload, before marking it pending', async () => {
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(drops).toEqual([{ sides: ['performance'], pendingAtDrop: [] }]);
+        expect(QueryClient.prototype.clear).not.toHaveBeenCalled();
+    });
+
+    it('drops only the memory report when another memory report is chosen', async () => {
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[0].click();
+        await waitForPickerOptions();
+        screen.getByText(mockProfilerFolderList[0].reportName).click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[ReportKind.PROFILER]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops.map(({ sides }) => sides)).toEqual([['memory']]);
+    });
+
+    it('drops only the performance report when another performance report is chosen', async () => {
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[1].click();
+        await waitForPickerOptions();
+        screen.getByText(new RegExp(mockPerformanceReportFolders[0].path, 'i')).click();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(drops.map(({ sides }) => sides)).toEqual([['performance']]);
+        // A list pick changes no folder's files, so the loaded comparisons still hold (#2458).
+        expect(comparisonDrops).toEqual([false]);
+    });
+
+    // A failed upload under a comparison's name may have replaced some of its files, and no key moves.
+    it("asks again for a local comparison of the folder's name when a performance upload fails", async () => {
+        mockUploadLocalPerformanceFolder.mockImplementationOnce(() => Promise.reject(new Error('failed')));
+        renderSelector([
+            [activePerformanceReportAtom, { path: 'another-report', reportName: 'another-report' }],
+            [performanceReportLocationAtom, ReportLocation.LOCAL],
+        ]);
+
+        uploadPerformanceReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expect(drops).toEqual([]);
+        // The active report is another folder, so only the comparison is asked for again.
+        expect(refreshes).toEqual([{ sides: [], uploadedComparison: true }]);
+    });
+
+    it('leaves the comparisons alone when a memory upload fails', async () => {
+        mockUploadLocalFolder.mockRejectedValueOnce(new Error('upload failed'));
+        renderSelector();
+
+        uploadMemoryReport();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expect(refreshes.some(({ uploadedComparison }) => uploadedComparison)).toBe(false);
+    });
+
+    it('drops the comparisons with the performance report on an upload, which may have replaced them', async () => {
+        renderSelector();
+
+        uploadPerformanceReport();
+
+        await waitFor(
+            () => expect(getProbedPendingReportLoads()[ReportKind.PERFORMANCE]).toBeDefined(),
+            WAIT_FOR_OPTIONS,
+        );
+        expect(comparisonDrops).toEqual([true]);
+    });
+
+    // Each side checks on its own, so each gets its own case.
+    const SIDES = [
+        {
+            label: 'memory',
+            kind: ReportKind.PROFILER,
+            folder: mockProfilerFolderList[0],
+            activeAtom: activeProfilerReportAtom,
+            locationAtom: profilerReportLocationAtom,
+            pickerIndex: 0,
+            option: (folder: ReportFolder) => screen.getAllByText(folder.reportName).at(-1)!,
+            sides: ['memory'],
+        },
+        {
+            label: 'performance',
+            kind: ReportKind.PERFORMANCE,
+            folder: mockPerformanceReportFolders[0],
+            activeAtom: activePerformanceReportAtom,
+            locationAtom: performanceReportLocationAtom,
+            pickerIndex: 1,
+            option: (folder: ReportFolder) => screen.getAllByText(new RegExp(folder.path, 'i')).at(-1)!,
+            sides: ['performance'],
+        },
+    ] as const;
+
+    it.each(SIDES)('keeps the active $label report cached when it is chosen again', async (side) => {
+        renderSelector([
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.LOCAL],
+        ]);
+
+        getAllButtonsWithText(side.folder.reportName)[0].click();
+        await waitForPickerOptions();
+        side.option(side.folder).click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[side.kind]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops).toEqual([]);
+    });
+
+    // Memory keys are by path alone, so keeping the remote copy's entries would serve them for the local one.
+    it.each(SIDES)('drops the $label report when the same path is active from the remote location', async (side) => {
+        renderSelector([
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.REMOTE],
+        ]);
+
+        // The local picker shows no choice while the active report is the remote one.
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[side.pickerIndex].click();
+        await waitForPickerOptions();
+        side.option(side.folder).click();
+
+        await waitFor(() => expect(getProbedPendingReportLoads()[side.kind]).toBeDefined(), WAIT_FOR_OPTIONS);
+        expect(drops.map(({ sides }) => sides)).toEqual([side.sides]);
+    });
+
+    it.each(SIDES)('keeps the active reports cached when choosing a $label report fails', async (side) => {
+        mockUpdateInstance.mockRejectedValueOnce(new Error('update failed'));
+        renderSelector();
+
+        getAllButtonsWithText(SELECT_REPORT_TEXT)[side.pickerIndex].click();
+        await waitForPickerOptions();
+        side.option(side.folder).click();
+
+        await waitFor(() => expect(recordReportLoadFailed).toHaveBeenCalled(), WAIT_FOR_OPTIONS);
+        expectNothingDropped();
+    });
+
+    it.each(SIDES)('drops the $label report when the active one is deleted', async (side) => {
+        renderSelector([
+            [side.activeAtom, side.folder],
+            [side.locationAtom, ReportLocation.LOCAL],
+        ]);
+
+        await openPicker(getAllButtonsWithText(side.folder.reportName)[0]);
+        await confirmDeleteInOpenPicker(side.folder);
+
+        await waitFor(() => expect(drops.map(({ sides }) => sides)).toEqual([side.sides]), WAIT_FOR_OPTIONS);
+    });
 });

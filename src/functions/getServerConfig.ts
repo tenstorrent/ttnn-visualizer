@@ -117,23 +117,6 @@ function warnOnUnrecognisedServerMode(value: unknown): void {
     );
 }
 
-// The memory report path's variable was `VITE_SSH_DEFAULT_PROFILER_PATH`. The old name is still
-// read when the new one is unset, so an existing `.env` keeps working, with a warning to rename it.
-function getViteMemoryReportPath(): unknown {
-    const current = import.meta.env.VITE_SSH_DEFAULT_MEMORY_REPORT_PATH;
-    if (current !== undefined) {
-        return current;
-    }
-
-    const former = import.meta.env.VITE_SSH_DEFAULT_PROFILER_PATH;
-    if (former !== undefined) {
-        // eslint-disable-next-line no-console -- there is no UI yet at config-read time, and this branch is dev-only.
-        console.warn('VITE_SSH_DEFAULT_PROFILER_PATH is deprecated; rename it to VITE_SSH_DEFAULT_MEMORY_REPORT_PATH.');
-    }
-
-    return former;
-}
-
 function getSshDefaults(port: unknown, memoryReportPath: unknown, performancePath: unknown) {
     return {
         SSH_DEFAULT_PORT: getValidSshDefaultPort(port),
@@ -162,7 +145,7 @@ const getServerConfig = (): ServerConfig => {
             USERNAME: import.meta.env.VITE_USERNAME,
             ...getSshDefaults(
                 import.meta.env.VITE_SSH_DEFAULT_PORT,
-                getViteMemoryReportPath(),
+                import.meta.env.VITE_SSH_DEFAULT_MEMORY_REPORT_PATH,
                 import.meta.env.VITE_SSH_DEFAULT_PERFORMANCE_PATH,
             ),
         };

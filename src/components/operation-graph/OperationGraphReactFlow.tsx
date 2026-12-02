@@ -10,12 +10,12 @@ import {
     type NodeChange,
     ReactFlow,
     ReactFlowProvider,
+    type Viewport,
     useEdgesState,
     useNodesState,
     useReactFlow,
     useStoreApi,
 } from '@xyflow/react';
-import '@xyflow/react/dist/style.css';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import {
@@ -58,7 +58,12 @@ import { buildHotOpRows, buildHotRankByNodeId, getMarkedHotOpRanks } from './opG
 import OpGraphNode from './OpGraphNode';
 import OpGraphToolbar from './OpGraphToolbar';
 import { buildDeviceOperationSubgraph, countDeviceOperations } from './opGraphDeviceSubgraph';
-import { OpGraphBlockExpansionContext, OpGraphExpansionContext } from './opGraphExpansionContext';
+import {
+    OpGraphBlockExpansionContext,
+    type OpGraphBlockToggleOptions,
+    OpGraphExpansionContext,
+    type OpGraphToggleOptions,
+} from './opGraphExpansionContext';
 import {
     buildOpGraphPerfOverlay,
     buildRenderedPerfStyling,
@@ -85,6 +90,7 @@ import { buildPositionByOperationId, getAdjacentOperationIds } from './opGraphNa
 import { tensorBytes } from '../../functions/math';
 import { useOpGraphLayoutWorker } from './useOpGraphLayoutWorker';
 import {
+    EXPANDER_CLASS,
     type OpGraphBlockSummary,
     type OpGraphBuildOptions,
     type OpGraphBuiltGraph,
@@ -99,6 +105,7 @@ import {
 import { fusedActivationOf } from './opGraphFusedActivation';
 import { NODE_ZOOM_VAR, getQuantisedNodeZoom } from './opGraphNodeZoom';
 import { fanIdOf, fanIdsCovering, weightFanMembersOf } from './opGraphWeightFans';
+import { type MemberBearingNode, summariseMemberDeviceTime } from './opGraphMemberTime';
 import { OpGraphGrouping } from './opGraphTypes';
 import 'styles/components/OperationGraphReactFlow.scss';
 
@@ -115,6 +122,26 @@ const NODE_TYPES = {
 const EDGE_TYPES = { [OpGraphEdgeType.OP]: OpGraphEdge };
 
 const EDGE_MARKER = { type: MarkerType.ArrowClosed, width: 18, height: 18 } as const;
+
+const nodeHoldingOperation = (nodes: readonly OpGraphFlowNode[], operationId: number) =>
+    nodes.find(
+        (node) =>
+            node.data.operationId === operationId || (node.data.memberOperationIds?.includes(operationId) ?? false),
+    );
+
+const focusToggledNode = (container: HTMLElement | null, nodeId: string, toExpander: boolean) => {
+    const active = document.activeElement;
+    // The reader moved focus on while the graph rebuilt.
+    if (active !== null && active !== document.body) {
+        return;
+    }
+    // Compared rather than interpolated into a selector, so no id can make the query throw.
+    const node = [...(container?.querySelectorAll<HTMLElement>('.react-flow__node') ?? [])].find(
+        (element) => element.dataset.id === nodeId,
+    );
+    const expander = toExpander ? node?.querySelector<HTMLElement>(`.${EXPANDER_CLASS}`) : null;
+    (expander ?? node)?.focus({ preventScroll: true });
+};
 
 const sourceOperationIdOf = (edge: OpGraphFlowEdge): number | undefined => edge.data?.sourceOperationId;
 const targetOperationIdOf = (edge: OpGraphFlowEdge): number | undefined => edge.data?.targetOperationId;
@@ -214,7 +241,7 @@ const foldDecisionToOption = (decision: ReadonlySet<string> | null): readonly st
     }
     return decision.size === 0 ? EMPTY_BLOCK_IDS : [...decision];
 };
-// Fold-all and a grouping switch both mean "fold what this detector found", not
+// Collapse all and a grouping switch both mean "fold what this detector found", not
 // "fold everything": the set also holds weight-fan ids, which the grouping controls
 // do not own and for which absence means folded rather than unrolled. Replacing the
 // set outright re-folded a fan the user had opened — the mirror of the bug
@@ -347,13 +374,8 @@ const isDetailsPanelOpen = (selectedOperationId: number | null, isBuilding: bool
     selectedOperationId !== null && !isBuilding;
 
 // Down the pane while an op is selected, held through a build so the list keeps its height while
-// the details are closed. Shared by the column's class and by the selection's pan. #2088
+// the details are closed. #2088
 const isSideStretchedFor = (selectedOperationId: number | null): boolean => selectedOperationId !== null;
-
-interface PanOptions {
-    /** The side column is about to span the pane, though its class hasn't landed yet. */
-    sideSpansPane?: boolean;
-}
 
 interface OperationGraphReactFlowProps {
     operationList: OperationDescription[];
@@ -362,8 +384,7 @@ interface OperationGraphReactFlowProps {
     isPerfReportLoaded?: boolean;
 }
 
-interface PerfHover {
-    operationId: number;
+interface PerfHover extends MemberBearingNode {
     x: number;
     y: number;
 }
@@ -455,6 +476,8 @@ const OperationGraphInner = ({
         paneX: number;
         paneY: number;
         reportScope: ReportScope;
+        /** A keyboard toggle: the node anchored on takes focus from the chip that unmounted. */
+        takesFocus: boolean;
     } | null>(null);
     // Armed by a toggle and spent once the rebuilt graph commits, alongside the
     // anchor above: which nodes to light up, and to pan into view if the rebuild
@@ -485,6 +508,8 @@ const OperationGraphInner = ({
     const pendingEmptyPaneCheckRef = useRef(false);
     // The op the URL last moved to, so a rebuild does not pan back to it.
     const focusedUrlOperationRef = useRef<number | null>(null);
+    // Spent by the commit that changes the selection, so the pan measures the column it lays out. #2137
+    const pendingSelectionPanRef = useRef<number | null>(null);
     const { getInternalNode, getViewport, setViewport } = useReactFlow<OpGraphFlowNode, OpGraphFlowEdge>();
     const flowStore = useStoreApi();
 
@@ -805,12 +830,12 @@ const OperationGraphInner = ({
             // every delivered build would churn `fanByMemberOperationId` and the two
             // selectors reading it, on builds that changed nothing about fans.
             setWeightFans((previous) => (areSameBlockSummaries(previous, nextFans) ? previous : nextFans));
-            // "Fold all" is `[]`, which names no instance and so cannot go stale.
-            // "Unroll all" is a list of ids, and that asymmetry is a bug: a rebuild
+            // "Collapse all" is `[]`, which names no instance and so cannot go stale.
+            // "Expand all" is a list of ids, and that asymmetry is a bug: a rebuild
             // that renames an instance -- a deallocate first in a repeating unit, or
             // one right after a layer delimiter, both change a span's first member --
-            // makes every held id miss, and a miss reads as folded. So unroll-all
-            // flipped to fold-all, the mirror of #2015. Carried forward as the intent
+            // makes every held id miss, and a miss reads as folded. So Expand all
+            // flipped to Collapse all, the mirror of #2015. Carried forward as the intent
             // it was rather than as the ids it happened to be. #2015
             setExpandedBlockIds((previous) => carryUnrollAll(previous, detectedBlocksRef.current, nextBlocks));
             setDetectedBlocks((previous) => (areSameBlockSummaries(previous, nextBlocks) ? previous : nextBlocks));
@@ -819,13 +844,7 @@ const OperationGraphInner = ({
             // deallocate). Clear rather than fall back: a selection is only ever what
             // the user clicked or the URL named, so inventing one is wrong. #2007
             const desired = selectedOperationIdRef.current;
-            const isPresent =
-                desired !== null &&
-                graph.nodes.some(
-                    (node) =>
-                        node.data.operationId === desired ||
-                        (node.data.memberOperationIds !== undefined && node.data.memberOperationIds.includes(desired)),
-                );
+            const isPresent = desired !== null && nodeHoldingOperation(graph.nodes, desired) !== undefined;
             if (desired !== null && !isPresent) {
                 setSelectedOperationId(null);
             }
@@ -881,42 +900,44 @@ const OperationGraphInner = ({
     }, []);
 
     // The side column floats over the pane's right edge the same way, so a node the list locates must not
-    // land behind it. Its class says whether it spans the pane, unless a pan is measured before that lands.
-    const paneSideInset = useCallback((pane: DOMRect, sideSpansPane?: boolean): Readonly<PaneSideInset> => {
+    // land behind it. Its class says whether it spans the pane.
+    const paneSideInset = useCallback((pane: DOMRect): Readonly<PaneSideInset> => {
         const side = containerRef.current?.querySelector(`.${SIDE_CLASS}`);
         if (!side) {
             return NO_SIDE_INSET;
         }
         const rect = side.getBoundingClientRect();
-        const spansPane = sideSpansPane ?? side.classList.contains(SIDE_STRETCHED_CLASS);
         return {
             width: Math.max(0, pane.right - rect.left),
-            bottom: spansPane ? pane.height : Math.max(0, rect.bottom - pane.top),
+            bottom: side.classList.contains(SIDE_STRETCHED_CLASS) ? pane.height : Math.max(0, rect.bottom - pane.top),
         };
     }, []);
+
+    // One place reads both insets, so every reveal keeps clear of the same chrome.
+    const shiftedToReveal = useCallback(
+        (bounds: GraphBounds, viewport: Viewport, pane: DOMRect): Viewport => {
+            const { dx, dy } = revealPanShift(bounds, viewport, pane, paneChromeInset(pane), paneSideInset(pane));
+            return { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+        },
+        [paneChromeInset, paneSideInset],
+    );
 
     // Pans, never zooms, and does nothing when the target is already on screen: the
     // viewport is the user's place in the graph, and only they may change its scale.
     const panIntoView = useCallback(
-        (bounds: GraphBounds | null, { sideSpansPane }: PanOptions = {}) => {
+        (bounds: GraphBounds | null) => {
             const pane = containerRef.current?.getBoundingClientRect();
             if (bounds === null || pane === undefined) {
                 return;
             }
             const viewport = getViewport();
-            const { dx, dy } = revealPanShift(
-                bounds,
-                viewport,
-                pane,
-                paneChromeInset(pane),
-                paneSideInset(pane, sideSpansPane),
-            );
-            if (dx === 0 && dy === 0) {
+            const shifted = shiftedToReveal(bounds, viewport, pane);
+            if (shifted.x === viewport.x && shifted.y === viewport.y) {
                 return;
             }
-            void setViewport({ ...viewport, x: viewport.x + dx, y: viewport.y + dy }, { duration: FOCUS_DURATION_MS });
+            void setViewport(shifted, { duration: FOCUS_DURATION_MS });
         },
-        [getViewport, setViewport, paneChromeInset, paneSideInset],
+        [getViewport, setViewport, shiftedToReveal],
     );
 
     // `getInternalNode` rather than `getNode`: a node inside a container carries a
@@ -931,9 +952,9 @@ const OperationGraphInner = ({
     );
 
     const focusOperation = useCallback(
-        (id: number, options?: PanOptions) => {
+        (id: number) => {
             const node = pannableNodeAt(nodeIdByOperationId.get(id) ?? String(id));
-            panIntoView(node === undefined ? null : boundsOfNodes([node]), options);
+            panIntoView(node === undefined ? null : boundsOfNodes([node]));
         },
         [pannableNodeAt, nodeIdByOperationId, panIntoView],
     );
@@ -965,11 +986,7 @@ const OperationGraphInner = ({
             // and the start node both need resolving before they mean anything. #2028
             const at = absolutePositionsOf(allNodes);
             const graph = boundsOfNodes(allNodes, at);
-            const startNode = allNodes.find(
-                (node) =>
-                    node.data.operationId === startId ||
-                    (node.data.memberOperationIds !== undefined && node.data.memberOperationIds.includes(startId)),
-            );
+            const startNode = nodeHoldingOperation(allNodes, startId);
             const pane = containerRef.current?.getBoundingClientRect();
             // A zero-size pane (mounted inside a collapsed or transitioning panel) would
             // clamp to the overview floor and latch the report there with no retry.
@@ -977,12 +994,14 @@ const OperationGraphInner = ({
                 return false;
             }
             const start = startNode === undefined ? graph : (boundsOfNodes([startNode], at) ?? graph);
-            void setViewport(entryViewport(graph, start, pane, paneChromeInset(pane)), {
-                duration: FOCUS_DURATION_MS,
-            });
+            const framed = entryViewport(graph, start, pane, paneChromeInset(pane));
+            // A graph that fits is framed whole, which can leave the op the URL names under the details opening with it.
+            const target =
+                startNode === undefined || startId !== operationId ? framed : shiftedToReveal(start, framed, pane);
+            void setViewport(target, { duration: FOCUS_DURATION_MS });
             return true;
         },
-        [setViewport, paneChromeInset],
+        [setViewport, paneChromeInset, shiftedToReveal, operationId],
     );
 
     useEffect(() => {
@@ -1077,6 +1096,20 @@ const OperationGraphInner = ({
                     y: anchor.paneY - at.y * viewport.zoom,
                 };
             }
+            if (anchor.takesFocus) {
+                // A block's first member can open into a fan that only forms once the block is open.
+                const fallbackOperationId = Number(anchor.fallbackNodeId);
+                const focusTarget =
+                    anchored ??
+                    (Number.isInteger(fallbackOperationId)
+                        ? nodeHoldingOperation(nodes, fallbackOperationId)
+                        : undefined);
+                if (focusTarget !== undefined) {
+                    const { id } = focusTarget;
+                    // React Flow renders the rebuilt nodes a pass after this commit.
+                    requestAnimationFrame(() => focusToggledNode(containerRef.current, id, id === anchor.nodeId));
+                }
+            }
         }
 
         if (reveal !== null) {
@@ -1089,14 +1122,7 @@ const OperationGraphInner = ({
                 // Unrolling a fan reveals its members, which are container children.
                 const bounds = boundsOfNodes(revealed, positions ?? absolutePositionsOf(nodes));
                 if (bounds !== null) {
-                    const { dx, dy } = revealPanShift(
-                        bounds,
-                        viewport,
-                        pane,
-                        paneChromeInset(pane),
-                        paneSideInset(pane),
-                    );
-                    viewport = { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
+                    viewport = shiftedToReveal(bounds, viewport, pane);
                 }
             }
 
@@ -1108,10 +1134,10 @@ const OperationGraphInner = ({
         }
 
         void setViewport(viewport, { duration: FOCUS_DURATION_MS });
-    }, [nodes, reportScope, getViewport, setViewport, paneChromeInset, paneSideInset]);
+    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal]);
 
     const armViewportAnchor = useCallback(
-        (nodeId: string, fallbackNodeId: string) => {
+        (nodeId: string, fallbackNodeId: string, takesFocus: boolean) => {
             const node = pannableNodeAt(nodeId) ?? pannableNodeAt(fallbackNodeId);
             if (!node) {
                 return;
@@ -1123,17 +1149,18 @@ const OperationGraphInner = ({
                 paneX: node.position.x * zoom + x,
                 paneY: node.position.y * zoom + y,
                 reportScope,
+                takesFocus,
             };
         },
         [pannableNodeAt, getViewport, reportScope],
     );
 
     const toggleOperationExpansion = useCallback(
-        (targetOperationId: number) => {
+        (targetOperationId: number, { fromKeyboard = false }: OpGraphToggleOptions = {}) => {
             const nodeId = String(targetOperationId);
             // An op node is its own fallback: unlike a block toggle, the anchor id
             // does not flip to a member.
-            armViewportAnchor(nodeId, nodeId);
+            armViewportAnchor(nodeId, nodeId, fromKeyboard);
             setExpandedOperationIds((previous) => {
                 const next = new Set(previous);
                 // A failed delete means it wasn't expanded, so this is the expand.
@@ -1150,7 +1177,7 @@ const OperationGraphInner = ({
     );
 
     const toggleBlockExpansion = useCallback(
-        (instanceId: string, revealOperationId: number | null = null) => {
+        (instanceId: string, { revealOperationId, fromKeyboard = false }: OpGraphBlockToggleOptions = {}) => {
             // Both lists, because both reach this handler: the toolbar and a grouping
             // block's pill name a `detectedBlocks` entry, and a fan's container pill
             // and a double-click on a member name a fan. Looking in one of them left
@@ -1164,7 +1191,7 @@ const OperationGraphInner = ({
                 detectedBlocks.find((entry) => entry.instanceId === instanceId) ??
                 weightFans.find((entry) => entry.instanceId === instanceId);
             const firstOpId = block?.operationIds[0];
-            armViewportAnchor(instanceId, firstOpId === undefined ? instanceId : String(firstOpId));
+            armViewportAnchor(instanceId, firstOpId === undefined ? instanceId : String(firstOpId), fromKeyboard);
             // Highlight what this toggle *produces*: the member operations when unrolling,
             // or only the op a caller unrolls toward, and the block itself when folding.
             // Folding needs it most — a double-click on a member replaces the very node the
@@ -1172,7 +1199,7 @@ const OperationGraphInner = ({
             const isUnrolling = !isBlockExpanded(instanceId);
             let revealedIds = [instanceId];
             let revealedFanId: string | null = null;
-            if (isUnrolling && revealOperationId !== null) {
+            if (isUnrolling && revealOperationId !== undefined) {
                 revealedIds = [String(revealOperationId)];
                 // A folded block keeps its members out of fan detection, so the op's
                 // fan forms only after this unroll; a one-op decision opens it. #2086
@@ -1261,7 +1288,7 @@ const OperationGraphInner = ({
         (next: OpGraphGrouping) => {
             // Re-picking the mode already in use is not a second ask. Without this the
             // active button ran the fold below, so clicking it from the unrolled default
-            // folded the graph — the Fold button's job, and nobody else's.
+            // folded the graph — the Collapse button's job, and nobody else's.
             if (next === grouping) {
                 return;
             }
@@ -1269,7 +1296,7 @@ const OperationGraphInner = ({
             // Applied, not just armed. #1977 is about how a report *opens* — nobody
             // asked for a grouping then. Clicking one is the ask, so leaving the graph
             // unrolled made the control look broken: both modes rendered identically
-            // and the difference only appeared after a separate Fold. Dropping the
+            // and the difference only appeared after a separate Collapse. Dropping the
             // outgoing mode's ids folds whatever this mode detects and stops the set
             // naming blocks that no longer exist; weight-fan ids are not mode-specific,
             // so they stay. #1976
@@ -1333,13 +1360,25 @@ const OperationGraphInner = ({
 
     const selectOperation = useCallback(
         (id: number) => {
+            // An unchanged selection commits nothing to carry the pan, and its column is already in place.
+            if (id === selectedOperationIdRef.current) {
+                focusOperation(id);
+                return;
+            }
+            pendingSelectionPanRef.current = id;
             setSelectedOperationId(id);
-            // Measured before the selection stretches the side column down the pane;
-            // with no column mounted yet there is nothing to stretch (#2137).
-            focusOperation(id, { sideSpansPane: isSideStretchedFor(id) });
         },
         [focusOperation],
     );
+
+    useEffect(() => {
+        const id = pendingSelectionPanRef.current;
+        pendingSelectionPanRef.current = null;
+        // A selection cleared or replaced in the same batch leaves its pan behind.
+        if (id !== null && id === selectedOperationId) {
+            focusOperation(id);
+        }
+    }, [selectedOperationId, focusOperation]);
 
     // A row for an op inside a folded owner unrolls toward the op, so the row, the
     // details and the bar all describe its own node once the rebuild lands. #2086
@@ -1348,7 +1387,7 @@ const OperationGraphInner = ({
             const buried = foldedOwnerToOpen(id);
             const pendingReveal = pendingRevealRef.current;
             if (buried !== null) {
-                toggleBlockExpansion(buried.instanceId, id);
+                toggleBlockExpansion(buried.instanceId, { revealOperationId: id });
             } else if (pendingReveal !== null) {
                 // Whichever toggle armed this rebuild, the row is the reader's latest ask, so its op takes the reveal.
                 pendingRevealRef.current = { ...pendingReveal, nodeIds: new Set([String(id)]) };
@@ -1907,6 +1946,7 @@ const OperationGraphInner = ({
         }
         setPerfHover({
             operationId: node.data.operationId,
+            memberOperationIds: node.data.memberOperationIds,
             x: event.clientX - bounds.left,
             y: event.clientY - bounds.top,
         });
@@ -1927,8 +1967,7 @@ const OperationGraphInner = ({
     );
 
     const perfHoverLabel = useMemo(
-        () =>
-            isPerfOverlayActive && perfHover !== null ? getPerfHoverLabel(perfOverlay, perfHover.operationId) : null,
+        () => (isPerfOverlayActive && perfHover !== null ? getPerfHoverLabel(perfOverlay, perfHover) : null),
         [isPerfOverlayActive, perfHover, perfOverlay],
     );
 
@@ -1960,16 +1999,11 @@ const OperationGraphInner = ({
         if (selectedBlock === null) {
             return selectedPerfAggregate?.deviceTimeNs;
         }
-        let totalNs = 0;
-        let found = false;
-        for (const memberId of selectedBlock.operationIds) {
-            const aggregate = perfOverlay.aggregatesByOpId.get(memberId);
-            if (aggregate !== undefined) {
-                totalNs += aggregate.deviceTimeNs;
-                found = true;
-            }
-        }
-        return found ? totalNs : undefined;
+        const { totalNs, linkedCount } = summariseMemberDeviceTime(
+            selectedBlock.operationIds,
+            (memberId) => perfOverlay.aggregatesByOpId.get(memberId)?.deviceTimeNs,
+        );
+        return linkedCount > 0 ? totalNs : undefined;
     }, [isPerfOverlayActive, selectedBlock, selectedPerfAggregate, perfOverlay]);
 
     const isPanelOpen = isDetailsPanelOpen(selectedOperationId, isBuilding);

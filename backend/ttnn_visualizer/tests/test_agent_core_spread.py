@@ -14,6 +14,7 @@ choose its zones among them. #2173
 import json
 from unittest.mock import ANY, patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import csv_queries
 from ttnn_visualizer.agent import server, tools
@@ -432,6 +433,23 @@ class TestCaveats:
         assert op["in_log"] is False
         assert "core_span" not in op
         assert "1 of 1 operations have no kernel zones" in result["caveat"]
+
+    @pytest.mark.parametrize(
+        ("cores", "fewer", "more"),
+        [("1_0", False, True), ("4abc", True, False), ("\uff12", False, False)],
+    )
+    def test_the_caveats_count_the_cores_the_entry_reports(
+        self, tmp_path, cores, fewer, more
+    ):
+        """Read as the entry is, with `parseInt`: `1_0` is 1 core, short of the log's 3,
+        and a full-width two is no count at all. #2440"""
+        result = _spread(tmp_path, THREE_CORES, [_op(cores=cores)], perf_id="1")
+        caveat = result.get("caveat", "")
+
+        assert result["ops"][0]["cores"] == tools.metric_number(
+            _op(cores=cores), "cores"
+        )
+        assert ("fewer cores" in caveat, "more cores" in caveat) == (fewer, more)
 
     def test_fewer_cores_than_the_row_reports_is_caveated(self, tmp_path):
         result = _spread(tmp_path, THREE_CORES, [_op(cores="4")], perf_id="1")
@@ -864,10 +882,14 @@ class TestRanking:
         assert result["returned"] == 1
         assert result["ops"][0]["id"] == "1"
 
-    def test_a_row_without_device_time_is_not_ranked_but_can_be_named(self, tmp_path):
+    @pytest.mark.parametrize("device_time", ["", "0", "-1"])
+    def test_a_row_without_positive_device_time_is_not_ranked_but_can_be_named(
+        self, tmp_path, device_time
+    ):
+        """Ranked as `costliest_rows` ranks them, as the shares count them."""
         perf_rows = [
             _op(perf_id="1", device_time="1"),
-            _op(perf_id="2", call_count=RUN + 1, device_time=""),
+            _op(perf_id="2", call_count=RUN + 1, device_time=device_time),
         ]
 
         ranked = _spread(tmp_path, THREE_CORES, perf_rows)
@@ -875,6 +897,21 @@ class TestRanking:
 
         assert [op["id"] for op in ranked["ops"]] == ["1"]
         assert [op["id"] for op in named["ops"]] == ["2"]
+
+    def test_device_time_is_ranked_as_parse_float_reads_it(self, tmp_path):
+        """`5abc` is 5, as the app reads it, so it outranks 3 and reports the 5 it
+        ranked by. #2428"""
+        perf_rows = [
+            _op(perf_id="1", device_time="3"),
+            _op(perf_id="2", call_count=RUN + 1, device_time="5abc"),
+        ]
+
+        result = _spread(tmp_path, THREE_CORES, perf_rows)
+
+        assert [(op["id"], op["device_time"]) for op in result["ops"]] == [
+            ("2", 5.0),
+            ("1", 3.0),
+        ]
 
     def test_without_a_perf_id_it_ranks_device_ops_by_device_time(self, tmp_path):
         perf_rows = [
@@ -1336,6 +1373,24 @@ class TestInventory:
         loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
 
         assert "core_spread" in loaded["answerable"]
+
+    @pytest.mark.parametrize(
+        "line", ["\n", " \t\n", ",,\n"], ids=["empty", "blanks", "commas"]
+    )
+    def test_zone_timings_reads_the_header_pandas_reads(self, tmp_path, line):
+        """pandas takes a line of commas after the preamble for the header."""
+        path = tmp_path / DeviceLogProfilerQueries.DEVICE_LOG_FILE
+        path.write_text(
+            f"{PREAMBLE}\n{line}" + "\n".join([MODERN_HEADER, *THREE_CORES]) + "\n",
+            encoding="utf-8",
+        )
+        write_ops_perf(tmp_path, smoke_rows())
+        columns = pd.read_csv(path, skiprows=1, nrows=0).columns.str.strip()
+
+        loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
+
+        found = DeviceLogProfilerQueries.ZONE_TIMINGS_COLUMNS <= set(columns)
+        assert ("zone_timings" in loaded["answerable"]) is found
 
     def test_a_negative_clock_is_not_listed(self, tmp_path):
         write_device_log(tmp_path, MODERN_HEADER, THREE_CORES)

@@ -94,7 +94,10 @@ export const activePerformanceReportAtom = atom<ReportFolder | null>(null);
 export const activePerformanceReportFolderNameAtom = atom((get) => {
     return getFolderReportId(get(activePerformanceReportAtom));
 });
-/** The report kinds whose `report_loaded` waits for their data to load (#2343). */
+/**
+ * The two kinds of report the app holds one of at a time: each has its own cached queries
+ * (`dropReportCaches`), and its `report_loaded` waits for its data to load (#2343).
+ */
 export type SettledReportKind = ReportKind.PROFILER | ReportKind.PERFORMANCE;
 export interface PendingReportLoad {
     /** The `path` of the report folder that was chosen, so a settle for another report is ignored. */
@@ -194,7 +197,16 @@ export const topNAnnotationModeAtom = atomWithStorage<TopNAnnotationMode>(
 export const topNAnnotationCountAtom = atomWithStorage<number>('topNAnnotationCount', DEFAULT_TOP_N_COUNT);
 
 // Performance route
+/**
+ * Folder ids of the comparison reports, from `getFolderReportId`: the same `?name=` value
+ * `activePerformanceReportFolderNameAtom` holds, never a display name.
+ */
 export const comparisonPerformanceReportListAtom = atom<string[] | null>(null);
+/**
+ * The directory `comparisonPerformanceReportListAtom` was picked from. The ids are folder
+ * names, which another directory can reuse, so this is what says they still mean the same reports.
+ */
+export const comparisonPerformanceReportDirectoryAtom = atom<string | null>(null);
 export const perfSelectedTabAtom = atom<TabId>(PerfTabIds.TABLE);
 export const isStackedViewAtom = atom(false);
 // One constant so an unset range keeps its identity across reads, and a consumer

@@ -9,13 +9,20 @@ import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
 import LocalFolderPicker from '../report-selection/LocalFolderPicker';
 import { ReportFolder } from '../../definitions/Reports';
-import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
+import {
+    activePerformanceReportFolderNameAtom,
+    comparisonPerformanceReportDirectoryAtom,
+    comparisonPerformanceReportListAtom,
+} from '../../store/app';
 import { formatSyncedReportName } from '../../functions/reportRank';
+import { getFolderReportId } from '../../functions/reportLinks';
 import { recordPerfComparisonUsed } from '../../functions/surfaceEvents';
 import { TEST_IDS } from '../../definitions/TestIds';
 
 interface ComparisonReportSelectorProps {
     folderList: ReportFolder[];
+    // Where `folderList` was read from; null when no listing could be read.
+    directory: string | null;
     reportIndex: number;
     label?: React.ReactNode;
     subLabel?: string;
@@ -24,14 +31,18 @@ interface ComparisonReportSelectorProps {
 
 const ComparisonReportSelector = ({
     folderList,
+    directory,
     reportIndex,
     label,
     subLabel,
     className,
 }: ComparisonReportSelectorProps) => {
     const [comparisonReportList, setComparisonReportList] = useAtom(comparisonPerformanceReportListAtom);
-    const activePerformanceReport = useAtomValue(activePerformanceReportAtom);
-    const selectedReportName = comparisonReportList?.[reportIndex] || null;
+    const [comparisonDirectory, setComparisonDirectory] = useAtom(comparisonPerformanceReportDirectoryAtom);
+    const activeReportId = useAtomValue(activePerformanceReportFolderNameAtom);
+    const selectedReportId = comparisonReportList?.[reportIndex] || null;
+    // The reports chosen in the other selectors, so one report cannot fill two slots.
+    const otherSelectedReports = (comparisonReportList || []).filter((_reportId, index) => index !== reportIndex);
 
     return (
         <FormGroup
@@ -43,19 +54,32 @@ const ComparisonReportSelector = ({
             <div className='folder-selection'>
                 <LocalFolderPicker
                     items={folderList.filter((folder: ReportFolder) => {
-                        const selectedReports = (comparisonReportList || []).filter(
-                            (_reportName, index) => index !== reportIndex,
+                        const reportId = getFolderReportId(folder);
+
+                        return (
+                            reportId !== null && reportId !== activeReportId && !otherSelectedReports.includes(reportId)
                         );
-
-                        return folder.path !== activePerformanceReport?.path && !selectedReports.includes(folder.path);
                     })}
-                    value={selectedReportName}
-                    valueLabel={selectedReportName ? formatSyncedReportName(selectedReportName) : null}
+                    // The picker marks the row whose `path` equals `value`. A listing row's `path`
+                    // is its folder name, which is the id stored here.
+                    value={selectedReportId}
+                    valueLabel={selectedReportId ? formatSyncedReportName(selectedReportId) : null}
                     handleSelect={(folder: ReportFolder) => {
-                        const isSameReport = comparisonReportList?.[reportIndex] === folder.reportName;
-                        const updatedReports = [...(comparisonReportList || [])];
-                        updatedReports[reportIndex] = folder.reportName;
+                        const reportId = getFolderReportId(folder);
 
+                        if (reportId === null) {
+                            return;
+                        }
+
+                        // Picks from another directory name other reports here, so a pick
+                        // from this listing starts the list again rather than joining them.
+                        const isPickedElsewhere = comparisonDirectory !== null && comparisonDirectory !== directory;
+                        const currentReports = isPickedElsewhere ? [] : comparisonReportList || [];
+                        const isSameReport = currentReports[reportIndex] === reportId;
+                        const updatedReports = [...currentReports];
+                        updatedReports[isPickedElsewhere ? 0 : reportIndex] = reportId;
+
+                        setComparisonDirectory(directory);
                         setComparisonReportList(updatedReports);
 
                         // Re-picking the report already in this slot changes nothing. The list
@@ -76,8 +100,8 @@ const ComparisonReportSelector = ({
 
                         setComparisonReportList(updatedReports?.length === 0 ? null : updatedReports);
                     }}
-                    disabled={!selectedReportName}
-                    aria-label={selectedReportName ? `Remove report` : 'No report selected'}
+                    disabled={!selectedReportId}
+                    aria-label={selectedReportId ? `Remove report` : 'No report selected'}
                 />
             </div>
         </FormGroup>

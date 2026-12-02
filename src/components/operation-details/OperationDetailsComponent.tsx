@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Button, ButtonGroup, ButtonVariant, Intent, RangeSlider, Size, Switch } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { useAtom } from 'jotai';
@@ -34,10 +34,10 @@ import isValidNumber from '../../functions/isValidNumber';
 import TensorVisualisationComponent from '../tensor-sharding-visualization/TensorVisualisationComponent';
 import GlobalSwitch from '../GlobalSwitch';
 import LateDeallocationControl from '../LateDeallocationControl';
-import GraphComponent from './DeviceOperationsGraphComponent';
 import { BufferType } from '../../model/BufferType';
 import DRAMPlots from './DRAMPlots';
 import L1Plots from './L1Plots';
+import { lazyWithReload, prefetchChunk } from '../../libs/lazyWithReload';
 import TensorDetailsList from './TensorDetailsList';
 import OperationArguments from '../OperationArguments';
 import DeviceOperationsFullRender from './DeviceOperationsFullRender';
@@ -49,12 +49,36 @@ import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { KEEPS_BUFFER_FOCUS_CLASS } from '../../definitions/BufferFocus';
 import MemoryPlotRenderer from './MemoryPlotRenderer';
 import { getMemoryAddress } from '../../functions/math';
+import { formatOperationLabel } from '../../functions/formatting';
 import {
     getOperationLateDeallocationAvailability,
     getOperationLateDeallocationCount,
 } from '../../functions/lateDeallocation';
 import useMemoryZoomRange from '../../hooks/useMemoryZoomRange';
 import RemountOnResize from '../RemountOnResize';
+
+// vis-network is only needed once the device operations graph opens, so it loads then. #2459
+const loadDeviceOperationsGraph = () => import('./DeviceOperationsGraphComponent');
+const GraphComponent = lazyWithReload(loadDeviceOperationsGraph);
+
+// Warms the chunk when the pointer or focus reaches the button
+const prefetchDeviceOperationsGraph = () => prefetchChunk(loadDeviceOperationsGraph);
+
+interface GraphLoadingSignalProps {
+    onLoadingChange: (isLoading: boolean) => void;
+}
+
+// Rendered while the graph's chunk loads, so the button can show it is working: a touch, or a click
+// faster than the fetch, otherwise gets no response until the dialog appears.
+function GraphLoadingSignal({ onLoadingChange }: GraphLoadingSignalProps) {
+    useEffect(() => {
+        onLoadingChange(true);
+
+        return () => onLoadingChange(false);
+    }, [onLoadingChange]);
+
+    return null;
+}
 
 interface OperationDetailsProps {
     operationId: number;
@@ -79,6 +103,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     const [tensixFullVisualisationOpen, setTensixFullVisualisationOpen] = useState(false);
     const [tensixIOVisualisationOpen, setTensixIOVisualisationOpen] = useState(false);
     const [deviceOperationsGraphOpen, setDeviceOperationsGraphOpen] = useState(false);
+    const [isDeviceOperationsGraphLoading, setIsDeviceOperationsGraphLoading] = useState(false);
     const [isL1Active, setIsL1Active] = useState(true);
     const [isDramActive, setIsDramActive] = useState(false);
 
@@ -98,6 +123,9 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     useBufferFocusDismissal();
 
     const operation = operations?.find((op) => op.id === operationId);
+    const operationLabel = operation
+        ? formatOperationLabel(`${operationId} ${operation.name}`, operation.operationFileIdentifier)
+        : '';
     const {
         lateDeallocationsByOperation,
         status: lateDeallocationStatus,
@@ -354,7 +382,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                                 <>
                                     {tensixIOVisualisationOpen && (
                                         <TensorVisualisationComponent
-                                            title={`${operationId} ${operation.name}  (${operation.operationFileIdentifier}) inputs/outputs`}
+                                            title={`${operationLabel} inputs/outputs`}
                                             operationId={operationId}
                                             address={inputOutputAddressList}
                                             bufferType={BufferType.L1}
@@ -366,7 +394,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                                     )}
                                     {tensixFullVisualisationOpen && (
                                         <TensorVisualisationComponent
-                                            title={`${operationId} ${operation.name}  (${operation.operationFileIdentifier})  detailed memory report`}
+                                            title={`${operationLabel} detailed memory report`}
                                             operationId={operationId}
                                             bufferType={BufferType.L1}
                                             plotZoomRange={[zoomRangeStart, zoomRangeEnd]}
@@ -473,11 +501,14 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                         {details.device_operations && (
                             <>
                                 <h3>Device operations</h3>
-                                {details.device_operations && details.device_operations.length && (
+                                {details.device_operations.length > 0 && (
                                     <Button
                                         icon={IconNames.Graph}
                                         intent={Intent.PRIMARY}
+                                        loading={isDeviceOperationsGraphLoading}
                                         onClick={() => setDeviceOperationsGraphOpen(true)}
+                                        onMouseEnter={prefetchDeviceOperationsGraph}
+                                        onFocus={prefetchDeviceOperationsGraph}
                                     >
                                         Device operations graph view
                                     </Button>
@@ -500,12 +531,16 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                 ) : (
                     <p className='not-found-message'>Operation {operationId} not found</p>
                 )}
-                {deviceOperationsGraphOpen && details.device_operations && details.device_operations.length && (
-                    <GraphComponent
-                        data={details.device_operations}
-                        open={deviceOperationsGraphOpen}
-                        onClose={() => setDeviceOperationsGraphOpen(false)}
-                    />
+                {deviceOperationsGraphOpen && details.device_operations && details.device_operations.length > 0 && (
+                    // Its own boundary: without one, the dialog's load would suspend up to Layout and
+                    // swap this whole page for the route fallback. The button shows it is loading until it arrives.
+                    <Suspense fallback={<GraphLoadingSignal onLoadingChange={setIsDeviceOperationsGraphLoading} />}>
+                        <GraphComponent
+                            data={details.device_operations}
+                            open={deviceOperationsGraphOpen}
+                            onClose={() => setDeviceOperationsGraphOpen(false)}
+                        />
+                    </Suspense>
                 )}
             </div>
         </>

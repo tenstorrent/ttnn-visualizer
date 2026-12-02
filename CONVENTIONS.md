@@ -533,6 +533,20 @@ queryKey: ['fetch-npe', fileName],
 staleTime: 30000,
 ```
 
+### Report-bound caches are dropped by side
+
+Every report-bound key names its report's side by its first element. The names live in `src/definitions/ReportQueryKeys.ts`, each side's under it with the set that declares that side: `MEMORY_REPORT_QUERY_KEYS` or `PERFORMANCE_REPORT_QUERY_KEYS`. The performance key builders in `performanceReportQueryKey.ts` take their names from there. A new report-bound query adds its name to that file and to its side's set; `tests/dropReportCaches.spec.ts` fails for a name in neither.
+
+`dropReportCaches(queryClient, ReportKind.PROFILER | ReportKind.PERFORMANCE)` drops one side's queries and leaves the other alone (#2458). Choosing a memory report keeps the performance report's rows, and the other way round. These rules come with it:
+
+- **Drop before activating.** Dropping after would throw away the reads that activating and `markReportLoadPending` have just started, and ask the server for them twice.
+- **Don't drop on a failed upload, unless it went into the active report's folder.** Nothing was activated, so the report on screen is still the active one. Locally an upload lands under its folder name, though, so a failed one into the active local report's folder may have replaced some of its files. No key changes then, so `refreshReportCaches` resets that side in place, which reaches its mounted readers where a drop would not, and `refreshLocalComparisonReport` does the same for a local comparison of that name.
+- **Don't drop when the local report chosen is already active.** Re-selecting it would otherwise download the whole report again. A remote pick always drops: a re-sync can change the report under the same path, and so under the same keys.
+- **Keep the comparisons on a local list pick.** `{ keepComparisons: true }` keeps them: a pick from the list changes no folder's files, and each comparison's key holds its own folder and filters, so it cannot answer for the new report. Uploads, remote picks and closes drop them with the rest of the side.
+- **Drop when a report is closed for good.** Deleting the active folder or removing its connection drops its side too, since nothing will read that data again.
+
+What no drop covers is released by `gcTime`: a comparison removed from the list, a report the range slider unloads after an error, and every filter combination the tab has moved off. Whole-report payloads are released quickly for that reason. The performance report, the comparisons, the operations list, the buffers and the tensors are each a whole report: 12 MB per performance report at 10k rows. `applyReportQueryLifetimes` (`src/functions/reportQueryLifetimes.ts`) gives them a 30-second `gcTime` on the app's client, set in `main.tsx`. That is long enough to survive a route hop and well short of the 5-minute default. It is set with `setQueryDefaults` rather than on each hook, so a test's own client keeps the `gcTime` it chose. A new whole-report key joins `WHOLE_REPORT_QUERY_KEYS`. `staleTime: Infinity` is unchanged: a cached report never goes stale, it is only released sooner.
+
 ### `enabled` to gate dependent queries
 
 When a query depends on another query's result (e.g. only fetch detail when a list returned an ID), set `enabled` rather than throwing in `queryFn`:
@@ -581,7 +595,7 @@ Three constraints come with it:
 
 - **Every argument must come from a source all consumers share** — a query result, not a per-caller `useMemo`. A cache of one degrades to *no* cache when two live callers pass different arguments, and then hands each a fresh identity, invalidating every downstream `useMemo` keyed on the result. Note the `EMPTY_PERF_RETURN.report` fallback above rather than `data?.report ?? []`: a fresh `[]` per render would miss the cache every time.
 - **Results are shared, so treat them as immutable.** Sorting or pushing in place corrupts every other consumer's view. Copy first (`useSortTable` does).
-- **The cache outlives the query data.** Pair report teardown with the reset — `clearReportCaches(queryClient)` rather than a bare `queryClient.clear()` — or the previous report's rows stay reachable from module state for the lifetime of the page.
+- **The cache outlives the query data.** Drop a report's queries through `dropReportCaches(queryClient, kind)` rather than a bare `removeQueries` or `queryClient.clear()`. It resets these caches with them; without that, the previous report's rows stay reachable from module state for the lifetime of the page. A new cache goes into the matching side's reset there.
 
 ---
 
@@ -1381,7 +1395,7 @@ def delete_profiler_report(profiler_name, instance: Instance):
 
 - `@api.route` outermost (Flask registers the URL).
 - `@with_instance` (from `decorators.py`) resolves the `instanceId` query param into an `instance` kwarg and updates the session's report list. Always present on `/api/*` endpoints.
-- `@local_only` (from `decorators.py`), when needed, aborts with 403 in `SERVER_MODE`. Sits **below** `@with_instance` so the 403 fires after instance resolution.
+- `@local_only` (from `decorators.py`), when needed, aborts with 403 in `SERVER_MODE`. Sits **below** `@with_instance` so the 403 fires after instance resolution. It also marks the view (`is_local_only(view)`), and `functools.wraps` carries the marker up the stack, so the gated set can be read from `app.url_map` and `app.view_functions`. The route audit in `test_decorators.py` checks every marked route answers the `@local_only` refusal, and compares the marked set with `GATED_ROUTES`, so gating or un-gating a route means adding or removing its `(rule, method)` there. That one-line edit is deliberate: it puts every change to the `SERVER_MODE` boundary in front of review, and it fails the suite when a route loses `@local_only`, or loses the marker under a decorator that skips `functools.wraps`. It cannot decide which routes *should* be gated, nor see one that checks `SERVER_MODE` inline; that stays a review question.
 - `@timer` innermost — wraps just the view body for timing. Used selectively on hot-path read endpoints; not present on every route.
 
 ### Error responses go through helpers, not hand-rolled `jsonify`
@@ -1410,7 +1424,7 @@ SERVER_MODE = _parse_env_bool("SERVER_MODE", False)
 
 `bool(os.getenv("SERVER_MODE", "false"))` is **truthy** for the string `"false"` — a common foot-gun.
 
-**Two parse paths, and they must agree.** Every setting is parsed twice: once in the class body at import, and once in `override_with_env_variables` — which runs after `create_app` calls `load_dotenv`, so a `.env` can introduce a spelling the class body never vetted. That is why every rule below is registered **per setting** in a keyed registry (`_ENV_PARSERS`, `_STRICT_BOOLEANS`, `_ENV_ALIASES`, `_ENV_RENAMED`, `_ENV_OVERRIDE_SKIP`) rather than passed at a call site: a rule only one path honoured would leave the other accepting what it refuses. The sub-sections that follow are applications of this one premise.
+**Two parse paths, and they must agree.** Every setting is parsed twice: once in the class body at import, and once in `override_with_env_variables` — which runs after `create_app` calls `load_dotenv`, so a `.env` can introduce a spelling the class body never vetted. That is why every rule below is registered **per setting** in a keyed registry (`_ENV_PARSERS`, `_STRICT_BOOLEANS`, `_ENV_ALIASES`, `_ENV_OVERRIDE_SKIP`) rather than passed at a call site: a rule only one path honoured would leave the other accepting what it refuses. The sub-sections that follow are applications of this one premise.
 
 #### `parse_bool` owns the vocabulary; never re-declare the tokens
 
@@ -1453,7 +1467,7 @@ Because a narrow vocabulary makes previously-accepted spellings fatal, **treat w
 Settings that parse more richly than their type register a named parser in `_ENV_PARSERS`: `SSH_DEFAULT_PORT` (range check) and `MAX_CONTENT_LENGTH` (empty means no limit) would both be broken by plain `int` dispatch. Three rules for that registry, and for `_STRICT_BOOLEANS` / `_ENV_OVERRIDE_SKIP` alongside it:
 
 - **One named function where both paths parse the same setting** (`_parse_max_content_length`). Where the two genuinely differ, say why in the docstring: `_parse_ssh_port` falls back to the default because the class body has nothing else to keep, while the registry uses `require_tcp_port` so a bad override is reported rather than silently changing the port. The range itself is still written once, in `require_tcp_port`, which `parse_tcp_port` wraps. Don't "fix" that asymmetry — it is the difference between having a declared value to keep and not.
-- **Key every registry by the attribute name.** `_ENV_PARSERS`, `_STRICT_BOOLEANS`, `_ENV_ALIASES`, `_ENV_RENAMED`, `_ENV_OVERRIDE_SKIP` and `_ENV_NAME_UNREAD` are all keyed by attribute. For every one but `_ENV_NAME_UNREAD` the variable is then resolved through `_env_name_for` at lookup time and used only in messages; `_ENV_NAME_UNREAD` reads the attribute name directly, because a setting listed there has no alias by definition — see [the descriptor rules below](#the-loop-walks-the-mro-and-skips-derived-settings). Keying one by the *variable* would pass the guard tests and never fire for the one setting that has an alias.
+- **Key every registry by the attribute name.** `_ENV_PARSERS`, `_STRICT_BOOLEANS`, `_ENV_ALIASES`, `_ENV_OVERRIDE_SKIP` and `_ENV_NAME_UNREAD` are all keyed by attribute. For every one but `_ENV_NAME_UNREAD` the variable is then resolved through `_env_name_for` at lookup time and used only in messages; `_ENV_NAME_UNREAD` reads the attribute name directly, because a setting listed there has no alias by definition — see [the descriptor rules below](#the-loop-walks-the-mro-and-skips-derived-settings). Keying one by the *variable* would pass the guard tests and never fire for the one setting that has an alias.
 - **Keys are strings, so nothing binds them to the attribute.** A rename leaves a dead entry that silently falls back to type dispatch — or, in `_STRICT_BOOLEANS`, downgrades a refusal to a warning; or, in `_ENV_OVERRIDE_SKIP`, starts accepting env strings for a derived attribute. `test_every_env_parser_names_a_real_setting`, `test_every_strict_boolean_names_a_real_boolean_setting`, `test_every_env_override_skip_names_a_real_setting`, `test_every_unread_name_is_a_descriptor_backed_setting` and `test_every_registry_is_keyed_the_way_it_is_looked_up` are what catch it.
 
 #### `_ENV_ALIASES` where the variable isn't named after the attribute
@@ -1461,12 +1475,6 @@ Settings that parse more richly than their type register a named parser in `_ENV
 Every setting that reads a variable at all reads one named after its attribute, which is right for all of them but `DEBUG`: it is fed by `FLASK_DEBUG`, because a bare `DEBUG` is the development knob (below). `USAGE_RECORDING_ACTIVE` is the other departure and is not an alias — it reads no variable of its own at all; see [the descriptor rules below](#the-loop-walks-the-mro-and-skips-derived-settings). `_ENV_ALIASES` maps the attribute to the variable that owns it and `_env_name_for` is the single reader, so the aliased spelling is written once. Without it, `DEBUG=true` — what `pnpm flask:start-debug` sets — turned on Flask's debug mode under `FLASK_ENV=production`, which suppresses the catch-all error handler and returns tracebacks. Add an entry here rather than a special case in the loop if another setting ever grows a differently-named variable.
 
 **The two names are deliberate, and both stay.** `FLASK_DEBUG` is Flask's own variable for its debug mode, so it keeps the name every Flask user and `.vscode/launch.json` already know. The bare `DEBUG` variable is not a config setting at all: it is the development knob `pnpm flask:start-debug` sets, read only through `_is_dev_debug_requested()` in `app.py`, and it means debug-level logging plus gunicorn `--reload`. Unlike the attribute, `SERVER_MODE` does not switch it off, so a hosted deployment that sets it still logs at debug level and reloads on file changes: it is for development only. Renaming either would break whoever sets it today, and no single new name would describe what bare `DEBUG` does. Read the name at the call site rather than assuming. (#1922)
-
-#### `_ENV_RENAMED` where a variable was renamed
-
-An alias is permanent and silent: the attribute reads only the aliased variable. A rename is the opposite on both counts, so it is a registry of its own rather than an `_ENV_ALIASES` entry. `_ENV_RENAMED` maps the attribute, which is also the new variable's name, to the name it used to read. `_read_renamed_variable` reads the former name only when the new one is unset, so the new name always wins, and warns so the operator renames it. `SSH_DEFAULT_MEMORY_REPORT_PATH`, formerly `SSH_DEFAULT_PROFILER_PATH`, is the only entry.
-
-Both parse paths honour it, as the premise above requires: the class body falls back to the former name with a nested `os.getenv`, and the override loop goes through `_read_renamed_variable`. Only the loop warns, since a warning at import lands before logging is configured. `test_settings.py` checks that every key is a real setting, that no former name is one, and that no former name is also an alias.
 
 #### The loop walks the MRO and skips derived settings
 

@@ -10,11 +10,13 @@ recorded must not read as one the operation lacks, which is what `empty_in_repor
 """
 
 import json
+import math
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 from ttnn_visualizer import hardware_counters
-from ttnn_visualizer.agent import perf_detail, server, tools
+from ttnn_visualizer.agent import perf_detail, perf_flags, row_cells, server, tools
 from ttnn_visualizer.agent.bounds import MAX_DETAILED_LIMIT, MAX_LIMIT, bounded
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.agent.perf_detail import DetailGroup
@@ -236,7 +238,9 @@ class TestDetailFields:
         assert fields["ideal_us"] == 1.568
         assert fields["first_to_last_start_us"] == 0.37
 
-    @pytest.mark.parametrize("cell", ["", "nan", "NaN", "inf", "-inf", "not a number"])
+    @pytest.mark.parametrize(
+        "cell", ["", "nan", "NaN", "inf", "-inf", "Infinity", "not a number"]
+    )
     def test_an_empty_or_non_finite_cell_is_null_rather_than_nan(self, cell):
         """A NaN would reach the client as invalid JSON."""
         fields = perf_detail.detail_fields(
@@ -248,6 +252,36 @@ class TestDetailFields:
         assert fields["ideal_us"] is None
         if cell in ("", "nan", "NaN"):
             assert fields["input_1_datatype"] is None
+
+    def test_a_metric_column_reads_as_the_rows_metric_does(self):
+        """As `row_cells` reads it, as `enrichRowData` does, so a detail field never
+        contradicts the metric beside it: `1_0` is 1, not 10, `1abc` is 1, and a
+        fraction is rounded to 3 places. #2440"""
+        row = {
+            "dram": "1_0",
+            "dram_percent": "2abc",
+            "flops": "1abc",
+            "flops_percent": "1.23456abc",
+            "op_to_op_gap": "1_0",
+        }
+
+        fields = perf_detail.detail_fields(
+            row, [DetailGroup.UTILISATION, DetailGroup.DISPATCH]
+        )
+
+        assert (
+            fields["dram_gb_per_s"],
+            fields["dram_percent"],
+            fields["tflops"],
+            fields["flops_percent"],
+            fields["op_to_op_gap_us"],
+        ) == (1.0, 2.0, 1.0, 1.235, 1.0)
+        for metric, field in [
+            ("dram", "dram_gb_per_s"),
+            ("flops", "tflops"),
+            ("op_to_op_gap", "op_to_op_gap_us"),
+        ]:
+            assert tools.metric_value(row, metric) == fields[field]
 
     def test_flags_and_counts_are_typed(self):
         row = {
@@ -290,6 +324,81 @@ class TestDetailFields:
         )
 
         assert fields["advice"] == ["Increase grid size"]
+
+
+_KERNEL_FIELDS = {
+    field.name: field.column
+    for field in perf_detail._FIELDS[DetailGroup.RISCS]
+    if field.column in row_cells.KERNEL_DURATION_COLUMNS
+}
+
+
+class TestKernelIdealAndCoreColumns:
+    """The kernel durations, `pm_ideal_ns` and `available_cores` read as `enrichRowData`
+    reads them (`nsToUs`, `parseFloat` of a truthy cell, `parseNullableInteger`), so the
+    detail fields for `pm_ideal_ns` and `available_cores` agree with the flags, which
+    read those two. #2449"""
+
+    @staticmethod
+    def _read(cell):
+        row = {
+            **{column: cell for column in _KERNEL_FIELDS.values()},
+            "pm_ideal_ns": cell,
+            "available_cores": cell,
+        }
+        fields = perf_detail.detail_fields(
+            row, [DetailGroup.RISCS, DetailGroup.UTILISATION, DetailGroup.CORES]
+        )
+        return fields, perf_flags.typed_row(row)
+
+    @pytest.mark.parametrize("cell", ["1_0", "1abc"])
+    def test_a_leading_number_is_read_as_the_app_reads_it(self, cell):
+        """1, where Python's `float` reads 10 for `1_0` and refuses `1abc`."""
+        fields, typed = self._read(cell)
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: 0.001 for name in _KERNEL_FIELDS
+        }
+        # 1 ns is the perf model's placeholder, to the detail field and the flags alike.
+        assert perf_detail.is_unmodelled(typed.pm_ideal_ns)
+        assert fields["ideal_us"] is None
+        assert fields["available_cores"] == typed.available_cores == 1
+        assert type(fields["available_cores"]) is int
+
+    @pytest.mark.parametrize(("cell", "us"), [("64.7", 0.065), ("1e3", 1.0)])
+    def test_a_kernel_duration_is_read_with_parse_float(self, cell, us):
+        """`nsToUs` is `parseFloat`: `parseInt` would read 64 and 1 ns here."""
+        fields, _ = self._read(cell)
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: us for name in _KERNEL_FIELDS
+        }
+
+    def test_a_full_width_digit_is_no_number(self):
+        """`parseFloat` and `parseInt` read only ASCII digits; Python's `float` reads 2."""
+        fields, typed = self._read("２")
+
+        assert {name: fields[name] for name in _KERNEL_FIELDS} == {
+            name: None for name in _KERNEL_FIELDS
+        }
+        assert math.isnan(typed.pm_ideal_ns)
+        assert not perf_detail.is_unmodelled(typed.pm_ideal_ns)
+        assert fields["ideal_us"] is None
+        assert fields["available_cores"] is None
+        assert typed.available_cores is None
+
+    @pytest.mark.parametrize(("cell", "ideal_us"), [("2abc", 0.002), ("3_5", 0.003)])
+    def test_a_modelled_ideal_time_is_read_as_the_app_reads_it(self, cell, ideal_us):
+        """Past the placeholder: Python's `float` refuses `2abc` and reads 35 for `3_5`."""
+        fields, _ = self._read(cell)
+
+        assert fields["ideal_us"] == ideal_us
+
+    def test_a_core_count_stays_a_whole_number(self):
+        fields, typed = self._read("64")
+
+        assert fields["available_cores"] == typed.available_cores == 64
+        assert type(fields["available_cores"]) is int
 
 
 class TestPerfModelPlaceholder:
@@ -400,13 +509,34 @@ class TestFieldContract:
         for fields in perf_detail._FIELDS.values():
             for field in fields:
                 in_nanoseconds = headers.get(field.column, "").endswith("[ns]")
-                assert in_nanoseconds == (
-                    field.read is perf_detail._microseconds
-                ), field.name
+                # By what the read gives, not which function it is: some read as the
+                # app does (`row_cells`) and some with Python's `float`.
+                assert in_nanoseconds == (field.read("1000") == 1.0), field.name
                 # tt-perf-report writes the op-to-op gap in microseconds already.
                 assert field.name.endswith("_us") == (
                     in_nanoseconds or field.column == "op_to_op_gap"
                 ), field.name
+
+    def test_every_column_the_app_parses_is_read_as_it_parses_it(self):
+        """A field on a column `row_cells` reads, but read through Python's `float`, would
+        contradict the app and the flags for `1_0`, which #2449 fixed. #2440 #2449"""
+        queries = OpsPerformanceReportQueries
+        headers = {**queries.PASSTHROUGH_COLUMNS, **queries.DETAIL_COLUMNS}
+        fields = [
+            field
+            for group in perf_detail._FIELDS.values()
+            for field in group
+            if field.column in row_cells.COLUMNS
+        ]
+
+        assert {field.column for field in fields} >= set(
+            row_cells.KERNEL_DURATION_COLUMNS
+        )
+        for field in fields:
+            app_reads = row_cells.cell_number(field.column, "1_0")
+            if headers.get(field.column, "").endswith("[ns]"):
+                app_reads /= 1000
+            assert field.read("1_0") == app_reads, field.name
 
     def test_every_field_says_what_fills_it(self):
         """A `noc` field added without its option would read as empty on every row."""
@@ -971,6 +1101,25 @@ class TestProgramCacheInventory:
         assert "top_ops" not in loaded["answerable"]
         assert "program_cache" not in loaded["answerable"]
         assert loaded["performance_csv_problem"].startswith(problem)
+
+    @pytest.mark.parametrize(
+        "line",
+        [" \t\n", "\f\n", "\u00a0\n", ",,,,\n"],
+        ids=["blanks", "form-feed", "no-break-space", "commas"],
+    )
+    def test_a_data_row_is_a_line_pandas_reads(self, tmp_path, line):
+        """pandas skips only an empty line or one of spaces and tabs."""
+        path = tmp_path / "ops_perf_results.csv"
+        path.write_text(
+            f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
+            + line,
+            encoding="utf-8",
+        )
+
+        loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
+
+        expected = "no data rows" if pd.read_csv(path).empty else None
+        assert loaded["performance_csv_problem"] == expected
 
     @pytest.mark.parametrize(
         "content",

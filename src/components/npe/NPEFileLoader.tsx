@@ -18,6 +18,7 @@ import getUploadSizeLimitError from '../../functions/getUploadSizeLimitError';
 import sanitiseFileName from '../../functions/sanitiseFileName';
 import { ReportKind, ReportLoadFailureReason } from '../../definitions/EventLogEvent';
 import { getReportLoadFailureReason, recordReportLoadFailed } from '../../functions/reportLoadEvents';
+import { resetSourceFileAvailability } from '../../functions/sourceFileAvailabilityQueryKey';
 import 'styles/components/FileLoader.scss';
 
 const ICON_MAP: Record<ConnectionTestStates, IconName> = {
@@ -85,6 +86,8 @@ const NPEFileLoader = ({ onUploadAccepted }: NPEFileLoaderProps) => {
                 // serving the previous report's data.
                 await queryClient.cancelQueries(NPE_QUERY_FILTER);
                 queryClient.removeQueries(NPE_QUERY_FILTER);
+                // The upload clears the remote connection the Source buttons were answered over.
+                void resetSourceFileAvailability(queryClient);
                 const sanitisedFileName = sanitiseFileName(fileName);
                 onUploadAccepted();
                 setActiveNpe(sanitisedFileName);
