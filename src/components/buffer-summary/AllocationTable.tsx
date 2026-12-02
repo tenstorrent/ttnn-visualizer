@@ -12,7 +12,6 @@ import { ALLOCATION_KIND_LABEL, getAllocationKindColours } from '../../definitio
 import ROUTES from '../../definitions/Routes';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { formatMemorySize, toHex } from '../../functions/math';
-import { formatOperationIdAndName } from '../../functions/formatting';
 import useSortTable from '../../hooks/useSortTable';
 import { Allocation } from '../../model/AllocationSizes';
 import { showHexAtom } from '../../store/app';
@@ -47,10 +46,10 @@ type AllocationRow = Pick<Allocation, keyof Allocation>;
 
 interface AllocationTableProps {
     allocations: readonly Allocation[];
-    operationNamesById: ReadonlyMap<number, string>;
+    operationLabelById: ReadonlyMap<number, string>;
 }
 
-function AllocationTable({ allocations, operationNamesById }: AllocationTableProps) {
+function AllocationTable({ allocations, operationLabelById }: AllocationTableProps) {
     const showHex = useAtomValue(showHexAtom);
     const colours = useMemo(() => getAllocationKindColours(), []);
     const { sortTableFields, changeSorting, sortingColumn, sortDirection } = useSortTable(
@@ -86,7 +85,7 @@ function AllocationTable({ allocations, operationNamesById }: AllocationTablePro
                 return (
                     <Cell interactive>
                         <Link to={`${ROUTES.OPERATIONS}/${operationId}`}>
-                            {formatOperationIdAndName(operationId, operationNamesById.get(operationId))}
+                            {operationLabelById.get(operationId) ?? operationId}
                         </Link>
                     </Cell>
                 );
@@ -123,7 +122,7 @@ function AllocationTable({ allocations, operationNamesById }: AllocationTablePro
                     columnWidths={COLUMNS.map((column) => column.width)}
                     enableRowResizing={false}
                     enableRowHeader={false}
-                    cellRendererDependencies={[rows, showHex, operationNamesById]}
+                    cellRendererDependencies={[rows, showHex, operationLabelById]}
                 >
                     {COLUMNS.map((column) => (
                         <Column

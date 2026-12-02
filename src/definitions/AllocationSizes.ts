@@ -23,12 +23,6 @@ export const ALLOCATION_KINDS: readonly AllocationKind[] = [
 
 export type BufferAllocationKind = Exclude<AllocationKind, AllocationKind.CIRCULAR_BUFFER>;
 
-export const BUFFER_TYPE_BY_ALLOCATION_KIND: Readonly<Record<BufferAllocationKind, BufferType>> = {
-    [AllocationKind.L1]: BufferType.L1,
-    [AllocationKind.L1_SMALL]: BufferType.L1_SMALL,
-    [AllocationKind.DRAM]: BufferType.DRAM,
-};
-
 export const ALLOCATION_KIND_LABEL: Readonly<Record<AllocationKind, string>> = {
     [AllocationKind.L1]: BufferTypeLabel[BufferType.L1],
     [AllocationKind.L1_SMALL]: BufferTypeLabel[BufferType.L1_SMALL],
@@ -44,10 +38,7 @@ export const SIZE_BASIS_BY_ALLOCATION_KIND: Readonly<Record<AllocationKind, stri
     [AllocationKind.DRAM]: 'per bank',
 };
 
-/**
- * Resolved on use, not at import: `cssVar` reads the computed style, and this module is also
- * evaluated outside the app tree by `tests/allocationSizes.spec.ts`.
- */
+/** Resolved on use, not at import: `cssVar` reads the stylesheet, which tests such as `allocationSizes.spec.ts` never load. */
 export const getAllocationKindColours = (): Readonly<Record<AllocationKind, string>> => ({
     [AllocationKind.L1]: cssVar('--buffer-type-l1'),
     [AllocationKind.L1_SMALL]: cssVar('--buffer-type-l1-small'),

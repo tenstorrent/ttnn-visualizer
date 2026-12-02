@@ -19,6 +19,12 @@
     --graph-output-edge: #f6bc42;
     --graph-normal: #e0e0e0;
 
+    /* Buffer type colours, read by the memory tags, the allocation-size histogram and the peak composition's CB band. */
+    --buffer-type-l1: #{$tt-yellow-accent};
+    --buffer-type-l1-small: #{$tt-yellow-tint-1};
+    --buffer-type-dram: #{$tt-teal-shade};
+    --buffer-type-cb: #{$tt-purple-accent};
+
     // L1 peak composition series. Four classes, ordered by how much a user can do
     // about them: circular buffers and intermediates are the op's own cost, persistent
     // is carried state, stale is the only freeable class and so reads as a warning.
@@ -35,12 +41,6 @@
     // Deliberately not a red tint: the reference line crosses the stale band at the top of
     // the stack, and $tt-red shares vermilion's hue exactly.
     --l1-peak-capacity: #{$tt-grey-5};
-
-    /* Buffer type colours, read by the memory tags, the allocation-size histogram and the peak composition's CB band. */
-    --buffer-type-l1: #{$tt-yellow-accent};
-    --buffer-type-l1-small: #{$tt-yellow-tint-1};
-    --buffer-type-dram: #{$tt-teal-shade};
-    --buffer-type-cb: #{$tt-purple-accent};
     --graph-focused-node: #f6bc42;
 
     /* Magenta so it stays separable from the warm perf ramp it draws on top of,

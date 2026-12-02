@@ -184,6 +184,20 @@ describe('getCircularBufferAllocations', () => {
         ]);
     });
 
+    it('counts a CB once across the devices of a mesh, but a repeat on one device twice', () => {
+        const cb = (deviceId: number) =>
+            cbNode({ address: '100', size: '64', core_range_set: '{[0-0 - 7-7]}', device_id: deviceId });
+        const functionStart = (id: number) =>
+            ({ node_type: NodeType.function_start, params: {}, id, connections: [] }) as unknown as Node;
+
+        const allocations = getCircularBufferAllocations([
+            operation(1, [functionStart(10), cb(0), cb(1), cb(0), cb(1), functionStart(20), cb(0), cb(1)]),
+            operation(2, [functionStart(30), cb(0), cb(1)]),
+        ]);
+
+        expect(allocations.map(({ firstOperationId }) => firstOperationId)).toEqual([1, 1, 1, 2]);
+    });
+
     it('skips a globally allocated CB, which is a view onto a tensor already counted', () => {
         const allocations = getCircularBufferAllocations([
             operation(1, [
@@ -274,10 +288,10 @@ describe('buildAllocationSizeHistogram', () => {
 });
 
 describe('getAllocationSampleLabel', () => {
-    const operationNamesById = new Map([[40, 'ttnn.add']]);
+    const operationLabelById = new Map([[40, '40 ttnn.add']]);
 
     it('names the tensor and the operation that allocated it', () => {
-        expect(getAllocationSampleLabel(allocation({ tensorId: 12, firstOperationId: 40 }), operationNamesById)).toBe(
+        expect(getAllocationSampleLabel(allocation({ tensorId: 12, firstOperationId: 40 }), operationLabelById)).toBe(
             'Tensor 12 · 40 ttnn.add',
         );
     });
@@ -286,9 +300,9 @@ describe('getAllocationSampleLabel', () => {
         expect(
             getAllocationSampleLabel(
                 allocation({ kind: AllocationKind.CIRCULAR_BUFFER, firstOperationId: 40 }),
-                operationNamesById,
+                operationLabelById,
             ),
         ).toBe('CB · 40 ttnn.add');
-        expect(getAllocationSampleLabel(allocation({ firstOperationId: 41 }), operationNamesById)).toBe('Buffer · 41');
+        expect(getAllocationSampleLabel(allocation({ firstOperationId: 41 }), operationLabelById)).toBe('Buffer · 41');
     });
 });

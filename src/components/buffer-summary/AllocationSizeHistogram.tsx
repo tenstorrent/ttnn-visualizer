@@ -26,8 +26,7 @@ import { formatMemorySize } from '../../functions/math';
 import { escapePlotlyText, formatPowerOfTwoBytes, formatPowerOfTwoBytesRange } from '../../functions/formatting';
 import { AllocationSizeHistogramData } from '../../model/AllocationSizes';
 
-/** Plotly hovertemplate indexes: [0]=bucket range, [1]=bucket total, [2]=sample lines */
-type BucketCustomData = [string, number, string];
+type BucketCustomData = [range: string, bucketTotal: number, samples: string];
 
 // Without a size of its own, Plotly's container collapses to nothing when a selection redraws the chart.
 const PLOT_STYLE = { width: '100%', height: ALLOCATION_SIZE_HISTOGRAM_HEIGHT };
@@ -36,14 +35,14 @@ interface AllocationSizeHistogramProps {
     histogram: AllocationSizeHistogramData;
     selectedExponent: number | null;
     onSelectBucket: (exponent: number | null) => void;
-    operationNamesById: ReadonlyMap<number, string>;
+    operationLabelById: ReadonlyMap<number, string>;
 }
 
 function AllocationSizeHistogram({
     histogram,
     selectedExponent,
     onSelectBucket,
-    operationNamesById,
+    operationLabelById,
 }: AllocationSizeHistogramProps) {
     // Resolved on use, not at import: these read from the stylesheet.
     const { chrome, colours } = useMemo(
@@ -65,7 +64,7 @@ function AllocationSizeHistogram({
                 formatPowerOfTwoBytesRange(bucket.exponent),
                 bucket.allocations.length,
                 bucket.samplesByKind[kind]
-                    .map((allocation) => escapePlotlyText(getAllocationSampleLabel(allocation, operationNamesById)))
+                    .map((allocation) => escapePlotlyText(getAllocationSampleLabel(allocation, operationLabelById)))
                     .join('<br>'),
             ]);
 
@@ -80,13 +79,12 @@ function AllocationSizeHistogram({
                 hovertemplate: `<b>%{customdata[0]}</b> ${SIZE_BASIS_BY_ALLOCATION_KIND[kind]}<br>${label}: %{y:,} of %{customdata[1]:,}<br>%{customdata[2]}<extra></extra>`,
             };
         });
-    }, [buckets, kinds, selectedExponent, colours, chrome.line, operationNamesById]);
+    }, [buckets, kinds, selectedExponent, colours, chrome.line, operationLabelById]);
 
     const layout = useMemo<Partial<Layout>>(() => {
         // Buckets ascend, so the small ones are a prefix.
         const lastSmallIndex = buckets.filter(isSmallAllocationBucket).length - 1;
-        // Paper fractions, not category positions: a category axis autoranges to [-0.5, N - 0.5],
-        // so column i spans [i, i + 1] / N of the plot, and paper coordinates survive redraws.
+        // Paper fractions survive redraws; a category axis autoranges to [-0.5, N - 0.5], so column i spans [i, i + 1] / N.
         const smallBandEnd = (lastSmallIndex + 1) / buckets.length;
         const shapes: Partial<Shape>[] =
             lastSmallIndex === -1
@@ -166,12 +164,8 @@ function AllocationSizeHistogram({
     );
 
     return (
-        <div
-            className='allocation-size-histogram'
-            data-testid={TEST_IDS.ALLOCATION_SIZE_HISTOGRAM}
-        >
+        <div data-testid={TEST_IDS.ALLOCATION_SIZE_HISTOGRAM}>
             <Plot
-                className='allocation-size-plot'
                 data={chartData}
                 layout={layout}
                 config={PerfChartConfig}

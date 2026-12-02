@@ -4,10 +4,7 @@
 
 import { AllocationKind } from '../definitions/AllocationSizes';
 
-/**
- * One allocation over the run. A buffer is one run of consecutive recorded operations holding
- * the same address and size; a circular buffer is one `circular_buffer_allocate` node.
- */
+/** One allocation over the run: a buffer's run of consecutive snapshots, or one circular buffer allocation. */
 export interface Allocation {
     kind: AllocationKind;
     address: number;
@@ -25,7 +22,7 @@ export interface AllocationSizeBucket {
     maxBytes: number;
     allocations: Allocation[];
     countByKind: Record<AllocationKind, number>;
-    /** The earliest few of each kind, for the hover. */
+    /** A few of each kind for the hover, those holding a tensor first. */
     samplesByKind: Record<AllocationKind, Allocation[]>;
 }
 

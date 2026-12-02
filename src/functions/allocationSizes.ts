@@ -12,7 +12,7 @@ import {
 import { Allocation, AllocationSizeBucket, AllocationSizeHistogramData } from '../model/AllocationSizes';
 import { Buffer, BuffersByOperation, NodeType, Operation } from '../model/APIData';
 import { TensorsByOperationByAddress } from '../model/BufferSummary';
-import { formatOperationIdAndName } from './formatting';
+import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
 export interface BufferAllocationSource {
@@ -26,11 +26,7 @@ const NO_BUFFERS: readonly Buffer[] = [];
 
 const isAllocatableSize = (size: number): boolean => Number.isFinite(size) && size >= 1;
 
-/**
- * Snapshots show which buffers are live after each operation, so a buffer seen at consecutive
- * operations is one allocation and a gap starts another. Operations that recorded no buffer of any
- * kind are skipped: they say nothing about which buffers left.
- */
+/** A buffer seen at consecutive recorded operations is one allocation; an operation that recorded nothing is skipped. */
 export const getBufferAllocations = (sources: readonly BufferAllocationSource[]): Allocation[] => {
     const recordedOperationIds = new Set<number>();
 
@@ -88,13 +84,23 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
     return allocations;
 };
 
+/** A mesh records one node per device for a CB; fold them as Operation details does, keeping same-device repeats. #1844 */
 export const getCircularBufferAllocations = (
     operations: readonly Pick<Operation, 'id' | 'device_operations'>[],
 ): Allocation[] => {
     const allocations: Allocation[] = [];
 
     operations.forEach(({ id, device_operations: nodes }) => {
+        const getSlotKey = createCbSlotKeys();
+        const countedSlotKeys = new Set<string>();
+        let deviceOperationNodeId: number | null = null;
+
         nodes?.forEach((node) => {
+            if (node.node_type === NodeType.function_start) {
+                deviceOperationNodeId = node.id;
+                return;
+            }
+
             if (node.node_type !== NodeType.circular_buffer_allocate || !node.params) {
                 return;
             }
@@ -106,6 +112,14 @@ export const getCircularBufferAllocations = (
                 return;
             }
 
+            const identity = `${deviceOperationNodeId}|${address}|${size}|${node.params.core_range_set}`;
+            const slotKey = getSlotKey(identity, cbDeviceKey(node.params.device_id));
+
+            if (countedSlotKeys.has(slotKey)) {
+                return;
+            }
+
+            countedSlotKeys.add(slotKey);
             allocations.push({
                 kind: AllocationKind.CIRCULAR_BUFFER,
                 address,
@@ -139,10 +153,7 @@ export const isSmallAllocationBucket = (bucket: Pick<AllocationSizeBucket, 'maxB
 const recordOfKinds = <T>(makeValue: (kind: AllocationKind) => T): Record<AllocationKind, T> =>
     Object.fromEntries(ALLOCATION_KINDS.map((kind) => [kind, makeValue(kind)])) as Record<AllocationKind, T>;
 
-/**
- * The earliest few of each kind, those holding a tensor first: a hover listing "Buffer" three
- * times says less than one naming a tensor. Input order is chronological within each kind.
- */
+/** The earliest few of each kind, those holding a tensor first, since a tensor says more in a hover. */
 const getSamples = (allocations: readonly Allocation[]): Record<AllocationKind, Allocation[]> => {
     const withTensor = recordOfKinds<Allocation[]>(() => []);
     const withoutTensor = recordOfKinds<Allocation[]>(() => []);
@@ -211,10 +222,10 @@ const SAMPLE_SUBJECT_BY_KIND: Readonly<Record<AllocationKind, string>> = {
 /** "Tensor 12 · 40 ttnn.add": what the allocation held, then the operation that allocated it. */
 export const getAllocationSampleLabel = (
     allocation: Allocation,
-    operationNamesById: ReadonlyMap<number, string>,
+    operationLabelById: ReadonlyMap<number, string>,
 ): string => {
     const subject =
         allocation.tensorId !== null ? `Tensor ${allocation.tensorId}` : SAMPLE_SUBJECT_BY_KIND[allocation.kind];
 
-    return `${subject} · ${formatOperationIdAndName(allocation.firstOperationId, operationNamesById.get(allocation.firstOperationId))}`;
+    return `${subject} · ${operationLabelById.get(allocation.firstOperationId) ?? allocation.firstOperationId}`;
 };

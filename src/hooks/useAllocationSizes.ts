@@ -18,10 +18,7 @@ export interface AllocationSizesState {
     isError: boolean;
 }
 
-/**
- * Every allocation over the whole run. Reuses the whole-run buffer queries the other buffer
- * summary tabs and the peak composition run, and the operations query for circular buffers.
- */
+/** Every allocation over the run, read from the whole-run queries the other buffer summary tabs already share. */
 export const useAllocationSizes = (): AllocationSizesState => {
     const operationsQuery = useOperationsList();
     const l1Query = useBuffers(BufferType.L1, false);

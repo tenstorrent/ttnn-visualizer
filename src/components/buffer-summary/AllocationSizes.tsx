@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { Button, ButtonVariant, Callout, HTMLSelect, Intent, Size } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
@@ -12,7 +12,7 @@ import LoadingSpinner from '../LoadingSpinner';
 import { SMALL_ALLOCATION_THRESHOLD_BYTES } from '../../definitions/AllocationSizes';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { buildAllocationSizeHistogram } from '../../functions/allocationSizes';
-import { formatPowerOfTwoBytesRange, formatShareOfTotal } from '../../functions/formatting';
+import { formatOperationLabel, formatPowerOfTwoBytesRange, formatShareOfTotal } from '../../functions/formatting';
 import { formatMemorySize, formatSize } from '../../functions/math';
 import { useOperationsList } from '../../hooks/useAPI';
 import { useAllocationSizes } from '../../hooks/useAllocationSizes';
@@ -21,20 +21,40 @@ import 'styles/components/AllocationSizes.scss';
 
 const ALL_SIZES_VALUE = '';
 
+interface BucketSelection {
+    reportPath: string | undefined;
+    exponent: number;
+}
+
 function AllocationSizes() {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
     const { allocations, isLoading, isError } = useAllocationSizes();
     const { data: operations } = useOperationsList();
-    const [requestedExponent, setRequestedExponent] = useState<number | null>(null);
+    const [selection, setSelection] = useState<BucketSelection | null>(null);
+    const reportPath = activeProfilerReport?.path;
+
+    // Scoped to its report, so switching reports never carries a filter into one that has the same bucket.
+    const requestedExponent = selection !== null && selection.reportPath === reportPath ? selection.exponent : null;
+
+    const selectBucket = useCallback(
+        (exponent: number | null) => setSelection(exponent === null ? null : { reportPath, exponent }),
+        [reportPath],
+    );
 
     const histogram = useMemo(() => buildAllocationSizeHistogram(allocations ?? []), [allocations]);
 
-    const operationNamesById = useMemo(
-        () => new Map<number, string>((operations ?? []).map((operation) => [operation.id, operation.name])),
+    // Labelled as the buffer summary plot labels operations, with the call site on multi-file reports.
+    const operationLabelById = useMemo(
+        () =>
+            new Map<number, string>(
+                (operations ?? []).map((operation) => [
+                    operation.id,
+                    formatOperationLabel(`${operation.id} ${operation.name}`, operation.operationFileIdentifier),
+                ]),
+            ),
         [operations],
     );
 
-    // A selection from another report can name a bucket this one does not have.
     const selectedBucket = histogram.buckets.find((bucket) => bucket.exponent === requestedExponent) ?? null;
     const selectedExponent = selectedBucket?.exponent ?? null;
     const listedAllocations = selectedBucket?.allocations ?? allocations ?? [];
@@ -77,16 +97,17 @@ function AllocationSizes() {
 
             <p className='allocation-sizes-note'>
                 A buffer counts once from the operation it first appears at until it leaves the snapshot, merged across
-                devices; a circular buffer counts once per allocation in the captured graph. Buffers an operation
-                allocates and frees itself never reach a snapshot, so they are not counted. Sizes are per bank, or per
+                devices; a circular buffer counts once per allocation in the captured graph, merged across devices.
+                Snapshots miss a buffer an operation allocates and frees itself, and read a buffer replaced by one of
+                the same size at the same address between two operations as one allocation. Sizes are per bank, or per
                 core for a circular buffer. Click a column to list its allocations.
             </p>
 
             <AllocationSizeHistogram
                 histogram={histogram}
                 selectedExponent={selectedExponent}
-                onSelectBucket={setRequestedExponent}
-                operationNamesById={operationNamesById}
+                onSelectBucket={selectBucket}
+                operationLabelById={operationLabelById}
             />
 
             <div className='allocation-sizes-filter'>
@@ -94,7 +115,7 @@ function AllocationSizes() {
                     aria-label='Allocation size'
                     value={selectedExponent === null ? ALL_SIZES_VALUE : String(selectedExponent)}
                     onChange={(event) =>
-                        setRequestedExponent(
+                        selectBucket(
                             event.currentTarget.value === ALL_SIZES_VALUE ? null : Number(event.currentTarget.value),
                         )
                     }
@@ -113,7 +134,7 @@ function AllocationSizes() {
                     size={Size.SMALL}
                     icon={IconNames.FILTER_REMOVE}
                     disabled={selectedBucket === null}
-                    onClick={() => setRequestedExponent(null)}
+                    onClick={() => selectBucket(null)}
                     data-testid={TEST_IDS.ALLOCATION_SIZE_FILTER_CLEAR}
                 >
                     Clear size filter
@@ -131,7 +152,7 @@ function AllocationSizes() {
 
             <AllocationTable
                 allocations={listedAllocations}
-                operationNamesById={operationNamesById}
+                operationLabelById={operationLabelById}
             />
         </div>
     );

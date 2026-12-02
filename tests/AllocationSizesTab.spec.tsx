@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useSetAtom } from 'jotai';
 import '@testing-library/jest-dom/vitest';
 import type { PlotData, PlotMouseEvent } from 'plotly.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +24,7 @@ import { TestProviders } from './helpers/TestProviders';
 interface PlotProps {
     data: Partial<PlotData>[];
     style: { height?: number };
-    layout: { shapes?: unknown[]; annotations?: { text?: string }[] };
+    layout: { shapes?: { x1?: number }[]; annotations?: { text?: string }[] };
     onClick: (event: Readonly<PlotMouseEvent>) => void;
 }
 
@@ -91,8 +92,8 @@ const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasRe
     });
     vi.mocked(useOperationsList).mockReturnValue({
         data: [
-            { id: 1, name: 'ttnn.to_device' },
-            { id: 2, name: 'ttnn.conv2d<float>' },
+            { id: 1, name: 'ttnn.to_device', operationFileIdentifier: '' },
+            { id: 2, name: 'ttnn.conv2d<float>', operationFileIdentifier: 'model.py:12' },
         ],
     } as never);
 
@@ -102,10 +103,24 @@ const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasRe
                 hasReport ? [[activeProfilerReportAtom, { path: 'testPath', reportName: 'test' } as ReportFolder]] : []
             }
         >
+            <ReportSwitcher />
             <AllocationSizes />
         </TestProviders>,
     );
 };
+
+function ReportSwitcher() {
+    const setActiveReport = useSetAtom(activeProfilerReportAtom);
+
+    return (
+        <button
+            type='button'
+            onClick={() => setActiveReport({ path: 'otherPath', reportName: 'other' } as ReportFolder)}
+        >
+            switch report
+        </button>
+    );
+}
 
 const listedRows = () => within(screen.getByTestId('rows')).queryAllByRole('listitem');
 
@@ -142,7 +157,9 @@ describe('AllocationSizes', () => {
     it('bands the columns under 1 KiB', () => {
         mount();
 
+        // Buckets run 16 B to 4 KiB, nine columns, and the six from 16 B to 512 B are under 1 KiB.
         expect(plotProps.current?.layout.shapes).toHaveLength(1);
+        expect(plotProps.current?.layout.shapes?.[0].x1).toBeCloseTo(6 / 9);
         expect(plotProps.current?.layout.annotations?.[0].text).toBe('Under 1 KiB');
     });
 
@@ -152,8 +169,8 @@ describe('AllocationSizes', () => {
         const cb = plotProps.current?.data.find(({ name }) => name === 'Circular buffer');
         const samples = (cb?.customdata as unknown as string[][]).map((entry) => entry[2]);
 
-        expect(samples).toContain('CB · 2 ttnn.conv2d&lt;float&gt;');
-        expect(cb?.customdata?.[0]).toEqual(['16 B – 32 B', 2, 'CB · 2 ttnn.conv2d&lt;float&gt;']);
+        expect(samples).toContain('CB · 2 ttnn.conv2d&lt;float&gt; (model.py:12)');
+        expect(cb?.customdata?.[0]).toEqual(['16 B – 32 B', 2, 'CB · 2 ttnn.conv2d&lt;float&gt; (model.py:12)']);
     });
 
     it('says a CB size is per core and a buffer size per bank', () => {
@@ -181,6 +198,17 @@ describe('AllocationSizes', () => {
 
         expect(listedRows()).toHaveLength(5);
         expect(plotProps.current?.data[0].marker?.opacity).toBe(1);
+    });
+
+    it('drops the filter when another report opens, even one with the same bucket', () => {
+        mount();
+
+        fireEvent.click(screen.getByRole('button', { name: 'column 2 KiB' }));
+        expect(listedRows()).toHaveLength(2);
+
+        fireEvent.click(screen.getByRole('button', { name: 'switch report' }));
+        expect(listedRows()).toHaveLength(5);
+        expect(screen.getByRole('combobox', { name: 'Allocation size' })).toHaveValue('');
     });
 
     it('ignores a click on an empty column', () => {

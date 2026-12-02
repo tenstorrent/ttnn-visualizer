@@ -143,10 +143,6 @@ export const formatPowerOfTwoBytesRange = (exponent: number): string =>
 export const escapePlotlyText = (text: string): string =>
     text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-/** "40 ttnn.add", or the bare id when the report names no such operation. */
-export const formatOperationIdAndName = (operationId: number, name: string | undefined): string =>
-    name === undefined ? String(operationId) : `${operationId} ${name}`;
-
 /** Remote folder sync timestamps are Unix epoch seconds. */
 export const getUTCFromEpoch = (epoch: number): Date => new Date(epoch * 1000);
 
