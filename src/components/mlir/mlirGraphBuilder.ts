@@ -296,6 +296,10 @@ export function buildVisibleGraph(index: GraphIndex, expandedNamespacesList: str
     };
 
     const expandedParentOfNamespace = new Map<string, string>();
+    // Inverse of `expandedParentOfNamespace`, so each expanded group finds its
+    // nested groups without rescanning every expanded namespace. Children keep
+    // `subgraphNamespaces` order, which fixes their order in the layout. #1748
+    const expandedChildrenOfNamespace = new Map<string, string[]>();
     for (const ns of index.subgraphNamespaces) {
         if (!expandedNamespaces.has(ns)) {
             continue;
@@ -303,6 +307,12 @@ export function buildVisibleGraph(index: GraphIndex, expandedNamespacesList: str
         const parent = getExpandedParentOfNamespace(ns);
         if (parent) {
             expandedParentOfNamespace.set(ns, parent);
+            const siblings = expandedChildrenOfNamespace.get(parent);
+            if (siblings) {
+                siblings.push(ns);
+            } else {
+                expandedChildrenOfNamespace.set(parent, [ns]);
+            }
         }
     }
 
@@ -353,12 +363,10 @@ export function buildVisibleGraph(index: GraphIndex, expandedNamespacesList: str
         });
 
         const nestedGroupNodes: WorkerNode[] = [];
-        for (const [nestedNs, parentNs] of expandedParentOfNamespace) {
-            if (parentNs === namespace) {
-                const g = groupNodeByNamespace.get(nestedNs);
-                if (g) {
-                    nestedGroupNodes.push(g);
-                }
+        for (const nestedNs of expandedChildrenOfNamespace.get(namespace) ?? []) {
+            const g = groupNodeByNamespace.get(nestedNs);
+            if (g) {
+                nestedGroupNodes.push(g);
             }
         }
 

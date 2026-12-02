@@ -89,6 +89,7 @@ import { parseReportedGrid, parseSocDescriptorOverride } from '../functions/socD
 import { describeBakedGrids, formatGridSize } from '../functions/formatting';
 import { NPEData, NPEManifestEntry, NpeSummary, NpeWindow } from '../model/NPEModel';
 import { GraphBundle } from '../model/MLIRJsonModel';
+import { MLIR_QUERY_KEY } from '../definitions/MLIRData';
 import { ChipDesign, ClusterModel, ClusterTopology, MeshData, MeshDescriptorResponse } from '../model/ClusterModel';
 import {
     PerRankInput,
@@ -817,7 +818,7 @@ const fetchMlirJson = async (): Promise<GraphBundle> => {
 export const useMlir = (fileName: string | null) => {
     return useQuery<GraphBundle, AxiosError>({
         queryFn: () => fetchMlirJson(),
-        queryKey: ['fetch-mlir', fileName],
+        queryKey: [MLIR_QUERY_KEY, fileName],
         retry: false,
         staleTime: Infinity,
         enabled: fileName !== null,
