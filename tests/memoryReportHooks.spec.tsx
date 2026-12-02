@@ -154,3 +154,18 @@ describe.each(HOOKS)('%s for a freshly picked remote report (#2375)', (_name, us
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
     });
 });
+
+// Read whole until #1574: the app reads one page, so a first page must not pass for the report
+describe('useOperationSummaries given a paged answer', () => {
+    it('refuses it rather than reading the first page as every operation', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: { operations: [], next_cursor: 'next', has_more: true, total_count: 10 },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+        });
+        const queryClient = renderForRemoteReport(() => useOperationSummaries());
+        const queryKey = [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path];
+
+        await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    });
+});

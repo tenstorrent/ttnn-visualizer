@@ -695,9 +695,23 @@ export const useOperationsList = () => {
     });
 };
 
-// The server sends every operation as one page until #1574, which must follow the cursor here
-const fetchOperationSummaries = async (reportId: string | null): Promise<OperationSummary[]> =>
-    (await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId)).operations;
+/**
+ * Every operation's summary. The server sends them as one page until #1574, and this reads only
+ * that page, so a paged answer is refused: read as the whole report, its first page would end the
+ * range early, likely leave the reports unlinked, and still record the report as loaded.
+ */
+const fetchOperationSummaries = async (reportId: string | null): Promise<OperationSummary[]> => {
+    const response = await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId);
+
+    if (response.has_more) {
+        throw new AxiosError(
+            `${Endpoints.OPERATION_SUMMARIES} sent ${response.operations.length} of ${response.total_count} operations ` +
+                'as a page, which the app does not follow yet',
+        );
+    }
+
+    return response.operations;
+};
 
 /**
  * @description What the app shell reads of every operation: no captured graphs or stack trace

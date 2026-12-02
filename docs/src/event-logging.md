@@ -103,9 +103,9 @@ Recorded once a report chosen inside the visualizer has had its data read: for a
 
 Because reselected uploads count as `upload` when hosted but as `local_tt_metal` locally, do not compare upload share between hosted and local logs.
 
-Before 0.113.0, `report_loaded` was recorded as soon as a report was chosen, before its data was read. Earlier counts include choices that then failed to load, which recorded no `report_load_failed`: memory reports with an unsupported version, memory reports whose operations or metadata could not be read, and performance reports that failed for any reason, including those the server could not parse. They also include choices abandoned before their data arrived: the page reloaded, the tab closed, or another report chosen.
+From 0.113.0 until 0.115.0, a memory report counted as loaded once its whole operations list was read, captured graphs and stack traces included. It is now judged by the operation summaries the app shell reads, so a report too large for the browser to read the whole list can record `report_loaded` where it settled as a failure, or not at all, before.
 
-Before 0.115.0, a memory report counted as loaded once its whole operations list was read, captured graphs and stack traces included. It is now judged by the operation summaries the app shell reads, so a report too large for the browser to read the whole list can record `report_loaded` where it settled as a failure, or not at all, before.
+Before 0.113.0, `report_loaded` was recorded as soon as a report was chosen, before its data was read. Earlier counts include choices that then failed to load, which recorded no `report_load_failed`: memory reports with an unsupported version, memory reports whose operations or metadata could not be read, and performance reports that failed for any reason, including those the server could not parse. They also include choices abandoned before their data arrived: the page reloaded, the tab closed, or another report chosen.
 
 Before 0.107.0, hosted event logs tagged every report picked from the hosted report list as `local_tt_metal`. Hosted logs carry no version, since `app_start` is not written under `SERVER_MODE`, so find the cut-over from the 0.107.0 deploy date. Read hosted `local_tt_metal` counts from before it as demo loads or reselected uploads, not as a tt-metal checkout.
 

@@ -27,6 +27,7 @@ import { ReportChangedError } from '../src/functions/memoryReportRequest';
 import { useMarkReportLoadPending } from '../src/hooks/useReportLoadSettlement';
 import {
     OPERATIONS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
     REPORT_SOURCE_FILES_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
@@ -439,6 +440,8 @@ describe('what records nothing', () => {
 describe('marking a choice pending', () => {
     const METADATA_A = [REPORT_METADATA_QUERY_KEY, REPORT_A.path];
     const OPERATIONS_A = [OPERATIONS_QUERY_KEY, REPORT_A.path];
+    // The load event settles on this read, so a reselected report must not settle from an earlier attempt's
+    const OPERATION_SUMMARIES_A = [OPERATION_SUMMARIES_QUERY_KEY, REPORT_A.path];
     const METADATA_B = [REPORT_METADATA_QUERY_KEY, REPORT_B.path];
     const SOURCE_FILES_A = [REPORT_SOURCE_FILES_QUERY_KEY, REPORT_A.path];
 
@@ -458,6 +461,7 @@ describe('marking a choice pending', () => {
         const queryClient = new QueryClient();
         queryClient.setQueryData(METADATA_A, { version: { major: 1, minor: 0, patch: 0 } });
         queryClient.setQueryData(OPERATIONS_A, []);
+        queryClient.setQueryData(OPERATION_SUMMARIES_A, []);
         queryClient.setQueryData(SOURCE_FILES_A, {
             ids: new Set([1]),
             idsByPath: new Map([['/a.py', 1]]),
@@ -470,6 +474,7 @@ describe('marking a choice pending', () => {
 
         expect(queryClient.getQueryData(METADATA_A)).toBeUndefined();
         expect(queryClient.getQueryData(OPERATIONS_A)).toBeUndefined();
+        expect(queryClient.getQueryData(OPERATION_SUMMARIES_A)).toBeUndefined();
         expect(queryClient.getQueryData(SOURCE_FILES_A)).toBeUndefined();
         expect(queryClient.getQueryData(METADATA_B)).toBeDefined();
         expect(store.get(pendingReportLoadsAtom)).toEqual({
