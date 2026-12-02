@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { getCompiledRules, getCompiledStylesheet } from './helpers/compiledStylesheets';
-import { getRuleBody, getStylesheet } from './helpers/stylesheets';
+import { dividesByZoom, getRuleBody, getStylesheet } from './helpers/stylesheets';
 
 import { EDGE_OVERVIEW_CLASS, GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 
@@ -140,22 +140,17 @@ describe('op graph critical path at overview zoom', () => {
     const PATH_EDGE = '.react-flow__edge.op-graph-edge-critical-path .react-flow__edge-path';
     const COMPILED_RULES = getCompiledRules(getCompiledStylesheet('src/scss/components/OperationGraphReactFlow.scss'));
 
-    const overviewRule = () => {
-        const matches = COMPILED_RULES.filter((rule) =>
-            rule.selectors.some(
-                (selector) =>
-                    selector.includes('.op-graph-edge-critical-path') && selector.includes(`.${EDGE_OVERVIEW_CLASS}`),
-            ),
-        );
-        expect(matches).toHaveLength(1);
-        return matches[0];
+    const onlyRule = (matches: (selector: string) => boolean) => {
+        const found = COMPILED_RULES.filter((rule) => rule.selectors.some(matches));
+        expect(found).toHaveLength(1);
+        return found[0];
     };
+    const workingRule = () => onlyRule((selector) => selector.endsWith(PATH_EDGE));
+    const overviewRule = () => onlyRule((selector) => selector.endsWith(`${PATH_EDGE}.${EDGE_OVERVIEW_CLASS}`));
 
     it('holds the working-zoom width on screen once the edge is in overview', () => {
-        const workingWidth = /stroke-width:\s*(\d+)\s*;/.exec(ruleBody(`${PATH_EDGE} {`))?.[1];
-        const heldWidth = new RegExp(
-            `stroke-width:\\s*calc\\(\\s*(\\d+)px\\s*/\\s*var\\(${GRAPH_ZOOM_VAR},\\s*1\\)\\s*\\)`,
-        ).exec(overviewRule().body)?.[1];
+        const workingWidth = /stroke-width:\s*(\d+)\s*;/.exec(workingRule().body)?.[1];
+        const heldWidth = dividesByZoom('stroke-width').exec(overviewRule().body)?.[1];
 
         expect(workingWidth).toBeDefined();
         expect(heldWidth).toBe(workingWidth);
@@ -167,7 +162,7 @@ describe('op graph critical path at overview zoom', () => {
     });
 
     it('leaves the working-zoom accent in graph units, arrowhead included', () => {
-        const body = ruleBody(`${PATH_EDGE} {`);
+        const { body } = workingRule();
 
         expect(body).toMatch(/stroke-width:\s*3\s*;/);
         expect(body).not.toContain(GRAPH_ZOOM_VAR);

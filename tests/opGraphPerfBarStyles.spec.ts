@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { getRuleBody, getStylesheet } from './helpers/stylesheets';
+import { dividesByZoom, getRuleBody, getStylesheet, varRef } from './helpers/stylesheets';
 
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
 import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
@@ -15,16 +15,6 @@ const STYLESHEET = getStylesheet('src/scss/components/OperationGraphReactFlow.sc
 const ruleBody = (selector: string): string => getRuleBody(STYLESHEET, selector);
 
 const PERF_BAR = '&::after';
-
-// Built from the exported names rather than re-typed. This is the seam the spec
-// exists to protect: with literals, renaming a constant stops the bar painting
-// while every assertion below still matches the SCSS the TS no longer writes.
-const varRef = (name: string, fallback?: string) =>
-    `var\\(${name}${fallback === undefined ? '' : `,\\s*${fallback}`}\\)`;
-
-// `prop` set to a pixel size divided by the published zoom, unscaled when none is.
-const dividesByZoom = (prop: string) =>
-    new RegExp(`${prop}:.*calc\\(\\s*\\d+px\\s*/\\s*${varRef(GRAPH_ZOOM_VAR, '1')}\\s*\\)`);
 
 describe('perf overlay bar geometry', () => {
     it('is taken out of the node flow so toggling the overlay cannot relayout the graph', () => {

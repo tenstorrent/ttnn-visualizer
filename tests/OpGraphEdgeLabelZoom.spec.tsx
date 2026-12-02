@@ -25,6 +25,7 @@ vi.mock('@xyflow/react', async () => {
     };
 });
 
+// Imported after the `vi.mock` factory so the stub is registered first.
 /* eslint-disable import/first */
 import OpGraphEdge from '../src/components/operation-graph/OpGraphEdge';
 import { EDGE_OVERVIEW_CLASS } from '../src/components/operation-graph/opGraphZoom';
@@ -68,10 +69,15 @@ describe('OpGraphEdge label zoom gate', () => {
         expect(renderAtZoom(0.4)).toHaveLength(0);
     });
 
-    it('keeps the label exactly at the threshold', () => {
-        expect(renderAtZoom(0.7)).toHaveLength(1);
+    it('keeps the label, and the path out of overview, exactly at the threshold', () => {
+        // One threshold for both, so overview is a single step rather than two. #1902
+        const atThreshold = renderEdgeAtZoom(0.7);
+        expect(atThreshold.querySelectorAll('.op-graph-edge-label')).toHaveLength(1);
+        expect(atThreshold.querySelector('.react-flow__edge-path')).not.toHaveClass(EDGE_OVERVIEW_CLASS);
         cleanup();
-        expect(renderAtZoom(0.69)).toHaveLength(0);
+        const below = renderEdgeAtZoom(0.69);
+        expect(below.querySelectorAll('.op-graph-edge-label')).toHaveLength(0);
+        expect(below.querySelector('.react-flow__edge-path')).toHaveClass(EDGE_OVERVIEW_CLASS);
     });
 
     it('has nothing to draw when the edge carries no shape', () => {
@@ -97,14 +103,5 @@ describe('OpGraphEdge overview path', () => {
 
     it('leaves the path as it was at working zoom', () => {
         expect(edgePathAtZoom(1)).not.toHaveClass(EDGE_OVERVIEW_CLASS);
-    });
-
-    it('switches at the same zoom the label drops at', () => {
-        // One threshold for both, so overview is a single step rather than two.
-        expect(edgePathAtZoom(0.7)).not.toHaveClass(EDGE_OVERVIEW_CLASS);
-        expect(renderAtZoom(0.7)).toHaveLength(1);
-        cleanup();
-        expect(edgePathAtZoom(0.69)).toHaveClass(EDGE_OVERVIEW_CLASS);
-        expect(renderAtZoom(0.69)).toHaveLength(0);
     });
 });
