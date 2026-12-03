@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""
+API tests for ``GET /api/allocation-failures`` and ``GET /api/dram-fallbacks``, which
+serve the performance view the agent ports' answers so it need not download
+``GET /api/operations``. #2460
+
+That each answers as the app did from the full list is pinned by
+``test_agent_failure_adapter_parity.py``. These pin the routes' own edges: the failed
+device operations, an empty or older report, the rank, and the graph guard.
+"""
+
+import json
+from http import HTTPStatus
+from typing import Dict
+
+import pytest
+from ttnn_visualizer.agent import failures
+from ttnn_visualizer.tests.report_schemas import SCHEMA_V2, SCHEMA_V2_1
+from ttnn_visualizer.tests.test_agent_failures import _OUT_OF_MEMORY
+from ttnn_visualizer.tests.views.test_operation_summaries import (
+    _RANKED_REPORT,
+    _RANKED_SCHEMA,
+)
+
+_FAILURES = "/api/allocation-failures"
+_FALLBACKS = "/api/dram-fallbacks"
+_ROUTES = (_FAILURES, _FALLBACKS)
+
+
+def _node(node_type: str, name: str) -> Dict:
+    return {"node_type": node_type, "params": {"name": name}}
+
+
+# The conv launch never ends: the failure stopped it.
+_FAILED_GRAPH = json.dumps(
+    [
+        _node("function_start", "ttnn::conv2d"),
+        _node("function_start", "Conv2dDeviceOperation"),
+    ]
+)
+_FAILED_REPORT = (
+    "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+    "INSERT INTO operations VALUES (2, 'ttnn.conv2d', 1.0);"
+    f"INSERT INTO captured_graph VALUES (2, '{_FAILED_GRAPH}');"
+    "INSERT INTO errors VALUES (1, 'ttnn.add', 'RuntimeError', 'boom', '', '');"
+    "INSERT INTO errors VALUES "
+    f"(2, 'ttnn.conv2d', 'TT_THROW', '{_OUT_OF_MEMORY}', '', '');"
+)
+
+
+def _get(client, instance_id: str, route: str, **params: object):
+    return client.get(route, query_string={"instanceId": instance_id, **params})
+
+
+def test_a_failure_names_the_device_operations_it_stopped(client, make_report):
+    instance_id = make_report(_FAILED_REPORT, schema_sql=SCHEMA_V2_1)
+
+    response = _get(client, instance_id, _FAILURES)
+
+    assert response.status_code == HTTPStatus.OK
+    [entry] = response.get_json()
+    assert entry["operation_id"] == 2
+    assert entry["operation_name"] == "ttnn.conv2d"
+    assert entry["failure"]["kind"] == "bank_out_of_memory"
+    assert entry["failure"]["requested_bytes"] == 3276800
+    assert entry["failed_device_operations"] == ["Conv2dDeviceOperation"]
+
+
+def test_a_report_without_an_errors_table_has_no_failures(client, make_report):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);",
+        schema_sql=SCHEMA_V2.replace("CREATE TABLE errors (", "CREATE TABLE _gone ("),
+    )
+
+    for route in _ROUTES:
+        response = _get(client, instance_id, route)
+        assert response.status_code == HTTPStatus.OK
+        assert response.get_json() == []
+
+
+def test_an_empty_report_has_nothing(client, make_report):
+    instance_id = make_report(schema_sql=SCHEMA_V2_1)
+
+    for route in _ROUTES:
+        assert _get(client, instance_id, route).get_json() == []
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+@pytest.mark.parametrize("rank", ["abc", "-1"])
+def test_an_invalid_rank_is_refused(client, make_report, route, rank):
+    instance_id = make_report(schema_sql=SCHEMA_V2_1)
+
+    assert _get(client, instance_id, route, rank=rank).status_code == 400
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_nonzero_rank_on_a_report_without_ranks_is_unprocessable(
+    client, make_report, route
+):
+    instance_id = make_report(schema_sql=SCHEMA_V2_1)
+
+    assert _get(client, instance_id, route, rank="1").status_code == 422
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_rank_the_report_does_not_hold_is_refused(client, make_report, route):
+    instance_id = make_report(_RANKED_REPORT, schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, route, rank="5")
+
+    assert response.status_code == 400
+    assert "no rank 5" in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_held_rank_is_read(client, make_report, route):
+    instance_id = make_report(_RANKED_REPORT, schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, route, rank="1")
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == []
+
+
+def test_a_failed_graph_past_the_guard_is_unprocessable(
+    client, make_report, monkeypatch
+):
+    instance_id = make_report(_FAILED_REPORT, schema_sql=SCHEMA_V2_1)
+    monkeypatch.setattr(
+        "ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_CHARS",
+        len(_FAILED_GRAPH) - 1,
+    )
+
+    response = _get(client, instance_id, _FAILURES)
+
+    assert response.status_code == 422
+    assert "allocation failures" in response.get_data(as_text=True)
+
+
+def test_only_failed_operations_graphs_are_read(client, make_report, monkeypatch):
+    instance_id = make_report(_FAILED_REPORT, schema_sql=SCHEMA_V2_1)
+    read_ids = []
+    real_graphs = failures._graphs
+
+    def _recording_graphs(queries, scope, reader, operation_ids=None):
+        read_ids.append(operation_ids)
+        return real_graphs(queries, scope, reader, operation_ids)
+
+    monkeypatch.setattr(failures, "_graphs", _recording_graphs)
+
+    assert _get(client, instance_id, _FAILURES).status_code == HTTPStatus.OK
+    assert read_ids == [[2]]

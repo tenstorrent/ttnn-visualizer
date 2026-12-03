@@ -3,11 +3,11 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { OpType } from '../definitions/Performance';
-import { Operation } from '../model/APIData';
+import { OperationSummary } from '../model/APIData';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { isCountableDeviceTime } from './durationBuckets';
 import { getPathBasename } from './formatting';
-import { StackTraceFrame, formatFrameLabel, getCallSiteFrame } from './stackTraceSource';
+import { StackTraceFrame, formatFrameLabel } from './stackTraceSource';
 
 export enum SourceLineGroupKind {
     LINE = 'line',
@@ -26,7 +26,9 @@ export const SOURCE_LINE_NO_FILE_LABEL = 'No file name';
 // Cannot appear in a path, so no file name can make two keys collide.
 const KEY_SEPARATOR = '\u0000';
 
-export type SourceLineOperation = Pick<Operation, 'stack_trace' | 'stack_trace_source_file_id'>;
+export type SourceLineOperation = Pick<OperationSummary, 'call_site' | 'stack_trace_source_file_id'>;
+
+type CallSite = Pick<StackTraceFrame, 'file' | 'line' | 'function'>;
 
 export interface SourceLineGroup {
     key: string;
@@ -109,11 +111,10 @@ const getTopOpCodes = (deviceTimeByOpCode: Map<string, number>): string[] =>
  *   traces, at the linked rank. So a call site only on an unlinked operation leaves this enabled
  *   while the tool refuses.
  * - Unmerged devices: this keeps a group per line per device, each a share of its device.
- * - Trace: this reads the call site from the operation list's `stack_trace`, which keeps an
+ * - Trace: this reads the call site from the operation summaries' `call_site`, which keeps an
  *   operation's last `stack_traces` row, keyed by operation and rank. The tool reads the first,
  *   so the two can differ for an operation with several traces, on one rank or several.
- * The tool's `SOURCE_LINES_NOTE` lists the rest: line 0 or past 2**31, which the tool files
- * under `no_trace`; ties in path or op code, which the tool breaks by code point and this by
+ * The tool's `SOURCE_LINES_NOTE` lists the rest: ties in path or op code, which the tool breaks by code point and this by
  * locale; `null` shares where this shows 0%; and its count of host ops among unlinked rows.
  */
 export const getSourceLineGroups = (
@@ -122,17 +123,8 @@ export const getSourceLineGroups = (
     { mergeDevices }: { mergeDevices: boolean },
 ): SourceLineGroup[] => {
     const accumulatorByKey = new Map<string, SourceLineAccumulator>();
-    // Each operation's trace is parsed once, however many rows it has.
-    const callSiteByOpId = new Map<number, StackTraceFrame | null>();
-
-    const getCallSite = (opId: number): StackTraceFrame | null => {
-        if (!callSiteByOpId.has(opId)) {
-            const operation = operationById.get(opId);
-            callSiteByOpId.set(opId, operation ? getCallSiteFrame(operation.stack_trace) : null);
-        }
-
-        return callSiteByOpId.get(opId) ?? null;
-    };
+    // The server reads the call site, so a summary's frame 0 is a lookup, not a parse. #2460
+    const getCallSite = (opId: number): CallSite | null => operationById.get(opId)?.call_site ?? null;
 
     for (const row of rows.filter((candidate) => candidate.op_type !== OpType.SIGNPOST)) {
         const opId = row.op ?? null;

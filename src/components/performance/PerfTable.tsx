@@ -27,9 +27,9 @@ import { formatPercentage, formatSize } from '../../functions/math';
 import { formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationsList } from '../../hooks/useAPI';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries } from '../../hooks/useAPI';
+import { OperationLabelSource, toOperationLabelSource } from '../../functions/stackTraceSource';
 import useSortTable from '../../hooks/useSortTable';
-import { OperationDescription } from '../../model/APIData';
 import { hiddenPerfTableColumnsAtom, hideHostOpsAtom, mergeDevicesAtom, selectedPerfRowIdAtom } from '../../store/app';
 import PerfBoundAnalysisCoverage from './PerfBoundAnalysisCoverage';
 import PerfOpCategoryBreakdown from './PerfOpCategoryBreakdown';
@@ -57,8 +57,8 @@ interface PerformanceTableProps {
     isLoading?: boolean;
     // Identifies which comparison dataset holds the active profiler report's rows. The
     // tensor-drawer trigger only renders on those rows, since op-id sync from
-    // `useOpToPerfIdFiltered()` and tensor lookups in `useOperationsList()` are both
-    // keyed to the active report. When `null` (default), `data` is the active report
+    // `useOpToPerfIdFiltered()` and the drawer's operation read are both keyed to the
+    // active report. When `null` (default), `data` is the active report
     // and triggers render on the primary rows.
     activeReportComparisonIndex?: number | null;
 }
@@ -86,7 +86,9 @@ const PerformanceTable = ({
 
     const { sortTableFields, changeSorting, sortingColumn, sortDirection } = useSortTable(null);
     const opIdsMap = useOpToPerfIdFiltered();
-    const { data: operationsList } = useOperationsList();
+    const { data: operationSummaries } = useOperationSummaries();
+    // The OP column's tooltips label an op by its id, name and call site, all in its summary.
+    const operationsList = useMemo(() => operationSummaries?.map(toOperationLabelSource), [operationSummaries]);
     const { data: npeManifest, error: npeManifestError } = useGetNPEManifest();
     const navigate = useNavigate();
 
@@ -256,7 +258,7 @@ const PerformanceTable = ({
     const cellFormattingProxy = (
         row: TypedPerfTableRow,
         column: ColumnDefinition,
-        operations?: OperationDescription[],
+        operations?: readonly OperationLabelSource[],
         highlight?: string | null,
         isFirstOfOpRun: boolean = true,
     ) => {

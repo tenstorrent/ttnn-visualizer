@@ -27,7 +27,7 @@ interface GraphCase {
 
 interface TraceCase {
     trace: string | null;
-    call_site: { file: string; line: number } | null;
+    call_site: { file: string; line: number; function: string } | null;
 }
 
 // The server sends a missing node id as null; the app's own read leaves it undefined.
@@ -56,7 +56,7 @@ describe('operation summaries', () => {
         (_, { trace, call_site: expected }) => {
             const frame = getCallSiteFrame(trace);
 
-            expect(frame ? { file: frame.file, line: frame.line } : null).toEqual(expected);
+            expect(frame ? { file: frame.file, line: frame.line, function: frame.function } : null).toEqual(expected);
         },
     );
 });

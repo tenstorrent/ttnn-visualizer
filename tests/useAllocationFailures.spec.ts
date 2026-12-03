@@ -7,11 +7,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAllocationFailures } from '../src/hooks/useAllocationFailures';
 import { Node, NodeType, OperationDescription } from '../src/model/APIData';
 import { AllocationFailureKind } from '../src/definitions/AllocationFailure';
+import { useAllocationFailureDetails } from '../src/hooks/useAPI';
 import { mockLinkedReports, resetLinkedReportMocks } from './helpers/linkedReports';
 
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
+    useAllocationFailureDetails: vi.fn(),
+    useDramFallbackMap: vi.fn(),
 }));
 
 const OUT_OF_MEMORY =
@@ -80,7 +83,7 @@ describe('useAllocationFailures', () => {
         expect(result.current.listings[0]).toMatchObject({ ranDeviceOperationCount: 1, linkedRowCount: 2 });
     });
 
-    // `useDramFallbacks` memoises on the failure map, so a merge toggle must not rebuild it.
+    // The table's enrichment memoises on the failure map, so a merge toggle must not rebuild it.
     it('keeps the failure map when only the table lookup changes', () => {
         const opIdsMap = [{ opId: 2, perfId: '2' }];
         mockLinkedReports([operation(1), failedOperation(2)], opIdsMap);
@@ -103,6 +106,8 @@ describe('useAllocationFailures', () => {
 
         expect(result.current.listings).toEqual([]);
         expect(result.current.allocationFailureByOpId.size).toBe(0);
+        // Nor asks the server for them.
+        expect(vi.mocked(useAllocationFailureDetails)).toHaveBeenCalledWith(false);
     });
 
     it('ignores errors that are not allocation failures', () => {

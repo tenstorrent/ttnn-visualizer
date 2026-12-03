@@ -30,7 +30,7 @@ import {
 } from '../src/functions/hardwareCounters';
 import { getEligiblePerfColumns } from '../src/functions/perfTableColumns';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationsList, usePerfMeta } from '../src/hooks/useAPI';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { comparisonPerformanceReportListAtom, isStackedViewAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
@@ -43,7 +43,8 @@ vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
 }));
 
@@ -97,7 +98,7 @@ beforeEach(() => {
     recordEvent.mockClear();
     (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
     (useOpToPerfIdFiltered as Mock).mockReturnValue([]);
-    (useOperationsList as Mock).mockReturnValue({ data: [] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
 });
 

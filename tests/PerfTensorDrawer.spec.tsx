@@ -8,17 +8,19 @@ import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTensorDrawer from '../src/components/performance/PerfTensorDrawer';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
-import { NO_LINKED_OPERATION_TEXT } from '../src/definitions/PerfTable';
+import { NO_LINKED_OPERATION_TEXT, OPERATION_TENSORS_UNAVAILABLE_TEXT } from '../src/definitions/PerfTable';
 import ROUTES from '../src/definitions/Routes';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useOperationsList } from '../src/hooks/useAPI';
-import { OperationDescription, Tensor } from '../src/model/APIData';
+import { useOperationDetailQuery, useOperationSummaries } from '../src/hooks/useAPI';
+import { OperationDescription, OperationDetailsData, Tensor } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
 import { selectedPerfRowIdAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
+import { toOperationSummary } from './helpers/operationSummaries';
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(),
     useReportMetadata: vi.fn().mockReturnValue({ data: undefined }),
 }));
 
@@ -81,9 +83,24 @@ const unmappedRow = makeRow({ id: 2, raw_op_code: 'Reshape', op: undefined });
 
 afterEach(cleanup);
 
+const matmulDetail = { ...matmulOp, buffers: [], buffersSummary: [], l1_sizes: [] } as OperationDetailsData;
+
+const mockDetail = (result: Partial<ReturnType<typeof useOperationDetailQuery>>) =>
+    (useOperationDetailQuery as Mock).mockImplementation((id: number | null) =>
+        id === matmulOp.id ? result : { data: undefined, isLoading: false, isError: false },
+    );
+
 beforeEach(() => {
-    (useOperationsList as Mock).mockReturnValue({ data: [matmulOp] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [toOperationSummary(matmulOp)] });
+    mockDetail({ data: matmulDetail, isLoading: false, isError: false });
 });
+
+const renderMapped = () =>
+    render(
+        <TestProviders initialAtomValues={[[selectedPerfRowIdAtom, mappedRow.id]]}>
+            <PerfTensorDrawer rows={[mappedRow]} />
+        </TestProviders>,
+    );
 
 describe('PerfTensorDrawer', () => {
     it('renders the operation link and tensor panel when the selected row maps to an op', () => {
@@ -99,13 +116,62 @@ describe('PerfTensorDrawer', () => {
         expect(screen.getByRole('button', { name: 'Memory Details' })).toBeInTheDocument();
         expect(screen.getByTestId(TEST_IDS.SHOW_OPERATION_SOURCE_BUTTON)).toBeInTheDocument();
 
-        const opLink = screen.getByRole('link', { name: /11 matmul_op \(matmul\.cpp\)/i });
+        // Labelled from the summary's call site, as the full list's `operationFileIdentifier` was.
+        const opLink = screen.getByRole('link', { name: /11 matmul_op \(matmul\.py:10\)/i });
         expect(opLink).toHaveAttribute('href', `${ROUTES.OPERATIONS}/11`);
 
         expect(screen.getByText('Inputs')).toBeInTheDocument();
         expect(screen.getByText('Outputs')).toBeInTheDocument();
         expect(screen.getByText('100')).toBeInTheDocument();
         expect(screen.getByText('101')).toBeInTheDocument();
+    });
+
+    it('reads only the selected operation, never the whole operations list', () => {
+        renderMapped();
+
+        expect(useOperationDetailQuery).toHaveBeenCalledWith(matmulOp.id);
+    });
+
+    it('requests nothing while no row is selected', () => {
+        render(
+            <TestProviders>
+                <PerfTensorDrawer rows={[mappedRow]} />
+            </TestProviders>,
+        );
+
+        expect(useOperationDetailQuery).toHaveBeenLastCalledWith(null);
+    });
+
+    it("titles the drawer from the summary while the operation's tensors load", () => {
+        mockDetail({ data: undefined, isLoading: true, isError: false });
+        renderMapped();
+
+        expect(screen.getByRole('heading', { name: /11\s+matmul_op/ })).toBeInTheDocument();
+        expect(screen.queryByText('Inputs')).not.toBeInTheDocument();
+        expect(screen.queryByText(`${OPERATION_TENSORS_UNAVAILABLE_TEXT}.`)).not.toBeInTheDocument();
+    });
+
+    it("says the tensors could not be read rather than showing none when the operation's detail fails", () => {
+        mockDetail({ data: undefined, isLoading: false, isError: true });
+        renderMapped();
+
+        expect(screen.getByText(`${OPERATION_TENSORS_UNAVAILABLE_TEXT}.`)).toBeInTheDocument();
+        expect(screen.queryByText('Inputs')).not.toBeInTheDocument();
+    });
+
+    // The whole list never carried a tensor's comparison; the operation's own detail does.
+    it("shows a tensor's PCC from the operation's detail", () => {
+        const local = { actual_pcc: 0.987654, desired_pcc: 0.99, golden_tensor_id: 1, matches: 0, tensor_id: 100 };
+        const comparison = { local } as NonNullable<Tensor['comparison']>;
+        mockDetail({
+            data: { ...matmulDetail, inputs: [{ ...tensor, comparison }] },
+            isLoading: false,
+            isError: false,
+        });
+        renderMapped();
+
+        expect(screen.getByText('Matches Locally')).toBeInTheDocument();
+        expect(screen.getByText(/0\.9877/)).toBeInTheDocument();
     });
 
     it('shows the empty-state message when the selected row has no matching operation', () => {

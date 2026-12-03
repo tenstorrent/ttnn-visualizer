@@ -197,6 +197,13 @@ _CURATED_TRACES: List[Optional[str]] = [
     '  File "/m/model.py", line \u0663, in f\n'
     + _FRAME.format(file="/m/b.py", line=6, function="f"),
     '  File "/m/model.py", line 0000000000007, in f',
+    # The function name is trimmed as JavaScript's `trim` trims: its whitespace set
+    # differs from Python's `strip()` (U+FEFF is trimmed there, U+001C is not).
+    _FRAME.format(file="/m/pad.py", line=11, function="  forward\t "),
+    _FRAME.format(file="/m/bom.py", line=12, function="\ufeffforward\u00a0"),
+    _FRAME.format(file="/m/sep.py", line=13, function="\x1cforward"),
+    _FRAME.format(file="/m/empty.py", line=14, function=""),
+    _FRAME.format(file="/m/blank.py", line=15, function="   "),
 ]
 
 

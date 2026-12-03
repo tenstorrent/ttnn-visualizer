@@ -2,12 +2,14 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { OperationDescription } from '../../model/APIData';
+import { Operation } from '../../model/APIData';
+import { OperationLabelSource } from '../../functions/stackTraceSource';
 import PerfTensorRow from './PerfTensorRow';
 
 interface PerfTensorPanelProps {
-    operation: OperationDescription;
-    operations: OperationDescription[];
+    operation: Pick<Operation, 'inputs' | 'outputs'>;
+    // What the producer and consumer links label each operation by.
+    operations: readonly OperationLabelSource[];
 }
 
 function PerfTensorPanel({ operation, operations }: PerfTensorPanelProps) {

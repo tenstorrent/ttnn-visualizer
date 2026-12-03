@@ -4,9 +4,8 @@
 
 import { useMemo } from 'react';
 import { AllocationFailure, AllocationFailureDetail, AllocationFailureListing } from '../model/AllocationFailure';
-import { getAllocationFailureDetail } from '../functions/parseAllocationFailure';
 import { isMemoryReportLinked } from '../functions/linkableDeviceOperations';
-import { useOpToPerfIdFiltered, useOperationsList } from './useAPI';
+import { useAllocationFailureDetails, useOpToPerfIdFiltered, useOperationSummaries } from './useAPI';
 
 export interface AllocationFailures {
     listings: AllocationFailureListing[];
@@ -33,7 +32,8 @@ const countLinkedRowsByOpId = (opIdsMap: OpIdsMap): Map<number, number> => {
 };
 
 /**
- * Allocation failures recorded in the active memory report, for the performance view.
+ * Allocation failures recorded in the active memory report, for the performance view. The
+ * server parses them (`GET /api/allocation-failures`), so the view downloads no captured graph.
  *
  * Empty unless the memory report is linked to the performance report: a failure from an
  * unrelated run would be blamed on this one. The link is the pinned one, so the answer
@@ -42,13 +42,14 @@ const countLinkedRowsByOpId = (opIdsMap: OpIdsMap): Map<number, number> => {
  * lookup as an argument so the route builds the per-device lookup once.
  */
 export const useAllocationFailures = (perfTableOpIdsMap: OpIdsMap): AllocationFailures => {
-    const { data: operations } = useOperationsList();
+    const { data: operationSummaries } = useOperationSummaries();
     const opIdsMap = useOpToPerfIdFiltered();
+    const isLinked = isMemoryReportLinked(operationSummaries, opIdsMap);
+    const { data: failureDetails } = useAllocationFailureDetails(isLinked);
 
-    // Apart from the row counts, so a merge toggle keeps the failure map and does not
-    // make `useDramFallbacks` rescan.
+    // Apart from the row counts, so a merge toggle keeps the failure map.
     const failures = useMemo(() => {
-        if (!isMemoryReportLinked(operations, opIdsMap)) {
+        if (!isLinked || !failureDetails?.length) {
             return null;
         }
 
@@ -56,20 +57,18 @@ export const useAllocationFailures = (perfTableOpIdsMap: OpIdsMap): AllocationFa
         const details: (AllocationFailureDetail & { ranDeviceOperationCount: number })[] = [];
         const allocationFailureByOpId = new Map<number, AllocationFailure>();
 
-        for (const operation of operations) {
-            const detail = getAllocationFailureDetail(operation);
+        for (const detail of failureDetails) {
+            const { operationId } = detail.failure;
 
-            if (detail) {
-                allocationFailureByOpId.set(operation.id, detail.failure);
-                details.push({
-                    ...detail,
-                    ranDeviceOperationCount: ranDeviceOperationCountByOpId.get(operation.id) ?? 0,
-                });
-            }
+            allocationFailureByOpId.set(operationId, detail.failure);
+            details.push({
+                ...detail,
+                ranDeviceOperationCount: ranDeviceOperationCountByOpId.get(operationId) ?? 0,
+            });
         }
 
-        return details.length > 0 ? { details, allocationFailureByOpId } : null;
-    }, [operations, opIdsMap]);
+        return { details, allocationFailureByOpId };
+    }, [isLinked, failureDetails, opIdsMap]);
 
     return useMemo(() => {
         if (!failures) {

@@ -20,7 +20,8 @@ import { MathFidelity } from '../src/definitions/MathFidelity';
 import { DeviceOperationLayoutTypes } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationsList, usePerfMeta } from '../src/hooks/useAPI';
+import { toOperationSummary } from './helpers/operationSummaries';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import {
     bufferTypeFilterListAtom,
     comparisonPerformanceReportListAtom,
@@ -47,7 +48,8 @@ vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
 }));
 
@@ -203,7 +205,7 @@ beforeEach(() => {
     recordEvent.mockClear();
     (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
     (useOpToPerfIdFiltered as Mock).mockReturnValue([]);
-    (useOperationsList as Mock).mockReturnValue({ data: [] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
 });
 
@@ -988,8 +990,8 @@ describe('PerformanceReport stacked view grouped by source line', () => {
     const LINKED_ROWS = [linkedRow('Matmul', 1, 7), linkedRow('Softmax', 2, 7)];
 
     beforeEach(() => {
-        (useOperationsList as Mock).mockReturnValue({
-            data: [{ id: 7, name: 'ttnn.matmul', stack_trace: MODEL_TRACE, stack_trace_source_file_id: null }],
+        (useOperationSummaries as Mock).mockReturnValue({
+            data: [toOperationSummary({ id: 7, name: 'ttnn.matmul', stack_trace: MODEL_TRACE })],
             isLoading: false,
         });
     });
@@ -1020,8 +1022,8 @@ describe('PerformanceReport stacked view grouped by source line', () => {
     });
 
     it('disables the option, with its reason, when the linked memory report has no stack traces', async () => {
-        (useOperationsList as Mock).mockReturnValue({
-            data: [{ id: 7, name: 'ttnn.matmul', stack_trace: null, stack_trace_source_file_id: null }],
+        (useOperationSummaries as Mock).mockReturnValue({
+            data: [toOperationSummary({ id: 7, name: 'ttnn.matmul', stack_trace: null })],
             isLoading: false,
         });
         renderReport({ data: LINKED_ROWS, stackedGroupBy: StackedGroupBy.OP });
@@ -1057,17 +1059,15 @@ describe('PerformanceReport stacked view grouped by source line', () => {
     });
 
     it('shows the skeleton, not an empty-table reason, while the operations list loads', () => {
-        (useOperationsList as Mock).mockReturnValue({ data: undefined, isLoading: true });
+        (useOperationSummaries as Mock).mockReturnValue({ data: undefined, isLoading: true });
         renderReport({ data: LINKED_ROWS, stackedGroupBy: StackedGroupBy.SOURCE_LINE });
 
         expect(screen.getByTestId(TEST_IDS.PERF_TABLE_SKELETON)).toBeInTheDocument();
     });
 
     it('explains an empty table when Source line stays selected and no trace names a Python frame', () => {
-        (useOperationsList as Mock).mockReturnValue({
-            data: [
-                { id: 7, name: 'ttnn.matmul', stack_trace: '#0 0x7f in ttnn::run()', stack_trace_source_file_id: null },
-            ],
+        (useOperationSummaries as Mock).mockReturnValue({
+            data: [toOperationSummary({ id: 7, name: 'ttnn.matmul', stack_trace: '#0 0x7f in ttnn::run()' })],
             isLoading: false,
         });
         renderReport({ data: LINKED_ROWS, stackedGroupBy: StackedGroupBy.SOURCE_LINE });
@@ -1115,15 +1115,14 @@ describe('PerformanceReport stacked view grouped by source line', () => {
     });
 
     it("keeps a filtered line's share of the whole range", () => {
-        (useOperationsList as Mock).mockReturnValue({
+        (useOperationSummaries as Mock).mockReturnValue({
             data: [
-                { id: 7, name: 'ttnn.matmul', stack_trace: MODEL_TRACE, stack_trace_source_file_id: null },
-                {
+                toOperationSummary({ id: 7, name: 'ttnn.matmul', stack_trace: MODEL_TRACE }),
+                toOperationSummary({
                     id: 8,
                     name: 'ttnn.softmax',
                     stack_trace: '  File "/m/models/head.py", line 7, in head\n    y = ttnn.softmax(a)',
-                    stack_trace_source_file_id: null,
-                },
+                }),
             ],
             isLoading: false,
         });

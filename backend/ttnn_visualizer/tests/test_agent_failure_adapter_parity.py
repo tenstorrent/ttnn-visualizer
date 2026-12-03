@@ -23,6 +23,7 @@ import pytest
 from ttnn_visualizer.agent import allocation_failures, dram_fallbacks, failures, l1_peak
 from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
 from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
+from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType, InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries
@@ -352,3 +353,45 @@ def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
     assert {fallback["signal"] for fallback in fallbacks.values()} == {
         signal.value for signal in dram_fallbacks.DramFallbackSignal
     }
+
+
+def test_the_fallbacks_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/dram-fallbacks` serves the performance view what `useDramFallbacks`
+    computed from `/api/operations` before #2460."""
+    operations = _fetch_operations(client, instance_id)
+    fallbacks = dram_fallbacks.dram_fallbacks(
+        [_fallback_operation(operation) for operation in operations],
+        _allocation_failures(operations),
+    )
+
+    served = _get(client, instance_id, "/api/dram-fallbacks")
+
+    assert served == [fallbacks[operation_id] for operation_id in sorted(fallbacks)]
+    assert served
+
+
+def test_the_failures_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/allocation-failures` serves what `getAllocationFailureDetail` computed
+    from each operation of `/api/operations` before #2460."""
+    operations = _fetch_operations(client, instance_id)
+    expected = [
+        {
+            "operation_id": operation["id"],
+            "operation_name": operation["name"],
+            "failure": failure,
+            "failed_device_operations": failed_device_operation_names(
+                operation["device_operations"]
+            ),
+        }
+        for operation in operations
+        if (failure := _allocation_failures([operation]).get(operation["id"]))
+    ]
+
+    served = _get(client, instance_id, "/api/allocation-failures")
+
+    assert served == expected
+    assert served

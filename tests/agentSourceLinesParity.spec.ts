@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { SourceLineGroupKind, SourceLineOperation, getSourceLineGroups } from '../src/functions/perfSourceLines';
+import { getCallSiteFrame } from '../src/functions/stackTraceSource';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { indexedCases } from './helpers/parityGolden';
 import golden from './data/agentSourceLinesParity.json';
@@ -44,9 +45,9 @@ describe('getSourceLineGroups', () => {
             const operationById = new Map<number, SourceLineOperation>(
                 Object.entries(stackTraces).map(([id, trace]) => [
                     Number(id),
-                    // The API sends null for an operation with no trace, which `stack_trace`'s type
-                    // admits once #2368 lands.
-                    { stack_trace: trace as SourceLineOperation['stack_trace'], stack_trace_source_file_id: null },
+                    // The app reads the call site as the summaries serve it: `getCallSiteFrame`,
+                    // which `operationSummariesParity` holds the server to.
+                    { call_site: getCallSiteFrame(trace), stack_trace_source_file_id: null },
                 ]),
             );
             const typed = enrichRowData(rows as PerfTableRow[], opIdsMap, null);

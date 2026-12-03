@@ -11,7 +11,7 @@ import { BoundType, ColumnDefinition, ColumnKeys, RepeatCacheOutcome } from '../
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { isFlagEnabled } from './getServerConfig';
 import { MIN_TOTAL_PERCENT } from '../definitions/PerfHeuristics';
-import { OperationDescription } from '../model/APIData';
+import { OperationLabelSource } from './stackTraceSource';
 import { formatMemorySize, formatPercentage, formatSize, toSecondsPretty } from './math';
 import { formatNonZeroShareOfTotal, formatOperationLabel } from './formatting';
 import ROUTES from '../definitions/Routes';
@@ -66,7 +66,7 @@ const KERNEL_CRITICAL_PATH_SHARE = 0.9;
 export const formatCell = (
     row: TypedPerfTableRow,
     column: ColumnDefinition,
-    operations?: OperationDescription[],
+    operations?: readonly OperationLabelSource[],
     highlight?: string | null,
     isFirstOfOpRun: boolean = true,
 ): JSX.Element | string => {
@@ -708,7 +708,7 @@ export function evaluateFidelity(
     return ['unknown', `Using ${mathFidelity} for ${input0Datatype}/${input1Datatype} => ${outputDatatype}`];
 }
 
-export function getOperationDetails(operations: OperationDescription[], id: number) {
+export function getOperationDetails(operations: readonly OperationLabelSource[], id: number) {
     const matchingOp = operations?.find((op) => op.id === id);
 
     return matchingOp ? formatOperationLabel(matchingOp.name, matchingOp.operationFileIdentifier) : '';

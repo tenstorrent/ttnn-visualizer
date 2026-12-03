@@ -2,12 +2,9 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { useMemo } from 'react';
-import { AllocationFailure } from '../model/AllocationFailure';
 import { DramFallback } from '../model/DramFallback';
-import { getDramFallbacks } from '../functions/getDramFallbacks';
 import { isMemoryReportLinked } from '../functions/linkableDeviceOperations';
-import { useOpToPerfIdFiltered, useOperationsList } from './useAPI';
+import { useDramFallbackMap, useOpToPerfIdFiltered, useOperationSummaries } from './useAPI';
 
 const EMPTY_RESULT: Map<number, DramFallback> = new Map<number, DramFallback>();
 
@@ -17,17 +14,14 @@ const EMPTY_RESULT: Map<number, DramFallback> = new Map<number, DramFallback>();
  * Empty unless the memory report is linked to the performance report, as for
  * `useAllocationFailures`: a fallback from an unrelated run would be blamed on this one,
  * and nothing reading the map should have to re-check the link itself.
- * Takes the failures as an argument so they are parsed once.
+ * The server infers them (`GET /api/dram-fallbacks`), allocation failures included, so the
+ * view downloads no operation's tensors or arguments.
  */
-export const useDramFallbacks = (
-    allocationFailureByOpId: Map<number, AllocationFailure>,
-): Map<number, DramFallback> => {
-    const { data: operations } = useOperationsList();
-    // Only whether the reports link matters here, not the mapping, so a re-match does not rescan.
-    const isLinked = isMemoryReportLinked(operations, useOpToPerfIdFiltered());
+export const useDramFallbacks = (): Map<number, DramFallback> => {
+    const { data: operationSummaries } = useOperationSummaries();
+    // Only whether the reports link matters here, not the mapping, so a re-match does not refetch.
+    const isLinked = isMemoryReportLinked(operationSummaries, useOpToPerfIdFiltered());
+    const { data: fallbacks } = useDramFallbackMap(isLinked);
 
-    return useMemo(
-        () => (isLinked && operations ? getDramFallbacks(operations, allocationFailureByOpId) : EMPTY_RESULT),
-        [isLinked, operations, allocationFailureByOpId],
-    );
+    return isLinked && fallbacks ? fallbacks : EMPTY_RESULT;
 };

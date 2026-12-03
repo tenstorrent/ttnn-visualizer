@@ -13,7 +13,7 @@ import { PERF_HEURISTIC_FLAG_DEFINITIONS, PerfHeuristicFlag } from '../src/defin
 import { HIGH_DISPATCH_THRESHOLD_US, OpType } from '../src/definitions/Performance';
 import { OperationCategories } from '../src/definitions/StackedPerfTable';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationsList, usePerfMeta } from '../src/hooks/useAPI';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import { hiddenPerfTableColumnsAtom, selectedPerfRowIdAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
@@ -28,7 +28,8 @@ vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
 }));
 
@@ -98,7 +99,7 @@ beforeEach(() => {
     (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
     // Reset per test: a value left by an earlier test would make results depend on run order.
     (useOpToPerfIdFiltered as Mock).mockReturnValue([]);
-    (useOperationsList as Mock).mockReturnValue({ data: [] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
 });
 

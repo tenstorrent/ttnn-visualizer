@@ -24,6 +24,12 @@ import zstd
 from flask import Blueprint, Response, abort, current_app, jsonify, request, session
 from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.agent.bounds import GraphTooLargeError
+from ttnn_visualizer.agent.failures import (
+    report_allocation_failures,
+    report_dram_fallbacks,
+)
+from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
@@ -650,6 +656,68 @@ def operation_summaries(instance: Instance):
         except UnreadableOperationGraphError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(summaries), mimetype="application/json")
+
+
+def _agent_rank_scope(
+    db: DatabaseQueries, rank: int
+) -> Tuple[Optional[RankScope], Any]:
+    """The agent's scope for `rank`, for a route that serves an agent port's answer,
+    else the response refusing it: 422 for a nonzero rank on a report with no rank
+    column, as the other routes answer, and 400 for a rank the report does not hold,
+    which `rank_scope` refuses where the others answer empty."""
+    rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+    if rejected is not None:
+        return None, rejected
+    try:
+        return rank_scope(db, rank), None
+    except ValueError as error:
+        return None, response_bad_request(str(error))
+
+
+@api.route("/allocation-failures", methods=["GET"])
+@with_instance
+@timer
+def allocation_failures_list(instance: Instance):
+    """Every allocation failure in the memory report, with the device operations whose
+    launch it stopped. #2460
+
+    The answer is `report_allocation_failures`, the agent's port of the app's
+    `getAllocationFailureDetail`, uncapped. It lets the performance view show failures
+    without downloading every operation's captured graph from `GET /operations`.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        try:
+            failures = report_allocation_failures(db, scope)
+        except GraphTooLargeError as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(failures), mimetype="application/json")
+
+
+@api.route("/dram-fallbacks", methods=["GET"])
+@with_instance
+@timer
+def dram_fallbacks_list(instance: Instance):
+    """Every likely L1-to-DRAM fallback in the memory report, in operation id order. #2460
+
+    The answer is `report_dram_fallbacks`, the agent's port of the app's
+    `getDramFallbacks`, uncapped, with the allocation failures it reads folded in on
+    the server. It reads every operation's arguments and tensors, but no captured graph.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        report = report_dram_fallbacks(db, scope)
+        fallbacks = [
+            report.by_operation_id[operation_id]
+            for operation_id in sorted(report.by_operation_id)
+        ]
+        return Response(orjson.dumps(fallbacks), mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])
