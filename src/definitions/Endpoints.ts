@@ -20,6 +20,7 @@ enum Endpoints {
     MLIR = '/api/mlir',
     OPERATION_BUFFERS = '/api/operation-buffers',
     OPERATIONS_LIST = '/api/operations',
+    OPERATION_SUMMARIES = '/api/operation-summaries',
     PERFORMANCE = '/api/performance',
     PERFORMANCE_COMPARISON_CANDIDATES = '/api/performance/comparison-candidates',
     PERFORMANCE_COUNTERS = '/api/performance/counters',

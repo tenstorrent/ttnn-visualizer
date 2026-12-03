@@ -19,7 +19,7 @@ const apiState = vi.hoisted(() => ({
 
 vi.mock('../src/hooks/useAPI', () => ({
     useGetDeviceOperationListPerf: () => apiState.matchedOperations,
-    useOperationsList: () => apiState.operations,
+    useOperationSummaries: () => apiState.operations,
     useDevices: () => apiState.devices,
     useLinkedPerformanceReport: () => apiState.performance,
     // Link status is a property of the reports, not of how the performance tab is

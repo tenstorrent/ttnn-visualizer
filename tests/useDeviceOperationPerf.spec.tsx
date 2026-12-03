@@ -31,7 +31,7 @@ const OPERATION_ID = 4;
 const givenMatches = (mappingsByOpId: Map<number, DeviceOperationMapping[]>) =>
     vi.mocked(useGetDeviceOperationListPerfByOpId).mockReturnValue(mappingsByOpId);
 
-const scopeMapping = (startNodeId: number, row: PerfTableRow | undefined): DeviceOperationMapping => ({
+const scopeMapping = (startNodeId: number | null, row: PerfTableRow | undefined): DeviceOperationMapping => ({
     name: row?.raw_op_code ?? 'PermuteDeviceOperation',
     id: OPERATION_ID,
     operationName: 'ttnn.cumsum',
@@ -82,6 +82,17 @@ describe('useDeviceOperationPerf', () => {
         givenMatches(new Map([[OPERATION_ID, [scopeMapping(101, undefined), scopeMapping(105, secondPermute)]]]));
 
         expect([...renderPerf().rowByStartNodeId.keys()]).toEqual([105]);
+    });
+
+    // The summaries send `null` for a scope whose start node has no id. No node can look it up,
+    // but its row stays matched: only the keyed map leaves it out.
+    it('leaves out a matched device operation whose scope has no start node id', () => {
+        givenMatches(new Map([[OPERATION_ID, [scopeMapping(null, firstPermute), scopeMapping(105, secondPermute)]]]));
+
+        const perf = renderPerf();
+
+        expect([...perf.rowByStartNodeId.keys()]).toEqual([105]);
+        expect(perf.rowByStartNodeId.get(105)).toMatchObject({ id: 7 });
     });
 
     it('says whether a performance report is selected, which tells a missing one from a failed read', () => {

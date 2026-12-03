@@ -927,8 +927,7 @@ def critical_path(
 
 ROUND_TRIP_SHARD_SPEC_CAVEAT = (
     "A tensor's state is its layout, buffer type and memory layout. Shard specs are "
-    "not compared, because the memory config parser reads only the older "
-    "`ShardSpec(...)` form, so a chain that changes the shard grid or shape and "
+    "not compared, so a chain that changes the shard grid or shape and "
     "changes it back under the same memory layout is not found, and a chain that "
     "ends under the same memory layout with another shard grid or shape is listed, "
     "though it changed the shards."
