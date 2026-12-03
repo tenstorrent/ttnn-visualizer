@@ -18,7 +18,8 @@ import { useOperationDetailQuery, useOperationSummaries } from '../../hooks/useA
 import { selectedPerfRowIdAtom } from '../../store/app';
 import PerfTensorPanel from './PerfTensorPanel';
 import SourceFileButton from '../operation-details/SourceFileButton';
-import { extractOperationSourceData, toOperationLabelSource } from '../../functions/stackTraceSource';
+import { extractOperationSourceData } from '../../functions/stackTraceSource';
+import useOperationLabels from '../../hooks/useOperationLabels';
 
 interface PerfTensorDrawerProps {
     rows: TypedPerfTableRow[];
@@ -28,7 +29,8 @@ function PerfTensorDrawer({ rows }: PerfTensorDrawerProps) {
     const [selectedPerfRowId, setSelectedPerfRowId] = useAtom(selectedPerfRowIdAtom);
     const { data: operationSummaries } = useOperationSummaries();
     // The producer and consumer links label each operation by its summary. #2460
-    const operations = useMemo(() => (operationSummaries ?? []).map(toOperationLabelSource), [operationSummaries]);
+    const operationLabels = useOperationLabels();
+    const operations = useMemo(() => [...(operationLabels?.values() ?? [])], [operationLabels]);
     const navigate = useNavigate();
 
     const selectedRow = rows.find((row) => row.id === selectedPerfRowId) ?? null;

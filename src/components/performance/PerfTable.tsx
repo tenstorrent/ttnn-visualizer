@@ -27,8 +27,9 @@ import { formatPercentage, formatSize } from '../../functions/math';
 import { formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries } from '../../hooks/useAPI';
-import { OperationLabelSource, toOperationLabelSource } from '../../functions/stackTraceSource';
+import { useGetNPEManifest, useOpToPerfIdFiltered } from '../../hooks/useAPI';
+import useOperationLabels from '../../hooks/useOperationLabels';
+import { OperationLabelSource } from '../../functions/stackTraceSource';
 import useSortTable from '../../hooks/useSortTable';
 import { hiddenPerfTableColumnsAtom, hideHostOpsAtom, mergeDevicesAtom, selectedPerfRowIdAtom } from '../../store/app';
 import PerfBoundAnalysisCoverage from './PerfBoundAnalysisCoverage';
@@ -86,9 +87,8 @@ const PerformanceTable = ({
 
     const { sortTableFields, changeSorting, sortingColumn, sortDirection } = useSortTable(null);
     const opIdsMap = useOpToPerfIdFiltered();
-    const { data: operationSummaries } = useOperationSummaries();
     // The OP column's tooltips label an op by its id, name and call site, all in its summary.
-    const operationsList = useMemo(() => operationSummaries?.map(toOperationLabelSource), [operationSummaries]);
+    const operationLabels = useOperationLabels();
     const { data: npeManifest, error: npeManifestError } = useGetNPEManifest();
     const navigate = useNavigate();
 
@@ -258,7 +258,7 @@ const PerformanceTable = ({
     const cellFormattingProxy = (
         row: TypedPerfTableRow,
         column: ColumnDefinition,
-        operations?: readonly OperationLabelSource[],
+        operations?: ReadonlyMap<number, OperationLabelSource>,
         highlight?: string | null,
         isFirstOfOpRun: boolean = true,
     ) => {
@@ -380,7 +380,7 @@ const PerformanceTable = ({
                                             {cellFormattingProxy(
                                                 row,
                                                 h,
-                                                operationsList,
+                                                operationLabels,
                                                 filters?.[h.key],
                                                 isFirstOfOpRun,
                                             )}
@@ -424,7 +424,7 @@ const PerformanceTable = ({
                                                             formatCell(
                                                                 subRow,
                                                                 h,
-                                                                operationsList,
+                                                                operationLabels,
                                                                 filters?.[h.key],
                                                                 true,
                                                             )}

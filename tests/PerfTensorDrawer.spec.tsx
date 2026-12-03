@@ -159,6 +159,15 @@ describe('PerfTensorDrawer', () => {
         expect(screen.queryByText('Inputs')).not.toBeInTheDocument();
     });
 
+    it("never shows another operation's tensors under the selected operation", () => {
+        mockDetail({ data: { ...matmulDetail, id: 99 }, isLoading: false, isError: false });
+        renderMapped();
+
+        expect(screen.getByRole('heading', { name: /11\s+matmul_op/ })).toBeInTheDocument();
+        expect(screen.queryByText('Inputs')).not.toBeInTheDocument();
+        expect(screen.queryByText(`${OPERATION_TENSORS_UNAVAILABLE_TEXT}.`)).not.toBeInTheDocument();
+    });
+
     // The whole list never carried a tensor's comparison; the operation's own detail does.
     it("shows a tensor's PCC from the operation's detail", () => {
         const local = { actual_pcc: 0.987654, desired_pcc: 0.99, golden_tensor_id: 1, matches: 0, tensor_id: 100 };

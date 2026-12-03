@@ -125,6 +125,26 @@ def test_a_held_rank_is_read(client, make_report, route):
     assert response.get_json() == []
 
 
+# Operation 2 failed on rank 1 only.
+_RANKED_FAILURE_REPORT = (
+    "INSERT INTO operations VALUES (2, 'ttnn.conv2d', 1.0, 0);"
+    "INSERT INTO operations VALUES (2, 'ttnn.conv2d', 1.0, 1);"
+    f"INSERT INTO captured_graph VALUES (2, '{_FAILED_GRAPH}');"
+    "INSERT INTO errors VALUES "
+    f"(2, 'ttnn.conv2d', 'TT_THROW', '{_OUT_OF_MEMORY}', '', '', 1);"
+)
+
+
+@pytest.mark.parametrize("rank, expected_ids", [("0", []), ("1", [2])])
+def test_each_rank_reads_its_own_failures(client, make_report, rank, expected_ids):
+    instance_id = make_report(_RANKED_FAILURE_REPORT, schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, _FAILURES, rank=rank)
+
+    assert response.status_code == HTTPStatus.OK
+    assert [entry["operation_id"] for entry in response.get_json()] == expected_ids
+
+
 def test_a_failed_graph_past_the_guard_is_unprocessable(
     client, make_report, monkeypatch
 ):
@@ -153,3 +173,68 @@ def test_only_failed_operations_graphs_are_read(client, make_report, monkeypatch
 
     assert _get(client, instance_id, _FAILURES).status_code == HTTPStatus.OK
     assert read_ids == [[2]]
+
+
+def test_failed_graphs_are_read_in_batches(client, make_report, monkeypatch):
+    graphs = {
+        operation_id: json.dumps(
+            [
+                _node("function_start", f"ttnn::op{operation_id}"),
+                _node("function_start", f"Op{operation_id}DeviceOperation"),
+            ]
+        )
+        for operation_id in (1, 2, 3)
+    }
+    instance_id = make_report(
+        "".join(
+            f"INSERT INTO operations VALUES ({operation_id}, 'ttnn.op', 1.0);"
+            f"INSERT INTO captured_graph VALUES ({operation_id}, '{graph}');"
+            "INSERT INTO errors VALUES "
+            f"({operation_id}, 'ttnn.op', 'TT_THROW', '{_OUT_OF_MEMORY}', '', '');"
+            for operation_id, graph in graphs.items()
+        ),
+        schema_sql=SCHEMA_V2_1,
+    )
+    read_ids = []
+    real_graphs = failures._graphs
+
+    def _recording_graphs(queries, scope, reader, operation_ids=None):
+        read_ids.append(operation_ids)
+        return real_graphs(queries, scope, reader, operation_ids)
+
+    monkeypatch.setattr(failures, "_graphs", _recording_graphs)
+    monkeypatch.setattr(failures, "IDS_PER_READ", 1)
+
+    response = _get(client, instance_id, _FAILURES)
+
+    assert response.status_code == HTTPStatus.OK
+    assert read_ids == [[1], [2], [3]]
+    assert {
+        entry["operation_id"]: entry["failed_device_operations"]
+        for entry in response.get_json()
+    } == {
+        operation_id: [f"Op{operation_id}DeviceOperation"] for operation_id in (1, 2, 3)
+    }
+
+
+@pytest.mark.parametrize(
+    "graph_row",
+    ["INSERT INTO captured_graph VALUES (2, 'not json');", ""],
+    ids=["unreadable", "missing"],
+)
+def test_a_failure_without_a_readable_graph_names_no_device_operation(
+    client, make_report, graph_row
+):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (2, 'ttnn.conv2d', 1.0);"
+        + graph_row
+        + "INSERT INTO errors VALUES "
+        f"(2, 'ttnn.conv2d', 'TT_THROW', '{_OUT_OF_MEMORY}', '', '');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id, _FAILURES)
+
+    assert response.status_code == HTTPStatus.OK
+    [entry] = response.get_json()
+    assert entry["failed_device_operations"] == []

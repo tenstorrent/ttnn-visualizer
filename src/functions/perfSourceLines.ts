@@ -114,8 +114,9 @@ const getTopOpCodes = (deviceTimeByOpCode: Map<string, number>): string[] =>
  * - Trace: this reads the call site from the operation summaries' `call_site`, which keeps an
  *   operation's last `stack_traces` row, keyed by operation and rank. The tool reads the first,
  *   so the two can differ for an operation with several traces, on one rank or several.
- * The tool's `SOURCE_LINES_NOTE` lists the rest: ties in path or op code, which the tool breaks by code point and this by
- * locale; `null` shares where this shows 0%; and its count of host ops among unlinked rows.
+ * The tool's `SOURCE_LINES_NOTE` lists the rest: ties in path or op code, which the tool breaks
+ * by code point and this by locale; `null` shares where this shows 0%; and its count of host ops
+ * among unlinked rows.
  */
 export const getSourceLineGroups = (
     rows: TypedPerfTableRow[],
