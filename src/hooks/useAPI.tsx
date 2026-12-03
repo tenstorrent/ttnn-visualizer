@@ -49,7 +49,7 @@ import { getDeviceRowOpIds } from '../functions/deviceRowOpIds';
 import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
-import countRunAllocations from '../functions/countRunAllocations';
+import getRunAllocations from '../functions/getRunAllocations';
 import {
     PerformanceReportParams,
     getDeviceMetaQueryKey,
@@ -1033,7 +1033,7 @@ const reportSideFilter = (kind: SettledReportKind, keepComparisons = false): Que
 const resetDerivedReportCaches = (kind: SettledReportKind) => {
     if (kind === ReportKind.PROFILER) {
         getDeviceOperationOrderCandidates.reset();
-        countRunAllocations.reset();
+        getRunAllocations.reset();
     }
 
     getDeviceOperationListPerf.reset();

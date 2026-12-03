@@ -32,7 +32,7 @@ import { getSourceFileAvailabilityQueryKey } from '../src/functions/sourceFileAv
 import { ReportLocation } from '../src/definitions/Reports';
 import { NPE_QUERY_KEY } from '../src/definitions/NPEData';
 import sumLinkedReportDeviceTimeUs from '../src/functions/linkedReportDeviceTime';
-import countRunAllocations from '../src/functions/countRunAllocations';
+import getRunAllocations from '../src/functions/getRunAllocations';
 import { makeRawPerfRow } from './helpers/perfRowFixtures';
 
 const MEMORY_PATH = '/reports/memory-a';
@@ -100,7 +100,7 @@ const cachedKeys = (queryClient: QueryClient) =>
 
 afterEach(() => {
     sumLinkedReportDeviceTimeUs.reset();
-    countRunAllocations.reset();
+    getRunAllocations.reset();
 });
 
 describe('dropReportCaches', () => {
@@ -334,13 +334,13 @@ describe('dropReportCaches', () => {
     );
 
     it('releases the counted allocations on a memory report switch, and keeps them on a performance one', () => {
-        const runData: Parameters<typeof countRunAllocations> = [[], [], [], []];
-        const counted = countRunAllocations(...runData);
+        const runData: Parameters<typeof getRunAllocations> = [[], [], [], []];
+        const counted = getRunAllocations(...runData);
 
         dropReportCaches(new QueryClient(), ReportKind.PERFORMANCE);
-        expect(countRunAllocations(...runData)).toBe(counted);
+        expect(getRunAllocations(...runData)).toBe(counted);
 
         dropReportCaches(new QueryClient(), ReportKind.PROFILER);
-        expect(countRunAllocations(...runData)).not.toBe(counted);
+        expect(getRunAllocations(...runData)).not.toBe(counted);
     });
 });

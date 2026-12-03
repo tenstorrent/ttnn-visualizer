@@ -11,6 +11,7 @@ import {
     applyReportQueryLifetimes,
 } from '../src/functions/reportQueryLifetimes';
 import { MLIR_QUERY_KEY } from '../src/definitions/MLIRData';
+import getRunAllocations from '../src/functions/getRunAllocations';
 import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
@@ -25,6 +26,7 @@ import {
 
 afterEach(() => {
     vi.useRealTimers();
+    getRunAllocations.reset();
 });
 
 // Reads a query once through an observer, as a mounted hook would, then lets go of it.
@@ -34,6 +36,17 @@ const readAndRelease = async (queryClient: QueryClient, queryKey: QueryKey) => {
 
     await vi.advanceTimersByTimeAsync(0);
     unsubscribe();
+};
+
+// As `readAndRelease`, serving the given payload, which it returns.
+const readAndReleaseData = async <T>(queryClient: QueryClient, queryKey: QueryKey, data: T): Promise<T> => {
+    const observer = new QueryObserver(queryClient, { queryKey, queryFn: () => data, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+
+    return data;
 };
 
 describe('applyReportQueryLifetimes', () => {
@@ -107,5 +120,39 @@ describe('applyReportQueryLifetimes', () => {
 
         expect(queryClient.getQueryDefaults([DEVICE_META_QUERY_KEY]).gcTime).toBeUndefined();
         expect(queryClient.getQueryDefaults([DEVICES_QUERY_KEY]).gcTime).toBeUndefined();
+    });
+
+    it('releases the counted allocations when the client evicts a buffers query they derive from', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyReportQueryLifetimes(queryClient);
+
+        const l1 = await readAndReleaseData(queryClient, [BUFFERS_BY_OPERATION_QUERY_KEY, 1, '/reports/r'], []);
+        await readAndReleaseData(queryClient, [TENSORS_QUERY_KEY, '/reports/r'], []);
+        const runData: Parameters<typeof getRunAllocations> = [[], l1, [], []];
+        const counted = getRunAllocations(...runData);
+
+        queryClient.removeQueries({ queryKey: [TENSORS_QUERY_KEY] });
+        expect(getRunAllocations(...runData)).toBe(counted);
+
+        await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS);
+        expect(queryClient.getQueryCache().find({ queryKey: [BUFFERS_BY_OPERATION_QUERY_KEY] })).toBeUndefined();
+        expect(getRunAllocations(...runData)).not.toBe(counted);
+    });
+
+    it('releases the counted allocations when a query they derive from is removed outright', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyReportQueryLifetimes(queryClient);
+
+        const operations = await readAndReleaseData(queryClient, [OPERATIONS_QUERY_KEY, '/reports/r'], []);
+        const runData: Parameters<typeof getRunAllocations> = [operations, [], [], []];
+        const counted = getRunAllocations(...runData);
+
+        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY] });
+
+        expect(getRunAllocations(...runData)).not.toBe(counted);
     });
 });

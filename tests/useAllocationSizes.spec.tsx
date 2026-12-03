@@ -5,7 +5,7 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AllocationKind } from '../src/definitions/AllocationSizes';
-import countRunAllocations from '../src/functions/countRunAllocations';
+import getRunAllocations from '../src/functions/getRunAllocations';
 import { useBuffers, useOperationsList } from '../src/hooks/useAPI';
 import { useAllocationSizes } from '../src/hooks/useAllocationSizes';
 import { BuffersByOperation, NodeType } from '../src/model/APIData';
@@ -57,7 +57,7 @@ const makeOperations = () => [
     },
 ];
 
-/** Mocks the four queries, and returns the operations it served so a test can serve them again. */
+/** Mocks the four queries, and returns the data it served so a test can serve it again. */
 const mockQueries = (overridesByType: Partial<Record<BufferType, QueryState>> = {}, operations: QueryState = {}) => {
     const buffersByType = makeBuffersByType();
     const defaultOperations = makeOperations();
@@ -78,12 +78,12 @@ const mockQueries = (overridesByType: Partial<Record<BufferType, QueryState>> = 
         ...operations,
     } as never);
 
-    return { operations: defaultOperations };
+    return { operations: defaultOperations, buffersByType };
 };
 
 describe('useAllocationSizes', () => {
     beforeEach(() => vi.clearAllMocks());
-    afterEach(() => countRunAllocations.reset());
+    afterEach(() => getRunAllocations.reset());
 
     it('reads each buffer type into its own kind, merges devices and adds the circular buffers', () => {
         mockQueries();
@@ -110,18 +110,27 @@ describe('useAllocationSizes', () => {
         expect(second).toBe(first);
     });
 
-    it('counts again when one buffer query brings new data for the same operations', () => {
-        const { operations } = mockQueries();
+    it('counts again when only the L1 query brings new data', () => {
+        const { operations, buffersByType } = mockQueries();
         const { result, rerender } = renderHook(() => useAllocationSizes());
         const before = result.current.allocations;
+        const sizesOf = (kind: AllocationKind) =>
+            result.current.allocations?.filter((allocation) => allocation.kind === kind).map(({ size }) => size);
 
-        mockQueries({ [BufferType.L1]: { data: snapshot(BufferType.L1, [[100, 8192, 0]]) } }, { data: operations });
+        mockQueries(
+            {
+                [BufferType.L1]: { data: snapshot(BufferType.L1, [[100, 8192, 0]]) },
+                [BufferType.L1_SMALL]: { data: buffersByType[BufferType.L1_SMALL] },
+                [BufferType.DRAM]: { data: buffersByType[BufferType.DRAM] },
+            },
+            { data: operations },
+        );
         rerender();
 
         expect(result.current.allocations).not.toBe(before);
-        expect(
-            result.current.allocations?.filter(({ kind }) => kind === AllocationKind.L1).map(({ size }) => size),
-        ).toEqual([8192]);
+        expect(sizesOf(AllocationKind.L1)).toEqual([8192]);
+        expect(sizesOf(AllocationKind.L1_SMALL)).toEqual([16]);
+        expect(sizesOf(AllocationKind.DRAM)).toEqual([4096]);
     });
 
     it('takes the tensor from the operation a buffer first appears at', () => {

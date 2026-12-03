@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { AxiosError } from 'axios';
-import countRunAllocations from '../functions/countRunAllocations';
+import getRunAllocations from '../functions/getRunAllocations';
 import { Allocation } from '../model/AllocationSizes';
 import { BufferType } from '../model/BufferType';
 import { useBuffers, useOperationsList } from './useAPI';
@@ -32,8 +32,8 @@ export const useAllocationSizes = (): AllocationSizesState => {
     const l1Small = l1SmallQuery.data;
     const dram = dramQuery.data;
 
-    // The tab unmounts whenever another one opens, so the count is shared per report rather than kept per mount.
-    const allocations = operations && l1 && l1Small && dram ? countRunAllocations(operations, l1, l1Small, dram) : null;
+    // The tab unmounts whenever another one opens, so the count is kept across mounts rather than per mount.
+    const allocations = operations && l1 && l1Small && dram ? getRunAllocations(operations, l1, l1Small, dram) : null;
 
     return { allocations, isLoading, error };
 };

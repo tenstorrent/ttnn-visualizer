@@ -580,6 +580,8 @@ Two consequences worth knowing before touching this. Pinning `tracingMode` **add
 
 `useMemo` caches per hook invocation. A derived value read by several hooks *and* by one component instance per virtualised row is therefore recomputed once per consumer, even though every consumer sees the same query data — an O(rows) match plus a flatMap, per row.
 
+`useMemo` also dies with its component. A whole-report pass behind a single consumer that unmounts often is the other case that pays: the buffer summary renders only its active tab, so the Allocation sizes tab would recount the run on every return. `getRunAllocations` (`src/functions/getRunAllocations.ts`) keeps that count across mounts.
+
 `src/functions/memoiseLatest.ts` is a module-level cache of one, keyed on reference-equal arguments:
 
 `src/hooks/useAPI.tsx`
@@ -596,6 +598,8 @@ Three constraints come with it:
 - **Every argument must come from a source all consumers share** — a query result, not a per-caller `useMemo`. A cache of one degrades to *no* cache when two live callers pass different arguments, and then hands each a fresh identity, invalidating every downstream `useMemo` keyed on the result. Note the `EMPTY_PERF_RETURN.report` fallback above rather than `data?.report ?? []`: a fresh `[]` per render would miss the cache every time.
 - **Results are shared, so treat them as immutable.** Sorting or pushing in place corrupts every other consumer's view. Copy first (`useSortTable` does).
 - **The cache outlives the query data.** Drop a report's queries through `dropReportCaches(queryClient, kind)` rather than a bare `removeQueries` or `queryClient.clear()`. It resets these caches with them; without that, the previous report's rows stay reachable from module state for the lifetime of the page. A new cache goes into the matching side's reset there.
+
+A single-consumer cache has no reader to keep its queries alive once its component unmounts, so `gcTime` evicts them after 30 seconds while the cache would still pin their payloads. `getRunAllocations` therefore also resets when the client removes a query its cached arguments came from, through the query-cache subscription `applyReportQueryLifetimes` sets up.
 
 ---
 
