@@ -6,7 +6,7 @@ import { Button, InputGroup, NumberRange, RangeSlider, Size, Tooltip } from '@bl
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import { useLocation } from 'react-router';
-import { startTransition, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
@@ -37,7 +37,7 @@ import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
 import getResponseError from '../functions/getResponseError';
 import { isRefusedSignpostRange } from '../functions/getErrorStatus';
-import { clampSelectionToRange } from '../functions/perfRangeSelection';
+import { indexOpPerfLinks, mapOperationRangeToPerf, mapPerfRangeToOperation } from '../functions/perfRangeSelection';
 import { PERFORMANCE_LOAD_FAILED } from '../definitions/Performance';
 import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
@@ -55,11 +55,6 @@ function Range() {
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
     const [signpostRange, setSignpostRange] = useAtom(filterBySignpostAtom);
     const hasSignpostRange = signpostRange.some((signpost) => signpost !== null);
-    // The exact range object the user last committed on each track. A sync effect carries a change
-    // to the linked track only when the committed atom is that object, so it cannot skip a user
-    // step, whatever order a transition and its effects land in, nor echo its own linked write back.
-    const userOpRangeRef = useRef<NumberRange | null>(null);
-    const userPerfRangeRef = useRef<NumberRange | null>(null);
 
     const { data: operations } = useOperationSummaries();
     const { data: perfData, error: perfDataError } = usePerformanceReport(activeReportFolderName);
@@ -76,34 +71,41 @@ function Range() {
     const perfMin = perfRange?.[0];
     const perfMax = perfRange?.[1];
 
+    // Lookups for the linked-range mapping, which runs on every committed drag step
+    const opPerfLinkIndex = useMemo(() => (isInSync ? indexOpPerfLinks(opIdsMap) : null), [isInSync, opIdsMap]);
+
+    // A user change to one track carries onto the other in the same update, so a linked drag step
+    // renders once: inside the slider's transition while dragging, urgently for a typed value.
+    // Resets and writes from outside the slider set each atom on its own and carry nothing over.
     const commitPerformanceRange = useCallback(
         (value: NumberRange) => {
-            userPerfRangeRef.current = value;
             setSelectedPerformanceRange(value);
+
+            if (opPerfLinkIndex && operationRange) {
+                setSelectedOperationRange((current) =>
+                    current ? mapPerfRangeToOperation(value, opPerfLinkIndex, operationRange, current) : current,
+                );
+            }
         },
-        [setSelectedPerformanceRange],
+        [setSelectedPerformanceRange, setSelectedOperationRange, opPerfLinkIndex, operationRange],
     );
     const commitOperationRange = useCallback(
         (value: NumberRange) => {
-            userOpRangeRef.current = value;
             setSelectedOperationRange(value);
+
+            if (opPerfLinkIndex && perfRange) {
+                setSelectedPerformanceRange((current) =>
+                    current ? mapOperationRangeToPerf(value, opPerfLinkIndex, perfRange, current) : current,
+                );
+            }
         },
-        [setSelectedOperationRange],
+        [setSelectedOperationRange, setSelectedPerformanceRange, opPerfLinkIndex, perfRange],
     );
     const performanceSlider = useTransitionalRange(selectedPerformanceRange, commitPerformanceRange, perfRange);
     const operationSlider = useTransitionalRange(selectedOperationRange, commitOperationRange, operationRange);
 
     const shownPerformanceRange = performanceSlider.value ?? selectedPerformanceRange;
     const shownOperationRange = operationSlider.value ?? selectedOperationRange;
-
-    // Exact-match lookups for the sync effects, which run on every committed drag step; the first
-    // entry per id wins. An op with no matched perf row keeps its entry, whose `perfId` is
-    // `undefined`, so the op-to-perf lookup falls through to the nearest-match reduce. That entry
-    // keys `opEntryByPerfId` on `NaN`, which no selected perf id equals.
-    // `getOpIdByPerfId` in `enrichPerfRowData.ts` maps the same data with the opposite tie rule
-    // (last wins, string keys). Unifying them would move a handle or a table's linked op.
-    const opEntryByOpId = useMemo(() => indexFirstById(opIdsMap, (entry) => entry.opId), [opIdsMap]);
-    const opEntryByPerfId = useMemo(() => indexFirstById(opIdsMap, (entry) => Number(entry.perfId)), [opIdsMap]);
 
     const operationById = useMemo(() => indexFirstById(operations, (operation) => operation.id), [operations]);
     const perfRowById = useMemo(() => indexFirstById(perfData?.report, (row) => parseInt(row.id, 10)), [perfData]);
@@ -171,106 +173,6 @@ function Range() {
             setSelectedPerformanceRange(perfRange);
         }
     }, [perfRange, setPerformanceRange, setSelectedPerformanceRange]);
-
-    useEffect(() => {
-        if (
-            isInSync &&
-            selectedOperationRange &&
-            perfRange &&
-            selectedPerformanceRange &&
-            selectedOperationRange === userOpRangeRef.current
-        ) {
-            userOpRangeRef.current = null;
-
-            const [rangeMin, rangeMax] = perfRange;
-            // Try to find matching perfIds for the selected operation range
-            const matchMin =
-                opEntryByOpId.get(selectedOperationRange[0])?.perfId ??
-                opIdsMap.reduce((prev, curr) =>
-                    Math.abs((curr.opId ?? 0) - selectedOperationRange[0]) <
-                    Math.abs((prev.opId ?? 0) - selectedOperationRange[0])
-                        ? curr
-                        : prev,
-                ).perfId;
-            const matchMax =
-                opEntryByOpId.get(selectedOperationRange[1])?.perfId ??
-                opIdsMap.reduce((prev, curr) =>
-                    Math.abs((curr.opId ?? 0) - selectedOperationRange[1]) <
-                    Math.abs((prev.opId ?? 0) - selectedOperationRange[1])
-                        ? curr
-                        : prev,
-                ).perfId;
-
-            const updatedMin =
-                Number(matchMin) ||
-                (selectedOperationRange[0] < opIdsMap[0].opId ? rangeMin : selectedPerformanceRange[0]);
-            const updatedMax =
-                Number(matchMax) ||
-                (selectedOperationRange[1] > opIdsMap[opIdsMap.length - 1].opId
-                    ? rangeMax
-                    : selectedPerformanceRange[1]);
-
-            // A transition, like the drag that triggered it, so a linked tick stays interruptible
-            startTransition(() =>
-                setSelectedPerformanceRange(clampSelectionToRange(updatedMin, updatedMax, rangeMin, rangeMax)),
-            );
-        }
-        // Runs only when the operation selection changes: re-running on a new mapping or perf range
-        // would replay a stale user change, and the lookups only change together with `opIdsMap`
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isInSync, selectedOperationRange]);
-
-    // No `clampSelectionToRange` in this direction, unlike its sibling above. The
-    // forward effect maps into the perf track, whose bounds come from the *view*
-    // report while the ids come from the link-pinned one, so a mapped id can land
-    // outside a narrowed view. Here both sides come from the operations list —
-    // every `opId` in `opIdsMap` is one of its ids, and the fallbacks are the track's
-    // own ends — so the result is inside the track by construction.
-    useEffect(() => {
-        if (
-            isInSync &&
-            selectedOperationRange &&
-            operationRange &&
-            perfRange &&
-            selectedPerformanceRange &&
-            selectedPerformanceRange === userPerfRangeRef.current
-        ) {
-            userPerfRangeRef.current = null;
-            const [opRangeMin, opRangeMax] = operationRange;
-            // Try to find matching opIds for the selected performance range
-            const matchMin =
-                opEntryByPerfId.get(selectedPerformanceRange[0])?.opId ??
-                opIdsMap.reduce((prev, curr) =>
-                    Math.abs(Number(curr.perfId) - selectedPerformanceRange[0]) <
-                    Math.abs(Number(prev.perfId) - selectedPerformanceRange[0])
-                        ? curr
-                        : prev,
-                ).opId;
-            const matchMax =
-                opEntryByPerfId.get(selectedPerformanceRange[1])?.opId ??
-                opIdsMap.reduce((prev, curr) =>
-                    Math.abs(Number(curr.perfId) - selectedPerformanceRange[1]) <
-                    Math.abs(Number(prev.perfId) - selectedPerformanceRange[1])
-                        ? curr
-                        : prev,
-                ).opId;
-
-            const updatedMin =
-                matchMin ||
-                (selectedPerformanceRange[0] < Number(opIdsMap?.[0]?.perfId ?? 0)
-                    ? opRangeMin
-                    : selectedOperationRange[0]);
-            const updatedMax =
-                matchMax ||
-                (selectedPerformanceRange[1] > Number(opIdsMap?.[opIdsMap.length - 1]?.perfId ?? 0)
-                    ? opRangeMax
-                    : selectedOperationRange[1]);
-
-            startTransition(() => setSelectedOperationRange([updatedMin, updatedMax]));
-        }
-        // Runs only when the performance selection changes, for the same reason as its sibling above
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isInSync, selectedPerformanceRange]);
 
     useEffect(() => {
         if (!perfDataError || !activePerformanceReport) {
