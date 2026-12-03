@@ -221,11 +221,11 @@ const usePerfReportFiltering = ({
             };
         }
 
+        // Unlike the branch above, only the primary row is held to the per-dataset filters: aligned
+        // rows share an index, so the primary row stands for it.
         const sourceRowSet = hasPerDatasetFilters
             ? new Set(sortAndFilterPerfTableData(processedRows, { filters: filtersWithoutOpCode }))
             : null;
-        // Unlike the branch above, only the primary row is held to the per-dataset filters: aligned
-        // rows share an index, so the primary row stands for it.
         const alignedDatasets = [processedRows, ...processedComparisonRows];
         const keepRowMask = processedRows.map((row, index) => {
             if (sourceRowSet && !sourceRowSet.has(row)) {
