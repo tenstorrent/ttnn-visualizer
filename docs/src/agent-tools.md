@@ -705,7 +705,7 @@ with no linked operation form one `unlinked` group, counted by why in
 `unlinked_by_reason`: host ops, which the application's stacked table hides by default,
 and rows past the end of the memory report capture. Rows whose operation recorded no stack
 trace, or none naming a frame, form one `no_trace` group, and its count is in the caveat;
-so does a frame at line 0 or past 2³¹, which the application groups as a line of its own.
+so does a frame at line 0 or past 2³¹, as the application files them.
 An operation with several stack traces is filed under its first, where the application's
 operations list keeps its last. The application's table also follows its range slider, so
 its shares match these only over the same rows. Groups with equal device time are ordered

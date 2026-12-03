@@ -2,22 +2,28 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { Button, Drawer, DrawerSize, Intent } from '@blueprintjs/core';
+import { Button, Drawer, DrawerSize, Intent, Spinner, SpinnerSize } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { useAtom } from 'jotai';
+import { useMemo } from 'react';
 import { useNavigate } from 'react-router';
 import 'styles/components/PerfTensorDrawer.scss';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import ROUTES from '../../definitions/Routes';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { StackTraceLanguage } from '../../definitions/StackTrace';
-import { NO_LINKED_OPERATION_TEXT } from '../../definitions/PerfTable';
+import {
+    NO_LINKED_OPERATION_TEXT,
+    OPERATION_TENSORS_LOADING_TEXT,
+    OPERATION_TENSORS_UNAVAILABLE_TEXT,
+} from '../../definitions/PerfTable';
 import isValidNumber from '../../functions/isValidNumber';
-import { useOperationsList } from '../../hooks/useAPI';
+import { useOperationDetailQuery, useOperationSummaries } from '../../hooks/useAPI';
 import { selectedPerfRowIdAtom } from '../../store/app';
 import PerfTensorPanel from './PerfTensorPanel';
 import SourceFileButton from '../operation-details/SourceFileButton';
-import { extractOperationSourceData } from '../../functions/stackTraceSource';
+import { summarySourceData } from '../../functions/stackTraceSource';
+import useOperationLabels from '../../hooks/useOperationLabels';
 
 interface PerfTensorDrawerProps {
     rows: TypedPerfTableRow[];
@@ -25,14 +31,27 @@ interface PerfTensorDrawerProps {
 
 function PerfTensorDrawer({ rows }: PerfTensorDrawerProps) {
     const [selectedPerfRowId, setSelectedPerfRowId] = useAtom(selectedPerfRowIdAtom);
-    const { data: operations = [] } = useOperationsList();
+    const { data: operationSummaries } = useOperationSummaries();
+    // The producer and consumer links label each operation by its summary. #2460
+    const operationLabels = useOperationLabels();
+    const operations = useMemo(() => [...(operationLabels?.values() ?? [])], [operationLabels]);
     const navigate = useNavigate();
 
     const selectedRow = rows.find((row) => row.id === selectedPerfRowId) ?? null;
     const matchedOperation = isValidNumber(selectedRow?.op)
-        ? (operations.find((operation) => operation.id === selectedRow.op) ?? null)
+        ? (operationSummaries?.find((operation) => operation.id === selectedRow.op) ?? null)
         : null;
-    const matchedOperationSourceData = matchedOperation ? extractOperationSourceData(matchedOperation) : null;
+    // Only the selected operation's tensors and trace, read once a row is picked; a null id
+    // requests nothing. Shares its cache with the Operation Details route.
+    const {
+        data: operationDetail,
+        isLoading: isDetailLoading,
+        isError: isDetailError,
+    } = useOperationDetailQuery(matchedOperation?.id ?? null);
+    const loadedDetail = matchedOperation && operationDetail?.id === matchedOperation.id ? operationDetail : null;
+    // From the summary, so the button shows before the detail loads and if it fails; its file,
+    // line and source file id are all the same trace's.
+    const matchedOperationSourceData = matchedOperation ? summarySourceData(matchedOperation) : null;
 
     const handleClose = () => {
         setSelectedPerfRowId(null);
@@ -82,10 +101,23 @@ function PerfTensorDrawer({ rows }: PerfTensorDrawerProps) {
                             )}
                         </p>
 
-                        <PerfTensorPanel
-                            operation={matchedOperation}
-                            operations={operations}
-                        />
+                        {loadedDetail && (
+                            <PerfTensorPanel
+                                operation={loadedDetail}
+                                operations={operations}
+                            />
+                        )}
+                        {!loadedDetail && isDetailLoading && (
+                            <Spinner
+                                size={SpinnerSize.SMALL}
+                                aria-label={OPERATION_TENSORS_LOADING_TEXT}
+                            />
+                        )}
+                        {!loadedDetail && isDetailError && (
+                            <p className='perf-tensor-drawer-empty'>
+                                <em>{OPERATION_TENSORS_UNAVAILABLE_TEXT}.</em>
+                            </p>
+                        )}
                     </>
                 ) : (
                     <p className='perf-tensor-drawer-empty'>

@@ -201,6 +201,9 @@ export const LOCKED_PERF_COLUMN_KEYS: ColumnKeys[] = [ColumnKeys.Id, ColumnKeys.
 // The tensor drawer's disabled reason and its empty state, for a row no memory report operation launched.
 // No full stop: the reason is a tooltip fragment, and the empty state adds its own.
 export const NO_LINKED_OPERATION_TEXT = 'No linked memory report operation for this row';
+// The drawer's tensor section when its operation's detail did not load. No full stop, as above.
+export const OPERATION_TENSORS_LOADING_TEXT = "Loading the operation's tensors";
+export const OPERATION_TENSORS_UNAVAILABLE_TEXT = "Could not load this operation's tensors";
 
 export const DISPLAY_COLUMNS_LABEL = 'Display columns';
 

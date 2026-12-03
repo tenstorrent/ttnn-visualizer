@@ -144,7 +144,8 @@ export interface TypedPerfTableRow extends Omit<
     // The linked operation's recorded allocation failure. The row itself ran: only an
     // earlier device operation of a failed operation has a perf row.
     allocation_failure: AllocationFailure | null;
-    // The linked operation's likely DRAM fallback, inferred by `getDramFallbacks`.
+    // The linked operation's likely DRAM fallback, from `GET /api/dram-fallbacks`: the server's
+    // port of `getDramFallbacks`.
     dram_fallback: DramFallback | null;
     heuristicFlags?: PerfHeuristicFlag[];
     heuristicFlagDetails?: Partial<Record<PerfHeuristicFlag, string>>;

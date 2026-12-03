@@ -18,12 +18,15 @@ import { QueryClient, QueryClientProvider, QueryKey } from '@tanstack/react-quer
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    useAllocationFailureDetails,
     useBufferChunks,
     useBuffers,
     useDevices,
+    useDramFallbackMap,
     useGetClusterDescription,
     useGetL1SmallMarker,
     useOperationBuffers,
+    useOperationDetailQuery,
     useOperationDetails,
     useOperationSummaries,
     useOperationsList,
@@ -33,6 +36,8 @@ import {
     useTensors,
 } from '../src/hooks/useAPI';
 import {
+    ALLOCATION_FAILURES_QUERY_KEY,
+    DRAM_FALLBACKS_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_SUMMARIES_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
@@ -71,6 +76,8 @@ const BODIES: Record<string, unknown> = {
     [Endpoints.OPERATION_SUMMARIES]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
     [Endpoints.REPORT_METADATA]: {},
     [Endpoints.DEVICES]: [{ device_id: 0 }],
+    [Endpoints.ALLOCATION_FAILURES]: [],
+    [Endpoints.DRAM_FALLBACKS]: [],
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
     [Endpoints.MESH_DESCRIPTOR]: { chips: {} },
 };
@@ -103,6 +110,17 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
         () => useOperationDetails(OPERATION_ID),
         ['get-operation-detail', OPERATION_ID, REMOTE_REPORT.path],
     ],
+    [
+        'useOperationDetailQuery',
+        () => useOperationDetailQuery(OPERATION_ID),
+        ['get-operation-detail', OPERATION_ID, REMOTE_REPORT.path],
+    ],
+    [
+        'useAllocationFailureDetails',
+        () => useAllocationFailureDetails(true),
+        [ALLOCATION_FAILURES_QUERY_KEY, REMOTE_REPORT.path],
+    ],
+    ['useDramFallbackMap', () => useDramFallbackMap(true), [DRAM_FALLBACKS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportMetadata', () => useReportMetadata(), [REPORT_METADATA_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportSourceFiles', () => useReportSourceFiles(), ['get-report-source-files', REMOTE_REPORT.path]],
     [

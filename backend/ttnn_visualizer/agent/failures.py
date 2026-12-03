@@ -446,20 +446,72 @@ def _report_operations(
     )
 
 
-def _failure_by_operation_id(
+def _attached_failures(
     queries: DatabaseQueries, scope: RankScope, operations: List[Operation]
-) -> Dict[int, Dict]:
+) -> List[Tuple[Operation, Dict]]:
+    """Each operation whose attached error is an allocation failure, with it, in the
+    order given."""
     records = _error_records(queries, scope)
     if not records:
-        return {}
+        return []
     attached = select_errors_by_operation(records, operations)
-    failures: Dict[int, Dict] = {}
+    failures: List[Tuple[Operation, Dict]] = []
     for operation in operations:
         error = attached.get(error_key(operation))
         failure = _allocation_failure(error.error_message if error else None)
         if failure is not None:
-            failures[operation.operation_id] = failure
+            failures.append((operation, failure))
     return failures
+
+
+def _failure_by_operation_id(
+    queries: DatabaseQueries, scope: RankScope, operations: List[Operation]
+) -> Dict[int, Dict]:
+    return {
+        operation.operation_id: failure
+        for operation, failure in _attached_failures(queries, scope, operations)
+    }
+
+
+def report_allocation_failures(
+    queries: DatabaseQueries, scope: RankScope
+) -> List[Dict[str, object]]:
+    """Every allocation failure at the rank, in operation id order, with the device
+    operations whose launch it stopped. #2460
+
+    Uncapped, unlike `errors`: `GET /api/allocation-failures` serves it to the app,
+    whose `getAllocationFailureDetail` it restates. Only failed operations' graphs are
+    read, behind the `ensure_graph_readable` guard; an unreadable one names no failed
+    device operation, as `errors` reads it. A message is parsed only as far as
+    `MAX_PARSED_MESSAGE_CHARS`, where the app parses it whole.
+    """
+    failures = _attached_failures(queries, scope, _operations(queries, scope))
+    if not failures:
+        return []
+    entries: List[Dict[str, object]] = []
+    # Each batch's graphs are reduced to its entries before the next is read, so the
+    # guard bounds what is held at once, not only each read.
+    for start in range(0, len(failures), IDS_PER_READ):
+        batch = failures[start : start + IDS_PER_READ]
+        graphs = _graphs(
+            queries,
+            scope,
+            "allocation failures",
+            operation_ids=[operation.operation_id for operation, _ in batch],
+        )
+        entries.extend(
+            {
+                "operation_id": operation.operation_id,
+                "operation_name": operation.name,
+                "failure": failure,
+                "failed_device_operations": failed_device_operation_names(
+                    _graph_for(graphs, operation)
+                ),
+            }
+            for operation, failure in batch
+        )
+        del graphs
+    return entries
 
 
 class DramFallbackReport(NamedTuple):
@@ -1228,6 +1280,7 @@ __all__ = [
     "late_deallocations",
     "operation_failure_fields",
     "read_call_sites",
+    "report_allocation_failures",
     "report_dram_fallbacks",
     "report_l1_peak",
     "report_late_deallocations",

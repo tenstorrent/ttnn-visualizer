@@ -23,6 +23,7 @@ from ttnn_visualizer.agent.captured_graph import (
     UnreadableGraphError,
     parse_graph,
 )
+from ttnn_visualizer.agent.js_values import js_trim
 from ttnn_visualizer.agent.scope_outcomes import (
     FUNCTION_END,
     FUNCTION_START,
@@ -51,7 +52,7 @@ MAX_GRAPH_LENGTH = 16 * 1024 * 1024
 # as well as CR and LF, and its `\d` is ASCII only.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _TRACE_FRAME = re.compile(
-    r'[ \t]*File "([^"]*)", line ([0-9]+), in [^\n\r\u2028\u2029]*'
+    r'[ \t]*File "([^"]*)", line ([0-9]+), in ([^\n\r\u2028\u2029]*)'
 )
 # A line past any file's is the trace's text, as `failures._call_site` bounds it, and an
 # integer this wide would not fit the response.
@@ -143,8 +144,10 @@ def summarise_graph(raw: object) -> Optional[GraphSummary]:
 
 
 def call_site(trace: object) -> Optional[Dict[str, object]]:
-    """`{file, line}` of frame 0, as `getCallSiteFrame` in `src/functions/stackTraceSource.ts`
-    finds it: the first line, split where the app splits, that is a frame.
+    """`{file, line, function}` of frame 0, as `getCallSiteFrame` in
+    `src/functions/stackTraceSource.ts` finds it: the first line, split where the app
+    splits, that is a frame. The function is the text after `, in `, trimmed as
+    JavaScript's `trim` does.
 
     Read one line at a time and stopping there, as the app does. A frame on line 0 or
     past `2**31` is no call site here, where the app would label it; no real trace has
@@ -162,7 +165,11 @@ def call_site(trace: object) -> Optional[Dict[str, object]]:
             line = int(digits) if len(digits) < 12 else _MAX_SOURCE_LINE
             if not 0 < line < _MAX_SOURCE_LINE:
                 return None
-            return {"file": match.group(1), "line": line}
+            return {
+                "file": match.group(1),
+                "line": line,
+                "function": js_trim(match.group(3)),
+            }
         if line_break is None:
             return None
         start = line_break.end()

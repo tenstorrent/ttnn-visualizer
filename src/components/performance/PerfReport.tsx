@@ -73,12 +73,11 @@ import { SignpostSelectType } from '../../definitions/Performance';
 import { AllocationFailureListing } from '../../model/AllocationFailure';
 import { getHardwareCountersSwitchHint, hasHardwareCounterColumns } from '../../functions/hardwareCounters';
 import { HARDWARE_COUNTERS_SWITCH_LABEL } from '../../definitions/HardwareCounters';
-import { useOperationsList } from '../../hooks/useAPI';
+import { useOperationSummaries } from '../../hooks/useAPI';
 import indexFirstById from '../../functions/indexFirstById';
 import { SourceLineGroup, getSourceLineGroups, isSourceLineGroupMatch } from '../../functions/perfSourceLines';
 import { TEST_IDS } from '../../definitions/TestIds';
 import SourceLinePerfTable from './SourceLinePerfTable';
-import { getCallSiteFrame } from '../../functions/stackTraceSource';
 import { sumStackedDeviceTime } from '../../functions/stackedPerfFunctions';
 
 interface PerformanceReportProps {
@@ -294,17 +293,14 @@ const PerformanceReport = ({
         [comparisonStackedData, comparisonIndex],
     );
 
-    const { data: operations, isLoading: isLoadingOperations } = useOperationsList();
-    // Judged on the whole report rather than the range: `some` stops at the first call site, so
-    // only a report with no traces parses every operation.
+    const { data: operations, isLoading: isLoadingOperations } = useOperationSummaries();
+    // Judged on the whole report rather than the range.
     const sourceLineUnavailableReason = useMemo(() => {
         if (!hasLinkedOperations) {
             return SOURCE_LINE_UNLINKED;
         }
 
-        return operations?.some((operation) => getCallSiteFrame(operation.stack_trace) !== null)
-            ? null
-            : SOURCE_LINE_NO_TRACES;
+        return operations?.some((operation) => operation.call_site !== null) ? null : SOURCE_LINE_NO_TRACES;
     }, [hasLinkedOperations, operations]);
     const isSourceLineAvailable = sourceLineUnavailableReason === null;
     const operationById = useMemo(() => indexFirstById(operations, (operation) => operation.id), [operations]);

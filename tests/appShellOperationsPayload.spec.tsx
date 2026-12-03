@@ -8,6 +8,9 @@
  * the whole operations list, which carries every captured graph and stack trace: at tens of
  * thousands of operations that list costs every route seconds and gigabytes, or cannot load at
  * all. #2460
+ *
+ * The Performance route is held to the same: it reads per-op findings from the routes that send
+ * only them.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -16,8 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FooterInfobar from '../src/components/FooterInfobar';
 import ReportLinkRecorder from '../src/components/ReportLinkRecorder';
 import ReportLoadRecorder from '../src/components/ReportLoadRecorder';
+import Performance from '../src/routes/Performance';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
+import { TEST_IDS } from '../src/definitions/TestIds';
 import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { REPORTS_LINKED_TOOLTIP, REPORTS_UNLINKED_TOOLTIP } from '../src/definitions/ReportLinks';
 import { ReportLocation } from '../src/definitions/Reports';
@@ -47,7 +52,8 @@ vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => {
     };
 });
 
-vi.mock('../src/functions/getServerConfig.ts', () => ({
+vi.mock('../src/functions/getServerConfig.ts', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../src/functions/getServerConfig.ts')>()),
     default: () => ({ SERVER_MODE: false, BASE_PATH: '/', REPORT_DATA_DIRECTORY: '/data/reports' }),
 }));
 
@@ -121,6 +127,22 @@ const serveReports = (rawOpCodes: string[]) =>
             return answer({});
         }
 
+        if (url === Endpoints.ALLOCATION_FAILURES) {
+            return answer([
+                {
+                    operation_id: 2,
+                    operation_name: 'ttnn.softmax',
+                    failure: {
+                        kind: 'circular_buffers_beyond_l1',
+                        core_range: '{[(x=0,y=0) - (x=7,y=7)]}',
+                        circular_buffer_region_end: 1600000,
+                        max_l1_bytes: 1499136,
+                    },
+                    failed_device_operations: ['SoftmaxDeviceOperation'],
+                },
+            ]);
+        }
+
         return answer([]);
     });
 
@@ -137,6 +159,20 @@ const renderShell = () =>
             <FooterInfobar />
             <ReportLinkRecorder />
             <ReportLoadRecorder />
+        </TestProviders>,
+    );
+
+const renderPerformanceRoute = () =>
+    render(
+        <TestProviders
+            initialAtomValues={[
+                [activeProfilerReportAtom, MEMORY_REPORT],
+                [activePerformanceReportAtom, PERFORMANCE_REPORT],
+                [profilerReportLocationAtom, ReportLocation.LOCAL],
+                [performanceReportLocationAtom, ReportLocation.LOCAL],
+            ]}
+        >
+            <Performance />
         </TestProviders>,
     );
 
@@ -169,6 +205,37 @@ describe('the app shell', () => {
 
         expect(await screen.findByRole('img', { name: REPORTS_UNLINKED_TOOLTIP })).toBeInTheDocument();
         await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_SUMMARIES));
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+});
+
+// The route the issue was filed from: it shows per-op findings (allocation failures, DRAM
+// fallbacks, source lines, the tensor drawer) but no operation's graph, so it reads them from
+// routes that send only what it shows.
+describe('the performance route', () => {
+    it('reads failures and fallbacks from their routes, never the whole operations list', async () => {
+        serveReports(['MatmulDeviceOperation', 'SoftmaxDeviceOperation', 'UnaryDeviceOperation']);
+        renderPerformanceRoute();
+
+        await waitFor(() => {
+            expect(requestedUrls()).toContain(Endpoints.ALLOCATION_FAILURES);
+            expect(requestedUrls()).toContain(Endpoints.DRAM_FALLBACKS);
+        });
+        // The server's answer reaches the view, failed device operation and all.
+        expect(await screen.findByTestId(TEST_IDS.PERF_ALLOCATION_FAILURE_SUMMARY)).toHaveTextContent(
+            'SoftmaxDeviceOperation',
+        );
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+
+    it('asks for neither when the reports do not link', async () => {
+        serveReports(['MatmulDeviceOperation', 'ConcatDeviceOperation', 'UnaryDeviceOperation']);
+        renderPerformanceRoute();
+
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_SUMMARIES));
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.DEVICES));
+        expect(requestedUrls()).not.toContain(Endpoints.ALLOCATION_FAILURES);
+        expect(requestedUrls()).not.toContain(Endpoints.DRAM_FALLBACKS);
         expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
     });
 });

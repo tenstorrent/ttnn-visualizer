@@ -115,7 +115,7 @@ def test_it_summarises_every_operation_in_id_order(client, make_report):
                 "id": 2,
                 "name": "ttnn.add",
                 "rank": 0,
-                "call_site": {"file": "/m/model.py", "line": 42},
+                "call_site": {"file": "/m/model.py", "line": 42, "function": "forward"},
                 "stack_trace_source_file_id": 7,
                 "device_operation_names": ["BinaryDeviceOperation"],
                 "linkable_device_operations": {
@@ -240,7 +240,11 @@ def test_another_rank_reads_rank_zero_graph_and_trace_from_unranked_tables(
     [summary] = _summaries(client, instance_id, rank="1")["operations"]
 
     assert summary["rank"] == 1
-    assert summary["call_site"] == {"file": "/m/model.py", "line": 9}
+    assert summary["call_site"] == {
+        "file": "/m/model.py",
+        "line": 9,
+        "function": "forward",
+    }
     assert summary["device_operation_names"] == ["BinaryDeviceOperation"]
 
 
@@ -331,7 +335,11 @@ def test_a_report_from_before_source_files_has_no_source_file_ids(client, make_r
 
     [summary] = _summaries(client, instance_id)["operations"]
 
-    assert summary["call_site"] == {"file": "/m/model.py", "line": 3}
+    assert summary["call_site"] == {
+        "file": "/m/model.py",
+        "line": 3,
+        "function": "forward",
+    }
     assert summary["stack_trace_source_file_id"] is None
 
 

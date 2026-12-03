@@ -66,7 +66,8 @@ export interface OperationSummary {
     id: number;
     name: string;
     rank: number;
-    call_site: { file: string; line: number } | null;
+    /** Frame 0 of the stack trace, as `getCallSiteFrame` reads it; `function` is trimmed. */
+    call_site: { file: string; line: number; function: string } | null;
     stack_trace_source_file_id: number | null;
     device_operation_names: string[];
     linkable_device_operations: {
@@ -110,15 +111,16 @@ export interface Tensor {
     device_addresses?: (number | null)[];
     producerOperation?: Operation;
     operationIdentifier?: string;
+    // Either side can be absent: the server sends only the comparisons the report recorded.
     comparison: {
-        global: {
+        global?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;
             matches: number;
             tensor_id: number;
         };
-        local: {
+        local?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;

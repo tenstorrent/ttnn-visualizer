@@ -8,7 +8,8 @@ import { getLastConsumerLink, getOperationLink } from '../OperationLinks';
 import isValidNumber from '../../functions/isValidNumber';
 import { formatMemorySize, getMemoryAddress } from '../../functions/math';
 import { ShardSpec } from '../../model/MemoryConfig';
-import { OperationDescription, Tensor } from '../../model/APIData';
+import { Tensor } from '../../model/APIData';
+import { OperationLabelSource } from '../../functions/stackTraceSource';
 import { BufferTypeLabel } from '../../model/BufferType';
 import { showHexAtom } from '../../store/app';
 import GoldenTensorComparisonIndicator from '../GoldenTensorComparisonIndicator';
@@ -17,7 +18,7 @@ import MemoryTag from '../MemoryTag';
 
 export interface PerfTensorRowProps {
     tensor: Tensor;
-    operations: OperationDescription[];
+    operations: readonly OperationLabelSource[];
     label: string;
 }
 
@@ -107,19 +108,21 @@ function PerfTensorRow({ tensor, operations, label }: PerfTensorRowProps) {
 
                     {tensor.comparison ? (
                         <>
-                            <tr>
-                                <th>Matches Locally</th>
-                                <td>
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.actual_pcc}
-                                        label='Actual PCC:'
-                                    />
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.desired_pcc}
-                                        label='Desired PCC:'
-                                    />
-                                </td>
-                            </tr>
+                            {tensor.comparison.local ? (
+                                <tr>
+                                    <th>Matches Locally</th>
+                                    <td>
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.actual_pcc}
+                                            label='Actual PCC:'
+                                        />
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.desired_pcc}
+                                            label='Desired PCC:'
+                                        />
+                                    </td>
+                                </tr>
+                            ) : null}
 
                             {tensor.comparison.global ? (
                                 <tr>
