@@ -5,6 +5,7 @@
 import { useMemo } from 'react';
 import { AllocationFailure, AllocationFailureDetail, AllocationFailureListing } from '../model/AllocationFailure';
 import { isMemoryReportLinked } from '../functions/linkableDeviceOperations';
+import { OpPerfLink } from '../model/DeviceOperationMapping';
 import { useAllocationFailureDetails, useOpToPerfIdFiltered, useOperationSummaries } from './useAPI';
 
 export interface AllocationFailures {
@@ -17,9 +18,7 @@ const EMPTY_RESULT: AllocationFailures = Object.freeze({
     allocationFailureByOpId: new Map<number, AllocationFailure>(),
 });
 
-type OpIdsMap = ReturnType<typeof useOpToPerfIdFiltered>;
-
-const countLinkedRowsByOpId = (opIdsMap: OpIdsMap): Map<number, number> => {
+const countLinkedRowsByOpId = (opIdsMap: OpPerfLink[]): Map<number, number> => {
     const countByOpId = new Map<number, number>();
 
     for (const { opId, perfId } of opIdsMap) {
@@ -41,7 +40,7 @@ const countLinkedRowsByOpId = (opIdsMap: OpIdsMap): Map<number, number> => {
  * lookup, so with devices unmerged the count matches the rows the table flags. Takes that
  * lookup as an argument so the route builds the per-device lookup once.
  */
-export const useAllocationFailures = (perfTableOpIdsMap: OpIdsMap): AllocationFailures => {
+export const useAllocationFailures = (perfTableOpIdsMap: OpPerfLink[]): AllocationFailures => {
     const { data: operationSummaries } = useOperationSummaries();
     const opIdsMap = useOpToPerfIdFiltered();
     const isLinked = isMemoryReportLinked(operationSummaries, opIdsMap);

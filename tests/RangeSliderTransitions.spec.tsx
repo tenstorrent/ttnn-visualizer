@@ -62,6 +62,8 @@ const probe = {
     renderCostMs: 0,
     // Each performance range the probe committed, in order
     committed: [] as string[],
+    // Both ranges at every commit, read in a layout effect so no commit is missed
+    layouts: [] as string[],
     // Runs in the probe's layout effect, after a commit and before that commit's passive effects
     onLayout: null as ((performance: string) => void) | null,
 };
@@ -83,6 +85,10 @@ function RangeProbe() {
     useLayoutEffect(() => {
         probe.onLayout?.(performanceRange);
     }, [performanceRange]);
+
+    useLayoutEffect(() => {
+        probe.layouts.push(`performance: ${performanceRange}; operation: ${operationRange}`);
+    }, [performanceRange, operationRange]);
 
     useEffect(() => {
         probe.committed.push(performanceRange);
@@ -140,6 +146,7 @@ beforeEach(() => {
     mocks.opToPerfIds = [];
     probe.renderCostMs = 0;
     probe.committed = [];
+    probe.layouts = [];
     probe.onLayout = null;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -197,7 +204,7 @@ it('keeps slow views following a continuous drag', async () => {
     await waitUntil(() => getProbeText().includes(`performance: ${steps + 1}-60`));
 });
 
-it('keeps a linked operation range in step when a drag step lands before the last one’s effects', async () => {
+it('keeps a linked operation range in step when a drag step lands before the last one has settled', async () => {
     mocks.operationRange = [10, 69];
     mocks.deviceOperations = mocks.linkedOpToPerfIds;
     mocks.opToPerfIds = mocks.linkedOpToPerfIds;
@@ -220,4 +227,23 @@ it('keeps a linked operation range in step when a drag step lands before the las
     await wait(50);
 
     expect(getProbeText()).toBe('performance: 3-60; operation: 12-69');
+});
+
+it('commits a linked drag step to both tracks in the same render', async () => {
+    mocks.operationRange = [10, 69];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    renderRange();
+    await waitUntil(() => getPerformanceMinHandle() !== null && getProbeText().includes('operation: 10-69'));
+
+    pressRight();
+
+    // Perf id 2 belongs to op 11
+    await waitUntil(() => getProbeText().includes('performance: 2-60'));
+    await wait(50);
+
+    expect(getProbeText()).toBe('performance: 2-60; operation: 11-69');
+    // A linked write in a later update would first commit the performance step on its own
+    expect(probe.layouts).not.toContain('performance: 2-60; operation: 10-69');
 });

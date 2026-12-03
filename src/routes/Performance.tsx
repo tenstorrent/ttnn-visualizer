@@ -182,7 +182,7 @@ export default function Performance() {
         [opCodeOptions],
     );
 
-    // Prefer the user's selected range, but don't wait on RangeSlider's sync effect — when
+    // Prefer the user's selected range, but don't wait on RangeSlider's initialising effect — when
     // selectedRange is still null (or left over from a disjoint prior report) fall back to
     // the report's full span so we never flash "No data to display" after the skeleton.
     //
