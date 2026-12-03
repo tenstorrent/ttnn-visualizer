@@ -81,7 +81,9 @@ function Range() {
         (value: NumberRange) => {
             setSelectedPerformanceRange(value);
 
-            if (opPerfLinkIndex && operationRange) {
+            // Only while the view report has loaded: a perf track that is reloading is about to be
+            // reset to its new range, and nothing would reset an operation range moved meanwhile
+            if (opPerfLinkIndex && operationRange && perfRange) {
                 setSelectedOperationRange((current) =>
                     current
                         ? keepIfUnchanged(
@@ -92,7 +94,7 @@ function Range() {
                 );
             }
         },
-        [setSelectedPerformanceRange, setSelectedOperationRange, opPerfLinkIndex, operationRange],
+        [setSelectedPerformanceRange, setSelectedOperationRange, opPerfLinkIndex, operationRange, perfRange],
     );
     const commitOperationRange = useCallback(
         (value: NumberRange) => {

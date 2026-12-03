@@ -12,6 +12,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useAtomValue, useSetAtom } from 'jotai';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Range from '../src/components/RangeSlider';
 import ROUTES from '../src/definitions/Routes';
@@ -45,9 +46,16 @@ vi.mock('../src/hooks/useAPI', () => ({
     usePerformanceReport: () => ({ data: mocks.performanceReport, error: null }),
 }));
 
+// The operation range object the probe last rendered, for cases that check its identity
+let probedOperationRange: unknown = null;
+
 function RangeProbe() {
     const performanceRange = useAtomValue(selectedPerformanceRangeAtom);
     const operationRange = useAtomValue(selectedOperationRangeAtom);
+
+    useEffect(() => {
+        probedOperationRange = operationRange;
+    }, [operationRange]);
 
     return (
         <>
@@ -327,5 +335,54 @@ it('carries nothing over while the memory report is not linked', async () => {
     fireEvent.keyDown(getPerformanceMinHandle(), { key: 'ArrowRight' });
 
     expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});
+
+it('keeps the linked range object when a drag step maps to the same linked values', async () => {
+    // Perf ids 2 and 3 have no op, and are nearest perf id 1, which belongs to op 10
+    const mapping = buildMapping([10, 13, 14, 15, 16, 17, 18, 19]);
+
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mapping;
+    mocks.opToPerfIds = mapping;
+
+    renderRange();
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    const operationRangeBeforeDrag = probedOperationRange;
+
+    fireEvent.keyDown(getPerformanceMinHandle(), { key: 'ArrowRight' });
+    expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
+
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    expect(probedOperationRange).toBe(operationRangeBeforeDrag);
+});
+
+it('leaves the operation range alone for a performance value typed while the view report reloads', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    const { rerender } = renderRange();
+    const renderTree = () => (
+        <TestProviders initialEntries={[ROUTES.PERFORMANCE]}>
+            <Range />
+            <RangeProbe />
+        </TestProviders>
+    );
+
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    // A view filter change refetches the view report, which has no range until it lands
+    mocks.performanceRange = null;
+    rerender(renderTree());
+
+    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+    expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
+
+    mocks.performanceRange = [1, 10];
+    rerender(renderTree());
+
+    expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
 });

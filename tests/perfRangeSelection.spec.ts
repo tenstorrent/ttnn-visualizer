@@ -5,8 +5,13 @@
 /**
  * Op<->perf ids are resolved against the link-pinned report while the slider
  * spans the rows the performance tab is displaying, so a mapped id can land
- * outside the track (#1812). These cases pin both halves of the response: clamp
- * when the selection still overlaps, widen when it misses entirely.
+ * outside the track (#1812). The `clampSelectionToRange` cases pin both halves
+ * of the response: clamp when the selection still overlaps, widen when it misses
+ * entirely.
+ *
+ * The mapping cases pin how the footer sliders carry a selection from one track
+ * to the linked one (#2332): nearest match by id, the first entry per id and in
+ * mapping order winning ties, and the fallbacks past the mapping's ends.
  */
 
 import { describe, expect, it } from 'vitest';
