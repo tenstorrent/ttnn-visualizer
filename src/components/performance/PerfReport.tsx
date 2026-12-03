@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { Dispatch, JSX, SetStateAction, useCallback, useEffect, useMemo, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
     Button,
     ButtonGroup,
@@ -36,16 +36,14 @@ import PerfTable from './PerfTable';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
-    bufferTypeFilterListAtom,
     comparisonPerformanceReportListAtom,
     durationBucketFilterListAtom,
     filterBySignpostAtom,
     hideHostOpsAtom,
     isStackedViewAtom,
-    layoutFilterListAtom,
-    mathFilterListAtom,
     mergeDevicesAtom,
-    opCategoryFilterListAtom,
+    perfChipFilterSelectionsAtom,
+    prunePerfChipFiltersAtom,
     rawOpCodeFilterListAtom,
     stackedGroupByAtom,
     tracingModeAtom,
@@ -64,10 +62,11 @@ import sortAndFilterStackedPerfTableData from '../../functions/sortAndFilterStac
 import HighlightedText from '../HighlightedText';
 import PerfReportRowCount from './PerfReportRowCount';
 import MultiSelectField from '../MultiSelectField';
-import { BufferType, BufferTypeLabel } from '../../model/BufferType';
 import { formatSyncedReportName } from '../../functions/reportRank';
-import { DeviceOperationLayoutTypes } from '../../model/APIData';
 import usePerfReportFiltering from './usePerfReportFiltering';
+import PerfChipFilterField from './PerfChipFilterField';
+import { PERF_CHIP_FILTER_FIELDS, STANDARD_VIEW_CHIP_FILTER_KEYS } from '../../definitions/PerfChipFilters';
+import { getPerfChipFilterValidValues, pruneToValidValues } from '../../functions/perfChipFilters';
 import AllocationFailureSummary from './AllocationFailureSummary';
 import isSignpostOutsideRange from '../../functions/isSignpostOutsideRange';
 import { SignpostSelectType } from '../../definitions/Performance';
@@ -122,34 +121,6 @@ const SOURCE_LINE_COMPARISON_NOTE =
 const OP_CODE_FILTER_PLACEHOLDER = 'Filter by operation name';
 const SOURCE_LINE_FILTER_PLACEHOLDER = 'Filter by file or function';
 
-/**
- * Drops selections the current data can no longer offer, preserving the array identity when
- * nothing changed so the effect that calls this cannot loop.
- */
-const pruneToValidValues = <T,>(validValues: ReadonlySet<NonNullable<T>>, currentFilters: T[]): T[] => {
-    const nextFilters = currentFilters.filter((value) => value != null && validValues.has(value));
-
-    return nextFilters.length === currentFilters.length ? currentFilters : nextFilters;
-};
-
-/** The distinct non-null values of one row field, which are the values its chip filter can offer. */
-const getDistinctValues = <K extends keyof TypedPerfTableRow>(
-    rows: TypedPerfTableRow[],
-    key: K,
-): Set<NonNullable<TypedPerfTableRow[K]>> => {
-    const values = new Set<NonNullable<TypedPerfTableRow[K]>>();
-
-    for (const row of rows) {
-        const value = row[key];
-
-        if (value !== null && value !== undefined) {
-            values.add(value);
-        }
-    }
-
-    return values;
-};
-
 const EMPTY_COMPARISON_PENDING: boolean[] = [];
 
 const PerformanceReport = ({
@@ -177,11 +148,10 @@ const PerformanceReport = ({
     const [mergeDevices, setMergeDevices] = useAtom(mergeDevicesAtom);
     const [tracingMode, setTracingMode] = useAtom(tracingModeAtom);
     const [stackedGroupBy, setStackedGroupBy] = useAtom(stackedGroupByAtom);
-    const [activeMathFilterList, setActiveMathFilterList] = useAtom(mathFilterListAtom);
-    const [activeRawOpCodeFilterList, setActiveRawOpCodeFilterList] = useAtom(rawOpCodeFilterListAtom);
-    const [activeBufferTypeFilterList, setActiveBufferTypeFilterList] = useAtom(bufferTypeFilterListAtom);
-    const [activeLayoutFilterList, setActiveLayoutFilterList] = useAtom(layoutFilterListAtom);
-    const [activeOpCategoryFilterList, setActiveOpCategoryFilterList] = useAtom(opCategoryFilterListAtom);
+    const chipFilterSelections = useAtomValue(perfChipFilterSelectionsAtom);
+    const prunePerfChipFilters = useSetAtom(prunePerfChipFiltersAtom);
+    const setActiveRawOpCodeFilterList = useSetAtom(rawOpCodeFilterListAtom);
+    const activeRawOpCodeFilterList = chipFilterSelections.raw_op_code;
     const [activeDurationBucketFilterList, setActiveDurationBucketFilterList] = useAtom(durationBucketFilterListAtom);
 
     // TODO: Reimplement merge/expand device data toggle
@@ -257,11 +227,7 @@ const PerformanceReport = ({
         comparisonData,
         isNormalisationApplied,
         filters,
-        activeMathFilterList,
-        activeRawOpCodeFilterList,
-        activeBufferTypeFilterList,
-        activeLayoutFilterList,
-        activeOpCategoryFilterList,
+        chipFilterSelections,
         activeDurationBucketFilterList,
         filterBySignpost,
     });
@@ -272,22 +238,10 @@ const PerformanceReport = ({
             ),
         [durationBucketOptions],
     );
-    const validRawOpCodeValues = useMemo(
-        () => new Set(rawOpCodeOptions.flatMap((row) => (row.raw_op_code !== null ? [row.raw_op_code] : []))),
-        [rawOpCodeOptions],
+    const chipFilterValidValues = useMemo(
+        () => getPerfChipFilterValidValues(combinedRows, rawOpCodeOptions),
+        [combinedRows, rawOpCodeOptions],
     );
-    const validMathFilterValues = useMemo(
-        () =>
-            new Set(
-                combinedRows
-                    .map((row) => row.math_fidelity)
-                    .filter((value): value is string => value !== null && value !== ''),
-            ),
-        [combinedRows],
-    );
-    const validBufferTypeValues = useMemo(() => getDistinctValues(combinedRows, 'buffer_type'), [combinedRows]);
-    const validLayoutValues = useMemo(() => getDistinctValues(combinedRows, 'layout'), [combinedRows]);
-    const validOpCategoryValues = useMemo(() => getDistinctValues(combinedRows, 'op_category'), [combinedRows]);
     const validDurationBucketValues = useMemo(
         () => new Set(durationBucketOptions.map((bucket) => bucket.minUs)),
         [durationBucketOptions],
@@ -477,30 +431,15 @@ const PerformanceReport = ({
     }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
 
     useEffect(() => {
-        setActiveRawOpCodeFilterList((currentFilters) => pruneToValidValues(validRawOpCodeValues, currentFilters));
-    }, [validRawOpCodeValues, setActiveRawOpCodeFilterList]);
+        prunePerfChipFilters(chipFilterValidValues);
+    }, [chipFilterValidValues, prunePerfChipFilters]);
 
     useEffect(() => {
-        setActiveMathFilterList((currentFilters) => pruneToValidValues(validMathFilterValues, currentFilters));
-        setActiveBufferTypeFilterList((currentFilters) => pruneToValidValues(validBufferTypeValues, currentFilters));
-        setActiveLayoutFilterList((currentFilters) => pruneToValidValues(validLayoutValues, currentFilters));
-        setActiveOpCategoryFilterList((currentFilters) => pruneToValidValues(validOpCategoryValues, currentFilters));
         // A bucket that no longer exists would filter every row out with no visible tag to explain it
         setActiveDurationBucketFilterList((currentFilters) =>
             pruneToValidValues(validDurationBucketValues, currentFilters),
         );
-    }, [
-        validMathFilterValues,
-        validBufferTypeValues,
-        validLayoutValues,
-        validOpCategoryValues,
-        validDurationBucketValues,
-        setActiveMathFilterList,
-        setActiveBufferTypeFilterList,
-        setActiveLayoutFilterList,
-        setActiveOpCategoryFilterList,
-        setActiveDurationBucketFilterList,
-    ]);
+    }, [validDurationBucketValues, setActiveDurationBucketFilterList]);
 
     const renderActivePanel = () => {
         if (isSourceLineShown) {
@@ -805,7 +744,7 @@ const PerformanceReport = ({
                             <MultiSelectField<TypedPerfTableRow, 'raw_op_code'>
                                 keyName='raw_op_code'
                                 options={rawOpCodeOptions}
-                                placeholder='Select Op Codes...'
+                                placeholder={PERF_CHIP_FILTER_FIELDS.raw_op_code.placeholder}
                                 values={activeRawOpCodeFilterList}
                                 updateHandler={handleRawOpCodeFilterChange}
                                 disabled={isSourceLineShown}
@@ -819,44 +758,13 @@ const PerformanceReport = ({
                             helperText={filterScopeHelperText}
                         >
                             <ButtonGroup className='select-group'>
-                                <MultiSelectField<TypedPerfTableRow, 'buffer_type'>
-                                    keyName='buffer_type'
-                                    options={combinedRows}
-                                    labelFormatter={(value: BufferType | null) =>
-                                        value !== null ? BufferTypeLabel[value] : 'No value'
-                                    }
-                                    placeholder='Select Buffer Type...'
-                                    values={activeBufferTypeFilterList}
-                                    updateHandler={setActiveBufferTypeFilterList}
-                                />
-
-                                <MultiSelectField<TypedPerfTableRow, 'layout'>
-                                    keyName='layout'
-                                    options={combinedRows}
-                                    labelFormatter={(value: DeviceOperationLayoutTypes | null) =>
-                                        value !== null ? value : 'No value'
-                                    }
-                                    placeholder='Select Layout...'
-                                    values={activeLayoutFilterList}
-                                    updateHandler={setActiveLayoutFilterList}
-                                />
-
-                                <MultiSelectField<TypedPerfTableRow, 'op_category'>
-                                    keyName='op_category'
-                                    options={combinedRows}
-                                    placeholder='Select Op Category...'
-                                    values={activeOpCategoryFilterList}
-                                    updateHandler={setActiveOpCategoryFilterList}
-                                />
-
-                                <MultiSelectField<TypedPerfTableRow, 'math_fidelity'>
-                                    keyName='math_fidelity'
-                                    options={combinedRows}
-                                    placeholder='Select Math Fidelity...'
-                                    values={activeMathFilterList}
-                                    updateHandler={setActiveMathFilterList}
-                                    disabled={isStackedView}
-                                />
+                                {STANDARD_VIEW_CHIP_FILTER_KEYS.map((key) => (
+                                    <PerfChipFilterField
+                                        key={key}
+                                        filterKey={key}
+                                        options={combinedRows}
+                                    />
+                                ))}
 
                                 <MultiSelectField<DurationBucket, 'minUs'>
                                     keyName='minUs'
