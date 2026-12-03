@@ -18,7 +18,6 @@ import {
 import { IconNames } from '@blueprintjs/icons';
 import { useAtomValue } from 'jotai';
 import classNames from 'classnames';
-import hljs from '../../functions/highlightSource';
 import { BufferNode, DeviceOperationNode, Node, NodeType, Tensor, TensorNode } from '../../model/APIData';
 import 'styles/components/DeviceOperationFullRender.scss';
 import 'styles/components/DeviceOperationArgumentsComponent.scss';
@@ -30,6 +29,7 @@ import { AllocationDetails, CBPressureSnapshot } from '../../model/MemoryAllocat
 import { processMemoryAllocations } from '../../functions/processMemoryAllocations';
 import { formatMemorySize, prettyPrintAddress } from '../../functions/math';
 import CircularBufferPressureModal from './CircularBufferPressureModal';
+import DeviceOperationArgument from './DeviceOperationArgument';
 import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../../definitions/L1MemorySize';
 import { getBufferColor, getTensorColor } from '../../functions/colorGenerator';
 import MemoryTag from '../MemoryTag';
@@ -842,30 +842,14 @@ const DeviceOperationArgumentsComponent = ({ node, open, onClose }: DeviceOperat
                 </div>
                 {node?.arguments && (
                     <div className='operation-arguments'>
-                        {node?.arguments.map((arg, index) => {
-                            const parsed = hljs.highlight(
-                                arg //
-                                    .replaceAll('=', ' = ')
-                                    .replaceAll(',', ', '),
-                                {
-                                    language: 'cpp',
-                                },
-                            ).value;
-                            return (
-                                <div
-                                    className='argument'
-                                    key={`arg-${index}`}
-                                >
-                                    <code
-                                        className='arg'
-                                        // eslint-disable-next-line react/no-danger
-                                        dangerouslySetInnerHTML={{
-                                            __html: parsed,
-                                        }}
-                                    />
-                                </div>
-                            );
-                        })}
+                        {node?.arguments.map((arg, index) => (
+                            <div
+                                className='argument'
+                                key={`arg-${index}`}
+                            >
+                                <DeviceOperationArgument argument={arg} />
+                            </div>
+                        ))}
                     </div>
                 )}
             </Card>
