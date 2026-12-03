@@ -76,6 +76,7 @@ const renderToolbar = ({
             previousOperationId={null}
             nextOperationId={2}
             onGoToOperation={vi.fn()}
+            onCenterOperation={vi.fn()}
             hideDeallocate
             onHideDeallocateChange={vi.fn()}
             isDimUnrelatedEdges={false}

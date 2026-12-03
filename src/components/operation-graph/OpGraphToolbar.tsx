@@ -108,6 +108,7 @@ interface OpGraphToolbarProps {
     previousOperationId: number | null;
     nextOperationId: number | null;
     onGoToOperation: (operationId: number) => void;
+    onCenterOperation: (operationId: number) => void;
     hideDeallocate: boolean;
     onHideDeallocateChange: (next: boolean) => void;
     isDimUnrelatedEdges: boolean;
@@ -155,6 +156,7 @@ const OpGraphToolbar = memo(
         previousOperationId,
         nextOperationId,
         onGoToOperation,
+        onCenterOperation,
         hideDeallocate,
         onHideDeallocateChange,
         isDimUnrelatedEdges,
@@ -223,7 +225,7 @@ const OpGraphToolbar = memo(
                     <Button
                         variant={ButtonVariant.OUTLINED}
                         disabled={isDisabled || selectedOperationId === null}
-                        onClick={() => selectedOperationId !== null && onGoToOperation(selectedOperationId)}
+                        onClick={() => selectedOperationId !== null && onCenterOperation(selectedOperationId)}
                         aria-label={
                             selectedOperationId !== null
                                 ? `Center on operation ${selectedOperationId}`
