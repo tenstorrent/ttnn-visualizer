@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom/vitest';
 import { Classes } from '@blueprintjs/core';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useAtomValue } from 'jotai';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerformanceReport from '../src/components/performance/PerfReport';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -23,16 +24,17 @@ import { TEST_IDS } from '../src/definitions/TestIds';
 import { toOperationSummary } from './helpers/operationSummaries';
 import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import {
-    bufferTypeFilterListAtom,
+    PERF_CHIP_FILTER_ATOMS,
+    PERF_CHIP_FILTER_KEYS,
+    PerfChipFilterKey,
+    PerfChipFilterSelections,
     comparisonPerformanceReportListAtom,
     durationBucketFilterListAtom,
     isStackedViewAtom,
-    layoutFilterListAtom,
-    mathFilterListAtom,
-    opCategoryFilterListAtom,
-    rawOpCodeFilterListAtom,
+    perfChipFilterSelectionsAtom,
     stackedGroupByAtom,
 } from '../src/store/app';
+import { PERF_CHIP_FILTER_FIELDS } from '../src/definitions/PerfChipFilters';
 import { formatDurationBucketRange } from '../src/functions/formatDurationBucketRange';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
 import { TestProviders } from './helpers/TestProviders';
@@ -95,12 +97,8 @@ interface RenderOptions {
     data?: TypedPerfTableRow[];
     stackedData?: TypedStackedPerfRow[];
     comparisonStackedData?: TypedStackedPerfRow[][];
-    rawOpCodeFilterList?: string[];
+    chipFilters?: Partial<PerfChipFilterSelections>;
     durationBucketFilterList?: number[];
-    opCategoryFilterList?: OperationCategories[];
-    mathFilterList?: string[];
-    bufferTypeFilterList?: BufferType[];
-    layoutFilterList?: DeviceOperationLayoutTypes[];
     stackedGroupBy?: StackedGroupBy | null;
     hasLinkedOperations?: boolean;
 }
@@ -114,12 +112,8 @@ function renderReport({
     data = [row('Matmul')],
     stackedData = [],
     comparisonStackedData = [],
-    rawOpCodeFilterList = [],
+    chipFilters = {},
     durationBucketFilterList = [],
-    opCategoryFilterList = [],
-    mathFilterList = [],
-    bufferTypeFilterList = [],
-    layoutFilterList = [],
     stackedGroupBy = null,
     // The route derives this from the whole report's links; the rows passed stand in for it.
     hasLinkedOperations = data.some((dataRow) => dataRow.op !== undefined),
@@ -134,28 +128,16 @@ function renderReport({
         initialAtomValues.push([comparisonPerformanceReportListAtom, comparisonReports]);
     }
 
-    if (rawOpCodeFilterList.length > 0) {
-        initialAtomValues.push([rawOpCodeFilterListAtom, rawOpCodeFilterList]);
-    }
+    PERF_CHIP_FILTER_KEYS.forEach((key) => {
+        const selected = chipFilters[key];
+
+        if (selected && selected.length > 0) {
+            initialAtomValues.push([PERF_CHIP_FILTER_ATOMS[key], selected]);
+        }
+    });
 
     if (durationBucketFilterList.length > 0) {
         initialAtomValues.push([durationBucketFilterListAtom, durationBucketFilterList]);
-    }
-
-    if (opCategoryFilterList.length > 0) {
-        initialAtomValues.push([opCategoryFilterListAtom, opCategoryFilterList]);
-    }
-
-    if (mathFilterList.length > 0) {
-        initialAtomValues.push([mathFilterListAtom, mathFilterList]);
-    }
-
-    if (bufferTypeFilterList.length > 0) {
-        initialAtomValues.push([bufferTypeFilterListAtom, bufferTypeFilterList]);
-    }
-
-    if (layoutFilterList.length > 0) {
-        initialAtomValues.push([layoutFilterListAtom, layoutFilterList]);
     }
 
     return render(
@@ -270,7 +252,7 @@ describe('PerformanceReport raw op code filter', () => {
     it('shows only rows matching the hydrated raw op code filter atom', () => {
         renderReport({
             data: [row('Matmul', 1), row('Conv2d', 2)],
-            rawOpCodeFilterList: ['Matmul'],
+            chipFilters: { raw_op_code: ['Matmul'] },
         });
 
         expect(screen.getAllByText('Matmul').length).toBeGreaterThan(0);
@@ -282,7 +264,7 @@ describe('PerformanceReport op category filter', () => {
     it('shows only rows in a selected op category', () => {
         renderReport({
             data: [row('AllGather', 1, 5, OperationCategories.CCL), row('Matmul', 2, 5, OperationCategories.COMPUTE)],
-            opCategoryFilterList: [OperationCategories.CCL],
+            chipFilters: { op_category: [OperationCategories.CCL] },
         });
 
         expect(screen.getAllByText('AllGather').length).toBeGreaterThan(0);
@@ -292,7 +274,7 @@ describe('PerformanceReport op category filter', () => {
     it('prunes a selected category that the data does not contain instead of emptying the table', () => {
         renderReport({
             data: [row('Matmul', 1, 5, OperationCategories.COMPUTE)],
-            opCategoryFilterList: [OperationCategories.CCL],
+            chipFilters: { op_category: [OperationCategories.CCL] },
         });
 
         expect(screen.getAllByText('Matmul').length).toBeGreaterThan(0);
@@ -301,7 +283,7 @@ describe('PerformanceReport op category filter', () => {
     it('shares out only the filtered rows in the category breakdown', () => {
         renderReport({
             data: [row('AllGather', 1, 30, OperationCategories.CCL), row('Matmul', 2, 70, OperationCategories.COMPUTE)],
-            opCategoryFilterList: [OperationCategories.CCL],
+            chipFilters: { op_category: [OperationCategories.CCL] },
         });
 
         const breakdown = screen.getByTestId(TEST_IDS.PERF_OP_CATEGORY_BREAKDOWN);
@@ -317,7 +299,7 @@ describe('PerformanceReport op category filter', () => {
                 [row('Matmul', 1, 5, OperationCategories.COMPUTE), row('Reshape', 2, 5, OperationCategories.OTHER)],
             ],
             comparisonReports: [COMPARISON_REPORT],
-            opCategoryFilterList: [OperationCategories.OTHER],
+            chipFilters: { op_category: [OperationCategories.OTHER] },
         });
 
         expect(screen.getByLabelText('Normalise data')).toBeChecked();
@@ -332,13 +314,81 @@ describe('PerformanceReport op category filter', () => {
                 [row('Matmul', 1, 5, OperationCategories.COMPUTE), row('Reshape', 2, 5, OperationCategories.OTHER)],
             ],
             comparisonReports: [COMPARISON_REPORT],
-            opCategoryFilterList: [OperationCategories.OTHER],
+            chipFilters: { op_category: [OperationCategories.OTHER] },
         });
 
         fireEvent.click(screen.getByLabelText('Normalise data'));
 
         expectRowInBothReports('Reshape');
         expect(screen.queryByText('Matmul')).not.toBeInTheDocument();
+    });
+});
+
+describe('PerformanceReport chip filter registry', () => {
+    // A value of each filter's field that the rows below never hold. Mapped over every key, so a new
+    // chip filter fails to compile here until it has a pruning case.
+    const STALE_VALUE_BY_KEY: { [K in PerfChipFilterKey]: TypedPerfTableRow[K] } = {
+        raw_op_code: 'Softmax',
+        math_fidelity: MathFidelity.HiFi4,
+        buffer_type: BufferType.L1,
+        layout: DeviceOperationLayoutTypes.TILE,
+        op_category: OperationCategories.CCL,
+    };
+
+    function SelectionsProbe() {
+        const selections = useAtomValue(perfChipFilterSelectionsAtom);
+
+        return <span data-testid='chip-filter-selections'>{JSON.stringify(selections)}</span>;
+    }
+
+    const renderWithSelection = (key: PerfChipFilterKey, rows: TypedPerfTableRow[]) =>
+        render(
+            <TestProviders initialAtomValues={[[PERF_CHIP_FILTER_ATOMS[key], [STALE_VALUE_BY_KEY[key]]]]}>
+                <PerformanceReport
+                    data={rows}
+                    comparisonData={[]}
+                    stackedData={[]}
+                    comparisonStackedData={[]}
+                    maxCores={DEFAULT_MAX_CORES}
+                    hasLinkedOperations={false}
+                />
+                <SelectionsProbe />
+            </TestProviders>,
+        );
+
+    const readSelections = (): PerfChipFilterSelections =>
+        JSON.parse(screen.getByTestId('chip-filter-selections').textContent ?? '{}');
+
+    it.each(PERF_CHIP_FILTER_KEYS)('prunes a %s selection the rows do not hold', (key) => {
+        renderWithSelection(key, [row('Matmul', 1, 5)]);
+
+        expect(readSelections()[key]).toEqual([]);
+        expect(screen.getAllByText('Matmul').length).toBeGreaterThan(0);
+    });
+
+    it.each(PERF_CHIP_FILTER_KEYS)('keeps a %s selection the rows hold', (key) => {
+        renderWithSelection(key, [{ ...row('Matmul', 1, 5), [key]: STALE_VALUE_BY_KEY[key] }]);
+
+        expect(readSelections()[key]).toEqual([STALE_VALUE_BY_KEY[key]]);
+    });
+
+    // From the store's registry rather than the UI's own list, so a key missing from the UI fails here.
+    const STANDARD_VIEW_KEYS = PERF_CHIP_FILTER_KEYS.filter((key) => key !== 'raw_op_code');
+
+    it('renders a field for each Standard view filter, and none of them in the Stacked view', () => {
+        renderReport();
+
+        STANDARD_VIEW_KEYS.forEach((key) => {
+            expect(screen.getByPlaceholderText(PERF_CHIP_FILTER_FIELDS[key].placeholder)).toBeInTheDocument();
+        });
+
+        cleanup();
+        renderReport({ stackedGroupBy: StackedGroupBy.OP });
+
+        STANDARD_VIEW_KEYS.forEach((key) => {
+            expect(screen.queryByPlaceholderText(PERF_CHIP_FILTER_FIELDS[key].placeholder)).not.toBeInTheDocument();
+        });
+        expect(screen.getByPlaceholderText(PERF_CHIP_FILTER_FIELDS.raw_op_code.placeholder)).toBeInTheDocument();
     });
 });
 
@@ -400,7 +450,7 @@ describe('PerformanceReport filters resolved on aligned rows', () => {
                     ],
                 ],
                 comparisonReports: [COMPARISON_REPORT],
-                opCategoryFilterList: [OperationCategories.OTHER],
+                chipFilters: { op_category: [OperationCategories.OTHER] },
                 durationBucketFilterList: [1],
             });
 
@@ -439,8 +489,10 @@ describe('PerformanceReport filters resolved on aligned rows', () => {
                     ],
                 ],
                 comparisonReports: [COMPARISON_REPORT],
-                opCategoryFilterList: [OperationCategories.OTHER],
-                layoutFilterList: [DeviceOperationLayoutTypes.ROW_MAJOR],
+                chipFilters: {
+                    op_category: [OperationCategories.OTHER],
+                    layout: [DeviceOperationLayoutTypes.ROW_MAJOR],
+                },
             });
 
             setNormalisation(isNormalised);
@@ -488,7 +540,7 @@ describe('PerformanceReport set filters resolved on aligned rows', () => {
                 // The parser leaves math fidelity as an empty string rather than null.
                 math_fidelity: { match: MathFidelity.LoFi, other: MathFidelity.HiFi4, none: '' }[variant],
             }),
-            filters: { mathFilterList: [MathFidelity.LoFi] },
+            filters: { chipFilters: { math_fidelity: [MathFidelity.LoFi] } },
         },
         {
             name: 'buffer type',
@@ -496,7 +548,7 @@ describe('PerformanceReport set filters resolved on aligned rows', () => {
                 ...base,
                 buffer_type: { match: BufferType.DRAM, other: BufferType.L1, none: null }[variant],
             }),
-            filters: { bufferTypeFilterList: [BufferType.DRAM] },
+            filters: { chipFilters: { buffer_type: [BufferType.DRAM] } },
         },
         {
             name: 'layout',
@@ -508,7 +560,7 @@ describe('PerformanceReport set filters resolved on aligned rows', () => {
                     none: null,
                 }[variant],
             }),
-            filters: { layoutFilterList: [DeviceOperationLayoutTypes.ROW_MAJOR] },
+            filters: { chipFilters: { layout: [DeviceOperationLayoutTypes.ROW_MAJOR] } },
         },
     ];
 
@@ -613,7 +665,7 @@ describe('PerformanceReport set filter with several values selected', () => {
                 { ...row('Reshape', 2, 5), layout: DeviceOperationLayoutTypes.ROW_MAJOR },
                 { ...row('Softmax', 3, 5), layout: null },
             ],
-            layoutFilterList: [DeviceOperationLayoutTypes.TILE, DeviceOperationLayoutTypes.ROW_MAJOR],
+            chipFilters: { layout: [DeviceOperationLayoutTypes.TILE, DeviceOperationLayoutTypes.ROW_MAJOR] },
         });
 
         expect(getRowsContaining('Matmul').length).toBeGreaterThan(0);
@@ -925,13 +977,13 @@ describe('PerformanceReport usage events', () => {
     });
 
     it('does not record raw op codes restored from the shared filter atom', () => {
-        renderReport({ data: [row('Matmul', 1), row('Conv2d', 2)], rawOpCodeFilterList: ['Matmul'] });
+        renderReport({ data: [row('Matmul', 1), row('Conv2d', 2)], chipFilters: { raw_op_code: ['Matmul'] } });
 
         expect(recordEvent).not.toHaveBeenCalled();
     });
 
     it('does not record removing the last restored raw op code, which leaves no filter', () => {
-        renderReport({ data: [row('Matmul', 1), row('Conv2d', 2)], rawOpCodeFilterList: ['Matmul'] });
+        renderReport({ data: [row('Matmul', 1), row('Conv2d', 2)], chipFilters: { raw_op_code: ['Matmul'] } });
 
         // The restored code is the field's only tag, so its remove button is the one to press.
         fireEvent.click(screen.getByRole('button', { name: 'Remove tag' }));
@@ -941,7 +993,10 @@ describe('PerformanceReport usage events', () => {
     });
 
     it('records removing one of several restored raw op codes, an edit that leaves a filter', () => {
-        renderReport({ data: [row('Matmul', 1), row('Conv2d', 2)], rawOpCodeFilterList: ['Matmul', 'Conv2d'] });
+        renderReport({
+            data: [row('Matmul', 1), row('Conv2d', 2)],
+            chipFilters: { raw_op_code: ['Matmul', 'Conv2d'] },
+        });
 
         fireEvent.click(screen.getAllByRole('button', { name: 'Remove tag' })[0]);
 
@@ -951,7 +1006,7 @@ describe('PerformanceReport usage events', () => {
     it('records adding a raw op code to a restored list, an edit that leaves a filter', async () => {
         renderReport({
             data: [row('Matmul', 1), row('Conv2d', 2), row('Softmax', 3)],
-            rawOpCodeFilterList: ['Matmul', 'Conv2d'],
+            chipFilters: { raw_op_code: ['Matmul', 'Conv2d'] },
         });
 
         // With tags in place the field shows no placeholder, so open it through the tags' own input.
@@ -1085,7 +1140,7 @@ describe('PerformanceReport stacked view grouped by source line', () => {
         renderReport({
             data: LINKED_ROWS,
             stackedGroupBy: StackedGroupBy.SOURCE_LINE,
-            bufferTypeFilterList: [BufferType.L1],
+            chipFilters: { buffer_type: [BufferType.L1] },
         });
 
         expect(getSourceLineRows()).toHaveLength(1);
@@ -1096,7 +1151,7 @@ describe('PerformanceReport stacked view grouped by source line', () => {
         renderReport({
             data: LINKED_ROWS,
             stackedGroupBy: StackedGroupBy.SOURCE_LINE,
-            rawOpCodeFilterList: ['Softmax'],
+            chipFilters: { raw_op_code: ['Softmax'] },
         });
 
         expect(getSourceLineRows()).toHaveLength(1);
@@ -1161,7 +1216,7 @@ describe('PerformanceReport stacked footer', () => {
             stackedGroupBy: StackedGroupBy.OP,
             data: [row('Matmul'), row('Softmax', 2)],
             stackedData: [stackedRow('Matmul', 75, 75), stackedRow('Softmax', 25, 25)],
-            rawOpCodeFilterList: ['Softmax'],
+            chipFilters: { raw_op_code: ['Softmax'] },
         });
 
         expect(getTotalPercent()).toBe('25%');

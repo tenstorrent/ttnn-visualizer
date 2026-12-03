@@ -1169,7 +1169,7 @@ def test_parse_memory_config_reads_the_layout_and_shard_spec(memory_config):
     assert parse_memory_config(memory_config) == {
         "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
         "shard_spec": {
-            "grid": "[(x=0,y=0) - (x=7,y=7)]",
+            "grid": "(0,0) – (7,7)",
             "shape": [32, 64],
             "orientation": "ROW_MAJOR",
             "halo": 0,
@@ -1219,7 +1219,7 @@ def test_parse_memory_config_reads_the_newer_shard_spec(memory_config):
     assert parse_memory_config(memory_config) == {
         "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
         "shard_spec": {
-            "grid": "[(x=0,y=0) - (x=3,y=0)]",
+            "grid": "(0,0) – (3,0)",
             "shape": [32, 32],
             "orientation": "ROW_MAJOR",
         },
@@ -1228,7 +1228,7 @@ def test_parse_memory_config_reads_the_newer_shard_spec(memory_config):
 
 def test_parse_memory_config_joins_each_range_of_a_newer_grid():
     assert parse_memory_config(_DEVICE_WIDTH_SHARDED_L1_TWO_RANGES)["shard_spec"] == {
-        "grid": "[(x=0,y=0) - (x=7,y=6)], [(x=0,y=7) - (x=5,y=7)]",
+        "grid": "(0,0) – (7,6), (0,7) – (5,7)",
         "shape": [32, 384],
         "orientation": "ROW_MAJOR",
     }
@@ -1240,10 +1240,7 @@ def test_parse_memory_config_reads_the_grid_from_shard_spec_not_nd_shard_spec():
     memory_config = _DEVICE_HEIGHT_SHARDED_L1.replace(nd_grid, other_nd_grid)
     assert other_nd_grid in memory_config
 
-    assert (
-        parse_memory_config(memory_config)["shard_spec"]["grid"]
-        == "[(x=0,y=0) - (x=3,y=0)]"
-    )
+    assert parse_memory_config(memory_config)["shard_spec"]["grid"] == "(0,0) – (3,0)"
 
 
 def test_parse_memory_config_ignores_an_nd_shard_spec_without_a_shard_spec():
@@ -1255,6 +1252,19 @@ def test_parse_memory_config_ignores_an_nd_shard_spec_without_a_shard_spec():
     assert "nd_shard_spec={" in memory_config
 
     assert parse_memory_config(memory_config)["shard_spec"] == "std::nullopt"
+
+
+def test_parse_memory_config_joins_each_range_of_an_older_grid():
+    memory_config = (
+        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
+        "buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=6)], "
+        "[(x=0,y=7) - (x=5,y=7)]},shape={32, 384},orientation=ShardOrientation::ROW_MAJOR,"
+        "halo=0))"
+    )
+    assert (
+        parse_memory_config(memory_config)["shard_spec"]["grid"]
+        == "(0,0) – (7,6), (0,7) – (5,7)"
+    )
 
 
 def test_parse_memory_config_keeps_a_newer_grid_it_cannot_read_as_written():
@@ -1275,7 +1285,7 @@ def test_parse_memory_config_reads_an_older_shard_spec_without_a_halo():
         "physical_shard_shape=std::nullopt))"
     )
     assert parse_memory_config(memory_config)["shard_spec"] == {
-        "grid": "[(x=0,y=0) - (x=0,y=0)]",
+        "grid": "(0,0)",
         "shape": [32, 32],
         "orientation": "ROW_MAJOR",
     }

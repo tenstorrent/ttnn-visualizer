@@ -1339,6 +1339,8 @@ DEVICE_SHARD_SPEC_PATTERN = re.compile(
 CORE_RANGE_PATTERN = re.compile(
     r'\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}'
 )
+# One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
+OLDER_CORE_RANGE_PATTERN = re.compile(r"\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)")
 
 
 def _memory_config_body(memory_config: object) -> Optional[str]:
@@ -1349,14 +1351,18 @@ def _memory_config_body(memory_config: object) -> Optional[str]:
     return memory_config_match.group(1) if memory_config_match else None
 
 
-def _format_core_ranges(grid: str) -> str:
-    """The newer printer's core range list in the older printer's notation, so a grid
-    reads the same whichever printer wrote it: `[(x=0,y=0) - (x=3,y=0)]`, ranges
-    joined by `, `. A list with no range it can read comes back as written rather than
-    lost."""
+def _readable_grid(grid: str, core_range_pattern: Pattern[str]) -> str:
+    """A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `,
+    whichever printer wrote it. A grid with no range the pattern reads comes back as
+    written rather than lost. Mirrored by `toReadableCoreRangeSet` in
+    src/functions/formatting.ts; change both."""
     formatted = ", ".join(
-        f"[(x={start_x},y={start_y}) - (x={end_x},y={end_y})]"
-        for start_x, start_y, end_x, end_y in CORE_RANGE_PATTERN.findall(grid)
+        (
+            f"({start_x},{start_y})"
+            if (start_x, start_y) == (end_x, end_y)
+            else f"({start_x},{start_y}) \u2013 ({end_x},{end_y})"
+        )
+        for start_x, start_y, end_x, end_y in core_range_pattern.findall(grid)
     )
     return formatted or grid
 
@@ -1387,7 +1393,7 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
     shard_spec_match = SHARD_SPEC_PATTERN.search(captured_string)
     if shard_spec_match:
         shard_spec = {
-            "grid": shard_spec_match.group(1),
+            "grid": _readable_grid(shard_spec_match.group(1), OLDER_CORE_RANGE_PATTERN),
             "shape": [int(shard_spec_match.group(2)), int(shard_spec_match.group(3))],
             "orientation": shard_spec_match.group(4),
         }
@@ -1395,7 +1401,9 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
             shard_spec["halo"] = int(shard_spec_match.group(5))
     elif device_shard_spec_match := DEVICE_SHARD_SPEC_PATTERN.search(captured_string):
         shard_spec = {
-            "grid": _format_core_ranges(device_shard_spec_match.group(1)),
+            "grid": _readable_grid(
+                device_shard_spec_match.group(1), CORE_RANGE_PATTERN
+            ),
             "shape": [
                 int(device_shard_spec_match.group(2)),
                 int(device_shard_spec_match.group(3)),
