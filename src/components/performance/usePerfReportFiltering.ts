@@ -81,6 +81,21 @@ const getChipSetFilter = <K extends PerfChipFilterKey>(key: K, chipFilterSets: C
 // Compare with null explicitly rather than by truthiness: BufferType.DRAM is 0.
 const isInFilterSet = (value: unknown, selected: ReadonlySet<unknown>) => value !== null && selected.has(value);
 
+/**
+ * Whether any dataset's row at `index` passes `isMatch`. Checked in place rather than collecting the
+ * aligned rows: this runs once per row, on reports that can run to hundreds of thousands of rows.
+ */
+const hasMatchingAlignedRow = (
+    datasets: TypedPerfTableRow[][],
+    index: number,
+    isMatch: (row: TypedPerfTableRow, datasetIndex: number) => boolean,
+) =>
+    datasets.some((dataset, datasetIndex) => {
+        const row = dataset[index];
+
+        return Boolean(row) && isMatch(row, datasetIndex);
+    });
+
 const usePerfReportFiltering = ({
     data,
     comparisonData,
@@ -184,16 +199,13 @@ const usePerfReportFiltering = ({
             }
 
             const maxDatasetLength = allDatasets.reduce((length, dataset) => Math.max(length, dataset.length), 0);
-            const keepRowMask = Array.from({ length: maxDatasetLength }, (_, index) => {
-                const alignedRows = allDatasets
-                    .map((dataset, datasetIndex) => {
-                        const row = dataset[index];
-                        return row && isInDataset(row, datasetIndex) ? row : null;
-                    })
-                    .filter((value): value is TypedPerfTableRow => Boolean(value));
-
-                return alignedRows.some(matchesAlignedRowFilters);
-            });
+            const keepRowMask = Array.from({ length: maxDatasetLength }, (_, index) =>
+                hasMatchingAlignedRow(
+                    allDatasets,
+                    index,
+                    (row, datasetIndex) => isInDataset(row, datasetIndex) && matchesAlignedRowFilters(row),
+                ),
+            );
             const [unifiedFilteredRows, ...unifiedFilteredComparisonRows] = allDatasets.map((dataset, datasetIndex) =>
                 sortAndFilterPerfTableData(
                     dataset.filter((row, index) => isInDataset(row, datasetIndex) && keepRowMask[index]),
@@ -212,6 +224,9 @@ const usePerfReportFiltering = ({
         const sourceRowSet = hasPerDatasetFilters
             ? new Set(sortAndFilterPerfTableData(processedRows, { filters: filtersWithoutOpCode }))
             : null;
+        // Unlike the branch above, only the primary row is held to the per-dataset filters: aligned
+        // rows share an index, so the primary row stands for it.
+        const alignedDatasets = [processedRows, ...processedComparisonRows];
         const keepRowMask = processedRows.map((row, index) => {
             if (sourceRowSet && !sourceRowSet.has(row)) {
                 return false;
@@ -221,16 +236,7 @@ const usePerfReportFiltering = ({
                 return true;
             }
 
-            // Checked in place rather than collecting the aligned rows: this runs once per row, on
-            // reports that can run to hundreds of thousands of rows.
-            return (
-                matchesAlignedRowFilters(row) ||
-                processedComparisonRows.some((dataset) => {
-                    const alignedRow = dataset[index];
-
-                    return Boolean(alignedRow) && matchesAlignedRowFilters(alignedRow);
-                })
-            );
+            return hasMatchingAlignedRow(alignedDatasets, index, matchesAlignedRowFilters);
         });
 
         const applyMask = (dataset: TypedPerfTableRow[]) => dataset.filter((_, index) => keepRowMask[index]);
