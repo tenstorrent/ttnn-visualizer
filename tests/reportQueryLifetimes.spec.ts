@@ -162,7 +162,10 @@ describe('the counted allocations', () => {
         expect(getRunAllocations(...run)).not.toBe(counted);
     });
 
-    it('are released when a query they derive from gets new data', async () => {
+    it.each([
+        ['operations', [OPERATIONS_QUERY_KEY, '/reports/r']],
+        ['DRAM buffers', [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r']],
+    ])('are released when the %s query they derive from gets new data', async (_source, queryKey) => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
@@ -172,15 +175,27 @@ describe('the counted allocations', () => {
         const counted = getRunAllocations(...run);
 
         // Different rows, since structural sharing keeps the old payload for equal ones.
-        queryClient.setQueryData(
-            [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r'],
-            [{ id: 1, name: 'ttnn.op', buffers: [] }],
-        );
+        queryClient.setQueryData(queryKey, [{ id: 1, name: 'ttnn.op', buffers: [] }]);
 
         expect(getRunAllocations(...run)).not.toBe(counted);
     });
 
-    it('are kept when another query gets new data, or a source query refetches equal rows', async () => {
+    it('are released when a query they derive from is reset with nothing reading it', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyTestReportQueryLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        getRunAllocations(...run);
+
+        // Checked straight away: a reset query is never evicted, and gcTime evicting its siblings would release it anyway.
+        await queryClient.resetQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/r'], exact: true });
+
+        expect(getRunAllocations.cachedArgs()).toBeNull();
+    });
+
+    it("are kept when another query or another report's source query gets new data", async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
@@ -190,9 +205,24 @@ describe('the counted allocations', () => {
         const counted = getRunAllocations(...run);
 
         queryClient.setQueryData([TENSORS_QUERY_KEY, '/reports/r'], [{ id: 1 }]);
-        expect(getRunAllocations(...run)).toBe(counted);
+        queryClient.setQueryData([OPERATIONS_QUERY_KEY, '/reports/b'], [{ id: 1 }]);
 
-        await queryClient.refetchQueries({ queryKey: [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r'] });
+        expect(getRunAllocations(...run)).toBe(counted);
+    });
+
+    it('are kept when a source query refetches deep-equal rows', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+        const queryKey = [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r'];
+
+        applyTestReportQueryLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
+
+        await queryClient.fetchQuery({ queryKey, queryFn: () => [] });
+
+        expect(queryClient.getQueryData(queryKey)).toBe(run[3]);
         expect(getRunAllocations(...run)).toBe(counted);
     });
 

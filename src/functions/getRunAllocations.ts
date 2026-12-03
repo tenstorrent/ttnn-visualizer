@@ -51,9 +51,13 @@ const getRunAllocations = memoiseLatest(
     },
 );
 
+// The queries `useAllocationSizes` reads; a source added there belongs here too.
 const SOURCE_QUERY_KEYS: ReadonlySet<unknown> = new Set([OPERATIONS_QUERY_KEY, BUFFERS_BY_OPERATION_QUERY_KEY]);
 
-/** Releases the allocations once the client no longer holds one of their source payloads, evicted or refetched; returns the unsubscribe. */
+// A success brings new data, and a setState is how `resetQueries` clears it without removing the query.
+const DATA_CHANGING_ACTIONS: ReadonlySet<string> = new Set(['success', 'setState']);
+
+/** Releases the allocations once the client no longer holds one of their source payloads, evicted, reset or refetched; returns the unsubscribe. */
 export const releaseRunAllocationsWithQueries = (queryClient: QueryClient): (() => void) => {
     const queryCache = queryClient.getQueryCache();
 
@@ -74,7 +78,7 @@ export const releaseRunAllocationsWithQueries = (queryClient: QueryClient): (() 
 
         if (
             event.type !== 'updated' ||
-            event.action.type !== 'success' ||
+            !DATA_CHANGING_ACTIONS.has(event.action.type) ||
             !SOURCE_QUERY_KEYS.has(event.query.queryKey[0])
         ) {
             return;
