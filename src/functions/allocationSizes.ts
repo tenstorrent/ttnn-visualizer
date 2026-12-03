@@ -28,11 +28,11 @@ const NO_BUFFERS: readonly Buffer[] = [];
 
 const isAllocatableSize = (size: number): boolean => Number.isFinite(size) && size >= 1;
 
-/** Older multi-device reports leave a mesh tensor's `address` null and record it only per device. */
+/** Older multi-device reports leave a mesh tensor's `address` null and record it only per device; the holder rule reads `address` alone. */
 const isTensorAtAddress = (tensor: Pick<Tensor, 'address' | 'device_addresses'>, address: number): boolean =>
     tensor.address === address || (tensor.device_addresses?.includes(address) ?? false);
 
-/** The tensor the allocating operation itself places at the address, as the holder rule would, matching the buffer type. */
+/** The tensor the allocating operation itself places at the address on any device, matching the buffer type. */
 export const getAllocatedTensorId = (
     operation: Pick<Operation, 'name' | 'inputs' | 'outputs'> | undefined,
     address: number,
@@ -45,7 +45,7 @@ export const getAllocatedTensorId = (
     const freedInputs = isDeallocate(operation.name);
     let tensorId: number | null = null;
 
-    // Inputs then outputs with the last match winning, as `buildTensorsByOperationByAddress` takes holders.
+    // Inputs then outputs with the last match winning, the order `buildTensorsByOperationByAddress` takes holders in.
     [...(freedInputs ? [] : (operation.inputs ?? [])), ...(operation.outputs ?? [])].forEach((tensor) => {
         if (
             tensor &&

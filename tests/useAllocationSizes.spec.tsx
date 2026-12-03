@@ -3,8 +3,9 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AllocationKind } from '../src/definitions/AllocationSizes';
+import countRunAllocations from '../src/functions/countRunAllocations';
 import { useBuffers, useOperationsList } from '../src/hooks/useAPI';
 import { useAllocationSizes } from '../src/hooks/useAllocationSizes';
 import { BuffersByOperation, NodeType } from '../src/model/APIData';
@@ -31,16 +32,17 @@ const snapshot = (bufferType: BufferType, buffers: [address: number, size: numbe
     },
 ];
 
-const BUFFERS_BY_TYPE: Partial<Record<BufferType, BuffersByOperation[]>> = {
+// Built fresh per call, so the count one test caches can't answer for another.
+const makeBuffersByType = (): Partial<Record<BufferType, BuffersByOperation[]>> => ({
     [BufferType.L1]: snapshot(BufferType.L1, [
         [100, 2048, 0],
         [100, 4096, 1],
     ]),
     [BufferType.L1_SMALL]: snapshot(BufferType.L1_SMALL, [[200, 16, 0]]),
     [BufferType.DRAM]: snapshot(BufferType.DRAM, [[300, 4096, 0]]),
-};
+});
 
-const OPERATIONS = [
+const makeOperations = () => [
     {
         id: 1,
         name: 'ttnn.op',
@@ -55,26 +57,33 @@ const OPERATIONS = [
     },
 ];
 
+/** Mocks the four queries, and returns the operations it served so a test can serve them again. */
 const mockQueries = (overridesByType: Partial<Record<BufferType, QueryState>> = {}, operations: QueryState = {}) => {
+    const buffersByType = makeBuffersByType();
+    const defaultOperations = makeOperations();
+
     vi.mocked(useBuffers).mockImplementation(
         (bufferType) =>
             ({
-                data: BUFFERS_BY_TYPE[bufferType as BufferType],
+                data: buffersByType[bufferType as BufferType],
                 isLoading: false,
                 error: null,
                 ...overridesByType[bufferType as BufferType],
             }) as never,
     );
     vi.mocked(useOperationsList).mockReturnValue({
-        data: OPERATIONS,
+        data: defaultOperations,
         isLoading: false,
         error: null,
         ...operations,
     } as never);
+
+    return { operations: defaultOperations };
 };
 
 describe('useAllocationSizes', () => {
     beforeEach(() => vi.clearAllMocks());
+    afterEach(() => countRunAllocations.reset());
 
     it('reads each buffer type into its own kind, merges devices and adds the circular buffers', () => {
         mockQueries();
@@ -99,6 +108,20 @@ describe('useAllocationSizes', () => {
         const second = renderHook(() => useAllocationSizes()).result.current.allocations;
 
         expect(second).toBe(first);
+    });
+
+    it('counts again when one buffer query brings new data for the same operations', () => {
+        const { operations } = mockQueries();
+        const { result, rerender } = renderHook(() => useAllocationSizes());
+        const before = result.current.allocations;
+
+        mockQueries({ [BufferType.L1]: { data: snapshot(BufferType.L1, [[100, 8192, 0]]) } }, { data: operations });
+        rerender();
+
+        expect(result.current.allocations).not.toBe(before);
+        expect(
+            result.current.allocations?.filter(({ kind }) => kind === AllocationKind.L1).map(({ size }) => size),
+        ).toEqual([8192]);
     });
 
     it('takes the tensor from the operation a buffer first appears at', () => {

@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { AllocationKind, SAMPLES_PER_BUCKET_SEGMENT } from '../src/definitions/AllocationSizes';
+import { ALLOCATION_KINDS, AllocationKind, SAMPLES_PER_BUCKET_SEGMENT } from '../src/definitions/AllocationSizes';
 import {
     BufferAllocationSource,
     buildAllocationSizeHistogram,
@@ -361,13 +361,21 @@ describe('buildAllocationSizeHistogram', () => {
         expect(bucket.samplesByKind[AllocationKind.CIRCULAR_BUFFER]).toEqual([]);
     });
 
-    it('builds a report-sized run spanning 1 B to 1 GiB', () => {
-        const allocations = Array.from({ length: 200_000 }, (_, index) => allocation({ size: 2 ** (index % 31) }));
+    it('buckets 200,000 allocations from 1 B to 1 GiB, counting every one by kind', () => {
+        const allocations = Array.from({ length: 200_000 }, (_, index) =>
+            allocation({ size: 2 ** (index % 31), kind: ALLOCATION_KINDS[index % ALLOCATION_KINDS.length] }),
+        );
 
         const histogram = buildAllocationSizeHistogram(allocations);
+        const countedByKind = histogram.buckets.map(({ countByKind }) =>
+            Object.values(countByKind).reduce((sum, count) => sum + count, 0),
+        );
 
         expect(histogram.buckets).toHaveLength(31);
+        expect(countedByKind).toEqual(histogram.buckets.map((bucket) => bucket.allocations.length));
+        expect(countedByKind.reduce((sum, count) => sum + count, 0)).toBe(histogram.totalCount);
         expect(histogram.totalCount).toBe(200_000);
+        expect(histogram.kinds).toEqual(ALLOCATION_KINDS);
     });
 
     it('counts allocations under 1 KiB as small, and 1 KiB itself as not', () => {
