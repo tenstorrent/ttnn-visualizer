@@ -43,7 +43,7 @@ import { summariseOperationBuffers } from '../functions/summariseOperationBuffer
 import { withParsedMemoryConfig } from '../functions/parseMemoryConfig';
 import getServerConfig from '../functions/getServerConfig';
 import { PerfTableRow } from '../model/PerfTable';
-import { DeviceOperationMapping, DeviceOperationOrderCandidates } from '../model/DeviceOperationMapping';
+import { DeviceOperationMapping, DeviceOperationOrderCandidates, OpPerfLink } from '../model/DeviceOperationMapping';
 import { matchDeviceOperationOrdersToPerf } from '../functions/deviceOperationMatching';
 import { getDeviceRowOpIds } from '../functions/deviceRowOpIds';
 import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
@@ -980,7 +980,7 @@ const getDeviceOperationOrderCandidates = memoiseLatest(
 
 const getDeviceOperationListPerf = memoiseLatest(matchDeviceOperationOrdersToPerf);
 
-const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]) =>
+const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]): OpPerfLink[] =>
     matched.map(({ id, perfData }) => ({ opId: id, perfId: perfData?.id })),
 );
 
@@ -1153,7 +1153,8 @@ export const useGetDeviceOperationListPerfByOpId = (): Map<number, DeviceOperati
  * @description One entry per matched device operation, pairing its op id with
  * the perf row it matched. An operation that matched no perf row still gets an
  * entry, with `perfId` left `undefined` — consumers filter or coerce it
- * themselves (`RangeSlider` leans on `Number(undefined)` being falsy).
+ * themselves (`mapOperationRangeToPerf` leans on `Number(undefined)` being
+ * falsy, and `indexOpPerfLinks` leaves such entries out of its perf index).
  *
  * The perf ids come from the link-pinned report (`useLinkedPerformanceReport`),
  * not from the rows the performance tab is displaying. A row id survives host-op
