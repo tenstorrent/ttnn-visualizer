@@ -664,12 +664,15 @@ def _agent_rank_scope(
     """The agent's scope for `rank`, for a route that serves an agent port's answer,
     else the response refusing it: 422 for a nonzero rank on a report with no rank
     column, as the other routes answer, and 400 for a rank the report does not hold,
-    which `rank_scope` refuses where the others answer empty."""
+    which `rank_scope` refuses where the others answer empty. A request naming no rank
+    reads rank 0 unrefused, so an empty report, or one without rank 0, answers empty as
+    the neighbouring routes do."""
     rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
     if rejected is not None:
         return None, rejected
+    named = request.args.get("rank") not in (None, "")
     try:
-        return rank_scope(db, rank), None
+        return rank_scope(db, rank if named else None), None
     except ValueError as error:
         return None, response_bad_request(str(error))
 

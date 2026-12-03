@@ -186,6 +186,26 @@ export const isFrameSourceInReport = (
     );
 };
 
+/**
+ * `extractOperationSourceData` for an operation summary: its `call_site` is the server's
+ * `getCallSiteFrame` of the trace the full list sends, so the source button opens what it did. #2460
+ */
+export const summarySourceData = ({
+    call_site: callSite,
+    stack_trace_source_file_id: sourceFileId,
+}: Pick<OperationSummary, 'call_site' | 'stack_trace_source_file_id'>): OperationSourceData | null => {
+    const filePath = callSite?.file ?? '';
+
+    if (!filePath && sourceFileId == null) {
+        return null;
+    }
+
+    return {
+        filePath,
+        lineNumber: callSite?.line ?? null,
+    };
+};
+
 export const extractOperationSourceData = (operation: OperationStackTraceFields): OperationSourceData | null => {
     const callSite = getCallSiteFrame(operation.stack_trace);
     const filePath = callSite?.file ?? '';

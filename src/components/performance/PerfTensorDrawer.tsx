@@ -12,13 +12,17 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import ROUTES from '../../definitions/Routes';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { StackTraceLanguage } from '../../definitions/StackTrace';
-import { NO_LINKED_OPERATION_TEXT, OPERATION_TENSORS_UNAVAILABLE_TEXT } from '../../definitions/PerfTable';
+import {
+    NO_LINKED_OPERATION_TEXT,
+    OPERATION_TENSORS_LOADING_TEXT,
+    OPERATION_TENSORS_UNAVAILABLE_TEXT,
+} from '../../definitions/PerfTable';
 import isValidNumber from '../../functions/isValidNumber';
 import { useOperationDetailQuery, useOperationSummaries } from '../../hooks/useAPI';
 import { selectedPerfRowIdAtom } from '../../store/app';
 import PerfTensorPanel from './PerfTensorPanel';
 import SourceFileButton from '../operation-details/SourceFileButton';
-import { extractOperationSourceData } from '../../functions/stackTraceSource';
+import { summarySourceData } from '../../functions/stackTraceSource';
 import useOperationLabels from '../../hooks/useOperationLabels';
 
 interface PerfTensorDrawerProps {
@@ -45,7 +49,9 @@ function PerfTensorDrawer({ rows }: PerfTensorDrawerProps) {
         isError: isDetailError,
     } = useOperationDetailQuery(matchedOperation?.id ?? null);
     const loadedDetail = matchedOperation && operationDetail?.id === matchedOperation.id ? operationDetail : null;
-    const matchedOperationSourceData = loadedDetail ? extractOperationSourceData(loadedDetail) : null;
+    // From the summary, so the button shows before the detail loads and if it fails; its file,
+    // line and source file id are all the same trace's.
+    const matchedOperationSourceData = matchedOperation ? summarySourceData(matchedOperation) : null;
 
     const handleClose = () => {
         setSelectedPerfRowId(null);
@@ -101,7 +107,12 @@ function PerfTensorDrawer({ rows }: PerfTensorDrawerProps) {
                                 operations={operations}
                             />
                         )}
-                        {!loadedDetail && isDetailLoading && <Spinner size={SpinnerSize.SMALL} />}
+                        {!loadedDetail && isDetailLoading && (
+                            <Spinner
+                                size={SpinnerSize.SMALL}
+                                aria-label={OPERATION_TENSORS_LOADING_TEXT}
+                            />
+                        )}
                         {!loadedDetail && isDetailError && (
                             <p className='perf-tensor-drawer-empty'>
                                 <em>{OPERATION_TENSORS_UNAVAILABLE_TEXT}.</em>

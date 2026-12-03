@@ -118,4 +118,17 @@ describe('useAllocationFailures', () => {
 
         expect(result.current.listings).toEqual([]);
     });
+
+    // A disabled query still answers what it cached while the reports were linked. #2460
+    it('ignores what the query cached once the reports no longer link', () => {
+        mockLinkedReports([failedOperation(2)], [{ opId: 2, perfId: '2' }]);
+        const cached = vi.mocked(useAllocationFailureDetails)(true);
+        mockLinkedReports([failedOperation(2)], []);
+        vi.mocked(useAllocationFailureDetails).mockReturnValue(cached);
+
+        const { result } = renderHook(() => useAllocationFailures([]));
+
+        expect(result.current.listings).toEqual([]);
+        expect(result.current.allocationFailureByOpId.size).toBe(0);
+    });
 });

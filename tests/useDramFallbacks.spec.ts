@@ -101,4 +101,17 @@ describe('useDramFallbacks', () => {
 
         expect(result.current).toBe(first);
     });
+
+    // A disabled query still answers what it cached while the reports were linked. #2460
+    it('ignores what the query cached once the reports no longer link', () => {
+        mockReports([argumentMismatch]);
+        const cached = vi.mocked(useDramFallbackMap)(true);
+        expect(cached.data?.size).toBe(1);
+        mockReports([argumentMismatch], []);
+        vi.mocked(useDramFallbackMap).mockReturnValue(cached);
+
+        const { result } = renderHook(() => useDramFallbacks());
+
+        expect(result.current.size).toBe(0);
+    });
 });

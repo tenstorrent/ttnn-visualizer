@@ -8,7 +8,11 @@ import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTensorDrawer from '../src/components/performance/PerfTensorDrawer';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
-import { NO_LINKED_OPERATION_TEXT, OPERATION_TENSORS_UNAVAILABLE_TEXT } from '../src/definitions/PerfTable';
+import {
+    NO_LINKED_OPERATION_TEXT,
+    OPERATION_TENSORS_LOADING_TEXT,
+    OPERATION_TENSORS_UNAVAILABLE_TEXT,
+} from '../src/definitions/PerfTable';
 import ROUTES from '../src/definitions/Routes';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { useOperationDetailQuery, useOperationSummaries } from '../src/hooks/useAPI';
@@ -22,6 +26,21 @@ vi.mock('../src/hooks/useAPI.tsx', () => ({
     useOperationSummaries: vi.fn(),
     useOperationDetailQuery: vi.fn(),
     useReportMetadata: vi.fn().mockReturnValue({ data: undefined }),
+}));
+
+// Stands in for the button, naming the trace it would open.
+vi.mock('../src/components/operation-details/SourceFileButton', () => ({
+    default: ({
+        filePath,
+        lineNumber,
+        sourceFileId,
+        testId,
+    }: {
+        filePath: string;
+        lineNumber: number | null;
+        sourceFileId: number | null;
+        testId: string;
+    }) => <button data-testid={testId}>{`${filePath}:${lineNumber}#${sourceFileId}`}</button>,
 }));
 
 vi.mock('../src/hooks/useRemote', () => ({
@@ -85,7 +104,13 @@ afterEach(cleanup);
 
 const matmulDetail = { ...matmulOp, buffers: [], buffersSummary: [], l1_sizes: [] } as OperationDetailsData;
 
-const mockDetail = (result: Partial<ReturnType<typeof useOperationDetailQuery>>) =>
+interface DetailResult {
+    data: OperationDetailsData | undefined;
+    isLoading: boolean;
+    isError: boolean;
+}
+
+const mockDetail = (result: DetailResult) =>
     (useOperationDetailQuery as Mock).mockImplementation((id: number | null) =>
         id === matmulOp.id ? result : { data: undefined, isLoading: false, isError: false },
     );
@@ -147,8 +172,32 @@ describe('PerfTensorDrawer', () => {
         renderMapped();
 
         expect(screen.getByRole('heading', { name: /11\s+matmul_op/ })).toBeInTheDocument();
+        expect(screen.getByRole('progressbar', { name: OPERATION_TENSORS_LOADING_TEXT })).toBeInTheDocument();
         expect(screen.queryByText('Inputs')).not.toBeInTheDocument();
         expect(screen.queryByText(`${OPERATION_TENSORS_UNAVAILABLE_TEXT}.`)).not.toBeInTheDocument();
+    });
+
+    // The summary names the call site, so the button needs no detail, and opens one trace. #2460
+    it.each([
+        ['while the detail loads', { data: undefined, isLoading: true, isError: false }],
+        ['when the detail fails', { data: undefined, isLoading: false, isError: true }],
+        [
+            "when the detail's trace differs",
+            {
+                data: {
+                    ...matmulDetail,
+                    stack_trace: 'File "/models/other.py", line 99, in forward\n    pass',
+                    stack_trace_source_file_id: 8,
+                },
+                isLoading: false,
+                isError: false,
+            },
+        ],
+    ])("opens the summary's call site and source file %s", (_, detail) => {
+        mockDetail(detail);
+        renderMapped();
+
+        expect(screen.getByTestId(TEST_IDS.SHOW_OPERATION_SOURCE_BUTTON)).toHaveTextContent('/models/matmul.py:10#3');
     });
 
     it("says the tensors could not be read rather than showing none when the operation's detail fails", () => {

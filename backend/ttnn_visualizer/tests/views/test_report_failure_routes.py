@@ -116,6 +116,23 @@ def test_a_rank_the_report_does_not_hold_is_refused(client, make_report, route):
 
 
 @pytest.mark.parametrize("route", _ROUTES)
+@pytest.mark.parametrize(
+    "report",
+    ["", "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"],
+    ids=["no-operations", "rank-1-only"],
+)
+def test_no_rank_named_reads_empty_where_rank_0_is_absent(
+    client, make_report, route, report
+):
+    instance_id = make_report(report, schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, route)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == []
+
+
+@pytest.mark.parametrize("route", _ROUTES)
 def test_a_held_rank_is_read(client, make_report, route):
     instance_id = make_report(_RANKED_REPORT, schema_sql=_RANKED_SCHEMA)
 

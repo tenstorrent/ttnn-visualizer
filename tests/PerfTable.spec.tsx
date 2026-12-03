@@ -17,6 +17,8 @@ import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePer
 import { hiddenPerfTableColumnsAtom, selectedPerfRowIdAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
+import { OperationSummary } from '../src/model/APIData';
+import { focusTooltipTarget } from './helpers/focusTooltipTarget';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { makeRawPerfRow } from './helpers/perfRowFixtures';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
@@ -433,6 +435,34 @@ describe('PerfTable layout', () => {
 
         expect(screen.getByText('No data to display')).toBeInTheDocument();
         expect(screen.queryByRole('region', { name: 'Performance table' })).toBeNull();
+    });
+});
+
+const summary = (id: number, name: string, file: string, line: number) =>
+    ({
+        id,
+        name,
+        rank: 0,
+        call_site: { file, line, function: 'forward' },
+        stack_trace_source_file_id: null,
+        device_operation_names: [],
+        linkable_device_operations: { starts: [], ends: [] },
+        has_error: false,
+    }) as OperationSummary;
+
+describe('PerfTable OP column', () => {
+    // An id can repeat in a report; the label names the first, as the link opens it. #2460
+    it("labels an op by its summary's name and call site, the first summary when ids repeat", async () => {
+        (useOperationSummaries as Mock).mockReturnValue({
+            data: [summary(11, 'ttnn.matmul', '/models/first.py', 3), summary(11, 'ttnn.add', '/models/last.py', 9)],
+        });
+        (useOpToPerfIdFiltered as Mock).mockReturnValue([{ opId: 11, perfId: '1' }]);
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', op: 11 })]);
+
+        focusTooltipTarget(screen.getByRole('link', { name: '11' }));
+
+        expect(await screen.findByText(/ttnn\.matmul \(first\.py:3\)/)).toBeInTheDocument();
+        expect(screen.queryByText(/ttnn\.add/)).not.toBeInTheDocument();
     });
 });
 
