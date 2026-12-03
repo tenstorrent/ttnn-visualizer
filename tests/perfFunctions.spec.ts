@@ -135,13 +135,15 @@ describe('describePlainCell', () => {
 
 describe('getOperationDetails', () => {
     it('names the operation and its file identifier', () => {
-        const operations = [makeOperation({ id: 4, name: 'ttnn.matmul', operationFileIdentifier: 'model.py:3' })];
+        const operations = new Map([
+            [4, makeOperation({ id: 4, name: 'ttnn.matmul', operationFileIdentifier: 'model.py:3' })],
+        ]);
 
         expect(getOperationDetails(operations, 4)).toBe('ttnn.matmul (model.py:3)');
     });
 
     it('names the operation alone when it has no file identifier', () => {
-        const operations = [makeOperation({ id: 4, name: 'ttnn.matmul', operationFileIdentifier: '' })];
+        const operations = new Map([[4, makeOperation({ id: 4, name: 'ttnn.matmul', operationFileIdentifier: '' })]]);
 
         expect(getOperationDetails(operations, 4)).toBe('ttnn.matmul');
     });

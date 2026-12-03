@@ -43,7 +43,7 @@ import { summariseOperationBuffers } from '../functions/summariseOperationBuffer
 import { withParsedMemoryConfig } from '../functions/parseMemoryConfig';
 import getServerConfig from '../functions/getServerConfig';
 import { PerfTableRow } from '../model/PerfTable';
-import { DeviceOperationMapping, DeviceOperationOrderCandidates } from '../model/DeviceOperationMapping';
+import { DeviceOperationMapping, DeviceOperationOrderCandidates, OpPerfLink } from '../model/DeviceOperationMapping';
 import { matchDeviceOperationOrdersToPerf } from '../functions/deviceOperationMatching';
 import { getDeviceRowOpIds } from '../functions/deviceRowOpIds';
 import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
@@ -108,6 +108,7 @@ import { fetchMemoryReportData, getMemoryReportRetry, isReportChangedError } fro
 import { ReportLinkRole } from '../definitions/ReportLinks';
 import { ReportKind } from '../definitions/EventLogEvent';
 import {
+    ALLOCATION_FAILURES_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     BUFFER_CHUNKS_QUERY_KEY,
@@ -115,6 +116,7 @@ import {
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
     DEVICE_META_QUERY_KEY,
+    DRAM_FALLBACKS_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
@@ -153,6 +155,9 @@ import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
 import { getOperationFileIdentifier } from '../functions/stackTraceSource';
+import { toAllocationFailureDetail, toDramFallback } from '../functions/failureResponses';
+import { AllocationFailureDetail, AllocationFailureResponseEntry } from '../model/AllocationFailure';
+import { DramFallback, DramFallbackResponseEntry } from '../model/DramFallback';
 import {
     getSourceFileAvailabilityReportKey,
     resetSourceFileAvailability,
@@ -733,6 +738,49 @@ export const useOperationSummaries = () => {
     });
 };
 
+const fetchAllocationFailureDetails = async (reportId: string | null): Promise<AllocationFailureDetail[]> =>
+    (await fetchMemoryReportData<AllocationFailureResponseEntry[]>(Endpoints.ALLOCATION_FAILURES, reportId)).map(
+        toAllocationFailureDetail,
+    );
+
+/**
+ * @description Every allocation failure in the active memory report, with the device operations
+ * whose launch it stopped. The server parses them, so no captured graph is downloaded. #2460
+ * @param enabled Whether to read them at all: the performance view shows them only on a linked pair.
+ */
+export const useAllocationFailureDetails = (enabled: boolean) => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<AllocationFailureDetail[], AxiosError>({
+        queryFn: () => fetchAllocationFailureDetails(getFolderReportId(activeProfilerReport)),
+        queryKey: [ALLOCATION_FAILURES_QUERY_KEY, activeProfilerReport?.path],
+        enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
+const fetchDramFallbacks = async (reportId: string | null): Promise<Map<number, DramFallback>> => {
+    const entries = await fetchMemoryReportData<DramFallbackResponseEntry[]>(Endpoints.DRAM_FALLBACKS, reportId);
+
+    return new Map(entries.map((entry) => [entry.operation_id, toDramFallback(entry)]));
+};
+
+/**
+ * @description Likely DRAM fallbacks in the active memory report, keyed by operation id. The
+ * server infers them, so no operation's tensors or arguments are downloaded. #2460
+ * @param enabled Whether to read them at all: the performance view shows them only on a linked pair.
+ */
+export const useDramFallbackMap = (enabled: boolean) => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<Map<number, DramFallback>, AxiosError>({
+        queryFn: () => fetchDramFallbacks(getFolderReportId(activeProfilerReport)),
+        queryKey: [DRAM_FALLBACKS_QUERY_KEY, activeProfilerReport?.path],
+        enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
 const fetchReportErrors = async (reportId: string | null): Promise<ReportError[]> =>
     fetchMemoryReportData<ReportError[]>(Endpoints.ERRORS, reportId);
 
@@ -840,28 +888,37 @@ export const useMlir = (fileName: string | null) => {
     });
 };
 
-export const useOperationDetails = (operationId: number | null) => {
-    const { data: operations } = useOperationsList();
+/**
+ * @description One operation's whole detail from `GET /api/operations/<id>`, without the whole
+ * operations list. A null id resolves to `defaultOperation` without a request. Shares its cache
+ * with `useOperationDetails`, so the Operation Details route reuses what the tensor drawer read.
+ */
+export const useOperationDetailQuery = (operationId: number | null) => {
     // Scope the cache by the active report's path. Operation ids reset per
     // report, so a key of `[..., operationId]` collides across reports and
     // serves the previously-loaded report's payload when the same id is
     // revisited under the new one. See #1674.
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    const reportId = getFolderReportId(activeProfilerReport);
+    const fetchDetails = useCallback(() => fetchOperationDetails(reportId, operationId), [reportId, operationId]);
+
+    return useQuery<OperationDetailsData, AxiosError>({
+        queryFn: () => fetchDetails(),
+        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
+        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
+        staleTime: Infinity,
+    });
+};
+
+export const useOperationDetails = (operationId: number | null) => {
+    const { data: operations } = useOperationsList();
 
     const operation = useMemo(
         () => operations?.find((_operation) => _operation.id === operationId) || null,
         [operations, operationId],
     );
 
-    const reportId = getFolderReportId(activeProfilerReport);
-    const fetchDetails = useCallback(() => fetchOperationDetails(reportId, operationId), [reportId, operationId]);
-
-    const operationDetails = useQuery<OperationDetailsData, AxiosError>({
-        queryFn: () => fetchDetails(),
-        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
-        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
-        staleTime: Infinity,
-    });
+    const operationDetails = useOperationDetailQuery(operationId);
 
     const buffersSummary = useMemo(
         () => (operationDetails.data ? summariseOperationBuffers(operationDetails.data.buffers) : []),
@@ -981,7 +1038,7 @@ const getDeviceOperationOrderCandidates = memoiseLatest(
 
 const getDeviceOperationListPerf = memoiseLatest(matchDeviceOperationOrdersToPerf);
 
-const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]) =>
+const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]): OpPerfLink[] =>
     matched.map(({ id, perfData }) => ({ opId: id, perfId: perfData?.id })),
 );
 
@@ -1155,7 +1212,8 @@ export const useGetDeviceOperationListPerfByOpId = (): Map<number, DeviceOperati
  * @description One entry per matched device operation, pairing its op id with
  * the perf row it matched. An operation that matched no perf row still gets an
  * entry, with `perfId` left `undefined` — consumers filter or coerce it
- * themselves (`RangeSlider` leans on `Number(undefined)` being falsy).
+ * themselves (`mapOperationRangeToPerf` leans on `Number(undefined)` being
+ * falsy, and `indexOpPerfLinks` leaves such entries out of its perf index).
  *
  * The perf ids come from the link-pinned report (`useLinkedPerformanceReport`),
  * not from the rows the performance tab is displaying. A row id survives host-op

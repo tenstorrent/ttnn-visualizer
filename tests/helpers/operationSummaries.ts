@@ -35,7 +35,7 @@ export const toOperationSummary = (operation: SummarisableOperation): OperationS
         id: Number(operation.id),
         name: operation.name,
         rank: 0,
-        call_site: callSite && { file: callSite.file, line: callSite.line },
+        call_site: callSite && { file: callSite.file, line: callSite.line, function: callSite.function },
         stack_trace_source_file_id: operation.stack_trace_source_file_id ?? null,
         device_operation_names: getDeviceOperationNames(nodes),
         linkable_device_operations: { starts: starts.map(toAnswer), ends: ends.map(toAnswer) },

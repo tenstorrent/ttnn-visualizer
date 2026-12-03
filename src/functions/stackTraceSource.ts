@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { Operation, ReportSourceFiles } from '../model/APIData';
+import { Operation, OperationSummary, ReportSourceFiles } from '../model/APIData';
 import { getPathBasename } from './formatting';
 
 // One frame of a Python traceback, the same shape as `_TRACE_FRAME` in
@@ -123,6 +123,20 @@ export const getOperationFileIdentifier = (stackTrace: string | null): string =>
     return callSite ? formatFrameLabel(callSite) : '';
 };
 
+/** What an operation link or label names: an operation's id, name and call-site label. */
+export type OperationLabelSource = Pick<Operation, 'id' | 'name' | 'operationFileIdentifier'>;
+
+/**
+ * An operation summary as a link or label reads it. `call_site` is the server's
+ * `getCallSiteFrame`, so the label is the one `getOperationFileIdentifier` gives the full
+ * operation. #2460
+ */
+export const toOperationLabelSource = ({ id, name, call_site: callSite }: OperationSummary): OperationLabelSource => ({
+    id,
+    name,
+    operationFileIdentifier: callSite ? formatFrameLabel(callSite) : '',
+});
+
 /**
  * The report's source file id for a frame. `stack_traces.source_file_id` is one id per trace,
  * for frame 0's file: tt-metal's writer stores the first file the trace names
@@ -170,6 +184,26 @@ export const isFrameSourceInReport = (
         sourceFiles.storedPaths.has(frame.file) ||
         (callSiteSourceFileId != null && sourceFiles.ids.has(callSiteSourceFileId))
     );
+};
+
+/**
+ * `extractOperationSourceData` for an operation summary: its `call_site` is the server's
+ * `getCallSiteFrame` of the trace the full list sends, so the source button opens what it did. #2460
+ */
+export const summarySourceData = ({
+    call_site: callSite,
+    stack_trace_source_file_id: sourceFileId,
+}: Pick<OperationSummary, 'call_site' | 'stack_trace_source_file_id'>): OperationSourceData | null => {
+    const filePath = callSite?.file ?? '';
+
+    if (!filePath && sourceFileId == null) {
+        return null;
+    }
+
+    return {
+        filePath,
+        lineNumber: callSite?.line ?? null,
+    };
 };
 
 export const extractOperationSourceData = (operation: OperationStackTraceFields): OperationSourceData | null => {

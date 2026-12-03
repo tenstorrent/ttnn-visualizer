@@ -18,6 +18,7 @@ import {
     isSourceLineGroupMatch,
 } from '../src/functions/perfSourceLines';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
+import { getCallSiteFrame } from '../src/functions/stackTraceSource';
 
 interface RowOptions {
     op?: number;
@@ -50,7 +51,8 @@ const operations = (entries: [number, string, number?][]): Map<number, SourceLin
     new Map(
         entries.map(([id, stackTrace, sourceFileId]) => [
             id,
-            { stack_trace: stackTrace, stack_trace_source_file_id: sourceFileId ?? null },
+            // As the summaries serve it, read by the parity-held `getCallSiteFrame`.
+            { call_site: getCallSiteFrame(stackTrace), stack_trace_source_file_id: sourceFileId ?? null },
         ]),
     );
 

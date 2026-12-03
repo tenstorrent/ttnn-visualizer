@@ -112,7 +112,7 @@ export default function Performance() {
     const l1Pressure = useL1PressureByOperation();
     const l1PressureMap = l1Pressure.data;
     const { listings: allocationFailureListings, allocationFailureByOpId } = useAllocationFailures(perfTableOpIdsMap);
-    const dramFallbackByOpId = useDramFallbacks(allocationFailureByOpId);
+    const dramFallbackByOpId = useDramFallbacks();
     const { data: deviceMeta } = usePerfMeta(activeReportFolderName);
     // Combined to `(MetaData | null)[]` so comparison enrichment memos on stable data, not per-render query objects.
     const comparisonDeviceMetas = usePerfMetas(comparisonReportList);
@@ -182,7 +182,7 @@ export default function Performance() {
         [opCodeOptions],
     );
 
-    // Prefer the user's selected range, but don't wait on RangeSlider's sync effect — when
+    // Prefer the user's selected range, but don't wait on RangeSlider's initialising effect — when
     // selectedRange is still null (or left over from a disjoint prior report) fall back to
     // the report's full span so we never flash "No data to display" after the skeleton.
     //

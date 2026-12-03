@@ -73,3 +73,48 @@ export interface AllocationFailureListing extends AllocationFailureDetail {
      */
     linkedRowCount: number;
 }
+
+/** A bank failure as `GET /api/allocation-failures` serves it. */
+export interface BankAllocationFailureResponse {
+    kind: BankAllocationFailure['kind'];
+    buffer_type: StringBufferType | null;
+    requested_bytes: number;
+    num_banks: number;
+    bytes_per_bank: number;
+    bank_size_bytes: number;
+    allocated_bytes: number | null;
+    free_bytes: number | null;
+    largest_free_block_bytes: number | null;
+    placeable_bytes: number | null;
+    largest_placeable_bytes: number | null;
+}
+
+/** A circular-buffer failure past the end of L1, as the route serves it. */
+export interface CircularBuffersBeyondL1FailureResponse {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
+    core_range: string;
+    circular_buffer_region_end: number;
+    max_l1_bytes: number;
+}
+
+/** A circular-buffer clash with an L1 buffer, as the route serves it. */
+export interface CircularBuffersClashFailureResponse {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
+    core_range: string;
+    circular_buffer_region_end: number;
+    l1_buffer_address: number;
+}
+
+/**
+ * One operation's allocation failure from `GET /api/allocation-failures`: the agent's port of
+ * `getAllocationFailureDetail`, run on the server so the performance view needs no captured graph. #2460
+ */
+export interface AllocationFailureResponseEntry {
+    operation_id: number;
+    operation_name: string;
+    failure:
+        | BankAllocationFailureResponse
+        | CircularBuffersBeyondL1FailureResponse
+        | CircularBuffersClashFailureResponse;
+    failed_device_operations: string[];
+}

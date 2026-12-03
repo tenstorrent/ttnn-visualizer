@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { atomWithStorage, createJSONStorage, selectAtom } from 'jotai/utils';
-import { SetStateAction, atom } from 'jotai';
+import { PrimitiveAtom, SetStateAction, Setter, atom } from 'jotai';
 import { NumberRange, TabId } from '@blueprintjs/core';
 import { Id } from 'react-toastify';
 import { TAB_IDS } from '../definitions/BufferSummary';
@@ -24,6 +24,7 @@ import { StackedGroupBy } from '../definitions/StackedPerfTable';
 import { SortingOptions } from '../definitions/SortingOptions';
 import { DEFAULT_TOP_N_COUNT, TopNAnnotationMode } from '../definitions/TopNAnnotations';
 import isValidNumber from '../functions/isValidNumber';
+import { pruneToValidValues } from '../functions/perfChipFilters';
 import {
     DEFAULT_HOT_OPS_SETTINGS,
     HOT_OPS_ENABLED_STORAGE_KEY,
@@ -261,6 +262,50 @@ export const opCategoryFilterListAtom = atom<TypedPerfTableRow['op_category'][]>
 // Selected duration buckets, keyed by each bucket's lower bound in microseconds. bucketIndex
 // is an offset from the dataset's lowest decade, so it would shift meaning as rows change.
 export const durationBucketFilterListAtom = atom<DurationBucket['minUs'][]>([]);
+
+/** The chip filters that match on one field of a row; the duration filter matches on a range. */
+export type PerfChipFilterKey = 'raw_op_code' | 'math_fidelity' | 'buffer_type' | 'layout' | 'op_category';
+export type PerfChipFilterSelections = { [K in PerfChipFilterKey]: TypedPerfTableRow[K][] };
+export type PerfChipFilterValidValues = { [K in PerfChipFilterKey]: ReadonlySet<NonNullable<TypedPerfTableRow[K]>> };
+
+// Annotated rather than `satisfies`: the mapped type is what lets a generic key index this as its
+// own field's atom, so an atom cannot be paired with another field's values.
+export const PERF_CHIP_FILTER_ATOMS: { [K in PerfChipFilterKey]: PrimitiveAtom<TypedPerfTableRow[K][]> } = {
+    raw_op_code: rawOpCodeFilterListAtom,
+    math_fidelity: mathFilterListAtom,
+    buffer_type: bufferTypeFilterListAtom,
+    layout: layoutFilterListAtom,
+    op_category: opCategoryFilterListAtom,
+};
+export const PERF_CHIP_FILTER_KEYS = Object.keys(PERF_CHIP_FILTER_ATOMS) as PerfChipFilterKey[];
+
+// A literal rather than a loop over the keys, so a new key fails to compile until it is read here.
+export const perfChipFilterSelectionsAtom = atom<PerfChipFilterSelections>((get) => ({
+    raw_op_code: get(PERF_CHIP_FILTER_ATOMS.raw_op_code),
+    math_fidelity: get(PERF_CHIP_FILTER_ATOMS.math_fidelity),
+    buffer_type: get(PERF_CHIP_FILTER_ATOMS.buffer_type),
+    layout: get(PERF_CHIP_FILTER_ATOMS.layout),
+    op_category: get(PERF_CHIP_FILTER_ATOMS.op_category),
+}));
+
+const prunePerfChipFilter = <K extends PerfChipFilterKey>(
+    set: Setter,
+    key: K,
+    validValuesByKey: PerfChipFilterValidValues,
+) => set(PERF_CHIP_FILTER_ATOMS[key], (currentFilters) => pruneToValidValues(validValuesByKey[key], currentFilters));
+
+const clearPerfChipFilter = <K extends PerfChipFilterKey>(set: Setter, key: K) => set(PERF_CHIP_FILTER_ATOMS[key], []);
+
+/** Drops each chip filter's selections that the current rows can no longer offer. */
+export const prunePerfChipFiltersAtom = atom(null, (_get, set, validValuesByKey: PerfChipFilterValidValues) => {
+    PERF_CHIP_FILTER_KEYS.forEach((key) => prunePerfChipFilter(set, key, validValuesByKey));
+});
+
+/** Clears every PerfReport chip filter, the duration filter included although it has no row key. */
+export const resetPerfChipFiltersAtom = atom(null, (_get, set) => {
+    PERF_CHIP_FILTER_KEYS.forEach((key) => clearPerfChipFilter(set, key));
+    set(durationBucketFilterListAtom, []);
+});
 export const mergeDevicesAtom = atom<boolean>(true);
 export const tracingModeAtom = atom<boolean>(false);
 export const stackedGroupByAtom = atom<StackedGroupBy>(StackedGroupBy.OP);
