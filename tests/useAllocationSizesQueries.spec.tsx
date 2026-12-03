@@ -17,11 +17,12 @@ import Endpoints from '../src/definitions/Endpoints';
 import { ReportFolder } from '../src/definitions/Reports';
 import { BUFFERS_BY_OPERATION_QUERY_KEY, OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import getRunAllocations from '../src/functions/getRunAllocations';
-import { WHOLE_REPORT_GC_TIME_MS, applyReportQueryLifetimes } from '../src/functions/reportQueryLifetimes';
+import { WHOLE_REPORT_GC_TIME_MS } from '../src/functions/reportQueryLifetimes';
 import { useAllocationSizes } from '../src/hooks/useAllocationSizes';
 import axiosInstance from '../src/libs/axiosInstance';
 import { BufferType } from '../src/model/BufferType';
 import { activeProfilerReportAtom } from '../src/store/app';
+import { applyTestReportQueryLifetimes } from './helpers/reportQueryLifetimes';
 
 vi.mock('../src/libs/axiosInstance', () => ({
     default: { get: vi.fn() },
@@ -75,14 +76,10 @@ const RUN_KEYS: QueryKey[] = [
 ];
 
 // Four real queries settle through React Query's own scheduling, which can outlast waitFor's 1 s default on a busy run.
-const LOAD_WAIT = { timeout: 5000 };
-
-let stopLifetimes: (() => void) | null = null;
+const WAIT_FOR_OPTIONS = { timeout: 5000 };
 
 afterEach(() => {
     cleanup();
-    stopLifetimes?.();
-    stopLifetimes = null;
     vi.useRealTimers();
     vi.clearAllMocks();
     getRunAllocations.reset();
@@ -93,7 +90,7 @@ describe('useAllocationSizes over the real queries', () => {
         const queryClient = new QueryClient();
         const store = createStore();
 
-        stopLifetimes = applyReportQueryLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
         store.set(activeProfilerReportAtom, REPORT);
         answerRequests();
 
@@ -105,15 +102,17 @@ describe('useAllocationSizes over the real queries', () => {
         const mount = () => renderHook(() => useAllocationSizes(), { wrapper });
 
         const first = mount();
-        await waitFor(() => expect(first.result.current.allocations).not.toBeNull(), LOAD_WAIT);
+        await waitFor(() => expect(first.result.current.allocations).not.toBeNull(), WAIT_FOR_OPTIONS);
         const counted = first.result.current.allocations;
-        const payloads = RUN_KEYS.map((queryKey) => queryClient.getQueryData(queryKey));
+        const payloads = RUN_KEYS.map((queryKey) => queryClient.getQueryData(queryKey)) as Parameters<
+            typeof getRunAllocations
+        >;
         first.unmount();
 
         const second = mount();
         expect(second.result.current.allocations).toBe(counted);
         // The count holds the queries' own payloads, which is what lets their eviction release it.
-        expect(getRunAllocations(...(payloads as Parameters<typeof getRunAllocations>))).toBe(counted);
+        expect(getRunAllocations(...payloads)).toBe(counted);
         const requests = vi.mocked(axiosInstance.get).mock.calls.length;
 
         vi.useFakeTimers();
@@ -122,11 +121,11 @@ describe('useAllocationSizes over the real queries', () => {
         vi.useRealTimers();
 
         expect(queryClient.getQueryCache().find({ queryKey: [OPERATIONS_QUERY_KEY] })).toBeUndefined();
-        expect(getRunAllocations(...(payloads as Parameters<typeof getRunAllocations>))).not.toBe(counted);
+        expect(getRunAllocations(...payloads)).not.toBe(counted);
         getRunAllocations.reset();
 
         const third = mount();
-        await waitFor(() => expect(third.result.current.allocations).not.toBeNull(), LOAD_WAIT);
+        await waitFor(() => expect(third.result.current.allocations).not.toBeNull(), WAIT_FOR_OPTIONS);
         expect(vi.mocked(axiosInstance.get).mock.calls.length).toBeGreaterThan(requests);
         expect(third.result.current.allocations).not.toBe(counted);
         expect(third.result.current.allocations).toEqual(counted);

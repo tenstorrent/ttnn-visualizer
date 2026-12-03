@@ -8,9 +8,10 @@ import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useMlir } from '../src/hooks/useAPI';
 import axiosInstance from '../src/libs/axiosInstance';
-import { WHOLE_REPORT_GC_TIME_MS, applyReportQueryLifetimes } from '../src/functions/reportQueryLifetimes';
+import { WHOLE_REPORT_GC_TIME_MS } from '../src/functions/reportQueryLifetimes';
 import { MLIR_QUERY_KEY } from '../src/definitions/MLIRData';
 import { GraphBundle } from '../src/model/MLIRJsonModel';
+import { applyTestReportQueryLifetimes } from './helpers/reportQueryLifetimes';
 
 vi.mock('../src/libs/axiosInstance', () => ({
     default: { get: vi.fn() },
@@ -23,12 +24,9 @@ const bundle = (id: string): GraphBundle => ({ graphs: [{ id, nodes: [] }] });
 const mlirKey = (fileName: string) => [MLIR_QUERY_KEY, fileName];
 
 let client: QueryClient | null = null;
-let stopLifetimes: (() => void) | null = null;
 
 afterEach(() => {
     cleanup();
-    stopLifetimes?.();
-    stopLifetimes = null;
     client?.clear();
     client = null;
     vi.useRealTimers();
@@ -41,7 +39,7 @@ describe('useMlir', () => {
     it('releases a file switched away from once a whole report would be released', async () => {
         const queryClient = new QueryClient();
         client = queryClient;
-        stopLifetimes = applyReportQueryLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
         const wrapper = ({ children }: { children: React.ReactNode }) => (
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         );

@@ -24,16 +24,9 @@ import {
     TENSORS_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
 import { BufferType } from '../src/model/BufferType';
-
-const stopLifetimes: (() => void)[] = [];
-
-// Applies the lifetimes, undoing their query-cache subscription after the test.
-const applyLifetimes = (queryClient: QueryClient) => {
-    stopLifetimes.push(applyReportQueryLifetimes(queryClient));
-};
+import { applyTestReportQueryLifetimes } from './helpers/reportQueryLifetimes';
 
 afterEach(() => {
-    stopLifetimes.splice(0).forEach((stop) => stop());
     vi.useRealTimers();
     getRunAllocations.reset();
 });
@@ -69,7 +62,7 @@ describe('applyReportQueryLifetimes', () => {
         const reportKey = [PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run'];
         const devicesKey = [DEVICES_QUERY_KEY, '/reports/r'];
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
         await readAndRelease(queryClient, reportKey);
         await readAndRelease(queryClient, devicesKey);
 
@@ -84,7 +77,7 @@ describe('applyReportQueryLifetimes', () => {
     it('releases a whole report 30 seconds after nothing reads it', () => {
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         expect(WHOLE_REPORT_GC_TIME_MS).toBe(30_000);
         // Named, so a payload leaving the set fails here rather than lingering for five minutes.
@@ -107,7 +100,7 @@ describe('applyReportQueryLifetimes', () => {
     it('applies to every entry under a whole-report key, whatever follows the name', () => {
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         expect(queryClient.getQueryDefaults([PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run']).gcTime).toBe(
             WHOLE_REPORT_GC_TIME_MS,
@@ -120,7 +113,7 @@ describe('applyReportQueryLifetimes', () => {
     it('gives standalone whole payloads the whole-report lifetime', () => {
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         expect([...STANDALONE_PAYLOAD_QUERY_KEYS]).toEqual([MLIR_QUERY_KEY]);
         expect(queryClient.getQueryDefaults([MLIR_QUERY_KEY, 'graph.mlir']).gcTime).toBe(WHOLE_REPORT_GC_TIME_MS);
@@ -129,7 +122,7 @@ describe('applyReportQueryLifetimes', () => {
     it('leaves small report queries on the default lifetime', () => {
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         expect(queryClient.getQueryDefaults([DEVICE_META_QUERY_KEY]).gcTime).toBeUndefined();
         expect(queryClient.getQueryDefaults([DEVICES_QUERY_KEY]).gcTime).toBeUndefined();
@@ -141,7 +134,7 @@ describe('the counted allocations', () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         const run = await readRun(queryClient, '/reports/r');
         await readAndRelease(queryClient, [TENSORS_QUERY_KEY, '/reports/r']);
@@ -159,7 +152,7 @@ describe('the counted allocations', () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         const run = await readRun(queryClient, '/reports/r');
         const counted = getRunAllocations(...run);
@@ -173,7 +166,7 @@ describe('the counted allocations', () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         const run = await readRun(queryClient, '/reports/r');
         const counted = getRunAllocations(...run);
@@ -187,11 +180,27 @@ describe('the counted allocations', () => {
         expect(getRunAllocations(...run)).not.toBe(counted);
     });
 
+    it('are kept when another query gets new data, or a source query refetches equal rows', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyTestReportQueryLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
+
+        queryClient.setQueryData([TENSORS_QUERY_KEY, '/reports/r'], [{ id: 1 }]);
+        expect(getRunAllocations(...run)).toBe(counted);
+
+        await queryClient.refetchQueries({ queryKey: [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r'] });
+        expect(getRunAllocations(...run)).toBe(counted);
+    });
+
     it("are kept for a later count when an earlier count's query goes", async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         getRunAllocations(...(await readRun(queryClient, '/reports/a')));
         const laterRun = await readRun(queryClient, '/reports/b');
@@ -206,7 +215,7 @@ describe('the counted allocations', () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyLifetimes(queryClient);
+        applyTestReportQueryLifetimes(queryClient);
 
         const run = await readRun(queryClient, '/reports/r');
         const counted = getRunAllocations(...run);

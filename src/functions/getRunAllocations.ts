@@ -4,6 +4,7 @@
 
 import { QueryClient } from '@tanstack/react-query';
 import { AllocationKind, BUFFER_TYPE_BY_ALLOCATION_KIND, BufferAllocationKind } from '../definitions/AllocationSizes';
+import { BUFFERS_BY_OPERATION_QUERY_KEY, OPERATIONS_QUERY_KEY } from '../definitions/ReportQueryKeys';
 import { Allocation } from '../model/AllocationSizes';
 import { BuffersByOperation, OperationDescription } from '../model/APIData';
 import {
@@ -15,7 +16,8 @@ import {
 import { getUniqueBuffersByOperation } from './lateDeallocation';
 import memoiseLatest from './memoiseLatest';
 
-const countAllocations = memoiseLatest(
+/** Every allocation over the run, once per set of query results; held here so `dropReportCaches` can reset it without an import cycle. */
+const getRunAllocations = memoiseLatest(
     (
         operations: OperationDescription[],
         l1: BuffersByOperation[],
@@ -49,37 +51,40 @@ const countAllocations = memoiseLatest(
     },
 );
 
-// The query payloads the cached allocations derive from, so a query letting go of one can release them.
-let sourcePayloads: readonly unknown[] = [];
+const SOURCE_QUERY_KEYS: ReadonlySet<unknown> = new Set([OPERATIONS_QUERY_KEY, BUFFERS_BY_OPERATION_QUERY_KEY]);
 
-/** Every allocation over the run, once per set of query results; held here so `dropReportCaches` can reset it without an import cycle. */
-const getRunAllocations = (...args: Parameters<typeof countAllocations>): Allocation[] => {
-    const allocations = countAllocations(...args);
-
-    // Recorded only once the count returns: a throw leaves the previous result cached, so its payloads must stay recorded.
-    sourcePayloads = args;
-
-    return allocations;
-};
-
-getRunAllocations.reset = () => {
-    sourcePayloads = [];
-    countAllocations.reset();
-};
-
-/** Releases the allocations once the client holds a payload they derive from no longer, removed (as `gcTime` does) or refetched; returns the unsubscribe. */
+/** Releases the allocations once the client no longer holds one of their source payloads, evicted or refetched; returns the unsubscribe. */
 export const releaseRunAllocationsWithQueries = (queryClient: QueryClient): (() => void) => {
     const queryCache = queryClient.getQueryCache();
 
     return queryCache.subscribe((event) => {
-        const mayDropPayload =
-            event.type === 'removed' || (event.type === 'updated' && event.action.type === 'success');
+        const sourcePayloads = getRunAllocations.cachedArgs();
 
-        if (!mayDropPayload || sourcePayloads.length === 0) {
+        if (sourcePayloads === null) {
             return;
         }
 
-        const heldPayloads = new Set(queryCache.getAll().map((query) => query.state.data));
+        if (event.type === 'removed') {
+            if (sourcePayloads.includes(event.query.state.data)) {
+                getRunAllocations.reset();
+            }
+
+            return;
+        }
+
+        if (
+            event.type !== 'updated' ||
+            event.action.type !== 'success' ||
+            !SOURCE_QUERY_KEYS.has(event.query.queryKey[0])
+        ) {
+            return;
+        }
+
+        const heldPayloads = new Set(
+            queryCache
+                .findAll({ predicate: (query) => SOURCE_QUERY_KEYS.has(query.queryKey[0]) })
+                .map((query) => query.state.data),
+        );
 
         if (sourcePayloads.some((payload) => !heldPayloads.has(payload))) {
             getRunAllocations.reset();
