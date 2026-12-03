@@ -488,28 +488,30 @@ def report_allocation_failures(
     failures = _attached_failures(queries, scope, _operations(queries, scope))
     if not failures:
         return []
-    ids = [operation.operation_id for operation, _ in failures]
-    graphs: Dict[Tuple[int, int], str] = {}
-    for start in range(0, len(ids), IDS_PER_READ):
-        graphs.update(
-            _graphs(
-                queries,
-                scope,
-                "allocation failures",
-                operation_ids=ids[start : start + IDS_PER_READ],
-            )
+    entries: List[Dict[str, object]] = []
+    # Each batch's graphs are reduced to its entries before the next is read, so the
+    # guard bounds what is held at once, not only each read.
+    for start in range(0, len(failures), IDS_PER_READ):
+        batch = failures[start : start + IDS_PER_READ]
+        graphs = _graphs(
+            queries,
+            scope,
+            "allocation failures",
+            operation_ids=[operation.operation_id for operation, _ in batch],
         )
-    return [
-        {
-            "operation_id": operation.operation_id,
-            "operation_name": operation.name,
-            "failure": failure,
-            "failed_device_operations": failed_device_operation_names(
-                _graph_for(graphs, operation)
-            ),
-        }
-        for operation, failure in failures
-    ]
+        entries.extend(
+            {
+                "operation_id": operation.operation_id,
+                "operation_name": operation.name,
+                "failure": failure,
+                "failed_device_operations": failed_device_operation_names(
+                    _graph_for(graphs, operation)
+                ),
+            }
+            for operation, failure in batch
+        )
+        del graphs
+    return entries
 
 
 class DramFallbackReport(NamedTuple):
