@@ -8,13 +8,14 @@ import { getMemoryConfigHeader } from '../functions/parseMemoryConfig';
 
 interface MemoryConfigRowProps {
     header: string;
-    value: string | ShardSpec | NdShardSpec;
+    // Null where the backend parsed no value, such as a config with no memory layout.
+    value: string | ShardSpec | NdShardSpec | null;
 }
 
 const MemoryConfigRow = ({ header, value }: MemoryConfigRowProps) => {
     return (
         <tr>
-            {typeof value === 'object' ? (
+            {typeof value === 'object' && value !== null ? (
                 <>
                     <th>{getMemoryConfigHeader(header as MemoryKeys)}</th>
                     <td>
@@ -39,11 +40,7 @@ const MemoryConfigRow = ({ header, value }: MemoryConfigRowProps) => {
             ) : (
                 <>
                     <th>{getMemoryConfigHeader(header as MemoryKeys)}</th>
-                    <td>
-                        {header === 'memory_layout' && typeof value === 'string'
-                            ? toReadableLayout(value)
-                            : (value as string)}
-                    </td>
+                    <td>{header === 'memory_layout' && typeof value === 'string' ? toReadableLayout(value) : value}</td>
                 </>
             )}
         </tr>

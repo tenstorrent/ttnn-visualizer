@@ -4,8 +4,7 @@
 
 import { MemoryConfig, MemoryKeys, ShardSpec, TensorMemoryLayout } from '../model/MemoryConfig';
 import { BufferType, toBufferType } from '../model/BufferType';
-import { parseMemoryConfigDevice } from './parseMemoryConfigDevice';
-import { CoreRange, toReadableCoreRangeSet } from './formatting';
+import { parseMemoryConfigDevice, parseOlderShardSpec } from './parseMemoryConfigDevice';
 
 // Anchored at both ends, like the backend's `re.match` with its `$`, so a tensor argument whose
 // repr merely contains a memory config is not read as one. Older reports namespace the type.
@@ -14,27 +13,8 @@ import { CoreRange, toReadableCoreRangeSet } from './formatting';
 const memoryConfigPattern = /^(?:tt::tt_metal::)?MemoryConfig\(([^\n]*)\)\n?$/;
 const bufferTypePattern = /buffer_type=BufferType::([A-Z0-9_]+)/;
 const memoryLayoutPattern = /memory_layout=([A-Za-z_:]+)/;
-const shardSpecPattern =
-    /shard_spec=ShardSpec\((?:grid=\{(\[.*?\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
-
-// One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
-const olderCoreRangePattern = /\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)/g;
-
-/**
- * The older printer's grid in the notation the device-side parser gives the newer one,
- * `(0,0) – (7,7)`, so a grid reads the same whatever the report's age. One it cannot read
- * comes back as written, as the backend's `_readable_grid` does.
- */
-const getReadableOlderGrid = (grid: string | undefined): string | undefined => {
-    if (grid === undefined) {
-        return undefined;
-    }
-    const ranges: CoreRange[] = [...grid.matchAll(olderCoreRangePattern)].map((match) => ({
-        start: { x: Number(match[1]), y: Number(match[2]) },
-        end: { x: Number(match[3]), y: Number(match[4]) },
-    }));
-    return ranges.length > 0 ? toReadableCoreRangeSet(ranges) : grid;
-};
+const DEVICE_SHARD_SPEC_MARKER = 'shard_spec=ShardSpec{';
+const NO_SHARD_SPEC = 'std::nullopt';
 
 /** What sits inside a raw `MemoryConfig(...)` string, or null if it isn't one, like the backend's `_memory_config_body`. */
 const getMemoryConfigBody = (value: string | null | undefined): string | null =>
@@ -45,20 +25,14 @@ const parseMemoryConfig = (string: string | null | undefined): MemoryConfig | nu
 
     if (capturedString != null) {
         const memoryLayoutMatch = capturedString.match(memoryLayoutPattern);
-        const shardSpecMatch = capturedString.match(shardSpecPattern);
-
         const memoryLayout = memoryLayoutMatch ? memoryLayoutMatch[1] : '';
-        const shardSpec: ShardSpec | string = shardSpecMatch
-            ? {
-                  grid: getReadableOlderGrid(shardSpecMatch[1]),
-                  shape: [parseInt(shardSpecMatch[2], 10), parseInt(shardSpecMatch[3], 10)],
-                  orientation: shardSpecMatch[4],
-                  halo: shardSpecMatch[5] !== undefined ? parseInt(shardSpecMatch[5], 10) : undefined,
-                  mode: shardSpecMatch[6],
-                  physical_shard_shape: shardSpecMatch[7],
-              }
-            : // Newer reports print the device-side form, `ShardSpec{grid=[...], ...}`.
-              (parseMemoryConfigDevice(string ?? '')?.shard_spec ?? 'std::nullopt');
+        // Newer reports print the device-side form, `ShardSpec{grid=[...], ...}`; only those need its parser.
+        const shardSpec: ShardSpec | string =
+            parseOlderShardSpec(capturedString) ??
+            (capturedString.includes(DEVICE_SHARD_SPEC_MARKER)
+                ? parseMemoryConfigDevice(string ?? '')?.shard_spec
+                : null) ??
+            NO_SHARD_SPEC;
 
         return {
             memory_layout: memoryLayout as TensorMemoryLayout,

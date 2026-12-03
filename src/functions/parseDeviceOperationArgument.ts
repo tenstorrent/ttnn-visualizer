@@ -12,6 +12,10 @@ export enum DeviceArgumentKind {
 }
 
 export interface DeviceTensorSummary {
+    // Where the tensor sits in its argument, counting from 1, so a tuple's non-tensors keep their place.
+    position: number;
+    // Where its data lives, such as `Device` or `Host`.
+    storage: string | null;
     shape: string | null;
     dtype: string | null;
     memoryConfig: DeviceMemoryConfig | null;
@@ -30,6 +34,7 @@ const MEMORY_CONFIG_PREFIX = 'MemoryConfig(';
 const TENSOR_MEMORY_CONFIG_MARKER = 'memory_config=MemoryConfig(';
 const LOGICAL_SHAPE_PATTERN = /logical_shape=Shape\((\[[^\]]*\])\)/;
 const DTYPE_PATTERN = /dtype=DataType::(\w+)/;
+const STORAGE_PATTERN = /^Tensor\(storage=(\w+?)Storage\(/;
 const LABEL_PATTERN = /^([A-Za-z_][\w:]*)\(/;
 const BARE_MEMORY_CONFIG_PATTERN = /^(?:tt::tt_metal::)?MemoryConfig\(/;
 const OPENERS = new Set(['(', '{', '[']);
@@ -88,12 +93,14 @@ const findMemoryConfigs = (text: string): DeviceMemoryConfig[] => {
     return configs;
 };
 
-const parseTensor = (text: string): DeviceTensorSummary => {
+const parseTensor = (text: string, position: number): DeviceTensorSummary => {
     const markerIndex = text.indexOf(TENSOR_MEMORY_CONFIG_MARKER);
     const span =
         markerIndex === -1 ? null : getBalancedSpan(text, markerIndex + TENSOR_MEMORY_CONFIG_MARKER.length - 1);
 
     return {
+        position,
+        storage: text.match(STORAGE_PATTERN)?.[1] ?? null,
         shape: text.match(LOGICAL_SHAPE_PATTERN)?.[1] ?? null,
         dtype: text.match(DTYPE_PATTERN)?.[1] ?? null,
         memoryConfig: span !== null ? parseMemoryConfigDevice(`MemoryConfig${span}`) : null,
@@ -103,8 +110,11 @@ const parseTensor = (text: string): DeviceTensorSummary => {
 const hasContent = ({ shape, dtype, memoryConfig }: DeviceTensorSummary) =>
     shape !== null || dtype !== null || memoryConfig !== null;
 
-const withTensors = (tensorTexts: string[]): ParsedDeviceArgument => {
-    const tensors = tensorTexts.map(parseTensor);
+// Each part of an argument with its position in it, counting from 1.
+const withTensors = (parts: string[]): ParsedDeviceArgument => {
+    const tensors = parts.flatMap((part, index) =>
+        part.startsWith(TENSOR_PREFIX) ? [parseTensor(part, index + 1)] : [],
+    );
 
     return tensors.length > 0 && tensors.some(hasContent)
         ? { kind: DeviceArgumentKind.TENSORS, label: null, tensors, memoryConfigs: [] }
@@ -122,7 +132,7 @@ export const parseDeviceOperationArgument = (argument: string): ParsedDeviceArgu
 
     if (text.startsWith('{') && getBalancedSpan(text, 0)?.length === text.length) {
         const parts = splitTopLevel(text.slice(1, -1));
-        return withTensors(parts?.filter((part) => part.startsWith(TENSOR_PREFIX)) ?? []);
+        return withTensors(parts ?? []);
     }
 
     if (text.startsWith(TENSOR_PREFIX)) {

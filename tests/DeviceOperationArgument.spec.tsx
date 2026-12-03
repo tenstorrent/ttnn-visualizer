@@ -7,7 +7,12 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import DeviceOperationArgument from '../src/components/operation-details/DeviceOperationArgument';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { MATMUL_PARAMS, MIXED_TENSOR_TUPLE } from './helpers/deviceOperationArguments';
+import {
+    INTERLEAVED_DRAM,
+    MATMUL_PARAMS,
+    MIXED_TENSOR_TUPLE,
+    makeDeviceTensor,
+} from './helpers/deviceOperationArguments';
 
 afterEach(() => {
     cleanup();
@@ -20,6 +25,8 @@ describe('DeviceOperationArgument', () => {
         const [interleaved, sharded] = screen.getAllByTestId(TEST_IDS.DEVICE_OPERATION_ARGUMENT_TABLE);
 
         expect(within(interleaved).getByText('Tensor 1')).toBeInTheDocument();
+        expect(within(interleaved).getByText('Storage')).toBeInTheDocument();
+        expect(within(interleaved).getByText('Device')).toBeInTheDocument();
         expect(within(interleaved).getByText('INTERLEAVED')).toBeInTheDocument();
         expect(within(interleaved).getByText('DRAM')).toBeInTheDocument();
         expect(within(interleaved).queryByText('NdShardSpec')).not.toBeInTheDocument();
@@ -33,6 +40,27 @@ describe('DeviceOperationArgument', () => {
         expect(within(sharded).getByText('L1')).toBeInTheDocument();
         expect(within(sharded).getByText('ROUND_ROBIN_1D')).toBeInTheDocument();
         expect(within(sharded).getAllByText('(0,0) – (3,0)')).toHaveLength(2);
+    });
+
+    it.each([
+        ['L1_SMALL', 'L1 Small'],
+        ['SYSTEM_MEMORY', 'System Memory'],
+        ['FUTURE_BUFFER', 'FUTURE_BUFFER'],
+    ])('shows buffer type %s as %s', (bufferType, label) => {
+        render(
+            <DeviceOperationArgument
+                argument={INTERLEAVED_DRAM.replace('BufferType::DRAM', `BufferType::${bufferType}`)}
+            />,
+        );
+
+        expect(screen.getByText(label)).toBeInTheDocument();
+    });
+
+    it('captions a tuple tensor by its place in the tuple', () => {
+        render(<DeviceOperationArgument argument={`{std::nullopt, ${makeDeviceTensor(INTERLEAVED_DRAM)}}`} />);
+
+        expect(screen.getByText('Tensor 2')).toBeInTheDocument();
+        expect(screen.queryByText('Tensor 1')).not.toBeInTheDocument();
     });
 
     it("shows a params struct's memory config under its name", () => {

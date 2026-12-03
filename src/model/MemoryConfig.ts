@@ -15,7 +15,8 @@ export interface NdShardSpec {
     shard_shape: number[];
     grid: string;
     orientation: string;
-    shard_distribution_strategy: string;
+    // Older captures print no distribution strategy.
+    shard_distribution_strategy?: string;
 }
 
 export interface MemoryConfig {

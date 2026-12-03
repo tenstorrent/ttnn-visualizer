@@ -7,6 +7,7 @@ import { getBalancedSpan, parseMemoryConfigDevice } from '../src/functions/parse
 import {
     HEIGHT_SHARDED_L1,
     INTERLEAVED_DRAM,
+    OLDER_HEIGHT_SHARDED_L1,
     WIDTH_SHARDED_L1_TWO_RANGES,
     makeDeviceTensor,
 } from './helpers/deviceOperationArguments';
@@ -66,6 +67,50 @@ describe('parseMemoryConfigDevice', () => {
 
         expect(config?.shard_spec).toBe('std::nullopt');
         expect(config?.nd_shard_spec).toMatchObject({ grid: '(0,0) – (3,0)' });
+    });
+
+    it("reads an older capture's ShardSpec(...) and NdShardSpec(...) forms", () => {
+        expect(parseMemoryConfigDevice(OLDER_HEIGHT_SHARDED_L1)).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            buffer_type: 'L1',
+            shard_spec: {
+                grid: '(0,0) – (7,7)',
+                shape: [1600, 96],
+                orientation: 'ROW_MAJOR',
+                halo: undefined,
+                mode: 'PHYSICAL',
+                physical_shard_shape: 'nullopt',
+            },
+            nd_shard_spec: {
+                shard_shape: [1600, 96],
+                grid: '(0,0) – (7,7)',
+                orientation: 'ROW_MAJOR',
+                shard_distribution_strategy: undefined,
+            },
+        });
+    });
+
+    it("reads an older NdShardSpec(...)'s distribution strategy when it prints one", () => {
+        const withStrategy = OLDER_HEIGHT_SHARDED_L1.replace(
+            'orientation=ShardOrientation::ROW_MAJOR),created',
+            'orientation=ShardOrientation::ROW_MAJOR,shard_distribution_strategy=ShardDistributionStrategy::GRID_2D),created',
+        );
+
+        expect(parseMemoryConfigDevice(withStrategy)?.nd_shard_spec?.shard_distribution_strategy).toBe('GRID_2D');
+    });
+
+    it.each([
+        [
+            'a grid that is not a list of core ranges',
+            '"grid":[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}}]',
+            '"grid":[{"start":0}]',
+        ],
+        ['a shard shape that is not a list of numbers', '"shard_shape":[32, 32]', '"shard_shape":"32x32"'],
+    ])('leaves out an nd_shard_spec with %s', (_label, field, malformedField) => {
+        const config = parseMemoryConfigDevice(HEIGHT_SHARDED_L1.replace(field, malformedField));
+
+        expect(config).not.toBeNull();
+        expect(config).not.toHaveProperty('nd_shard_spec');
     });
 
     it('keeps a grid it cannot read as written', () => {

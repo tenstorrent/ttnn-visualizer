@@ -22,6 +22,17 @@ const SHARD_ORIENTATION_PATTERN = /orientation=ShardOrientation::(\w+)/;
 // One core range, matched without its own closing brace, which the printer omits.
 const CORE_RANGE_PATTERN = /\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}/g;
 
+// The older printer's forms: `ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={1600, 96},...)` and
+// `NdShardSpec(shard_shape=Shape([1600, 96]),grid={[...]},orientation=...[,shard_distribution_strategy=...])`.
+const OLDER_SHARD_SPEC_PATTERN =
+    /shard_spec=ShardSpec\((?:grid=\{(\[.*?\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
+const OLDER_ND_SHARD_SPEC_MARKER = 'nd_shard_spec=NdShardSpec(';
+const OLDER_ND_SHARD_SHAPE_PATTERN = /shard_shape=Shape\(\[([\d,\s]+)\]\)/;
+const OLDER_GRID_PATTERN = /grid=\{(\[.*?\])\}/;
+const SHARD_DISTRIBUTION_STRATEGY_PATTERN = /shard_distribution_strategy=ShardDistributionStrategy::(\w+)/;
+// One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
+const OLDER_CORE_RANGE_PATTERN = /\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)/g;
+
 /**
  * The text from the bracket at `openIndex` through its matching closer, or null when it
  * never closes. Tracks `()`, `{}` and `[]` together and skips quoted strings, because the
@@ -110,10 +121,43 @@ const getReadableGrid = (gridText: string): string => {
     return ranges.length > 0 ? toReadableCoreRangeSet(ranges) : gridText;
 };
 
+/**
+ * The older printer's grid in the notation the newer one reads as, `(0,0) – (7,7)`, so a grid
+ * reads the same whatever the report's age. One it cannot read comes back as written, as the
+ * backend's `_readable_grid` does.
+ */
+const getReadableOlderGrid = (grid: string): string => {
+    const ranges: CoreRange[] = [...grid.matchAll(OLDER_CORE_RANGE_PATTERN)].map((match) => ({
+        start: { x: Number(match[1]), y: Number(match[2]) },
+        end: { x: Number(match[3]), y: Number(match[4]) },
+    }));
+    return ranges.length > 0 ? toReadableCoreRangeSet(ranges) : grid;
+};
+
+/**
+ * The older printer's `shard_spec=ShardSpec(...)` anywhere in `text`, or null when it holds
+ * none. Shared with `parseMemoryConfig`, whose TT-NN arguments print this form too.
+ */
+export const parseOlderShardSpec = (text: string): ShardSpec | null => {
+    const match = text.match(OLDER_SHARD_SPEC_PATTERN);
+    if (!match) {
+        return null;
+    }
+
+    return {
+        grid: match[1] !== undefined ? getReadableOlderGrid(match[1]) : undefined,
+        shape: [parseInt(match[2], 10), parseInt(match[3], 10)],
+        orientation: match[4],
+        halo: match[5] !== undefined ? parseInt(match[5], 10) : undefined,
+        mode: match[6],
+        physical_shard_shape: match[7],
+    };
+};
+
 const parseShardSpec = (body: string): ShardSpec | null => {
     const shardSpecText = getSpanAfter(body, SHARD_SPEC_MARKER);
     if (shardSpecText === null) {
-        return null;
+        return parseOlderShardSpec(body);
     }
 
     const gridText = getSpanAfter(shardSpecText, GRID_MARKER);
@@ -127,7 +171,28 @@ const parseShardSpec = (body: string): ShardSpec | null => {
     };
 };
 
+const parseOlderNdShardSpec = (body: string): NdShardSpec | null => {
+    const text = getSpanAfter(body, OLDER_ND_SHARD_SPEC_MARKER);
+    const shapeMatch = text?.match(OLDER_ND_SHARD_SHAPE_PATTERN);
+    const gridMatch = text?.match(OLDER_GRID_PATTERN);
+    const orientationMatch = text?.match(SHARD_ORIENTATION_PATTERN);
+    if (!shapeMatch || !gridMatch || !orientationMatch) {
+        return null;
+    }
+
+    return {
+        shard_shape: shapeMatch[1].split(',').map(Number),
+        grid: getReadableOlderGrid(gridMatch[1]),
+        orientation: orientationMatch[1],
+        shard_distribution_strategy: text?.match(SHARD_DISTRIBUTION_STRATEGY_PATTERN)?.[1],
+    };
+};
+
 const parseNdShardSpec = (body: string): NdShardSpec | null => {
+    if (!body.includes(ND_SHARD_SPEC_MARKER)) {
+        return parseOlderNdShardSpec(body);
+    }
+
     const ndShardSpecText = getSpanAfter(body, ND_SHARD_SPEC_MARKER);
     const value = ndShardSpecText !== null ? parseJson(ndShardSpecText) : null;
     if (typeof value !== 'object' || value === null) {

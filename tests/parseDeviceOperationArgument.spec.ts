@@ -58,7 +58,35 @@ describe('parseDeviceOperationArgument', () => {
         const parsed = parseDeviceOperationArgument(truncated);
 
         expect(parsed.kind).toBe(DeviceArgumentKind.TENSORS);
-        expect(parsed.tensors[0]).toEqual({ shape: '[1, 1, 128, 32]', dtype: 'BFLOAT16', memoryConfig: null });
+        expect(parsed.tensors[0]).toEqual({
+            position: 1,
+            storage: 'Device',
+            shape: '[1, 1, 128, 32]',
+            dtype: 'BFLOAT16',
+            memoryConfig: null,
+        });
+    });
+
+    it('numbers the tensors of a tuple by their place in it, past what is not a tensor', () => {
+        const parsed = parseDeviceOperationArgument(
+            `{${makeDeviceTensor(INTERLEAVED_DRAM)}, std::nullopt, ${makeDeviceTensor(HEIGHT_SHARDED_L1)}}`,
+        );
+
+        expect(parsed.tensors.map(({ position }) => position)).toEqual([1, 3]);
+    });
+
+    it("reads a tensor's storage", () => {
+        const parsed = parseDeviceOperationArgument(
+            makeDeviceTensor(INTERLEAVED_DRAM, undefined, undefined, 'HostStorage()'),
+        );
+
+        expect(parsed.tensors[0].storage).toBe('Host');
+    });
+
+    it('leaves a tuple unparsed when none of its tensors gives a shape, dtype or memory config', () => {
+        expect(parseDeviceOperationArgument('{Tensor(storage=DeviceStorage()), Tensor(<opaque>)}').kind).toBe(
+            DeviceArgumentKind.UNPARSED,
+        );
     });
 
     it.each([

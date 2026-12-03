@@ -11,6 +11,7 @@ import {
 } from '../../functions/parseDeviceOperationArgument';
 import { toReadableType } from '../../functions/formatting';
 import { DeviceMemoryConfig } from '../../model/MemoryConfig';
+import { BufferTypeLabel, toBufferType } from '../../model/BufferType';
 import { TEST_IDS } from '../../definitions/TestIds';
 import Collapsible from '../Collapsible';
 import MemoryConfigRow from '../MemoryConfigRow';
@@ -20,6 +21,13 @@ const TENSOR_CAPTION = 'Tensor';
 const MEMORY_CONFIG_CAPTION = 'MemoryConfig';
 const SHAPE_HEADER = 'Shape';
 const DTYPE_HEADER = 'DataType';
+const STORAGE_HEADER = 'Storage';
+
+/** A buffer type's display label, or the name as printed when it is one this app does not know. */
+const getBufferTypeLabel = (name: string): string => {
+    const bufferType = toBufferType(name);
+    return bufferType !== null ? BufferTypeLabel[bufferType] : name;
+};
 
 interface MemoryConfigRowsProps {
     memoryConfig: DeviceMemoryConfig;
@@ -34,7 +42,7 @@ const MemoryConfigRows = ({ memoryConfig }: MemoryConfigRowsProps) => (
         />
         <MemoryConfigRow
             header='buffer_type'
-            value={memoryConfig.buffer_type}
+            value={getBufferTypeLabel(memoryConfig.buffer_type)}
         />
         <MemoryConfigRow
             header='shard_spec'
@@ -62,6 +70,12 @@ const ArgumentTable = ({ caption, tensor, memoryConfig }: ArgumentTableProps) =>
     >
         <caption>{caption}</caption>
         <tbody>
+            {tensor?.storage && (
+                <tr>
+                    <th>{STORAGE_HEADER}</th>
+                    <td>{tensor.storage}</td>
+                </tr>
+            )}
             {tensor?.shape && (
                 <tr>
                     <th>{SHAPE_HEADER}</th>
@@ -117,10 +131,10 @@ const DeviceOperationArgument = ({ argument }: DeviceOperationArgumentProps) => 
             {parsed.label && <h4 className='argument-label'>{parsed.label}</h4>}
             <div className='argument-tables'>
                 {parsed.kind === DeviceArgumentKind.TENSORS
-                    ? parsed.tensors.map((tensor, index) => (
+                    ? parsed.tensors.map((tensor) => (
                           <ArgumentTable
-                              key={`${TENSOR_CAPTION} ${index + 1}`}
-                              caption={`${TENSOR_CAPTION} ${index + 1}`}
+                              key={tensor.position}
+                              caption={`${TENSOR_CAPTION} ${tensor.position}`}
                               tensor={tensor}
                               memoryConfig={tensor.memoryConfig}
                           />
