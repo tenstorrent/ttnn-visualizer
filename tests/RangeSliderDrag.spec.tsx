@@ -272,3 +272,60 @@ it('uses the first perf id when an op appears more than once in the mapping', as
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
     expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
 });
+
+it('carries a typed performance value onto the linked operation range', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    renderRange();
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+
+    // Perf id 5 belongs to op 14
+    expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
+    expect(await screen.findByText('operation: 14-19')).toBeInTheDocument();
+});
+
+it('carries a typed operation value onto the linked performance range', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    renderRange(ROUTES.OPERATIONS);
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '12' } });
+
+    // Op 12 belongs to perf id 3
+    expect(await screen.findByText('operation: 12-19')).toBeInTheDocument();
+    expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
+});
+
+it('leaves the linked operation range alone when a view outside the slider writes the performance range', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    renderRange();
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Write performance range' }));
+
+    expect(await screen.findByText('performance: 3-7')).toBeInTheDocument();
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});
+
+it('carries nothing over while the memory report is not linked', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    renderRange();
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    fireEvent.keyDown(getPerformanceMinHandle(), { key: 'ArrowRight' });
+
+    expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});

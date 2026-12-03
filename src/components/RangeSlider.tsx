@@ -83,7 +83,12 @@ function Range() {
 
             if (opPerfLinkIndex && operationRange) {
                 setSelectedOperationRange((current) =>
-                    current ? mapPerfRangeToOperation(value, opPerfLinkIndex, operationRange, current) : current,
+                    current
+                        ? keepIfUnchanged(
+                              current,
+                              mapPerfRangeToOperation(value, opPerfLinkIndex, operationRange, current),
+                          )
+                        : current,
                 );
             }
         },
@@ -95,7 +100,9 @@ function Range() {
 
             if (opPerfLinkIndex && perfRange) {
                 setSelectedPerformanceRange((current) =>
-                    current ? mapOperationRangeToPerf(value, opPerfLinkIndex, perfRange, current) : current,
+                    current
+                        ? keepIfUnchanged(current, mapOperationRangeToPerf(value, opPerfLinkIndex, perfRange, current))
+                        : current,
                 );
             }
         },
@@ -352,6 +359,10 @@ function Range() {
         <LoadingSpinner />
     );
 }
+
+// The linked track's views re-derive on a new range object, so an unchanged mapping keeps the old one
+const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
+    current[0] === next[0] && current[1] === next[1] ? current : next;
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 

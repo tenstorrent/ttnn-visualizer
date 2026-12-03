@@ -2,6 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { OpPerfLink } from '../model/DeviceOperationMapping';
+
 const clampToRange = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 /**
@@ -29,12 +31,6 @@ export const clampSelectionToRange = (
         ? [rangeMin, rangeMax]
         : [clampToRange(min, rangeMin, rangeMax), clampToRange(max, rangeMin, rangeMax)];
 };
-
-/** One row of the op<->perf mapping. An op with no matched perf row has `perfId` undefined. */
-export interface OpPerfLink {
-    opId: number;
-    perfId: string | undefined;
-}
 
 /** Ids sorted ascending, each with the first mapping entry for that id and where it sits in the mapping. */
 interface NearestIdIndex {
@@ -72,7 +68,11 @@ const buildNearestIdIndex = (links: OpPerfLink[], getId: (link: OpPerfLink) => n
  * On a tie between the ids either side, the one met first in the mapping wins, as a linear scan
  * over the mapping keeping the first strictly nearer entry would choose.
  */
-const findNearest = ({ ids, links, positions }: NearestIdIndex, id: number): OpPerfLink | undefined => {
+const findNearest = ({ ids, links, positions }: NearestIdIndex, id: number): OpPerfLink | null => {
+    if (ids.length === 0) {
+        return null;
+    }
+
     let low = 0;
     let high = ids.length;
 

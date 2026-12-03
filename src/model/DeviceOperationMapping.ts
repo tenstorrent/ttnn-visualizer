@@ -20,6 +20,12 @@ export interface DeviceOperationMapping {
     perfData?: PerfTableRow;
 }
 
+/** One row of the op<->perf mapping. An op with no matched perf row has no `perfId`. */
+export interface OpPerfLink {
+    opId: number;
+    perfId?: string;
+}
+
 export interface DeviceOperationOrderCandidates {
     functionStartOperations: DeviceOperationMapping[];
     functionEndOperations: DeviceOperationMapping[];
