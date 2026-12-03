@@ -37,6 +37,10 @@ export const getPathBasename = (path: string): string => path.split(/[\\/]/).pop
 export const formatOperationLabel = (label: string, fileIdentifier: string | undefined): string =>
     fileIdentifier ? `${label} (${fileIdentifier})` : label;
 
+/** "12 ttnn.add", with the call site on multi-file reports. */
+export const formatOperationIdLabel = (id: number, name: string, fileIdentifier: string | undefined): string =>
+    formatOperationLabel(`${id} ${name}`, fileIdentifier);
+
 export const stripEnum = (v: string) => {
     if (!v) {
         return v;
@@ -139,7 +143,10 @@ export const formatPowerOfTwoBytes = (exponent: number): string => {
 export const formatPowerOfTwoBytesRange = (exponent: number): string =>
     `${formatPowerOfTwoBytes(exponent)} – ${formatPowerOfTwoBytes(exponent + 1)}`;
 
-/** Plotly reads hover and label text as pseudo-HTML, and operation names can carry C++ template brackets. */
+/**
+ * Plotly reads hover and label text as pseudo-HTML, and operation names can carry C++ template brackets.
+ * Only for text handed to Plotly: it is not an HTML or attribute escaper.
+ */
 export const escapePlotlyText = (text: string): string =>
     text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 

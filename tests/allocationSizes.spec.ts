@@ -13,11 +13,10 @@ import {
     getCircularBufferAllocations,
     getSizeBucketExponent,
 } from '../src/functions/allocationSizes';
-import { formatPowerOfTwoBytes, formatPowerOfTwoBytesRange } from '../src/functions/formatting';
 import { getUniqueBuffersByOperation } from '../src/functions/lateDeallocation';
-import { Allocation } from '../src/model/AllocationSizes';
 import { BuffersByOperation, Node, NodeType, Operation, Tensor } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
+import { makeAllocation as allocation } from './helpers/allocationFixtures';
 
 type BufferSpec = [address: number, size: number, deviceId?: number];
 
@@ -51,16 +50,6 @@ const source = (
 const l1 = (snapshots: Record<number, BufferSpec[]>, getTensorId?: TensorIdLookup) =>
     source(AllocationKind.L1, BufferType.L1, snapshots, getTensorId);
 
-const allocation = (overrides: Partial<Allocation> = {}): Allocation => ({
-    kind: AllocationKind.L1,
-    address: 1000,
-    size: 2048,
-    firstOperationId: 1,
-    lastOperationId: 1,
-    tensorId: null,
-    ...overrides,
-});
-
 const cbNode = (params: Record<string, unknown>): Node =>
     ({ node_type: NodeType.circular_buffer_allocate, params, id: 0, connections: [] }) as unknown as Node;
 
@@ -75,15 +64,6 @@ describe('getSizeBucketExponent', () => {
         [2 ** 40, 40],
     ])('puts %d bytes in bucket 2^%d', (bytes, exponent) => {
         expect(getSizeBucketExponent(bytes)).toBe(exponent);
-    });
-});
-
-describe('formatPowerOfTwoBytes', () => {
-    it('names each power of two exactly, in binary units', () => {
-        expect(formatPowerOfTwoBytes(9)).toBe('512 B');
-        expect(formatPowerOfTwoBytes(10)).toBe('1 KiB');
-        expect(formatPowerOfTwoBytes(21)).toBe('2 MiB');
-        expect(formatPowerOfTwoBytesRange(9)).toBe('512 B – 1 KiB');
     });
 });
 
@@ -188,6 +168,29 @@ describe('getAllocatedTensorId', () => {
         expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBeNull();
         expect(getAllocatedTensorId(undefined, 1000, BufferType.L1)).toBeNull();
     });
+
+    it('takes a tensor whose buffer type the report left out', () => {
+        const operation = { name: 'ttnn.add', inputs: [], outputs: [tensor(2, 1000, null)] };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.DRAM)).toBe(2);
+    });
+
+    it('takes an input when no output sits at the address', () => {
+        const operation = { name: 'ttnn.add', inputs: [tensor(1, 1000)], outputs: [tensor(2, 2000)] };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBe(1);
+    });
+
+    it('finds a mesh tensor that an older report records only per device', () => {
+        const operation = {
+            name: 'ttnn.add',
+            inputs: [],
+            outputs: [{ ...tensor(2, null), device_addresses: [null, 1000] }],
+        };
+
+        expect(getAllocatedTensorId(operation, 1000, BufferType.L1)).toBe(2);
+        expect(getAllocatedTensorId(operation, 2000, BufferType.L1)).toBeNull();
+    });
 });
 
 describe('getCircularBufferAllocations', () => {
@@ -195,6 +198,10 @@ describe('getCircularBufferAllocations', () => {
         id,
         device_operations: nodes,
     });
+    const cb = (deviceId: number, coreRangeSet = '{[0-0 - 7-7]}') =>
+        cbNode({ address: '100', size: '64', core_range_set: coreRangeSet, device_id: deviceId });
+    const functionStart = (id: number) =>
+        ({ node_type: NodeType.function_start, params: {}, id, connections: [] }) as unknown as Node;
 
     it('counts every allocation node, string or numeric', () => {
         const allocations = getCircularBufferAllocations([
@@ -223,17 +230,45 @@ describe('getCircularBufferAllocations', () => {
     });
 
     it('counts a CB once across the devices of a mesh, but a repeat on one device twice', () => {
-        const cb = (deviceId: number) =>
-            cbNode({ address: '100', size: '64', core_range_set: '{[0-0 - 7-7]}', device_id: deviceId });
-        const functionStart = (id: number) =>
-            ({ node_type: NodeType.function_start, params: {}, id, connections: [] }) as unknown as Node;
-
         const allocations = getCircularBufferAllocations([
             operation(1, [functionStart(10), cb(0), cb(1), cb(0), cb(1), functionStart(20), cb(0), cb(1)]),
             operation(2, [functionStart(30), cb(0), cb(1)]),
         ]);
 
         expect(allocations.map(({ firstOperationId }) => firstOperationId)).toEqual([1, 1, 1, 2]);
+    });
+
+    // A repeat on one device counts twice whatever its identity, so only another device's copy tests the fold key.
+    it('keeps CBs on different core ranges apart across devices, at one address and size', () => {
+        const allocations = getCircularBufferAllocations([
+            operation(1, [functionStart(10), cb(0), cb(1, '{[8-0 - 9-7]}')]),
+        ]);
+
+        expect(allocations).toHaveLength(2);
+    });
+
+    it('keeps CBs of different device operations apart across devices', () => {
+        const allocations = getCircularBufferAllocations([
+            operation(1, [functionStart(10), cb(0), functionStart(20), cb(1)]),
+        ]);
+
+        expect(allocations).toHaveLength(2);
+    });
+
+    it('counts a CB recorded before any device operation starts', () => {
+        expect(getCircularBufferAllocations([operation(1, [cb(0), cb(1)])])).toHaveLength(1);
+    });
+
+    it.each([
+        ['not a number', 'abc'],
+        ['zero', '0'],
+        ['missing', undefined],
+    ])('skips a CB whose size is %s', (_case, size) => {
+        expect(getCircularBufferAllocations([operation(1, [cbNode({ address: '100', size })])])).toEqual([]);
+    });
+
+    it('counts nothing for an operation without a captured graph', () => {
+        expect(getCircularBufferAllocations([{ id: 1, device_operations: null as unknown as Node[] }])).toEqual([]);
     });
 
     it('skips a globally allocated CB, which is a view onto a tensor already counted', () => {
@@ -311,6 +346,28 @@ describe('buildAllocationSizeHistogram', () => {
         expect(bucket.samplesByKind[AllocationKind.L1].map(({ firstOperationId }) => firstOperationId)).toEqual([
             3, 1, 2,
         ]);
+    });
+
+    it('samples each kind from its own allocations in a mixed bucket', () => {
+        const [bucket] = buildAllocationSizeHistogram([
+            allocation({ kind: AllocationKind.DRAM, tensorId: 1 }),
+            allocation({ kind: AllocationKind.L1, tensorId: 2 }),
+            allocation({ kind: AllocationKind.DRAM, tensorId: 3 }),
+            allocation({ kind: AllocationKind.L1 }),
+        ]).buckets;
+
+        expect(bucket.samplesByKind[AllocationKind.L1].map(({ tensorId }) => tensorId)).toEqual([2, null]);
+        expect(bucket.samplesByKind[AllocationKind.DRAM].map(({ tensorId }) => tensorId)).toEqual([1, 3]);
+        expect(bucket.samplesByKind[AllocationKind.CIRCULAR_BUFFER]).toEqual([]);
+    });
+
+    it('builds a report-sized run spanning 1 B to 1 GiB', () => {
+        const allocations = Array.from({ length: 200_000 }, (_, index) => allocation({ size: 2 ** (index % 31) }));
+
+        const histogram = buildAllocationSizeHistogram(allocations);
+
+        expect(histogram.buckets).toHaveLength(31);
+        expect(histogram.totalCount).toBe(200_000);
     });
 
     it('counts allocations under 1 KiB as small, and 1 KiB itself as not', () => {

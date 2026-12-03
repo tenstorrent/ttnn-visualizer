@@ -117,7 +117,6 @@ export const TEST_IDS = Object.freeze({
     // Buffer summary allocation sizes
     ALLOCATION_SIZES: 'allocation-sizes',
     ALLOCATION_SIZE_HISTOGRAM: 'allocation-size-histogram',
-    ALLOCATION_SIZE_FILTER_CLEAR: 'allocation-size-filter-clear',
     ALLOCATION_SIZE_COUNT: 'allocation-size-count',
     ALLOCATION_TABLE: 'allocation-table',
 

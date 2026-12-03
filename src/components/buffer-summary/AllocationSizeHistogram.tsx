@@ -5,8 +5,10 @@
 import { useCallback, useMemo } from 'react';
 import type { Annotations, Layout, PlotData, PlotMouseEvent, Shape } from 'plotly.js';
 import Plot from '../../libs/PlotComponent';
+import PerfChartHint from '../performance/PerfChartHint';
 import {
     ALLOCATION_KIND_LABEL,
+    ALLOCATION_SIZE_FILTER_HINT,
     ALLOCATION_SIZE_HISTOGRAM_HEIGHT,
     SIZE_BASIS_BY_ALLOCATION_KIND,
     SMALL_ALLOCATION_BAND_OPACITY,
@@ -164,8 +166,13 @@ function AllocationSizeHistogram({
     );
 
     return (
-        <div data-testid={TEST_IDS.ALLOCATION_SIZE_HISTOGRAM}>
+        <div
+            className='allocation-size-histogram'
+            data-testid={TEST_IDS.ALLOCATION_SIZE_HISTOGRAM}
+        >
+            <PerfChartHint text={ALLOCATION_SIZE_FILTER_HINT} />
             <Plot
+                className='chart'
                 data={chartData}
                 layout={layout}
                 config={PerfChartConfig}

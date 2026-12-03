@@ -19,7 +19,7 @@
     --graph-output-edge: #f6bc42;
     --graph-normal: #e0e0e0;
 
-    /* Buffer type colours, read by the memory tags, the allocation-size histogram and the peak composition's CB band. */
+    // Buffer type colours, read by the memory tags, the allocation-size histogram and the peak composition's CB band.
     --buffer-type-l1: #{$tt-yellow-accent};
     --buffer-type-l1-small: #{$tt-yellow-tint-1};
     --buffer-type-dram: #{$tt-teal-shade};

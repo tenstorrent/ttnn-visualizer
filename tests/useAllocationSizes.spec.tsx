@@ -92,6 +92,50 @@ describe('useAllocationSizes', () => {
         expect(useBuffers).toHaveBeenCalledWith(BufferType.DRAM, false);
     });
 
+    it('keeps the count when the tab mounts again over the same query data', () => {
+        mockQueries();
+
+        const first = renderHook(() => useAllocationSizes()).result.current.allocations;
+        const second = renderHook(() => useAllocationSizes()).result.current.allocations;
+
+        expect(second).toBe(first);
+    });
+
+    it('takes the tensor from the operation a buffer first appears at', () => {
+        const operations = [
+            { id: 1, name: 'ttnn.op', inputs: [], outputs: [], device_operations: [] },
+            {
+                id: 2,
+                name: 'ttnn.op',
+                inputs: [],
+                outputs: [{ id: 12, address: 500, buffer_type: BufferType.L1 }],
+                device_operations: [],
+            },
+        ];
+        const l1 = [
+            { id: 1, name: 'ttnn.op', buffers: [{ address: 100, size: 64, device_id: 0, buffer_type: BufferType.L1 }] },
+            {
+                id: 2,
+                name: 'ttnn.op',
+                buffers: [{ address: 500, size: 2048, device_id: 0, buffer_type: BufferType.L1 }],
+            },
+        ];
+
+        mockQueries(
+            { [BufferType.L1]: { data: l1 }, [BufferType.L1_SMALL]: { data: [] }, [BufferType.DRAM]: { data: [] } },
+            {
+                data: operations,
+            },
+        );
+
+        const { result } = renderHook(() => useAllocationSizes());
+
+        expect(result.current.allocations?.find(({ address }) => address === 500)).toMatchObject({
+            firstOperationId: 2,
+            tensorId: 12,
+        });
+    });
+
     it('reports the error when any one query fails', () => {
         const error = new Error('Invalid response');
 

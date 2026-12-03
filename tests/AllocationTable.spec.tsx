@@ -7,9 +7,9 @@ import '@testing-library/jest-dom/vitest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import AllocationTable from '../src/components/buffer-summary/AllocationTable';
 import { AllocationKind } from '../src/definitions/AllocationSizes';
-import { Allocation } from '../src/model/AllocationSizes';
 import { showHexAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
+import { makeAllocation } from './helpers/allocationFixtures';
 
 // jsdom has no layout, and Blueprint's table renders only the cells that fit the size it measures.
 const MEASURED_SIZE_BY_PROPERTY = { clientWidth: 3000, clientHeight: 800, offsetWidth: 3000, offsetHeight: 800 };
@@ -18,20 +18,10 @@ const originalDescriptors = new Map<string, PropertyDescriptor | undefined>();
 const TENSOR_COLUMN = 3;
 const FIRST_OPERATION_COLUMN = 4;
 
-const allocation = (overrides: Partial<Allocation>): Allocation => ({
-    kind: AllocationKind.L1,
-    address: 4096,
-    size: 2048,
-    firstOperationId: 1,
-    lastOperationId: 3,
-    tensorId: null,
-    ...overrides,
-});
-
 const ALLOCATIONS = [
-    allocation({ tensorId: 9, firstOperationId: 2 }),
-    allocation({ kind: AllocationKind.CIRCULAR_BUFFER, size: 64, firstOperationId: 1, lastOperationId: 1 }),
-    allocation({ tensorId: 4, firstOperationId: 3 }),
+    makeAllocation({ tensorId: 9, firstOperationId: 2, lastOperationId: 3 }),
+    makeAllocation({ kind: AllocationKind.CIRCULAR_BUFFER, address: 4096, size: 64 }),
+    makeAllocation({ tensorId: 4, firstOperationId: 3, lastOperationId: 3 }),
 ];
 
 const mount = (showHex = false) =>

@@ -10,7 +10,7 @@ import {
     SMALL_ALLOCATION_THRESHOLD_BYTES,
 } from '../definitions/AllocationSizes';
 import { Allocation, AllocationSizeBucket, AllocationSizeHistogramData } from '../model/AllocationSizes';
-import { Buffer, BuffersByOperation, NodeType, Operation } from '../model/APIData';
+import { Buffer, BuffersByOperation, NodeType, Operation, Tensor } from '../model/APIData';
 import { BufferType } from '../model/BufferType';
 import { isDeallocate } from '../definitions/Deallocate';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
@@ -28,6 +28,10 @@ const NO_BUFFERS: readonly Buffer[] = [];
 
 const isAllocatableSize = (size: number): boolean => Number.isFinite(size) && size >= 1;
 
+/** Older multi-device reports leave a mesh tensor's `address` null and record it only per device. */
+const isTensorAtAddress = (tensor: Pick<Tensor, 'address' | 'device_addresses'>, address: number): boolean =>
+    tensor.address === address || (tensor.device_addresses?.includes(address) ?? false);
+
 /** The tensor the allocating operation itself places at the address, as the holder rule would, matching the buffer type. */
 export const getAllocatedTensorId = (
     operation: Pick<Operation, 'name' | 'inputs' | 'outputs'> | undefined,
@@ -43,7 +47,11 @@ export const getAllocatedTensorId = (
 
     // Inputs then outputs with the last match winning, as `buildTensorsByOperationByAddress` takes holders.
     [...(freedInputs ? [] : (operation.inputs ?? [])), ...(operation.outputs ?? [])].forEach((tensor) => {
-        if (tensor?.address === address && (tensor.buffer_type === null || tensor.buffer_type === bufferType)) {
+        if (
+            tensor &&
+            isTensorAtAddress(tensor, address) &&
+            (tensor.buffer_type === null || tensor.buffer_type === bufferType)
+        ) {
             tensorId = tensor.id;
         }
     });
@@ -209,10 +217,17 @@ export const buildAllocationSizeHistogram = (allocations: readonly Allocation[])
         maxExponent = Math.max(maxExponent, exponent);
     });
 
-    const allocationsByBucket = Array.from({ length: maxExponent - minExponent + 1 }, (): Allocation[] => []);
+    const bucketCount = maxExponent - minExponent + 1;
+    const allocationsByBucket = Array.from({ length: bucketCount }, (): Allocation[] => []);
+    const countByKindByBucket = Array.from({ length: bucketCount }, () => recordOfKinds(() => 0));
+    const presentKinds = new Set<AllocationKind>();
 
     allocations.forEach((allocation, index) => {
-        allocationsByBucket[exponents[index] - minExponent].push(allocation);
+        const offset = exponents[index] - minExponent;
+
+        allocationsByBucket[offset].push(allocation);
+        countByKindByBucket[offset][allocation.kind] += 1;
+        presentKinds.add(allocation.kind);
     });
 
     const buckets: AllocationSizeBucket[] = allocationsByBucket.map((bucketAllocations, offset) => ({
@@ -220,10 +235,9 @@ export const buildAllocationSizeHistogram = (allocations: readonly Allocation[])
         minBytes: 2 ** (minExponent + offset),
         maxBytes: 2 ** (minExponent + offset + 1),
         allocations: bucketAllocations,
-        countByKind: recordOfKinds((kind) => bucketAllocations.filter((allocation) => allocation.kind === kind).length),
+        countByKind: countByKindByBucket[offset],
         samplesByKind: getSamples(bucketAllocations),
     }));
-    const presentKinds = new Set(allocations.map((allocation) => allocation.kind));
 
     const smallCount = buckets
         .filter(isSmallAllocationBucket)

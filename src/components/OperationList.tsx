@@ -15,7 +15,7 @@ import { ScrollLocations } from '../definitions/VirtualLists';
 import { SortingOptions } from '../definitions/SortingOptions';
 import { StackTraceLanguage } from '../definitions/StackTrace';
 import { formatSize } from '../functions/math';
-import { formatOperationLabel } from '../functions/formatting';
+import { formatOperationIdLabel } from '../functions/formatting';
 import { useGetUniqueDeviceOperationsList, useOperationsList } from '../hooks/useAPI';
 import { useLinkedReportDeviceTimeTotalUs } from '../hooks/useDeviceOperationPerf';
 import useRestoreScrollPosition from '../hooks/useRestoreScrollPosition';
@@ -620,7 +620,7 @@ function getShowErrorsOnlyLabel(showErrorsOnly: boolean, hasOperationErrors: boo
 }
 
 function getOperationFilterName(operation: OperationDescription) {
-    return `${formatOperationLabel(`${operation.id} ${operation.name}`, operation.operationFileIdentifier)} `;
+    return `${formatOperationIdLabel(operation.id, operation.name, operation.operationFileIdentifier)} `;
 }
 
 function isSortingModeActive(sorting: SortingOptions) {

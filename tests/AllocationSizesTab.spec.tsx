@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { AxiosError } from 'axios';
 import { useSetAtom } from 'jotai';
 import '@testing-library/jest-dom/vitest';
@@ -10,6 +10,7 @@ import type { PlotData, PlotMouseEvent } from 'plotly.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AllocationSizes from '../src/components/buffer-summary/AllocationSizes';
 import {
+    ALLOCATION_SIZE_FILTER_HINT,
     ALLOCATION_SIZE_HISTOGRAM_HEIGHT,
     AllocationKind,
     UNSELECTED_BUCKET_OPACITY,
@@ -21,6 +22,7 @@ import { Allocation } from '../src/model/AllocationSizes';
 import { ReportFolder } from '../src/definitions/Reports';
 import { activeProfilerReportAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
+import { makeAllocation as allocation } from './helpers/allocationFixtures';
 
 interface PlotProps {
     data: Partial<PlotData>[];
@@ -29,7 +31,10 @@ interface PlotProps {
     onClick: (event: Readonly<PlotMouseEvent>) => void;
 }
 
-const { plotProps } = vi.hoisted(() => ({ plotProps: { current: null as PlotProps | null } }));
+const { plotProps, MOCK_TEST_IDS } = vi.hoisted(() => ({
+    plotProps: { current: null as PlotProps | null },
+    MOCK_TEST_IDS: { PLOT: 'mock-plot', ROWS: 'mock-rows' },
+}));
 
 vi.mock('../src/hooks/useAllocationSizes', () => ({ useAllocationSizes: vi.fn() }));
 vi.mock('../src/hooks/useAPI', () => ({ useOperationsList: vi.fn() }));
@@ -39,7 +44,7 @@ vi.mock('../src/libs/PlotComponent', () => ({
         plotProps.current = props;
 
         return (
-            <div data-testid='plot'>
+            <div data-testid={MOCK_TEST_IDS.PLOT}>
                 {(props.data[0]?.x as string[]).map((label, index) => (
                     <button
                         key={label}
@@ -56,25 +61,13 @@ vi.mock('../src/libs/PlotComponent', () => ({
 // Blueprint's table virtualises to nothing in jsdom; the rows it is handed are what matters here.
 vi.mock('../src/components/buffer-summary/AllocationTable', () => ({
     default: ({ allocations }: { allocations: Allocation[] }) => (
-        <ul data-testid='rows'>
-            {allocations.map((allocation) => (
-                <li key={`${allocation.kind}:${allocation.address}:${allocation.firstOperationId}`}>
-                    {`${allocation.kind} ${allocation.size}`}
-                </li>
+        <ul data-testid={MOCK_TEST_IDS.ROWS}>
+            {allocations.map((row) => (
+                <li key={`${row.kind}:${row.address}:${row.firstOperationId}`}>{`${row.kind} ${row.size}`}</li>
             ))}
         </ul>
     ),
 }));
-
-const allocation = (overrides: Partial<Allocation>): Allocation => ({
-    kind: AllocationKind.L1,
-    address: 1000,
-    size: 2048,
-    firstOperationId: 1,
-    lastOperationId: 1,
-    tensorId: null,
-    ...overrides,
-});
 
 const ALLOCATIONS: Allocation[] = [
     allocation({ kind: AllocationKind.L1_SMALL, address: 10, size: 16, tensorId: 3 }),
@@ -84,13 +77,27 @@ const ALLOCATIONS: Allocation[] = [
     allocation({ kind: AllocationKind.DRAM, address: 50, size: 4096 }),
 ];
 
-const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasReport = true) => {
+const mockAllocationSizes = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}) =>
     vi.mocked(useAllocationSizes).mockReturnValue({
         allocations: ALLOCATIONS,
         isLoading: false,
         error: null,
         ...state,
     });
+
+const tree = (hasReport = true) => (
+    <TestProviders
+        initialAtomValues={
+            hasReport ? [[activeProfilerReportAtom, { path: 'testPath', reportName: 'test' } as ReportFolder]] : []
+        }
+    >
+        <ReportSwitcher />
+        <AllocationSizes />
+    </TestProviders>
+);
+
+const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasReport = true) => {
+    mockAllocationSizes(state);
     vi.mocked(useOperationsList).mockReturnValue({
         data: [
             { id: 1, name: 'ttnn.to_device', operationFileIdentifier: '' },
@@ -98,32 +105,33 @@ const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasRe
         ],
     } as never);
 
-    return render(
-        <TestProviders
-            initialAtomValues={
-                hasReport ? [[activeProfilerReportAtom, { path: 'testPath', reportName: 'test' } as ReportFolder]] : []
-            }
-        >
-            <ReportSwitcher />
-            <AllocationSizes />
-        </TestProviders>,
-    );
+    return render(tree(hasReport));
 };
 
 function ReportSwitcher() {
     const setActiveReport = useSetAtom(activeProfilerReportAtom);
 
     return (
-        <button
-            type='button'
-            onClick={() => setActiveReport({ path: 'otherPath', reportName: 'other' } as ReportFolder)}
-        >
-            switch report
-        </button>
+        <>
+            <button
+                type='button'
+                onClick={() => setActiveReport({ path: 'otherPath', reportName: 'other' } as ReportFolder)}
+            >
+                open other report
+            </button>
+            <button
+                type='button'
+                onClick={() => setActiveReport({ path: 'testPath', reportName: 'test' } as ReportFolder)}
+            >
+                open first report
+            </button>
+        </>
     );
 }
 
-const listedRows = () => within(screen.getByTestId('rows')).queryAllByRole('listitem');
+const listedRows = () => within(screen.getByTestId(MOCK_TEST_IDS.ROWS)).queryAllByRole('listitem');
+const sizePicker = () => screen.getByRole('combobox', { name: 'Allocation size' });
+const clearButton = () => screen.getByRole('button', { name: 'Clear size filter' });
 
 describe('AllocationSizes', () => {
     beforeEach(() => {
@@ -164,6 +172,25 @@ describe('AllocationSizes', () => {
         expect(plotProps.current?.layout.annotations?.[0].text).toBe('Under 1 KiB');
     });
 
+    it('draws no band when nothing is under 1 KiB', () => {
+        mount({ allocations: ALLOCATIONS.filter(({ size }) => size >= 1024) });
+
+        expect(plotProps.current?.layout.shapes).toEqual([]);
+        expect(plotProps.current?.layout.annotations).toEqual([]);
+    });
+
+    it('bands the whole chart when everything is under 1 KiB', () => {
+        mount({ allocations: ALLOCATIONS.filter(({ size }) => size < 1024) });
+
+        expect(plotProps.current?.layout.shapes?.[0].x1).toBe(1);
+    });
+
+    it('says the columns can be clicked', () => {
+        mount();
+
+        expect(screen.getByText(ALLOCATION_SIZE_FILTER_HINT)).toBeInTheDocument();
+    });
+
     it('names sample tensors in the hover, escaping what Plotly would read as markup', () => {
         mount();
 
@@ -192,7 +219,7 @@ describe('AllocationSizes', () => {
 
         expect(listedRows().map((row) => row.textContent)).toEqual(['L1 2048', 'DRAM 3000']);
         expect(screen.getByTestId(TEST_IDS.ALLOCATION_SIZE_COUNT)).toHaveTextContent('Showing 2 of 5 allocations');
-        expect(screen.getByRole('combobox', { name: 'Allocation size' })).toHaveValue('11');
+        expect(sizePicker()).toHaveValue('11');
         expect(plotProps.current?.data[0].marker?.opacity).toContain(UNSELECTED_BUCKET_OPACITY);
 
         fireEvent.click(screen.getByRole('button', { name: 'column 2 KiB' }));
@@ -207,9 +234,34 @@ describe('AllocationSizes', () => {
         fireEvent.click(screen.getByRole('button', { name: 'column 2 KiB' }));
         expect(listedRows()).toHaveLength(2);
 
-        fireEvent.click(screen.getByRole('button', { name: 'switch report' }));
+        fireEvent.click(screen.getByRole('button', { name: 'open other report' }));
         expect(listedRows()).toHaveLength(5);
-        expect(screen.getByRole('combobox', { name: 'Allocation size' })).toHaveValue('');
+        expect(sizePicker()).toHaveValue('');
+    });
+
+    it('keeps the filter dropped on a return to the report that set it', () => {
+        mount();
+
+        fireEvent.click(screen.getByRole('button', { name: 'column 2 KiB' }));
+        fireEvent.click(screen.getByRole('button', { name: 'open other report' }));
+        fireEvent.click(screen.getByRole('button', { name: 'open first report' }));
+
+        expect(listedRows()).toHaveLength(5);
+        expect(sizePicker()).toHaveValue('');
+    });
+
+    it('falls back to all sizes when the selected bucket is no longer drawn', () => {
+        const { rerender } = mount();
+
+        fireEvent.click(screen.getByRole('button', { name: 'column 4 KiB' }));
+        expect(listedRows()).toHaveLength(1);
+
+        mockAllocationSizes({ allocations: ALLOCATIONS.filter(({ size }) => size < 4096) });
+        rerender(tree());
+
+        expect(listedRows()).toHaveLength(4);
+        expect(sizePicker()).toHaveValue('');
+        expect(clearButton()).toBeDisabled();
     });
 
     it('ignores a click on an empty column', () => {
@@ -220,24 +272,43 @@ describe('AllocationSizes', () => {
         expect(listedRows()).toHaveLength(5);
     });
 
+    it('ignores a click that lands on no column', () => {
+        mount();
+
+        act(() => plotProps.current?.onClick({ points: [] } as unknown as PlotMouseEvent));
+
+        expect(listedRows()).toHaveLength(5);
+    });
+
     it('clears the filter from its own control', () => {
         mount();
 
-        const clear = screen.getByTestId(TEST_IDS.ALLOCATION_SIZE_FILTER_CLEAR);
-
-        expect(clear).toBeDisabled();
+        expect(clearButton()).toBeDisabled();
 
         fireEvent.click(screen.getByRole('button', { name: 'column 16 B' }));
         expect(listedRows()).toHaveLength(2);
+        expect(clearButton()).toBeEnabled();
 
-        fireEvent.click(clear);
+        fireEvent.click(clearButton());
         expect(listedRows()).toHaveLength(5);
+        expect(clearButton()).toBeDisabled();
+    });
+
+    it('switches addresses to hex from its own toggle', () => {
+        mount();
+
+        const hex = screen.getByRole('checkbox', { name: 'Use Hex' });
+
+        expect(hex).not.toBeChecked();
+
+        fireEvent.click(hex);
+        expect(hex).toBeChecked();
     });
 
     it('filters from the size picker too, which offers no empty bucket', () => {
         mount();
 
-        const picker = screen.getByRole('combobox', { name: 'Allocation size' });
+        const picker = sizePicker();
 
         expect(within(picker).getByRole('option', { name: '64 B – 128 B (0)' })).toBeDisabled();
 
@@ -246,6 +317,19 @@ describe('AllocationSizes', () => {
 
         fireEvent.change(picker, { target: { value: '' } });
         expect(listedRows()).toHaveLength(5);
+    });
+
+    it("shows the backend's reason when a query fails with one", () => {
+        mount({
+            error: new AxiosError('Request failed with status code 500', '500', undefined, undefined, {
+                data: { error: 'Buffers table is missing' },
+                status: 500,
+            } as never),
+            allocations: null,
+        });
+
+        expect(screen.getByText(/Buffers table is missing/)).toBeInTheDocument();
+        expect(screen.queryByText(/status code 500/)).not.toBeInTheDocument();
     });
 
     it('says a query failed rather than that the report has no allocations', () => {
@@ -263,7 +347,7 @@ describe('AllocationSizes', () => {
         const { container } = mount({ isLoading: true, allocations: null });
 
         expect(container.querySelector('.loading-spinner')).toBeInTheDocument();
-        expect(screen.queryByTestId('plot')).not.toBeInTheDocument();
+        expect(screen.queryByTestId(MOCK_TEST_IDS.PLOT)).not.toBeInTheDocument();
     });
 
     it('asks for a report when none is open', () => {

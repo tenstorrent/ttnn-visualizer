@@ -2,6 +2,9 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+@use '../mixins/perfChartClickable' as perf-chart-clickable;
+@use '../mixins/sortableHeaderLabel' as sortable-header;
+
 .allocation-sizes {
     display: flex;
     flex-direction: column;
@@ -18,6 +21,10 @@
         max-width: 90ch;
         font-size: 12px;
         opacity: 0.7;
+    }
+
+    .allocation-size-histogram {
+        @include perf-chart-clickable.perf-chart-clickable-cursor;
     }
 
     .allocation-sizes-filter {
@@ -56,29 +63,12 @@
     }
 
     .allocation-table-header {
-        .bp6-button {
-            width: 100%;
-            padding-left: 2px;
-            padding-right: 2px;
-            background-color: transparent;
-        }
-
-        .bp6-button-text {
-            display: flex;
-            flex-grow: 1;
-            justify-content: space-between;
-        }
+        @include sortable-header.sortable-header-button;
 
         .header-label {
             font-weight: 600;
         }
     }
 
-    .sort-icon {
-        opacity: 0.2;
-
-        &.is-active {
-            opacity: 1;
-        }
-    }
+    @include sortable-header.sort-icon;
 }

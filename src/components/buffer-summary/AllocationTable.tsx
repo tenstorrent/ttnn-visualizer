@@ -45,7 +45,7 @@ const COLUMNS: readonly AllocationColumn[] = [
 type AllocationRow = Pick<Allocation, keyof Allocation>;
 
 interface AllocationTableProps {
-    allocations: readonly Allocation[];
+    allocations: Allocation[];
     operationLabelById: ReadonlyMap<number, string>;
 }
 
@@ -56,7 +56,7 @@ function AllocationTable({ allocations, operationLabelById }: AllocationTablePro
         AllocationColumnKey.FIRST_OPERATION_ID,
     );
 
-    const rows = useMemo(() => sortTableFields<AllocationRow>([...allocations]), [allocations, sortTableFields]);
+    const rows = useMemo(() => sortTableFields<AllocationRow>(allocations), [allocations, sortTableFields]);
 
     const renderCell = (key: AllocationColumnKey) => (rowIndex: number) => {
         const allocation = rows[rowIndex];

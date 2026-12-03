@@ -63,3 +63,5 @@ export const UNSELECTED_BUCKET_OPACITY = 0.35;
 export const SMALL_ALLOCATION_BAND_OPACITY = 0.25;
 
 export const ALLOCATION_SIZE_HISTOGRAM_HEIGHT = 340;
+
+export const ALLOCATION_SIZE_FILTER_HINT = 'Click a column to list its allocations';
