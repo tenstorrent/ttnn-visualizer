@@ -111,15 +111,16 @@ export interface Tensor {
     device_addresses?: (number | null)[];
     producerOperation?: Operation;
     operationIdentifier?: string;
+    // Either side can be absent: the server sends only the comparisons the report recorded.
     comparison: {
-        global: {
+        global?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;
             matches: number;
             tensor_id: number;
         };
-        local: {
+        local?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;

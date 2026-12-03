@@ -108,19 +108,21 @@ function PerfTensorRow({ tensor, operations, label }: PerfTensorRowProps) {
 
                     {tensor.comparison ? (
                         <>
-                            <tr>
-                                <th>Matches Locally</th>
-                                <td>
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.actual_pcc}
-                                        label='Actual PCC:'
-                                    />
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.desired_pcc}
-                                        label='Desired PCC:'
-                                    />
-                                </td>
-                            </tr>
+                            {tensor.comparison.local ? (
+                                <tr>
+                                    <th>Matches Locally</th>
+                                    <td>
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.actual_pcc}
+                                            label='Actual PCC:'
+                                        />
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.desired_pcc}
+                                            label='Desired PCC:'
+                                        />
+                                    </td>
+                                </tr>
+                            ) : null}
 
                             {tensor.comparison.global ? (
                                 <tr>

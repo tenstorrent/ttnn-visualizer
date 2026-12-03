@@ -220,7 +220,7 @@ describe('PerfTensorDrawer', () => {
     // The whole list never carried a tensor's comparison; the operation's own detail does.
     it("shows a tensor's PCC from the operation's detail", () => {
         const local = { actual_pcc: 0.987654, desired_pcc: 0.99, golden_tensor_id: 1, matches: 0, tensor_id: 100 };
-        const comparison = { local } as NonNullable<Tensor['comparison']>;
+        const comparison: NonNullable<Tensor['comparison']> = { local };
         mockDetail({
             data: { ...matmulDetail, inputs: [{ ...tensor, comparison }] },
             isLoading: false,
@@ -230,6 +230,20 @@ describe('PerfTensorDrawer', () => {
 
         expect(screen.getByText('Matches Locally')).toBeInTheDocument();
         expect(screen.getByText(/0\.9877/)).toBeInTheDocument();
+    });
+
+    // The detail sends only the comparisons the report recorded: here only the global one.
+    it("shows a tensor's global PCC when it has no local comparison", () => {
+        const global = { actual_pcc: 0.912345, desired_pcc: 0.99, golden_tensor_id: 1, matches: 0, tensor_id: 100 };
+        mockDetail({
+            data: { ...matmulDetail, inputs: [{ ...tensor, comparison: { global } }] },
+            isLoading: false,
+            isError: false,
+        });
+        renderMapped();
+
+        expect(screen.getByText('Matches Globally')).toBeInTheDocument();
+        expect(screen.queryByText('Matches Locally')).not.toBeInTheDocument();
     });
 
     it('shows the empty-state message when the selected row has no matching operation', () => {
