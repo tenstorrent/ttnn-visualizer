@@ -15,17 +15,14 @@ import {
 import alignByOpCode from '../../functions/normalisePerformanceData';
 import { Signpost } from '../../model/Signpost';
 import sortAndFilterPerfTableData from '../../functions/sortAndFilterPerfTableData';
+import { PERF_CHIP_FILTER_KEYS, PerfChipFilterKey, PerfChipFilterSelections } from '../../store/app';
 
 interface UsePerfReportFilteringParams {
     data?: TypedPerfTableRow[];
     comparisonData?: TypedPerfTableRow[][];
     isNormalisationApplied: boolean;
     filters: PerfTableFilters;
-    activeMathFilterList: TypedPerfTableRow['math_fidelity'][];
-    activeRawOpCodeFilterList: TypedPerfTableRow['raw_op_code'][];
-    activeBufferTypeFilterList: TypedPerfTableRow['buffer_type'][];
-    activeLayoutFilterList: TypedPerfTableRow['layout'][];
-    activeOpCategoryFilterList: TypedPerfTableRow['op_category'][];
+    chipFilterSelections: PerfChipFilterSelections;
     activeDurationBucketFilterList: DurationBucket['minUs'][];
     filterBySignpost: (Signpost | null)[];
 }
@@ -67,6 +64,20 @@ const setFilter = <K extends keyof TypedPerfTableRow>(
     selected: ReadonlySet<TypedPerfTableRow[K]>,
 ): SetFilter => ({ selected, getValue: (row) => row[key] });
 
+type ChipFilterSets = { [K in PerfChipFilterKey]: ReadonlySet<TypedPerfTableRow[K]> };
+
+const getChipFilterSets = (selections: PerfChipFilterSelections): ChipFilterSets => ({
+    raw_op_code: new Set(selections.raw_op_code),
+    math_fidelity: new Set(selections.math_fidelity),
+    buffer_type: new Set(selections.buffer_type),
+    layout: new Set(selections.layout),
+    op_category: new Set(selections.op_category),
+});
+
+// Generic over the key so each selected set stays paired with its own row field.
+const getChipSetFilter = <K extends PerfChipFilterKey>(key: K, chipFilterSets: ChipFilterSets): SetFilter =>
+    setFilter(key, chipFilterSets[key]);
+
 // Compare with null explicitly rather than by truthiness: BufferType.DRAM is 0.
 const isInFilterSet = (value: unknown, selected: ReadonlySet<unknown>) => value !== null && selected.has(value);
 
@@ -75,11 +86,7 @@ const usePerfReportFiltering = ({
     comparisonData,
     isNormalisationApplied,
     filters,
-    activeMathFilterList,
-    activeRawOpCodeFilterList,
-    activeBufferTypeFilterList,
-    activeLayoutFilterList,
-    activeOpCategoryFilterList,
+    chipFilterSelections,
     activeDurationBucketFilterList,
     filterBySignpost,
 }: UsePerfReportFilteringParams): UsePerfReportFilteringReturn => {
@@ -111,11 +118,7 @@ const usePerfReportFiltering = ({
         () => getEmptyBucketMinUs(combinedRows, durationBucketOptions),
         [combinedRows, durationBucketOptions],
     );
-    const rawOpCodeFilterSet = useMemo(() => new Set(activeRawOpCodeFilterList), [activeRawOpCodeFilterList]);
-    const mathFilterSet = useMemo(() => new Set(activeMathFilterList), [activeMathFilterList]);
-    const bufferTypeFilterSet = useMemo(() => new Set(activeBufferTypeFilterList), [activeBufferTypeFilterList]);
-    const layoutFilterSet = useMemo(() => new Set(activeLayoutFilterList), [activeLayoutFilterList]);
-    const opCategoryFilterSet = useMemo(() => new Set(activeOpCategoryFilterList), [activeOpCategoryFilterList]);
+    const chipFilterSets = useMemo(() => getChipFilterSets(chipFilterSelections), [chipFilterSelections]);
     const durationBucketFilterSet = useMemo(
         () => new Set(activeDurationBucketFilterList),
         [activeDurationBucketFilterList],
@@ -134,15 +137,10 @@ const usePerfReportFiltering = ({
         const opCodeFilterValue = filters?.[ColumnKeys.OpCode]?.toLowerCase() || '';
         const hasOpCodeTextFilter = opCodeFilterValue.length > 0;
         const hasDurationFilter = durationBucketFilterSet.size > 0;
-        // The single list of set-backed filters: both the active check and the matcher derive from
-        // it, so a new filter cannot be matched without also switching the filtering on.
-        const setBackedFilters = [
-            setFilter('raw_op_code', rawOpCodeFilterSet),
-            setFilter('math_fidelity', mathFilterSet),
-            setFilter('buffer_type', bufferTypeFilterSet),
-            setFilter('layout', layoutFilterSet),
-            setFilter('op_category', opCategoryFilterSet),
-        ];
+        // The single list of set-backed filters, one per chip filter in the store's registry: both the
+        // active check and the matcher derive from it, so a filter cannot be matched without also
+        // switching the filtering on.
+        const setBackedFilters = PERF_CHIP_FILTER_KEYS.map((key) => getChipSetFilter(key, chipFilterSets));
         const activeSetFilters = setBackedFilters.filter(({ selected }) => selected.size > 0);
         const hasAlignedRowFilters = hasOpCodeTextFilter || hasDurationFilter || activeSetFilters.length > 0;
         // Set lookups run before the text check, which lower-cases the op code on every row it reaches.
@@ -249,11 +247,7 @@ const usePerfReportFiltering = ({
         isNormalisationApplied,
         processedRows,
         filters,
-        rawOpCodeFilterSet,
-        mathFilterSet,
-        bufferTypeFilterSet,
-        layoutFilterSet,
-        opCategoryFilterSet,
+        chipFilterSets,
         durationBucketFilterSet,
         matchesDurationBucket,
         filterBySignpost,
