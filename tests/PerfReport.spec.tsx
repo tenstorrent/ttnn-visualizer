@@ -33,7 +33,7 @@ import {
     perfChipFilterSelectionsAtom,
     stackedGroupByAtom,
 } from '../src/store/app';
-import { PERF_CHIP_FILTER_FIELDS, STANDARD_VIEW_CHIP_FILTER_KEYS } from '../src/definitions/PerfChipFilters';
+import { PERF_CHIP_FILTER_FIELDS } from '../src/definitions/PerfChipFilters';
 import { formatDurationBucketRange } from '../src/functions/formatDurationBucketRange';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
 import { TestProviders } from './helpers/TestProviders';
@@ -370,17 +370,20 @@ describe('PerformanceReport chip filter registry', () => {
         expect(readSelections()[key]).toEqual([STALE_VALUE_BY_KEY[key]]);
     });
 
+    // From the store's registry rather than the UI's own list, so a key missing from the UI fails here.
+    const STANDARD_VIEW_KEYS = PERF_CHIP_FILTER_KEYS.filter((key) => key !== 'raw_op_code');
+
     it('renders a field for each Standard view filter, and none of them in the Stacked view', () => {
         renderReport();
 
-        STANDARD_VIEW_CHIP_FILTER_KEYS.forEach((key) => {
+        STANDARD_VIEW_KEYS.forEach((key) => {
             expect(screen.getByPlaceholderText(PERF_CHIP_FILTER_FIELDS[key].placeholder)).toBeInTheDocument();
         });
 
         cleanup();
         renderReport({ stackedGroupBy: StackedGroupBy.OP });
 
-        STANDARD_VIEW_CHIP_FILTER_KEYS.forEach((key) => {
+        STANDARD_VIEW_KEYS.forEach((key) => {
             expect(screen.queryByPlaceholderText(PERF_CHIP_FILTER_FIELDS[key].placeholder)).not.toBeInTheDocument();
         });
         expect(screen.getByPlaceholderText(PERF_CHIP_FILTER_FIELDS.raw_op_code.placeholder)).toBeInTheDocument();

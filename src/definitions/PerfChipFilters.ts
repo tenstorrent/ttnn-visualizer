@@ -32,11 +32,9 @@ export const PERF_CHIP_FILTER_FIELDS: { [K in PerfChipFilterKey]: PerfChipFilter
     math_fidelity: { placeholder: MATH_FIDELITY_FILTER_PLACEHOLDER },
 };
 
-// Raw op code is left out: it offers one row per code without signposts, records its use and stays
-// visible in the Stacked view, so PerfReport renders it itself.
-export const STANDARD_VIEW_CHIP_FILTER_KEYS = [
-    'buffer_type',
-    'layout',
-    'op_category',
-    'math_fidelity',
-] as const satisfies readonly PerfChipFilterKey[];
+// Derived from the exhaustive field mapping, in its order, so a new chip filter gets a field
+// without a second list to edit. Raw op code is left out: it offers one row per code without
+// signposts, records its use and stays visible in the Stacked view, so PerfReport renders it itself.
+export const STANDARD_VIEW_CHIP_FILTER_KEYS = (Object.keys(PERF_CHIP_FILTER_FIELDS) as PerfChipFilterKey[]).filter(
+    (key) => key !== 'raw_op_code',
+);
