@@ -599,7 +599,7 @@ Three constraints come with it:
 - **Results are shared, so treat them as immutable.** Sorting or pushing in place corrupts every other consumer's view. Copy first (`useSortTable` does).
 - **The cache outlives the query data.** Drop a report's queries through `dropReportCaches(queryClient, kind)` rather than a bare `removeQueries` or `queryClient.clear()`. It resets these caches with them; without that, the previous report's rows stay reachable from module state for the lifetime of the page. A new cache goes into the matching side's reset there.
 
-A single-consumer cache has no reader to keep its queries alive once its component unmounts, so `gcTime` evicts them after 30 seconds while the cache would still pin their payloads. `getRunAllocations` therefore also resets when the client removes a query its cached arguments came from, through the query-cache subscription `applyReportQueryLifetimes` sets up.
+A single-consumer cache has no reader to keep its queries alive once its component unmounts, so `gcTime` evicts them after 30 seconds while the cache would still pin their payloads. `getRunAllocations` therefore also resets once the client no longer holds one of its cached arguments, because the query was removed or refetched with new data. Such a cache registers its release in `applyReportQueryLifetimes` (`src/functions/reportQueryLifetimes.ts`), which `main.tsx` applies to the app's client; it returns the unsubscribe, so a test can undo it on its own client.
 
 ---
 

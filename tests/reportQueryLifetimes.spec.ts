@@ -23,31 +23,44 @@ import {
     PERFORMANCE_REPORT_QUERY_KEY,
     TENSORS_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
+import { BufferType } from '../src/model/BufferType';
+
+const stopLifetimes: (() => void)[] = [];
+
+// Applies the lifetimes, undoing their query-cache subscription after the test.
+const applyLifetimes = (queryClient: QueryClient) => {
+    stopLifetimes.push(applyReportQueryLifetimes(queryClient));
+};
 
 afterEach(() => {
+    stopLifetimes.splice(0).forEach((stop) => stop());
     vi.useRealTimers();
     getRunAllocations.reset();
 });
 
-// Reads a query once through an observer, as a mounted hook would, then lets go of it.
-const readAndRelease = async (queryClient: QueryClient, queryKey: QueryKey) => {
-    const observer = new QueryObserver(queryClient, { queryKey, queryFn: () => ({ rows: [] }), staleTime: Infinity });
-    const unsubscribe = observer.subscribe(() => {});
+// Reads queries once through observers, as mounted hooks would, then lets go of them; returns the payloads they served.
+const readAndReleaseAll = async (queryClient: QueryClient, reads: [queryKey: QueryKey, data: unknown][]) => {
+    const unsubscribes = reads.map(([queryKey, data]) =>
+        new QueryObserver(queryClient, { queryKey, queryFn: () => data, staleTime: Infinity }).subscribe(() => {}),
+    );
 
     await vi.advanceTimersByTimeAsync(0);
-    unsubscribe();
+    unsubscribes.forEach((unsubscribe) => unsubscribe());
+
+    return reads.map(([, data]) => data);
 };
 
-// As `readAndRelease`, serving the given payload, which it returns.
-const readAndReleaseData = async <T>(queryClient: QueryClient, queryKey: QueryKey, data: T): Promise<T> => {
-    const observer = new QueryObserver(queryClient, { queryKey, queryFn: () => data, staleTime: Infinity });
-    const unsubscribe = observer.subscribe(() => {});
+const readAndRelease = (queryClient: QueryClient, queryKey: QueryKey) =>
+    readAndReleaseAll(queryClient, [[queryKey, { rows: [] }]]);
 
-    await vi.advanceTimersByTimeAsync(0);
-    unsubscribe();
-
-    return data;
-};
+// The four queries the allocations derive from, each with a fresh payload, read and released as the tab does.
+const readRun = async (queryClient: QueryClient, path: string, operations: unknown[] = []) =>
+    (await readAndReleaseAll(queryClient, [
+        [[OPERATIONS_QUERY_KEY, path], operations],
+        [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1, path], []],
+        [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1_SMALL, path], []],
+        [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, path], []],
+    ])) as Parameters<typeof getRunAllocations>;
 
 describe('applyReportQueryLifetimes', () => {
     it('removes a whole report 30 seconds after its last reader leaves, and keeps a small query', async () => {
@@ -56,7 +69,7 @@ describe('applyReportQueryLifetimes', () => {
         const reportKey = [PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run'];
         const devicesKey = [DEVICES_QUERY_KEY, '/reports/r'];
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
         await readAndRelease(queryClient, reportKey);
         await readAndRelease(queryClient, devicesKey);
 
@@ -71,7 +84,7 @@ describe('applyReportQueryLifetimes', () => {
     it('releases a whole report 30 seconds after nothing reads it', () => {
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
         expect(WHOLE_REPORT_GC_TIME_MS).toBe(30_000);
         // Named, so a payload leaving the set fails here rather than lingering for five minutes.
@@ -94,7 +107,7 @@ describe('applyReportQueryLifetimes', () => {
     it('applies to every entry under a whole-report key, whatever follows the name', () => {
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
         expect(queryClient.getQueryDefaults([PERFORMANCE_REPORT_QUERY_KEY, 'instance', 'local', 'run']).gcTime).toBe(
             WHOLE_REPORT_GC_TIME_MS,
@@ -107,7 +120,7 @@ describe('applyReportQueryLifetimes', () => {
     it('gives standalone whole payloads the whole-report lifetime', () => {
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
         expect([...STANDALONE_PAYLOAD_QUERY_KEYS]).toEqual([MLIR_QUERY_KEY]);
         expect(queryClient.getQueryDefaults([MLIR_QUERY_KEY, 'graph.mlir']).gcTime).toBe(WHOLE_REPORT_GC_TIME_MS);
@@ -116,43 +129,107 @@ describe('applyReportQueryLifetimes', () => {
     it('leaves small report queries on the default lifetime', () => {
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
         expect(queryClient.getQueryDefaults([DEVICE_META_QUERY_KEY]).gcTime).toBeUndefined();
         expect(queryClient.getQueryDefaults([DEVICES_QUERY_KEY]).gcTime).toBeUndefined();
     });
+});
 
-    it('releases the counted allocations when the client evicts a buffers query they derive from', async () => {
+describe('the counted allocations', () => {
+    it('are released once gcTime evicts a query they derive from, and kept past an unrelated removal', async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
-        const l1 = await readAndReleaseData(queryClient, [BUFFERS_BY_OPERATION_QUERY_KEY, 1, '/reports/r'], []);
-        await readAndReleaseData(queryClient, [TENSORS_QUERY_KEY, '/reports/r'], []);
-        const runData: Parameters<typeof getRunAllocations> = [[], l1, [], []];
-        const counted = getRunAllocations(...runData);
+        const run = await readRun(queryClient, '/reports/r');
+        await readAndRelease(queryClient, [TENSORS_QUERY_KEY, '/reports/r']);
+        const counted = getRunAllocations(...run);
 
         queryClient.removeQueries({ queryKey: [TENSORS_QUERY_KEY] });
-        expect(getRunAllocations(...runData)).toBe(counted);
+        expect(getRunAllocations(...run)).toBe(counted);
 
         await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS);
         expect(queryClient.getQueryCache().find({ queryKey: [BUFFERS_BY_OPERATION_QUERY_KEY] })).toBeUndefined();
-        expect(getRunAllocations(...runData)).not.toBe(counted);
+        expect(getRunAllocations(...run)).not.toBe(counted);
     });
 
-    it('releases the counted allocations when a query they derive from is removed outright', async () => {
+    it('are released when a query they derive from is removed outright', async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
 
-        applyReportQueryLifetimes(queryClient);
+        applyLifetimes(queryClient);
 
-        const operations = await readAndReleaseData(queryClient, [OPERATIONS_QUERY_KEY, '/reports/r'], []);
-        const runData: Parameters<typeof getRunAllocations> = [operations, [], [], []];
-        const counted = getRunAllocations(...runData);
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
 
         queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY] });
 
-        expect(getRunAllocations(...runData)).not.toBe(counted);
+        expect(getRunAllocations(...run)).not.toBe(counted);
+    });
+
+    it('are released when a query they derive from gets new data', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
+
+        // Different rows, since structural sharing keeps the old payload for equal ones.
+        queryClient.setQueryData(
+            [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r'],
+            [{ id: 1, name: 'ttnn.op', buffers: [] }],
+        );
+
+        expect(getRunAllocations(...run)).not.toBe(counted);
+    });
+
+    it("are kept for a later count when an earlier count's query goes", async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyLifetimes(queryClient);
+
+        getRunAllocations(...(await readRun(queryClient, '/reports/a')));
+        const laterRun = await readRun(queryClient, '/reports/b');
+        const counted = getRunAllocations(...laterRun);
+
+        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/a'] });
+
+        expect(getRunAllocations(...laterRun)).toBe(counted);
+    });
+
+    it('are still released through their own queries after a later count throws', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+
+        applyLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
+        const brokenRun = await readRun(queryClient, '/reports/broken', [null]);
+
+        expect(() => getRunAllocations(...brokenRun)).toThrow();
+
+        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/r'] });
+
+        expect(getRunAllocations(...run)).not.toBe(counted);
+    });
+
+    it('are no longer released once the subscription is undone', async () => {
+        vi.useFakeTimers();
+        const queryClient = new QueryClient();
+        const stop = applyReportQueryLifetimes(queryClient);
+
+        const run = await readRun(queryClient, '/reports/r');
+        const counted = getRunAllocations(...run);
+
+        stop();
+        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY] });
+
+        expect(getRunAllocations(...run)).toBe(counted);
     });
 });

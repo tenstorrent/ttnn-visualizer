@@ -49,27 +49,42 @@ const countAllocations = memoiseLatest(
     },
 );
 
-// The query payloads the cached allocations derive from, so removing one of those queries can release them.
-let sources: readonly unknown[] = [];
+// The query payloads the cached allocations derive from, so a query letting go of one can release them.
+let sourcePayloads: readonly unknown[] = [];
 
 /** Every allocation over the run, once per set of query results; held here so `dropReportCaches` can reset it without an import cycle. */
 const getRunAllocations = (...args: Parameters<typeof countAllocations>): Allocation[] => {
-    sources = args;
+    const allocations = countAllocations(...args);
 
-    return countAllocations(...args);
+    // Recorded only once the count returns: a throw leaves the previous result cached, so its payloads must stay recorded.
+    sourcePayloads = args;
+
+    return allocations;
 };
 
 getRunAllocations.reset = () => {
-    sources = [];
+    sourcePayloads = [];
     countAllocations.reset();
 };
 
-/** Releases the allocations when the client removes a query they derive from, so they don't outlive its `gcTime`. */
-export const releaseRunAllocationsWithQueries = (queryClient: QueryClient) =>
-    queryClient.getQueryCache().subscribe((event) => {
-        if (event.type === 'removed' && sources.includes(event.query.state.data)) {
+/** Releases the allocations once the client holds a payload they derive from no longer, removed (as `gcTime` does) or refetched; returns the unsubscribe. */
+export const releaseRunAllocationsWithQueries = (queryClient: QueryClient): (() => void) => {
+    const queryCache = queryClient.getQueryCache();
+
+    return queryCache.subscribe((event) => {
+        const mayDropPayload =
+            event.type === 'removed' || (event.type === 'updated' && event.action.type === 'success');
+
+        if (!mayDropPayload || sourcePayloads.length === 0) {
+            return;
+        }
+
+        const heldPayloads = new Set(queryCache.getAll().map((query) => query.state.data));
+
+        if (sourcePayloads.some((payload) => !heldPayloads.has(payload))) {
             getRunAllocations.reset();
         }
     });
+};
 
 export default getRunAllocations;

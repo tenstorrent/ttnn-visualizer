@@ -23,9 +23,12 @@ const bundle = (id: string): GraphBundle => ({ graphs: [{ id, nodes: [] }] });
 const mlirKey = (fileName: string) => [MLIR_QUERY_KEY, fileName];
 
 let client: QueryClient | null = null;
+let stopLifetimes: (() => void) | null = null;
 
 afterEach(() => {
     cleanup();
+    stopLifetimes?.();
+    stopLifetimes = null;
     client?.clear();
     client = null;
     vi.useRealTimers();
@@ -38,7 +41,7 @@ describe('useMlir', () => {
     it('releases a file switched away from once a whole report would be released', async () => {
         const queryClient = new QueryClient();
         client = queryClient;
-        applyReportQueryLifetimes(queryClient);
+        stopLifetimes = applyReportQueryLifetimes(queryClient);
         const wrapper = ({ children }: { children: React.ReactNode }) => (
             <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         );
