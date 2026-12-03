@@ -26,11 +26,11 @@ import {
     useGetDeviceOperationListPerf,
     useOpToPerfIdFiltered,
     useOperationListRange,
-    useOperationsList,
+    useOperationSummaries,
     usePerformanceRange,
     usePerformanceReport,
 } from '../hooks/useAPI';
-import { OperationDescription } from '../model/APIData';
+import { OperationSummary } from '../model/APIData';
 import { PerfTableRow } from '../model/PerfTable';
 import LoadingSpinner from './LoadingSpinner';
 import createToastNotification from '../functions/createToastNotification';
@@ -61,7 +61,7 @@ function Range() {
     const userOpRangeRef = useRef<NumberRange | null>(null);
     const userPerfRangeRef = useRef<NumberRange | null>(null);
 
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationSummaries();
     const { data: perfData, error: perfDataError } = usePerformanceReport(activeReportFolderName);
     const { error: clusterError } = useGetClusterDescription();
     const location = useLocation();
@@ -455,7 +455,7 @@ const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RAN
 
 const getOperationLabel = (
     selectedId: number,
-    operationById: Map<number, OperationDescription>,
+    operationById: Map<number, Pick<OperationSummary, 'id' | 'name'>>,
     isTooltip?: boolean,
 ): string => {
     const matchingOperation = operationById.get(selectedId);

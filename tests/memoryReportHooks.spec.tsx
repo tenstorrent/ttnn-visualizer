@@ -25,13 +25,18 @@ import {
     useGetL1SmallMarker,
     useOperationBuffers,
     useOperationDetails,
+    useOperationSummaries,
     useOperationsList,
     useReportErrors,
     useReportMetadata,
     useReportSourceFiles,
     useTensors,
 } from '../src/hooks/useAPI';
-import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import {
+    OPERATIONS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 import { activeProfilerReportAtom } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
@@ -63,6 +68,7 @@ const BODIES: Record<string, unknown> = {
         buffers: [],
     },
     [`${Endpoints.OPERATION_BUFFERS}/${OPERATION_ID}`]: { id: OPERATION_ID, buffers: [] },
+    [Endpoints.OPERATION_SUMMARIES]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
     [Endpoints.REPORT_METADATA]: {},
     [Endpoints.DEVICES]: [{ device_id: 0 }],
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
@@ -90,6 +96,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useGetClusterDescription', () => useGetClusterDescription(), ['get-cluster-description', REMOTE_REPORT.path]],
     ['useOperationsList', () => useOperationsList(), [OPERATIONS_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useOperationSummaries', () => useOperationSummaries(), [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportErrors', () => useReportErrors(), ['get-report-errors', REMOTE_REPORT.path]],
     [
         'useOperationDetails',
@@ -144,6 +151,21 @@ describe.each(HOOKS)('%s for a freshly picked remote report (#2375)', (_name, us
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(isReportChangedError(queryClient.getQueryState(queryKey)?.error)).toBe(true);
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    });
+});
+
+// Read whole until #1574: the app reads one page, so a first page must not pass for the report
+describe('useOperationSummaries given a paged answer', () => {
+    it('refuses it rather than reading the first page as every operation', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: { operations: [], next_cursor: 'next', has_more: true, total_count: 10 },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+        });
+        const queryClient = renderForRemoteReport(() => useOperationSummaries());
+        const queryKey = [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path];
+
+        await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
     });
 });

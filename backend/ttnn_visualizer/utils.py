@@ -1322,9 +1322,25 @@ def update_last_synced(directory: Path) -> None:
 MEMORY_CONFIG_PATTERN = re.compile(r"(?:tt::tt_metal::)?MemoryConfig\((.*)\)$")
 MEMORY_LAYOUT_PATTERN = re.compile(r"memory_layout=([A-Za-z_:]+)")
 MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
+# The older printer. Later reports of this form drop `halo` for `mode=` and
+# `physical_shard_shape=`, so only the fields up to orientation are required.
 SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+),halo=(\d+)\)"
+    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
 )
+# The newer printer, whose grid is a list of JSON-like core ranges, e.g.
+# `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
+# No range holds a `]`, so the lazy match ends at the list's own.
+DEVICE_SHARD_SPEC_PATTERN = re.compile(
+    r"shard_spec=ShardSpec\{grid=(\[.*?\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
+)
+# One core range of that grid. tt-metal's `operator<<(const ShardSpec&)` closes `end`
+# but not the range itself, so the list is not JSON and the range's own `}` is not
+# required.
+CORE_RANGE_PATTERN = re.compile(
+    r'\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}'
+)
+# One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
+OLDER_CORE_RANGE_PATTERN = re.compile(r"\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)")
 
 
 def _memory_config_body(memory_config: object) -> Optional[str]:
@@ -1333,6 +1349,22 @@ def _memory_config_body(memory_config: object) -> Optional[str]:
         return None
     memory_config_match = MEMORY_CONFIG_PATTERN.match(memory_config)
     return memory_config_match.group(1) if memory_config_match else None
+
+
+def _readable_grid(grid: str, core_range_pattern: Pattern[str]) -> str:
+    """A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `,
+    whichever printer wrote it. A grid with no range the pattern reads comes back as
+    written rather than lost. Mirrored by `toReadableCoreRangeSet` in
+    src/functions/formatting.ts; change both."""
+    formatted = ", ".join(
+        (
+            f"({start_x},{start_y})"
+            if (start_x, start_y) == (end_x, end_y)
+            else f"({start_x},{start_y}) \u2013 ({end_x},{end_y})"
+        )
+        for start_x, start_y, end_x, end_y in core_range_pattern.findall(grid)
+    )
+    return formatted or grid
 
 
 def parse_memory_config_buffer_type(memory_config: object) -> Optional[str]:
@@ -1357,17 +1389,27 @@ def parse_memory_config(memory_config: Optional[str]) -> Optional[Dict[str, Any]
     memory_layout_match = MEMORY_LAYOUT_PATTERN.search(captured_string)
     memory_layout = memory_layout_match.group(1) if memory_layout_match else None
 
+    shard_spec: str | dict[str, Any] = "std::nullopt"
     shard_spec_match = SHARD_SPEC_PATTERN.search(captured_string)
-    shard_spec: str | dict[str, Any]
     if shard_spec_match:
         shard_spec = {
-            "grid": shard_spec_match.group(1),
+            "grid": _readable_grid(shard_spec_match.group(1), OLDER_CORE_RANGE_PATTERN),
             "shape": [int(shard_spec_match.group(2)), int(shard_spec_match.group(3))],
             "orientation": shard_spec_match.group(4),
-            "halo": int(shard_spec_match.group(5)),
         }
-    else:
-        shard_spec = "std::nullopt"
+        if shard_spec_match.group(5) is not None:
+            shard_spec["halo"] = int(shard_spec_match.group(5))
+    elif device_shard_spec_match := DEVICE_SHARD_SPEC_PATTERN.search(captured_string):
+        shard_spec = {
+            "grid": _readable_grid(
+                device_shard_spec_match.group(1), CORE_RANGE_PATTERN
+            ),
+            "shape": [
+                int(device_shard_spec_match.group(2)),
+                int(device_shard_spec_match.group(3)),
+            ],
+            "orientation": device_shard_spec_match.group(4),
+        }
 
     return {
         "memory_layout": memory_layout,

@@ -4,6 +4,9 @@
 
 @use 'styles/definitions/colours' as *;
 
+// The space the dialog leaves around itself in the viewport.
+$dialog-viewport-inset: 100px;
+
 .view-args-button {
     border: none;
     border-radius: 0;
@@ -37,7 +40,11 @@
     }
 
     .contents {
-        width: calc(100vw - 100px);
+        width: calc(100vw - #{$dialog-viewport-inset});
+
+        // Structured tables make a long tensor tuple taller than the viewport.
+        max-height: calc(100vh - #{$dialog-viewport-inset});
+        overflow-y: auto;
         background-color: $tt-grey-4;
 
         .title {
@@ -58,6 +65,22 @@
                 .arg {
                     overflow-wrap: break-word;
                     text-wrap: auto;
+                }
+
+                .argument-label {
+                    margin: 0 0 5px;
+                }
+
+                .argument-tables {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 10px 20px;
+                    align-items: flex-start;
+                }
+
+                // Alignment and weight come from `.ttnn-table caption`.
+                .argument-table caption {
+                    caption-side: top;
                 }
             }
         }

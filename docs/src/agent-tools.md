@@ -1260,9 +1260,7 @@ no move. A move already in a listed round trip starts no other, but a move whose
 feeds two chains that each return is listed in both, and counted once in
 `device_time_total`.
 
-Shard specs are not part of the state, because the memory config parser reads only the
-older `ShardSpec(...)` form and a newer capture's shard spec reads as absent. So a chain
-that reshards to another grid and back under one memory layout is not found, and a chain
+Shard specs are not part of the state. So a chain that reshards to another grid and back under one memory layout is not found, and a chain
 that ends under the same memory layout with another shard grid or shape is listed, though
 it changed the shards. A change of dtype
 is not a move either: `typecast` and `to_dtype` are often a deliberate precision choice.

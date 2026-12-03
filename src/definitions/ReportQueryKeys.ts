@@ -9,6 +9,7 @@
 
 // Memory report queries. Every one is keyed by the active memory report.
 export const OPERATIONS_QUERY_KEY = 'get-operations';
+export const OPERATION_SUMMARIES_QUERY_KEY = 'get-operation-summaries';
 export const REPORT_METADATA_QUERY_KEY = 'get-report-metadata';
 export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
 export const ALL_BUFFERS_QUERY_KEY = 'fetch-all-buffers';
@@ -25,6 +26,7 @@ export const SOURCE_FILE_AVAILABILITY_QUERY_KEY = 'get-source-file-availability'
 
 export const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     OPERATIONS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
     REPORT_SOURCE_FILES_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,

@@ -140,4 +140,8 @@ export const TEST_IDS = Object.freeze({
     NPE_PROCESSING_INVALID_JSON: 'npe-processing-invalid-json',
     NPE_PROCESSING_EMPTY_TRACE: 'npe-processing-empty-trace',
     NPE_PROCESSING_UNHANDLED_ERROR: 'npe-processing-unhandled-error',
+
+    // Device operation arguments dialog
+    DEVICE_OPERATION_ARGUMENT: 'device-operation-argument',
+    DEVICE_OPERATION_ARGUMENT_TABLE: 'device-operation-argument-table',
 });

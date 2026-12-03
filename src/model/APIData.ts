@@ -51,6 +51,39 @@ export interface Operation {
     error: OperationError | null;
 }
 
+/** A device operation that can have produced a perf row, as `GET /api/operation-summaries` sends it. */
+export interface LinkableDeviceOperationSummary {
+    name: string;
+    // Null for a `function_start` node without a usable id.
+    start_node_id: number | null;
+}
+
+/**
+ * The fields of one operation the app shell reads, from `GET /api/operation-summaries`: no
+ * captured graph or stack trace text, which make up most of the whole operations list. #2460
+ */
+export interface OperationSummary {
+    id: number;
+    name: string;
+    rank: number;
+    call_site: { file: string; line: number } | null;
+    stack_trace_source_file_id: number | null;
+    device_operation_names: string[];
+    linkable_device_operations: {
+        starts: LinkableDeviceOperationSummary[];
+        ends: LinkableDeviceOperationSummary[];
+    };
+    has_error: boolean;
+}
+
+/** The paged envelope `GET /api/operation-summaries` answers with; the server sends one page until #1574. */
+export interface OperationSummariesResponse {
+    operations: OperationSummary[];
+    next_cursor: string | null;
+    has_more: boolean;
+    total_count: number;
+}
+
 /** An error record as the report stores it, flagged with whether an operation shows it. */
 export interface ReportError extends OperationError {
     operation_id: number;
