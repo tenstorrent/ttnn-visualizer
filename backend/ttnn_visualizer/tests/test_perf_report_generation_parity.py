@@ -11,16 +11,17 @@ could answer differently: line endings, blank lines and records, short rows, a
 repeated header, a cell spanning lines, and the option combinations the route and
 the agent ask for.
 
-To refresh the golden after an intentional change to the report's content:
+To refresh the golden after an intentional change to the report's content, and
+only then, since what it holds is the output a change like #2333 must not move:
 
-    pnpm run perf:golden
+    pnpm run perf:generation-golden
 
 An opt-in check compares every ``ops_perf_results*.csv`` under a directory of real
 captures against digests written earlier, for a change that must not move any of
 them. Write the digests before the change, then compare after it:
 
     PERF_REPORT_PARITY_DIR=~/reports PERF_REPORT_PARITY_DIGESTS=/tmp/digests.json \
-        UPDATE_PERF_GOLDEN=1 uv run pytest -k local_captures <this file>
+        UPDATE_PERF_GENERATION_GOLDEN=1 uv run pytest -k local_captures <this file>
     PERF_REPORT_PARITY_DIR=~/reports PERF_REPORT_PARITY_DIGESTS=/tmp/digests.json \
         uv run pytest -k local_captures <this file>
 """
@@ -52,7 +53,7 @@ GOLDEN_PATH = (
     / "data"
     / "perfReportGenerationParity.json"
 )
-_UPDATE = "UPDATE_PERF_GOLDEN"
+_UPDATE = "UPDATE_PERF_GENERATION_GOLDEN"
 _LOCAL_DIR = "PERF_REPORT_PARITY_DIR"
 _LOCAL_DIGESTS = "PERF_REPORT_PARITY_DIGESTS"
 
@@ -247,6 +248,8 @@ def test_local_captures_match_digests():
     digests_path = os.environ.get(_LOCAL_DIGESTS)
     if captures is None or not digests_path:
         pytest.skip(f"set {_LOCAL_DIR} and {_LOCAL_DIGESTS} to compare real captures")
+    # A directory holding none would compare nothing, and pass.
+    assert captures, f"no ops_perf_results*.csv under {os.environ[_LOCAL_DIR]}"
 
     generated = {
         f"{capture}|{name}": _digest(capture, options)

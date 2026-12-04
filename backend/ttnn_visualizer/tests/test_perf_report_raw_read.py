@@ -157,12 +157,19 @@ def test_generation_peaks_at_a_small_multiple_of_the_csv(tmp_path):
     options = OpsPerformanceReportQueries._report_options(
         hide_host_ops=True, group_by="operation", device_row_ids=True
     )
-    tracemalloc.start()
+    # Under a run that already traces (`-X tracemalloc`, a profiler), what was traced
+    # before is subtracted, and tracing is left on for whoever started it.
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
     try:
+        tracemalloc.reset_peak()
+        before = tracemalloc.get_traced_memory()[0]
         report = _generate_performance_report(FileSource.at(csv_path), options)
-        _, peak = tracemalloc.get_traced_memory()
+        peak = tracemalloc.get_traced_memory()[1] - before
     finally:
-        tracemalloc.stop()
+        if not was_tracing:
+            tracemalloc.stop()
 
     assert report["report"]
     assert peak < MAX_PEAK_TO_CSV_SIZE * csv_path.stat().st_size

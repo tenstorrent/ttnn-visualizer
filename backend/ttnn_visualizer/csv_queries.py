@@ -2232,6 +2232,14 @@ class OpsPerformanceReportQueries:
         "npe_cong_impact": "NPE CONG IMPACT (%)",
     }
 
+    # The raw columns `set_op_type_from_results` and `set_hash_from_results` read: a
+    # report reads only the raw columns it names, so one missing here reads as None.
+    RAW_ROW_COLUMNS = (
+        _OP_TYPE_COLUMN,
+        PROGRAM_HASH_COLUMN,
+        PROGRAM_CACHE_HIT_COLUMN,
+    )
+
     DEFAULT_START_SIGNPOST = None
     DEFAULT_END_SIGNPOST = None
     DEFAULT_IGNORE_SIGNPOSTS = True
@@ -2637,17 +2645,21 @@ class OpsPerformanceReportQueries:
                 else cls.PASSTHROUGH_COLUMNS
             )
 
+            # Found once, from the header the raw read takes, so the counter cells it
+            # holds and the counter keys each row gains can't disagree.
+            counter_header = hardware_counters.discover(())
+            counter_columns: Dict[str, str] = {}
+
             def raw_columns(raw_header: List[str]) -> List[str]:
+                nonlocal counter_header, counter_columns
+                counter_header = hardware_counters.discover(dict.fromkeys(raw_header))
                 counter_columns = hardware_counters.report_columns(
-                    hardware_counters.discover(dict.fromkeys(raw_header)),
-                    detail=options.detail_columns,
+                    counter_header, detail=options.detail_columns
                 )
                 return [
                     *passthrough_columns.values(),
                     *counter_columns.values(),
-                    _OP_TYPE_COLUMN,
-                    PROGRAM_HASH_COLUMN,
-                    PROGRAM_CACHE_HIT_COLUMN,
+                    *cls.RAW_ROW_COLUMNS,
                 ]
 
             try:
@@ -2658,8 +2670,8 @@ class OpsPerformanceReportQueries:
                 # Signpost names are not unique, but tt-perf-report resolves a name
                 # to one of its rows, so the list holds one entry per name at that row.
                 signposts = resolved_signposts.listing()
-            except Exception as e:
-                logger.error(f"Error reading the raw CSV: {e}")
+            except Exception:
+                logger.exception("Error reading the raw CSV's cells")
                 raw_cells = _RawCells(header=[], has_records=False)
                 # The signposts went with the raw rows when both came from one read,
                 # so a degraded report keeps the shape it always had.
@@ -2667,19 +2679,16 @@ class OpsPerformanceReportQueries:
                 degraded = True
 
             logger.info(f"Found {len(signposts)} signposts...")
-            # The header's columns, as a dict of the first record holds them: none
-            # without a record.
-            counter_header = hardware_counters.discover(
-                dict.fromkeys(raw_cells.header) if raw_cells.has_records else ()
-            )
+            if not raw_cells.has_records:
+                # The header's columns as a dict of the first record holds them, so
+                # none without a record, or once the raw read has failed.
+                counter_header = hardware_counters.discover(())
+                counter_columns = {}
 
             report: List[Dict] = []
 
             if not output_failed:
                 try:
-                    counter_columns = hardware_counters.report_columns(
-                        counter_header, detail=options.detail_columns
-                    )
                     for processed_row, idx, op_id in parsed_rows:
                         try:
                             for key, column in passthrough_columns.items():
@@ -2707,8 +2716,10 @@ class OpsPerformanceReportQueries:
                         except (ValueError, IndexError) as e:
                             logger.error(f"Error processing row {processed_row}: {e}")
                             continue
-                except Exception as e:
-                    logger.error(f"Error processing CSV output file: {e}")
+                except Exception:
+                    logger.exception(
+                        "Error merging the raw CSV's cells into the report"
+                    )
                     report = []
                     degraded = True
 
