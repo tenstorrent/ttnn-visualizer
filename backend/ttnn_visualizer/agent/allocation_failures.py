@@ -155,17 +155,6 @@ def _bytes(count: int) -> str:
     return f"{count:,} B"
 
 
-# tt-metal clamps only interleaved L1 to an address limit, but counts free space past it;
-# the message does not say whether the buffer was sharded.
-_INTERLEAVED_L1_CAVEAT = (
-    "An interleaved L1 buffer can use only the part of that free space inside the "
-    "interleaved region"
-)
-_INTERLEAVED_L1_BLOCK_CAVEAT = (
-    "An interleaved L1 buffer is also limited to the interleaved region."
-)
-
-
 def _diagnosis(reason: AllocationFailureReason, detail: str) -> Dict[str, str]:
     return {"reason": reason.value, "detail": detail}
 
@@ -175,7 +164,6 @@ def _bank_diagnosis(failure: Dict) -> Optional[Dict[str, str]]:
     free = failure["free_bytes"]
     largest = failure["largest_free_block_bytes"]
     needed = _bytes(per_bank)
-    is_l1 = failure["buffer_type"] == BufferType.L1.name
 
     # Ahead of the free figures: no amount of freeing makes room for this.
     if per_bank > failure["bank_size_bytes"]:
@@ -202,38 +190,25 @@ def _bank_diagnosis(failure: Dict) -> Optional[Dict[str, str]]:
                 AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
                 f"{fits}, but the allocator could not use it; the message does not say why.",
             )
-        reserved = (
+        detail = (
             f"{fits}, but space reserved by other allocators overlaps it."
             if failure["largest_placeable_bytes"] is None
             else f"{fits}, but other allocators' reservations leave a placeable window "
             f"of at most {_bytes(failure['largest_placeable_bytes'])}."
         )
-        return _diagnosis(
-            AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
-            f"{reserved} {_INTERLEAVED_L1_BLOCK_CAVEAT}" if is_l1 else reserved,
-        )
+        return _diagnosis(AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT, detail)
 
     if free >= per_bank:
-        fragmented = (
-            f"{_bytes(free)} free per bank, but no single block holds {needed}; the "
-            f"largest is {_bytes(largest)}."
-        )
         return _diagnosis(
             AllocationFailureReason.FRAGMENTED,
-            f"{fragmented} {_INTERLEAVED_L1_CAVEAT}." if is_l1 else fragmented,
+            f"{_bytes(free)} free per bank, but no single block holds {needed}; the "
+            f"largest is {_bytes(largest)}.",
         )
 
-    shortfall = (
-        f"Short by {_bytes(per_bank - free)} per bank: needs {needed}, "
-        f"{_bytes(free)} free."
-    )
     return _diagnosis(
         AllocationFailureReason.NOT_ENOUGH_FREE_SPACE,
-        (
-            f"{shortfall} {_INTERLEAVED_L1_CAVEAT}, so it may be short by more."
-            if is_l1
-            else shortfall
-        ),
+        f"Short by {_bytes(per_bank - free)} per bank: needs {needed}, "
+        f"{_bytes(free)} free.",
     )
 
 

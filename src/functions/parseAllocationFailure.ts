@@ -10,7 +10,7 @@ import {
     BankAllocationFailure,
 } from '../model/AllocationFailure';
 import { Operation } from '../model/APIData';
-import { StringBufferType, StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
+import { StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
 import { formatMemorySize, getMemoryAddress } from './math';
 import assertNever from './assertNever';
 import { getFailedDeviceOperationNames } from './scopeOutcomes';
@@ -205,18 +205,11 @@ export const getAllocationFailureSummary = (failure: AllocationFailure, showHex 
     }
 };
 
-// tt-metal clamps only interleaved L1 to an address limit, on both checks, but counts free
-// space past it; the message does not say whether the buffer was sharded.
-const INTERLEAVED_L1_CAVEAT =
-    'An interleaved L1 buffer can use only the part of that free space inside the interleaved region';
-const INTERLEAVED_L1_BLOCK_CAVEAT = 'An interleaved L1 buffer is also limited to the interleaved region.';
-
 const diagnose = (reason: AllocationFailureReason, detail: string): AllocationFailureDiagnosis => ({ reason, detail });
 
 const getBankFailureDiagnosis = (failure: BankAllocationFailure): AllocationFailureDiagnosis | null => {
     const { bytesPerBank, freeBytes: free, largestFreeBlockBytes: largest } = failure;
     const needed = formatBytes(bytesPerBank);
-    const isL1 = failure.bufferType === StringBufferType.L1;
 
     // Ahead of the free figures: no amount of freeing makes room for this.
     if (bytesPerBank > failure.bankSizeBytes) {
@@ -244,31 +237,24 @@ const getBankFailureDiagnosis = (failure: BankAllocationFailure): AllocationFail
             );
         }
 
-        const reserved =
+        const detail =
             failure.largestPlaceableBytes === null
                 ? `${fits}, but space reserved by other allocators overlaps it.`
                 : `${fits}, but other allocators' reservations leave a placeable window of at most ${formatBytes(failure.largestPlaceableBytes)}.`;
 
-        return diagnose(
-            AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
-            isL1 ? `${reserved} ${INTERLEAVED_L1_BLOCK_CAVEAT}` : reserved,
-        );
+        return diagnose(AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT, detail);
     }
 
     if (free >= bytesPerBank) {
-        const fragmented = `${formatBytes(free)} free per bank, but no single block holds ${needed}; the largest is ${formatBytes(largest)}.`;
-
         return diagnose(
             AllocationFailureReason.FRAGMENTED,
-            isL1 ? `${fragmented} ${INTERLEAVED_L1_CAVEAT}.` : fragmented,
+            `${formatBytes(free)} free per bank, but no single block holds ${needed}; the largest is ${formatBytes(largest)}.`,
         );
     }
 
-    const shortfall = `Short by ${formatBytes(bytesPerBank - free)} per bank: needs ${needed}, ${formatBytes(free)} free.`;
-
     return diagnose(
         AllocationFailureReason.NOT_ENOUGH_FREE_SPACE,
-        isL1 ? `${shortfall} ${INTERLEAVED_L1_CAVEAT}, so it may be short by more.` : shortfall,
+        `Short by ${formatBytes(bytesPerBank - free)} per bank: needs ${needed}, ${formatBytes(free)} free.`,
     );
 };
 

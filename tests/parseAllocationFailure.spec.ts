@@ -294,7 +294,7 @@ describe('getAllocationFailureDiagnosis', () => {
     it('gives the shortfall when there is not enough free space', () => {
         expect(diagnose(OUT_OF_MEMORY)).toEqual({
             reason: NOT_ENOUGH_FREE_SPACE,
-            detail: 'Short by 426 KiB per bank: needs 800 KiB, 374 KiB free. An interleaved L1 buffer can use only the part of that free space inside the interleaved region, so it may be short by more.',
+            detail: 'Short by 426 KiB per bank: needs 800 KiB, 374 KiB free.',
         });
         expect(
             getAllocationFailureDiagnosis(bank({ freeBytes: 100, largestFreeBlockBytes: 100, bytesPerBank: 300 })),
@@ -312,15 +312,13 @@ describe('getAllocationFailureDiagnosis', () => {
         ).toBe(FREE_BLOCK_COULD_HOLD_IT);
     });
 
-    it('caveats fragmentation on L1, where an interleaved buffer cannot use all of the free space', () => {
+    it('gives L1 the same diagnosis as DRAM, since interleaved L1 can use the whole bank', () => {
         expect(
             getAllocationFailureDiagnosis(makeAllocationFailure({ freeBytes: 1000000, largestFreeBlockBytes: 300000 })),
-        ).toEqual(
-            matching(
-                FRAGMENTED,
-                /An interleaved L1 buffer can use only the part of that free space inside the interleaved region\.$/,
-            ),
-        );
+        ).toEqual({
+            reason: FRAGMENTED,
+            detail: '977 KiB free per bank, but no single block holds 800 KiB; the largest is 293 KiB.',
+        });
     });
 
     it('never calls it a shortfall when a free block is large enough', () => {
@@ -348,10 +346,7 @@ describe('getAllocationFailureDiagnosis', () => {
             detail: "The largest free block, 3 KiB, could hold the 2 KiB per bank, but other allocators' reservations leave a placeable window of at most 1 KiB.",
         });
         expect(diagnose(OUT_OF_MEMORY_WITH_DEPENDENCIES.replace('B DRAM across', 'B L1 across'))).toEqual(
-            matching(
-                FREE_BLOCK_COULD_HOLD_IT,
-                /at most 1 KiB\. An interleaved L1 buffer is also limited to the interleaved region\.$/,
-            ),
+            matching(FREE_BLOCK_COULD_HOLD_IT, /placeable window of at most 1 KiB\.$/),
         );
     });
 

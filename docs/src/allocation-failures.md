@@ -33,7 +33,7 @@ The reason comes first, in bold, followed by the figures that show it. For a buf
 - **Beyond the end of L1** — the circular buffers need more than L1 holds; the callout gives by how much.
 - **Overlaps an L1 buffer** — the circular buffer region runs into an L1 buffer already allocated; the callout gives the buffer's address and the size of the overlap.
 
-For an L1 buffer, the free space tt-metal reports includes space an interleaved buffer may not use: tt-metal allocates interleaved L1 only within the interleaved region. A shortfall there can be larger than stated, and fragmentation can be worse.
+For an L1 buffer, an interleaved buffer can use all of the free space tt-metal reports. On tt-metal from before early November 2025, it could not use the bottom 16 B (Wormhole) or 96 B (Blackhole) of each bank, so a shortfall there can be that much larger than stated.
 
 For the error after dependencies, newer tt-metal also reports how much space remained placeable: what is left of the free blocks large enough for the request once other allocators' ranges are subtracted. That is not free space, so TT-NN Visualizer decides why the allocation did not fit from the allocator's own figures, and lists the placeable figures beside them.
 
