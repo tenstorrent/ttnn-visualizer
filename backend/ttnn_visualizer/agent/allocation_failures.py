@@ -57,8 +57,11 @@ _BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES = re.compile(
     r"range\(s\), (\d+) B remained placeable across \d+ window\(s\), largest (\d+) B)?"
 )
 # Only an interleaved L1 buffer has an address limit, so this names no buffer type.
+# Only tt-metal between its #30386 (the errors table) and #31987 (the limit equal to the
+# L1 allocator's offset) reports it. ASCII digits only, as tt-metal formats them (#2496).
 _BELOW_INTERLEAVED_ADDRESS_LIMIT = re.compile(
-    r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)"
+    r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)",
+    re.ASCII,
 )
 _CIRCULAR_BUFFERS_BEYOND_L1 = re.compile(
     r"Statically allocated circular buffers on core range (.+?) grow to (\d+) B which "

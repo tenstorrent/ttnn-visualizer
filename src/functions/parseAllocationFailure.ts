@@ -30,7 +30,8 @@ const BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES_PATTERN =
     /Out of Memory: Not enough space after considering dependencies to allocate (\d+) B (\w+) across (\d+) banks \((\d+) B per bank\), bank size is (\d+) B \(allocated: (\d+) B, free: (\d+) B, largest free block: (\d+) B\)(?:\. After subtracting \d+ dependency range\(s\) and \d+ additional occupied range\(s\), (\d+) B remained placeable across \d+ window\(s\), largest (\d+) B)?/;
 
 // `tt_metal/impl/allocator/algorithms/free_list_opt.cpp`. Only an interleaved L1 buffer has an
-// address limit, so this names no buffer type.
+// address limit, so this names no buffer type. Only reports from tt-metal between its #30386
+// (the errors table) and #31987 (the limit equal to the L1 allocator's offset) can carry it.
 const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
     /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
 

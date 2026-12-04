@@ -47,7 +47,9 @@ const OUT_OF_MEMORY_WITH_DEPENDENCIES_WITHOUT_PLACEABLE = OUT_OF_MEMORY_WITH_DEP
     '',
 );
 
-// `free_list_opt.cpp` at tt-metal 1ea57244bac: a TT_THROW, not a TT_FATAL.
+// `free_list_opt.cpp`'s format string, unchanged at tt-metal 1ea57244bac: a TT_THROW, not a TT_FATAL.
+// Only reports from tt-metal between its #30386 (the errors table) and #31987 carry it: since
+// #31987 the limit equals the L1 allocator's offset, so no address falls below it.
 const BELOW_INTERLEAVED_ADDRESS_LIMIT = `TT_THROW @ /workspace/tt_metal/impl/allocator/algorithms/free_list_opt.cpp:96: tt::exception
 info:
 Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808
