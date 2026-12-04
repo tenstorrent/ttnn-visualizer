@@ -179,10 +179,16 @@ const PerformanceTable = ({
         ],
     );
 
-    const visibleColumns = useMemo(
+    const nextVisibleColumns = useMemo(
         () => getVisiblePerfColumns(eligibleColumns, hiddenColumns),
         [eligibleColumns, hiddenColumns],
     );
+    // The eligible columns are rebuilt whenever the rows change, but a column's definition
+    // follows from its key: keeping the list while the keys hold spares every memoised row a
+    // re-render on a range or filter change.
+    const visibleColumnsKey = nextVisibleColumns.map((column) => column.key).join('|');
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the column keys on purpose
+    const visibleColumns = useMemo(() => nextVisibleColumns, [visibleColumnsKey]);
 
     const footerColumns = useMemo(() => getFooterColumns(visibleColumns), [visibleColumns]);
 
@@ -222,10 +228,22 @@ const PerformanceTable = ({
 
     const openNpeTimeline = useCallback((file: string) => navigate(`${ROUTES.NPE}/${file}`), [navigate]);
 
-    const npeFileByCallCount = useMemo<ReadonlyMap<number, string> | null>(
-        () => (npeManifest?.length ? new Map(npeManifest.map((entry) => [entry.global_call_count, entry.file])) : null),
-        [npeManifest],
-    );
+    const npeFileByCallCount = useMemo<ReadonlyMap<number, string> | null>(() => {
+        if (!npeManifest?.length) {
+            return null;
+        }
+
+        const fileByCallCount = new Map<number, string>();
+
+        // The first entry wins a repeated call count, as a search of the manifest would find it.
+        for (const entry of npeManifest) {
+            if (!fileByCallCount.has(entry.global_call_count)) {
+                fileByCallCount.set(entry.global_call_count, entry.file);
+            }
+        }
+
+        return fileByCallCount;
+    }, [npeManifest]);
 
     const displayItems = useMemo(
         () => buildDisplayItems(tableFields, comparisonDataTableFields, provideMatmulAdvice, firstRowOfOpRun),
@@ -263,6 +281,8 @@ const PerformanceTable = ({
             <PerfTableFrame
                 scrollResetKey={tableFields}
                 onScrollBoxChange={setScrollBox}
+                // Only a window of rows is in the DOM, so the table states its full size.
+                aria-rowcount={displayItems.length + HEADER_AND_FOOTER_ROW_COUNT}
             >
                 {/* Sized by useLockedColumnWidths once the first rows have rendered. */}
                 <colgroup>
@@ -272,7 +292,7 @@ const PerformanceTable = ({
                     ))}
                 </colgroup>
                 <thead className='table-header'>
-                    <tr>
+                    <tr aria-rowindex={1}>
                         <th
                             className='cell-header'
                             aria-label='Tensor details'
@@ -326,7 +346,7 @@ const PerformanceTable = ({
                 />
 
                 <tfoot className='table-footer'>
-                    <tr>
+                    <tr aria-rowindex={displayItems.length + HEADER_AND_FOOTER_ROW_COUNT}>
                         <td />
                         {footerColumns.length > 0 &&
                             data?.length > 0 &&
@@ -398,6 +418,11 @@ type PerfDisplayItem =
           datasetIndex: number;
       }
     | { kind: PerfDisplayItemKind.ADVICE; key: string; row: TypedPerfTableRow };
+
+// The header and footer rows around the items, which `aria-rowcount` counts with them.
+const HEADER_AND_FOOTER_ROW_COUNT = 2;
+// `aria-rowindex` counts from 1, and the header row takes 1.
+const FIRST_ITEM_ROW_INDEX = 2;
 
 // First guesses only: every rendered row is measured, since flag chips and pre-wrap cells wrap.
 const ESTIMATED_ROW_HEIGHT: Record<PerfDisplayItemKind, number> = {
@@ -508,6 +533,7 @@ function PerfVirtualTableBodyInner({
         layoutKey,
         // Before the virtualiser has a measured viewport it mounts almost no rows.
         isReady: (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
+        contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters],
     });
 
     // Spacers stand in for the rows outside the window; a transform on `tbody` would carry
@@ -717,6 +743,7 @@ function PerfPrimaryRowInner({
         <tr
             ref={measureRef}
             data-index={index}
+            aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames({
                 'missing-data': row.raw_op_code.includes('MISSING'),
                 'signpost-op': row.op_type === OpType.SIGNPOST,
@@ -785,6 +812,7 @@ function PerfComparisonRowInner({
         <tr
             ref={measureRef}
             data-index={index}
+            aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames(
                 {
                     'missing-data': subRow?.raw_op_code?.includes('MISSING'),
@@ -832,6 +860,7 @@ function PerfAdviceRowInner({ index, measureRef, advice, columnCount }: PerfAdvi
         <tr
             ref={measureRef}
             data-index={index}
+            aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
         >
             <td
                 colSpan={columnCount}

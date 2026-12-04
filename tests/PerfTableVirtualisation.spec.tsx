@@ -91,11 +91,11 @@ beforeEach(() => {
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
 });
 
-const renderTable = () =>
+const renderTable = (rows: TypedPerfTableRow[] = ROWS) =>
     render(
         <TestProviders>
             <PerfTable
-                data={ROWS}
+                data={rows}
                 comparisonData={[]}
                 filters={null}
                 provideMatmulAdvice={false}
@@ -219,5 +219,39 @@ describe('PerfTable virtualisation', () => {
         const bodyRows = within(document.querySelector('tbody')!).getAllByRole('row');
 
         expect(bodyRows).toHaveLength(getDataRows().length);
+    });
+
+    it("states the full row count and each mounted row's position", () => {
+        renderTable();
+        scrollTo(ROW_HEIGHT * 500);
+
+        // The header and footer rows count with the data rows.
+        expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', String(ROW_COUNT + 2));
+        expect(document.querySelector('thead tr')).toHaveAttribute('aria-rowindex', '1');
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', String(getRowIds()[0] + 1));
+        expect(document.querySelector('tfoot tr')).toHaveAttribute('aria-rowindex', String(ROW_COUNT + 2));
+    });
+
+    it('keeps the mounted rows, unrendered, when rows after them are dropped', () => {
+        const { rerender } = renderTable();
+        const [firstRow] = getDataRows();
+
+        (formatCell as Mock).mockClear();
+        rerender(
+            <TestProviders>
+                <PerfTable
+                    data={ROWS.slice(0, ROW_COUNT - 100)}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+            </TestProviders>,
+        );
+
+        expect(getDataRows()[0]).toBe(firstRow);
+        expect(formatCell).not.toHaveBeenCalled();
     });
 });

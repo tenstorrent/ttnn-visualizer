@@ -964,6 +964,35 @@ describe('PerfTable NPE timeline link', () => {
         expect(screen.getByTestId('location-probe')).toHaveTextContent(`${ROUTES.NPE}/_ID2049.npeviz.zst`);
     });
 
+    it('opens the first manifest entry for a repeated call count', () => {
+        (useGetNPEManifest as Mock).mockReturnValue({
+            data: [
+                { global_call_count: 2049, file: '_ID2049.npeviz.zst' },
+                { global_call_count: 2049, file: '_ID2049-again.npeviz.zst' },
+            ],
+            error: null,
+        });
+
+        render(
+            <TestProviders>
+                <PerfTable
+                    data={[npeRow(2049)]}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+                <LocationProbe />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Launch NPE timeline for Matmul' }));
+
+        expect(screen.getByTestId('location-probe')).toHaveTextContent(`${ROUTES.NPE}/_ID2049.npeviz.zst`);
+    });
+
     it('never matches a zero global call count, which NPE uses as "no value"', () => {
         // `parseInt(...) || -1` maps 0 to -1 deliberately, so a manifest entry of 0
         // must not light up every unnumbered row. Pinned in both directions because

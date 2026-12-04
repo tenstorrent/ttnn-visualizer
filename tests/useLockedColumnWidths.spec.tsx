@@ -37,13 +37,22 @@ interface HarnessProps {
     tableKey?: string;
     /** Header widths a newly mounted table lays out at. */
     headerWidths?: number[];
+    /** Stands for what the rows show: a new value says a retained row may show something else. */
+    content?: number;
     newRow?: NewRow;
 }
 
-function Harness({ layoutKey = 'columns', isReady = true, tableKey = 'table', headerWidths, newRow }: HarnessProps) {
+function Harness({
+    layoutKey = 'columns',
+    isReady = true,
+    tableKey = 'table',
+    headerWidths,
+    newRow,
+    content = 0,
+}: HarnessProps) {
     const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
 
-    useLockedColumnWidths({ scrollBox, layoutKey, isReady });
+    useLockedColumnWidths({ scrollBox, layoutKey, isReady, contentDeps: [content] });
 
     return (
         <div ref={setScrollBox}>
@@ -160,6 +169,17 @@ describe('useLockedColumnWidths', () => {
         rerender(<Harness />);
 
         expect(colWidths(container)).toEqual(['40px', '120px']);
+    });
+
+    it('checks a retained row again when what the rows show changes', () => {
+        const { container, rerender } = renderLocked([40, 120]);
+
+        // The same `<tr>` now holds a longer value, as a comparison sub-row does on normalising.
+        const [, secondCell] = Array.from(container.querySelectorAll('tbody td'));
+        setLayout(secondCell, { scrollWidth: 150, clientWidth: 110 });
+        rerender(<Harness content={1} />);
+
+        expect(colWidths(container)).toEqual(['40px', '160px']);
     });
 
     it('ignores rows that span every column', () => {

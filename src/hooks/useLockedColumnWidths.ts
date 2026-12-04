@@ -13,6 +13,8 @@ interface ColumnWidthLock {
     boxWidth: number;
     /** Rows already checked against the widths: columns only grow, so they still fit. */
     checkedRows: WeakSet<HTMLTableRowElement>;
+    /** What the rows showed when they were checked. */
+    contentDeps: readonly unknown[];
 }
 
 interface UseLockedColumnWidthsOptions {
@@ -22,10 +24,19 @@ interface UseLockedColumnWidthsOptions {
     layoutKey: string;
     /** True once the table shows a full window of rows, so the first widths are not the header's alone. */
     isReady: boolean;
+    /**
+     * What the rows show, such as the item list and what formats it. A memoised row keeps its
+     * `<tr>` while its key holds, even when its values change, so a change here checks every
+     * rendered row again rather than only the newly mounted ones.
+     */
+    contentDeps: readonly unknown[];
 }
 
 // Layout widths round to whole pixels, so a difference this small is rounding, not a change.
 const SUBPIXEL_TOLERANCE_PX = 1;
+
+const isSameDeps = (previous: readonly unknown[], next: readonly unknown[]) =>
+    previous.length === next.length && previous.every((dep, index) => Object.is(dep, next[index]));
 
 const getTable = (scrollBox: HTMLDivElement | null) => scrollBox?.querySelector('table') ?? null;
 
@@ -41,7 +52,12 @@ const applyWidths = (table: HTMLTableElement, widths: number[] | null) => {
 
 // Lays the table out on its own, fixes the widths it chose, and counts every rendered row as
 // fitting them, since the auto layout sized the columns from those rows.
-const takeWidths = (key: string, table: HTMLTableElement, scrollBox: HTMLDivElement): ColumnWidthLock => {
+const takeWidths = (
+    key: string,
+    contentDeps: readonly unknown[],
+    table: HTMLTableElement,
+    scrollBox: HTMLDivElement,
+): ColumnWidthLock => {
     applyWidths(table, null);
 
     const widths = Array.from(table.querySelectorAll<HTMLTableCellElement>('thead th'), (cell) => cell.offsetWidth);
@@ -53,6 +69,7 @@ const takeWidths = (key: string, table: HTMLTableElement, scrollBox: HTMLDivElem
         widths,
         boxWidth: scrollBox.clientWidth,
         checkedRows: new WeakSet(getBodyRows(table)),
+        contentDeps,
     };
 };
 
@@ -94,11 +111,12 @@ const growToFit = (lock: ColumnWidthLock): number[] | null => {
 // widens its column rather than wrapping mid-token: columns only grow, so they shift rarely.
 // The widths are layout, not render state, so they go straight onto the table's own styles,
 // which React does not manage, and taking or growing them costs no re-render.
-const useLockedColumnWidths = ({ scrollBox, layoutKey, isReady }: UseLockedColumnWidthsOptions) => {
+const useLockedColumnWidths = ({ scrollBox, layoutKey, isReady, contentDeps }: UseLockedColumnWidthsOptions) => {
     const lockRef = useRef<ColumnWidthLock | null>(null);
 
     // After every render, not on a change of rendered range: a sort at the top shows new rows
-    // over the same range. Rows already checked are skipped, so a render reads only new ones.
+    // over the same range. Rows already checked are skipped while the content holds, so a
+    // scroll reads only the rows it mounted.
     useLayoutEffect(() => {
         const table = getTable(scrollBox);
 
@@ -117,8 +135,13 @@ const useLockedColumnWidths = ({ scrollBox, layoutKey, isReady }: UseLockedColum
                 return;
             }
 
-            lockRef.current = takeWidths(layoutKey, table, scrollBox);
+            lockRef.current = takeWidths(layoutKey, contentDeps, table, scrollBox);
             return;
+        }
+
+        if (!isSameDeps(lock.contentDeps, contentDeps)) {
+            lock.checkedRows = new WeakSet();
+            lock.contentDeps = contentDeps;
         }
 
         const grownWidths = growToFit(lock);
@@ -137,7 +160,7 @@ const useLockedColumnWidths = ({ scrollBox, layoutKey, isReady }: UseLockedColum
                 const lock = lockRef.current;
 
                 if (lock && Math.abs(lock.boxWidth - scrollBox.clientWidth) > SUBPIXEL_TOLERANCE_PX) {
-                    lockRef.current = takeWidths(lock.key, lock.table, scrollBox);
+                    lockRef.current = takeWidths(lock.key, lock.contentDeps, lock.table, scrollBox);
                 }
             });
             observer.observe(scrollBox);
