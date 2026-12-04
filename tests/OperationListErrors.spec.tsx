@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import OperationList from '../src/components/OperationList';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { useResetMemoryListStates } from '../src/hooks/useRestoreScrollPosition';
-import { OperationDescription, OperationError } from '../src/model/APIData';
+import { NodeType, OperationDescription, OperationError } from '../src/model/APIData';
 import { showOperationErrorsOnlyAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 
@@ -100,6 +100,25 @@ describe('OperationList errors-only filter', () => {
         fireEvent.click(document.querySelector('.list-collapsible .collapsible-button')!);
 
         expect(screen.getByTestId(TEST_IDS.ALLOCATION_FAILURE_DETAILS)).toHaveTextContent('Out of memory');
+    });
+
+    it('names the failed device operation past a scope whose name is not a string', () => {
+        renderList([
+            {
+                ...operation(1, error(OUT_OF_MEMORY)),
+                device_operations: [
+                    { node_type: NodeType.function_start, params: { name: null } },
+                    { node_type: NodeType.function_start, params: { name: 'Matmul' } },
+                ],
+            } as unknown as OperationDescription,
+            operation(2),
+        ]);
+
+        expect(screen.getByText('Showing 2 operations')).toBeInTheDocument();
+
+        fireEvent.click(document.querySelector('.list-collapsible .collapsible-button')!);
+
+        expect(screen.getByTestId(TEST_IDS.ALLOCATION_FAILURE_DETAILS)).toHaveTextContent('Failed in Matmul');
     });
 
     it('is cleared with the rest of the list state', () => {
