@@ -15,6 +15,8 @@ import { usePrefilterPerfTableByOpCode } from '../../hooks/usePrefilterPerfTable
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 import 'styles/components/PerfCharts.scss';
 
+const NO_COMPARISON_DATA: TypedPerfTableRow[][] = [];
+
 interface PerformanceChartsTabProps {
     filteredPerfData: TypedPerfTableRow[];
     filteredComparisonData?: TypedPerfTableRow[][];
@@ -91,7 +93,7 @@ const PerformanceChartsTab = ({
 
                     <NonFilterablePerfCharts
                         chartData={enrichedData}
-                        secondaryData={enrichedComparisonData || []}
+                        secondaryData={enrichedComparisonData ?? NO_COMPARISON_DATA}
                         opCodeOptions={opCodeOptions}
                         matmulData={matmulData}
                         convData={convData}

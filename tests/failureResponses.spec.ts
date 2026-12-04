@@ -30,7 +30,7 @@ const fallbacks = golden.dramFallbacks.flatMap(({ fallbacks: entries }) =>
 
 describe('toAllocationFailureDetail', () => {
     it('meets every failure kind the golden holds', () => {
-        expect(new Set(failures.map(({ kind }) => kind)).size).toBe(4);
+        expect(new Set(failures.map(({ kind }) => kind)).size).toBe(5);
     });
 
     it.each(indexedCases(failures))('case %i: names each field as the golden does', (_, failure) => {

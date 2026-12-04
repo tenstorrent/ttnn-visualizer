@@ -9,7 +9,7 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import { PerfPieChartLayout } from '../../definitions/PlotConfigurations';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
-import { getUniqueChartRawOpCodes } from '../../functions/getUniqueChartRawOpCodes';
+import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
 
 interface PerfOperationTypesChartProps {
@@ -21,37 +21,45 @@ interface PerfOperationTypesChartProps {
     onOpCodeClick?: OnOpCodeClick;
 }
 
+const NO_ROWS: TypedPerfTableRow[] = [];
+
 function PerfOperationTypesChart({
     reportTitle,
-    data = [],
+    data = NO_ROWS,
     opCodes,
     className = '',
     id,
     onOpCodeClick,
 }: PerfOperationTypesChartProps) {
-    const filteredOpCodes = useMemo(() => getUniqueChartRawOpCodes(data), [data]);
+    const groupedRows = useMemo(() => groupPerfRowsByOpCode(data), [data]);
     const handlePlotClick = useHandlePerfChartPlotClick(onOpCodeClick);
 
-    const chartData = useMemo(
-        () =>
-            ({
-                values: filteredOpCodes.map((opCode) => data.filter((row) => row.raw_op_code === opCode).length),
-                labels: [...filteredOpCodes],
-                customdata: [...filteredOpCodes],
+    const colourByOpCode = useMemo(
+        () => new Map<string, Marker['colour']>(opCodes.map((marker) => [marker.opCode, marker.colour])),
+        [opCodes],
+    );
+
+    // A single-trace list, memoised whole: PerfChart re-plots whenever the list it is handed is new.
+    const chartData = useMemo(() => {
+        const opCodeList = [...groupedRows.byOpCode.keys()];
+
+        return [
+            {
+                values: [...groupedRows.byOpCode.values()].map((group) => group.count),
+                labels: opCodeList,
+                customdata: [...opCodeList],
                 type: 'pie',
                 textinfo: 'percent',
                 hovertemplate: `%{label}<br />Count: %{value}<extra></extra>`,
                 marker: {
-                    colors: filteredOpCodes.map(
-                        (opCode) => opCodes.find((selected) => selected.opCode === opCode)?.colour,
-                    ),
+                    colors: opCodeList.map((opCode) => colourByOpCode.get(opCode)),
                 },
                 outsidetextfont: {
                     color: 'white',
                 },
-            }) as Partial<PlotData>,
-        [data, opCodes, filteredOpCodes],
-    );
+            } as Partial<PlotData>,
+        ];
+    }, [groupedRows, colourByOpCode]);
 
     return (
         <PerfChart
@@ -59,7 +67,7 @@ function PerfOperationTypesChart({
             title={PERF_CHART_LABELS[PerfChartId.OperationTypes]}
             subtitle={<p>{reportTitle}</p>}
             className={className}
-            chartData={[chartData]}
+            chartData={chartData}
             layout={PerfPieChartLayout}
             onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
         />

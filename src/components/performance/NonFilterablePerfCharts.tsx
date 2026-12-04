@@ -22,6 +22,8 @@ import {
 } from '../../definitions/PerformanceCharts';
 import { getOperationTypesChartId } from '../../functions/buildChartIndexEntries';
 
+const NO_SECONDARY_DATA: TypedPerfTableRow[][] = [];
+
 interface NonFilterablePerfChartsProps {
     chartData: TypedPerfTableRow[];
     secondaryData?: TypedPerfTableRow[][];
@@ -35,7 +37,7 @@ interface NonFilterablePerfChartsProps {
 
 const NonFilterablePerfCharts = ({
     chartData,
-    secondaryData = [],
+    secondaryData = NO_SECONDARY_DATA,
     opCodeOptions,
     matmulData,
     convData,

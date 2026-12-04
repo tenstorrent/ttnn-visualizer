@@ -59,27 +59,40 @@ function PerfOperationKernelUtilizationChart({
         [datasets, maxCores, reportName, comparisonReportList],
     );
 
-    const maxYValue = Math.max(0, getMaxFiniteValue(datasets.flatMap((data) => data.map(getDeviceTimeNs))));
+    const maxYValue = useMemo(
+        () => Math.max(0, getMaxFiniteValue(datasets.flatMap((data) => data.map(getDeviceTimeNs)))),
+        [datasets],
+    );
 
-    const configuration: PlotConfiguration = {
-        margin: {
-            l: 100,
-            r: 50,
-            b: 50,
-            t: 10,
-        },
-        showLegend: true,
-        xAxis: {
-            range: [0, getAxisUpperRange(datasets)],
-            title: {
-                text: 'Operation',
+    // Memoized because PerfChart derives the Plotly layout from it, and a fresh object redraws
+    // the chart — and re-reads the chart chrome from the stylesheet — on every render.
+    const configuration = useMemo<PlotConfiguration>(
+        () => ({
+            margin: {
+                l: 100,
+                r: 50,
+                b: 50,
+                t: 10,
             },
-        },
-        yAxis: getNsAxisConfig('Device Kernel Duration (ns)', {
-            range: [0, maxYValue],
+            showLegend: true,
+            xAxis: {
+                range: [0, getAxisUpperRange(datasets)],
+                title: {
+                    text: 'Operation',
+                },
+            },
+            yAxis: getNsAxisConfig('Device Kernel Duration (ns)', {
+                range: [0, maxYValue],
+            }),
+            yAxis2: getDeviceUtilizationAxisConfig(maxY2Value),
         }),
-        yAxis2: getDeviceUtilizationAxisConfig(maxY2Value),
-    };
+        [datasets, maxYValue, maxY2Value],
+    );
+
+    const chartData = useMemo(
+        () => [...chartDataDuration, ...chartDataUtilization],
+        [chartDataDuration, chartDataUtilization],
+    );
 
     return (
         <>
@@ -87,7 +100,7 @@ function PerfOperationKernelUtilizationChart({
             <PerfChart
                 id={chartId}
                 title={PERF_CHART_LABELS[chartId]}
-                chartData={[...chartDataDuration, ...chartDataUtilization]}
+                chartData={chartData}
                 configuration={configuration}
             />
         </>

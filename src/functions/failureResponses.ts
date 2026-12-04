@@ -17,6 +17,16 @@ const toAllocationFailure = ({
     operation_name: operationName,
     failure,
 }: AllocationFailureResponseEntry): AllocationFailure => {
+    if (failure.kind === AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT) {
+        return {
+            operationId,
+            operationName,
+            kind: failure.kind,
+            addressLimit: failure.address_limit,
+            allocatedAddress: failure.allocated_address,
+        };
+    }
+
     if (failure.kind === AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1) {
         return {
             operationId,

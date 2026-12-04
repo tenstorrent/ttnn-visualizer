@@ -271,6 +271,17 @@ class PerfReportExit(DataFormatError):
         super().__init__(f"{subject} could not be parsed{suffix}")
 
 
+class PerformanceSourceChanged(DataFormatError):
+    """The CSV changed while a report was built from it.
+
+    The build reads it in several passes, so a rewrite in place between two would
+    join one capture's rows to another's cells. #2333
+    """
+
+    def __init__(self, subject: str = "performance report"):
+        super().__init__(f"{subject} changed while it was read; load it again")
+
+
 class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
 

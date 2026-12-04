@@ -66,22 +66,32 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
         [datasets, perfReport, comparisonReportList],
     );
 
-    const configuration: PlotConfiguration = {
-        margin: PERF_CHART_WIDE_LEFT_MARGIN,
-        showLegend: true,
-        xAxis: {
-            title: { text: 'Operation' },
-            range: [0, maxDataSize],
-        },
-        yAxis: getCoreCountAxisConfig(maxCores),
-        yAxis2: getNsAxisConfig('Device Kernel Duration (ns)'),
-    };
+    // Memoized because PerfChart derives the Plotly layout from it, and a fresh object redraws
+    // the chart — and re-reads the chart chrome from the stylesheet — on every render.
+    const configuration = useMemo<PlotConfiguration>(
+        () => ({
+            margin: PERF_CHART_WIDE_LEFT_MARGIN,
+            showLegend: true,
+            xAxis: {
+                title: { text: 'Operation' },
+                range: [0, maxDataSize],
+            },
+            yAxis: getCoreCountAxisConfig(maxCores),
+            yAxis2: getNsAxisConfig('Device Kernel Duration (ns)'),
+        }),
+        [maxDataSize, maxCores],
+    );
+
+    const chartData = useMemo(
+        () => [...chartDataCoreCount, ...chartDataDuration],
+        [chartDataCoreCount, chartDataDuration],
+    );
 
     return (
         <PerfChart
             id={PerfChartId.CoreCountKernelRuntime}
             title={PERF_CHART_LABELS[PerfChartId.CoreCountKernelRuntime]}
-            chartData={[...chartDataCoreCount, ...chartDataDuration]}
+            chartData={chartData}
             configuration={configuration}
         />
     );
