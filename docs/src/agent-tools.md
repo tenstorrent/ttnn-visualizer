@@ -852,13 +852,15 @@ An error the report could not place on an operation of that id and name has `att
 false; the application shows those at report level. `failed_device_operations` names the
 device operations in the operation's captured graph whose launch did not complete, up to 20,
 and `failed_device_operation_count` counts them all. When the message is one of tt-metal's
-four allocation failures — out of memory, out of memory after considering dependencies,
-circular buffers beyond L1, circular buffers clashing with an L1 buffer —
+five allocation failures — out of memory, out of memory after considering dependencies,
+an interleaved L1 buffer below the interleaved address limit, circular buffers beyond L1,
+circular buffers clashing with an L1 buffer —
 `allocation_failure` carries its figures and `diagnosis` says why it did not fit, with the
 reasons [Allocation failures](allocation-failures.md) describes. Only a message's first
 32,768 characters are read for one, several times the longest real message, and its
 `core_range` is cut like a message. `requested_bytes` is the whole request across
-`num_banks`; the other bank figures are per bank. An unattached error's `operation_id` can
+`num_banks`; the other bank figures are per bank. `address_limit` and `allocated_address`
+are byte addresses. An unattached error's `operation_id` can
 name an unrelated operation, so it is not one to open with `app_link_template`. A report
 that predates the `errors` table says so in its caveat rather than reporting no errors.
 

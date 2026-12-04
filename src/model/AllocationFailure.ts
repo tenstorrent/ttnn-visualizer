@@ -31,6 +31,18 @@ export interface BankAllocationFailure extends AllocationFailureOperation {
     largestPlaceableBytes: number | null;
 }
 
+/**
+ * An interleaved L1 buffer whose chosen free block lies below the interleaved region. tt-metal
+ * reports only the two addresses: no size, bank count or buffer type.
+ */
+export interface InterleavedAddressLimitFailure extends AllocationFailureOperation {
+    kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT;
+    /** Where the interleaved region starts; an interleaved L1 buffer may only lie at or above it. */
+    addressLimit: number;
+    /** Where the allocator placed the buffer, below the limit. */
+    allocatedAddress: number;
+}
+
 /** Static circular buffers that grow past the end of L1. */
 export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperation {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
@@ -48,7 +60,11 @@ export interface CircularBuffersClashFailure extends AllocationFailureOperation 
 }
 
 /** An allocation failure read out of an operation's recorded error. */
-export type AllocationFailure = BankAllocationFailure | CircularBuffersBeyondL1Failure | CircularBuffersClashFailure;
+export type AllocationFailure =
+    | BankAllocationFailure
+    | InterleavedAddressLimitFailure
+    | CircularBuffersBeyondL1Failure
+    | CircularBuffersClashFailure;
 
 /** Why an allocation did not fit, and the figures that show it. */
 export interface AllocationFailureDiagnosis {
@@ -89,6 +105,13 @@ export interface BankAllocationFailureResponse {
     largest_placeable_bytes: number | null;
 }
 
+/** An interleaved L1 buffer below the interleaved address limit, as the route serves it. */
+export interface InterleavedAddressLimitFailureResponse {
+    kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT;
+    address_limit: number;
+    allocated_address: number;
+}
+
 /** A circular-buffer failure past the end of L1, as the route serves it. */
 export interface CircularBuffersBeyondL1FailureResponse {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
@@ -114,6 +137,7 @@ export interface AllocationFailureResponseEntry {
     operation_name: string;
     failure:
         | BankAllocationFailureResponse
+        | InterleavedAddressLimitFailureResponse
         | CircularBuffersBeyondL1FailureResponse
         | CircularBuffersClashFailureResponse;
     failed_device_operations: string[];
