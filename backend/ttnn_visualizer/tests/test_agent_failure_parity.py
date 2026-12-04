@@ -193,6 +193,20 @@ def _curated_graphs() -> List[List[Dict]]:
             {"params": {"name": "Matmul"}},
             {"node_type": end, "params": None},
         ],
+        # A name that is not a string is no name: each end here closes the first start,
+        # failing the Matmul open inside it.
+        [
+            {"node_type": start, "params": {"name": None}},
+            _scope(start, "Matmul"),
+            {"node_type": end, "params": {"name": 7}},
+            _scope(end, "Matmul"),
+        ],
+        [
+            {"node_type": start, "params": {}},
+            _scope(start, "Matmul"),
+            {"node_type": end, "params": {"name": None}},
+            _scope(end, "Matmul"),
+        ],
     ]
 
 

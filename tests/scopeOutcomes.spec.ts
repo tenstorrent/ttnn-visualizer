@@ -7,14 +7,14 @@ import { ScopeOutcome } from '../src/definitions/ScopeOutcome';
 import { getFailedDeviceOperationNames, getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
 
-const start = (name: string, stackingLevel?: number): Node =>
+const start = (name: unknown, stackingLevel?: number): Node =>
     ({
         node_type: NodeType.function_start,
         params: { name },
         ...(stackingLevel !== undefined && { stacking_level: stackingLevel }),
     }) as unknown as Node;
 
-const end = (name: string, params: { aborted?: string; abort_reason?: string } = {}, stackingLevel?: number): Node =>
+const end = (name: unknown, params: { aborted?: string; abort_reason?: string } = {}, stackingLevel?: number): Node =>
     ({
         node_type: NodeType.function_end,
         params: { name, ...params },
@@ -152,6 +152,17 @@ describe('getFailedDeviceOperationNames', () => {
     it('names the scope the device operations tree marks failed when ends cross', () => {
         expect(getFailedDeviceOperationNames([start('Outer'), start('Inner'), end('Outer'), end('Inner')])).toEqual([
             'Inner',
+        ]);
+    });
+
+    it('names no scope whose name is not a string, and still names the device operations that failed', () => {
+        expect(getFailedDeviceOperationNames([start(null), start(7), start('Matmul')])).toEqual(['Matmul']);
+    });
+
+    // `failed_device_operation_names` answers the same, and the Performance view shows its answer.
+    it('lets an end named with something other than a string close a nameless scope and fail those inside it', () => {
+        expect(getFailedDeviceOperationNames([start(undefined), start('Matmul'), end(null), end('Matmul')])).toEqual([
+            'Matmul',
         ]);
     });
 

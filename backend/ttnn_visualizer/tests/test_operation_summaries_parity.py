@@ -109,8 +109,8 @@ _CURATED_GRAPHS: List[List[Dict]] = [
     ],
     # A nameless end closes no named start.
     [_start(0, "BinaryDeviceOperation"), _end(1, None)],
-    # Names that are not strings: no device operation, though the app pairs them by
-    # value and the server as no name. The scope around them links on both.
+    # Names that are not strings are no name, so the end named 7 closes the start named
+    # null; neither is a device operation, and the scope around them links.
     [
         _start(0, "BinaryDeviceOperation"),
         {"id": 1, "node_type": "function_start", "params": {"name": None}},

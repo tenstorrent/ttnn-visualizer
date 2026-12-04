@@ -190,6 +190,15 @@ describe('getScopePairing', () => {
         );
     });
 
+    it('pairs a name that is not a string as no name, as `scope_pairing` does', () => {
+        expect(getScopePairing([start(null), start('Matmul'), end('Matmul'), end(7)]).startIndexByEndIndex).toEqual(
+            new Map([
+                [2, 1],
+                [3, 0],
+            ]),
+        );
+    });
+
     it('skips a missing graph entry without shifting the indices after it', () => {
         expect(getScopePairing([start('Matmul'), NULL_NODE, end('Matmul')]).startIndexByEndIndex).toEqual(
             new Map([[2, 0]]),

@@ -18,8 +18,12 @@ export const isMemoryReportLinked = <T>(
 // See `DeviceOperationEndParams.aborted`. `scope_outcomes.py` reads it the same way.
 const ABORTED_PARAM_VALUE = 'true';
 
-// Graphs come straight from the capture, so nodes, `params` and names are guarded despite their types.
-const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): unknown => node.params?.name;
+// Graphs come straight from the capture, so nodes and `params` are guarded, and only a string is a name (`node_name`).
+export const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => {
+    const name = node.params?.name;
+
+    return typeof name === 'string' ? name : undefined;
+};
 
 const isAbortedEnd = (node: DeviceOperationNodeEnd): boolean => {
     const aborted = node.params?.aborted;
@@ -43,7 +47,7 @@ export interface ScopePairing {
  * `backend/ttnn_visualizer/agent/scope_outcomes.py`.
  */
 export const getScopePairing = (nodes: Node[]): ScopePairing => {
-    const openStarts: { name: unknown; index: number }[] = [];
+    const openStarts: { name: string | undefined; index: number }[] = [];
     const startIndexByEndIndex = new Map<number, number>();
     const abortedEndIndices = new Set<number>();
 
@@ -125,7 +129,7 @@ const getLinkableScopes = (
         const name = getNodeName(node);
         const startIndex = getStartIndex(index);
 
-        if (typeof name === 'string' && isDeviceOperation(name) && startIndex !== undefined) {
+        if (name !== undefined && isDeviceOperation(name) && startIndex !== undefined) {
             scopes.push({ name, startNodeId: nodes[startIndex].id });
         }
     });
