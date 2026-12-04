@@ -18,6 +18,8 @@ class AllocationFailureKind(str, Enum):
     # `tt_metal/impl/allocator/bank_manager.cpp`
     BANK_OUT_OF_MEMORY = "bank_out_of_memory"
     BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES = "bank_out_of_memory_with_dependencies"
+    # `tt_metal/impl/allocator/algorithms/free_list_opt.cpp`
+    BELOW_INTERLEAVED_ADDRESS_LIMIT = "below_interleaved_address_limit"
     # `tt_metal/impl/program/program.cpp`
     CIRCULAR_BUFFERS_BEYOND_L1 = "circular_buffers_beyond_l1"
     CIRCULAR_BUFFERS_CLASH = "circular_buffers_clash"
@@ -28,6 +30,7 @@ class AllocationFailureReason(str, Enum):
     FRAGMENTED = "fragmented"
     FREE_BLOCK_COULD_HOLD_IT = "free_block_could_hold_it"
     LARGER_THAN_EMPTY_BANK = "larger_than_empty_bank"
+    OUTSIDE_INTERLEAVED_REGION = "outside_interleaved_region"
     BEYOND_END_OF_L1 = "beyond_end_of_l1"
     OVERLAPS_L1_BUFFER = "overlaps_l1_buffer"
 
@@ -52,6 +55,10 @@ _BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES = re.compile(
     r"\(allocated: (\d+) B, free: (\d+) B, largest free block: (\d+) B\)"
     r"(?:\. After subtracting \d+ dependency range\(s\) and \d+ additional occupied "
     r"range\(s\), (\d+) B remained placeable across \d+ window\(s\), largest (\d+) B)?"
+)
+# Only an interleaved L1 buffer has an address limit, so this names no buffer type.
+_BELOW_INTERLEAVED_ADDRESS_LIMIT = re.compile(
+    r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)"
 )
 _CIRCULAR_BUFFERS_BEYOND_L1 = re.compile(
     r"Statically allocated circular buffers on core range (.+?) grow to (\d+) B which "
@@ -107,6 +114,15 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
             # are taken out, so not free space; only the dependency-aware check reports it.
             "placeable_bytes": _count(placeable),
             "largest_placeable_bytes": _count(largest_placeable),
+        }
+
+    match = _BELOW_INTERLEAVED_ADDRESS_LIMIT.search(message)
+    if match is not None:
+        address_limit, allocated_address = match.groups()
+        return {
+            "kind": AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT.value,
+            "address_limit": int(address_limit),
+            "allocated_address": int(allocated_address),
         }
 
     match = _CIRCULAR_BUFFERS_BEYOND_L1.search(message)
@@ -177,7 +193,8 @@ def _bank_diagnosis(failure: Dict) -> Optional[Dict[str, str]]:
             != AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES
         ):
             # The plain error fires only when no free block is large enough, so the
-            # request rounded up to the minimum allocation size outgrew this one.
+            # request rounded up to the minimum allocation size outgrew this one. A
+            # block below the interleaved limit throws BELOW_INTERLEAVED_ADDRESS_LIMIT.
             return _diagnosis(
                 AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
                 f"{fits}, but the allocator could not use it; the message does not say why.",
@@ -222,6 +239,16 @@ def diagnose(failure: Dict) -> Optional[Dict[str, str]]:
     kind = failure["kind"]
     if kind in BANK_KINDS:
         return _bank_diagnosis(failure)
+    if kind == AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
+        limit = failure["address_limit"]
+        allocated = failure["allocated_address"]
+        return _diagnosis(
+            AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION,
+            f"A free block could hold it, but the allocator placed it at address "
+            f"{allocated}, {_bytes(limit - allocated)} below the interleaved region, "
+            f"which starts at address {limit}: an interleaved L1 buffer may use only "
+            "the interleaved region.",
+        )
     if kind == AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
         return _diagnosis(
             AllocationFailureReason.BEYOND_END_OF_L1,

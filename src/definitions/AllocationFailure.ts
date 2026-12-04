@@ -9,6 +9,8 @@ export enum AllocationFailureKind {
     // `tt_metal/impl/allocator/bank_manager.cpp`
     BANK_OUT_OF_MEMORY = 'bank_out_of_memory',
     BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES = 'bank_out_of_memory_with_dependencies',
+    // `tt_metal/impl/allocator/algorithms/free_list_opt.cpp`
+    BELOW_INTERLEAVED_ADDRESS_LIMIT = 'below_interleaved_address_limit',
     // `tt_metal/impl/program/program.cpp`
     CIRCULAR_BUFFERS_BEYOND_L1 = 'circular_buffers_beyond_l1',
     CIRCULAR_BUFFERS_CLASH = 'circular_buffers_clash',
@@ -17,6 +19,7 @@ export enum AllocationFailureKind {
 export const ALLOCATION_FAILURE_KIND_LABELS: Record<AllocationFailureKind, string> = {
     [AllocationFailureKind.BANK_OUT_OF_MEMORY]: 'Out of memory',
     [AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES]: 'Out of memory after dependencies',
+    [AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT]: 'Below the interleaved address limit',
     [AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1]: 'Circular buffers beyond L1',
     [AllocationFailureKind.CIRCULAR_BUFFERS_CLASH]: 'Circular buffers clash with L1 buffers',
 };
@@ -27,6 +30,7 @@ export enum AllocationFailureReason {
     FRAGMENTED = 'fragmented',
     FREE_BLOCK_COULD_HOLD_IT = 'free_block_could_hold_it',
     LARGER_THAN_EMPTY_BANK = 'larger_than_empty_bank',
+    OUTSIDE_INTERLEAVED_REGION = 'outside_interleaved_region',
     BEYOND_END_OF_L1 = 'beyond_end_of_l1',
     OVERLAPS_L1_BUFFER = 'overlaps_l1_buffer',
 }
@@ -37,6 +41,7 @@ export const ALLOCATION_FAILURE_REASON_LABELS: Record<AllocationFailureReason, s
     [AllocationFailureReason.FRAGMENTED]: 'Fragmented',
     [AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT]: 'A free block could hold it',
     [AllocationFailureReason.LARGER_THAN_EMPTY_BANK]: 'Larger than an empty bank',
+    [AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION]: 'Outside the interleaved region',
     [AllocationFailureReason.BEYOND_END_OF_L1]: 'Beyond the end of L1',
     [AllocationFailureReason.OVERLAPS_L1_BUFFER]: 'Overlaps an L1 buffer',
 };

@@ -355,6 +355,16 @@ describe('getDramFallbacks — retry after an L1 allocation failure', () => {
                 largestFreeBlockBytes: 65536,
             }),
         ],
+        [
+            'an interleaved L1 buffer below the address limit',
+            {
+                operationId: 10,
+                operationName: 'ttnn.linear',
+                kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+                addressLimit: 1048576,
+                allocatedAddress: 1015808,
+            },
+        ],
     ])('flags a retry after %s', (_, failure) => {
         expect(getDramFallbacks([failed, retry(11)], failureByOpId(failure)).has(11)).toBe(true);
     });
@@ -367,6 +377,22 @@ describe('getDramFallbacks — retry after an L1 allocation failure', () => {
         });
 
         expect(getDramFallbacks([failedRequestingDram, retry(11)], failureByOpId()).size).toBe(0);
+    });
+
+    it('does not flag a retry after an interleaved address-limit failure on an op that asked for DRAM', () => {
+        const failedRequestingDram = makeOperation({
+            ...failed,
+            arguments: [makeMemoryConfigArgument(StringBufferType.DRAM)],
+        });
+        const belowLimit: AllocationFailure = {
+            operationId: 10,
+            operationName: 'ttnn.linear',
+            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+            addressLimit: 1048576,
+            allocatedAddress: 1015808,
+        };
+
+        expect(getDramFallbacks([failedRequestingDram, retry(11)], failureByOpId(belowLimit)).size).toBe(0);
     });
 
     const circularBufferRange = { operationId: 10, operationName: 'ttnn.linear', coreRange: '[(x=0,y=0) - (x=7,y=7)]' };

@@ -47,6 +47,12 @@ const OUT_OF_MEMORY_WITH_DEPENDENCIES_WITHOUT_PLACEABLE = OUT_OF_MEMORY_WITH_DEP
     '',
 );
 
+// `free_list_opt.cpp` at tt-metal 1ea57244bac: a TT_THROW, not a TT_FATAL.
+const BELOW_INTERLEAVED_ADDRESS_LIMIT = `TT_THROW @ /workspace/tt_metal/impl/allocator/algorithms/free_list_opt.cpp:96: tt::exception
+info:
+Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808
+${BACKTRACE}`;
+
 // As stored in a local report.
 const CIRCULAR_BUFFERS_CLASH = `TT_THROW @ /workspace/tt_metal/impl/program/program.cpp:921: tt::exception
 info:
@@ -124,6 +130,16 @@ describe('parseAllocationFailure', () => {
             kind: AllocationFailureKind.BANK_OUT_OF_MEMORY,
             placeableBytes: null,
             largestPlaceableBytes: null,
+        });
+    });
+
+    it('reads an interleaved L1 buffer placed below the interleaved address limit', () => {
+        expect(parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))).toEqual({
+            operationId: 240,
+            operationName: 'ttnn.conv2d',
+            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+            addressLimit: 1048576,
+            allocatedAddress: 1015808,
         });
     });
 
@@ -214,6 +230,17 @@ describe('getAllocationFailureSummary', () => {
 
         expect(getAllocationFailureSummary(beyond)).toBe(
             'Circular buffers on [(x=0,y=0) - (x=7,y=7)] grow to 1.53 MiB, beyond the L1 size of 1.43 MiB',
+        );
+    });
+
+    it('gives where an interleaved L1 buffer was placed against the limit, in hex when asked', () => {
+        const belowLimit = parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))!;
+
+        expect(getAllocationFailureSummary(belowLimit)).toBe(
+            'Placed at 1015808, below the interleaved L1 address limit at 1048576',
+        );
+        expect(getAllocationFailureSummary(belowLimit, true)).toBe(
+            'Placed at 0xF8000, below the interleaved L1 address limit at 0x100000',
         );
     });
 
@@ -351,6 +378,18 @@ describe('getAllocationFailureDiagnosis', () => {
                 bank({ bytesPerBank: 1382720, freeBytes: 382720, largestFreeBlockBytes: 300000 }),
             )?.reason,
         ).toBe(NOT_ENOUGH_FREE_SPACE);
+    });
+
+    it('says an interleaved L1 buffer below the address limit lies outside the interleaved region', () => {
+        const belowLimit = parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))!;
+
+        expect(getAllocationFailureDiagnosis(belowLimit)).toEqual({
+            reason: AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION,
+            detail: 'A free block could hold it, but the allocator placed it at 1015808, 32 KiB below the interleaved region, which starts at 1048576: an interleaved L1 buffer may use only the interleaved region.',
+        });
+        expect(getAllocationFailureDiagnosis(belowLimit, true)?.detail).toContain(
+            'placed it at 0xF8000, 32 KiB below the interleaved region, which starts at 0x100000',
+        );
     });
 
     it('gives how far circular buffers run past L1', () => {

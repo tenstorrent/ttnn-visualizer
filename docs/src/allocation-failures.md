@@ -1,9 +1,10 @@
 # Allocation failures
 
-When an operation fails to allocate memory, TT-NN records the allocator's error in the memory report. TT-NN Visualizer reads four of these errors from tt-metal:
+When an operation fails to allocate memory, TT-NN records the allocator's error in the memory report. TT-NN Visualizer reads five of these errors from tt-metal:
 
 - **Out of memory** — a buffer did not fit its banks;
 - **Out of memory after dependencies** — a buffer did not fit once other allocators' reservations were taken into account;
+- **Below the interleaved address limit** — the allocator placed an interleaved L1 buffer below the interleaved region;
 - **Circular buffers beyond L1** — statically allocated circular buffers grow past the end of L1;
 - **Circular buffers clash with L1 buffers** — statically allocated circular buffers run into an L1 buffer.
 
@@ -14,7 +15,7 @@ Other errors are still shown, as their raw message and stack trace.
 A failed operation's memory details page opens with a callout that gives:
 
 - the kind of failure;
-- the figures from the error: for a buffer, the size requested, how many banks it was spread across, the size of a bank and, from newer tt-metal, the free space and largest free block; for circular buffers, the core range and where the region ends;
+- the figures from the error: for a buffer, the size requested, how many banks it was spread across, the size of a bank and, from newer tt-metal, the free space and largest free block; for an interleaved L1 buffer below the interleaved address limit, the limit and the address the allocator placed it at; for circular buffers, the core range and where the region ends;
 - why it did not fit, where the figures say;
 - the device operation that failed, where the capture recorded it.
 
@@ -28,6 +29,7 @@ The reason comes first, in bold, followed by the figures that show it. For a buf
 - **Fragmented** — there was enough free space in total, but no single free block was large enough. Look at the order tensors are deallocated in and how long they live, not only their size.
 - **A free block could hold it** — a large enough block was free, but the allocator could not use it. For the error after dependencies, other allocators had reserved part of that block; newer tt-metal also gives the largest window left once their ranges are subtracted. For the plain error, the message does not say why.
 - **Larger than an empty bank** — the request cannot fit in this buffer type spread across that many banks, whatever else is allocated.
+- **Outside the interleaved region** — a free block could hold the buffer, but it lies below the interleaved region, and an interleaved L1 buffer may use only that region. The callout gives the limit, the address the allocator placed the buffer at and how far below the limit that is. tt-metal does not report the buffer's size for this error.
 - **Beyond the end of L1** — the circular buffers need more than L1 holds; the callout gives by how much.
 - **Overlaps an L1 buffer** — the circular buffer region runs into an L1 buffer already allocated; the callout gives the buffer's address and the size of the overlap.
 

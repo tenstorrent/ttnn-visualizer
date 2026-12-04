@@ -144,9 +144,10 @@ ERRORS_NOTE = (
     "the device operations in the operation's captured graph whose launch did not "
     f"complete, at most {MAX_FAILED_DEVICE_OPERATIONS}; failed_device_operation_count "
     "counts them all. allocation_failure is read out of the message when it is one of "
-    "tt-metal's four allocation failures, and diagnosis says from its figures why it "
+    "tt-metal's five allocation failures, and diagnosis says from its figures why it "
     "did not fit. requested_bytes is the whole request across num_banks; "
-    "bytes_per_bank, bank_size_bytes and the allocator's figures are per bank. An "
+    "bytes_per_bank, bank_size_bytes and the allocator's figures are per bank; "
+    "address_limit and allocated_address are byte addresses. An "
     "unattached error's operation_id can name an unrelated operation, so do not fill "
     "app_link_template with it."
 )

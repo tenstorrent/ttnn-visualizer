@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from ttnn_visualizer.agent.allocation_failures import (
     BANK_KINDS,
+    AllocationFailureKind,
     is_l1_buffer_type,
 )
 from ttnn_visualizer.agent.js_values import JS_WHITESPACE, js_number, js_trim
@@ -149,6 +150,9 @@ def _is_l1_output_failure(failure: Dict, failed: FallbackOperation) -> bool:
         return is_l1_buffer_type(
             failure.get("buffer_type")
         ) and BufferType.DRAM not in _requested_buffer_types(failed)
+    # Only an interleaved L1 buffer has an address limit.
+    if failure["kind"] == AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT.value:
+        return BufferType.DRAM not in _requested_buffer_types(failed)
     # A circular-buffer failure concerns the program's buffers, so only the op's own
     # L1 request ties it to the output.
     return _l1_request(failed) is not None
