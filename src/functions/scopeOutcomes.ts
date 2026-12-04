@@ -129,9 +129,9 @@ export const getFailedDeviceOperationNames = (nodes: Node[] | null | undefined):
 
     // In captured order, not closing order, which runs innermost first.
     nodes.forEach((node, index) => {
-        const name = node.node_type === NodeType.function_start ? getDeviceOperationName(node) : undefined;
+        const name = node.node_type === NodeType.function_start ? getDeviceOperationName(node) : null;
 
-        if (name !== undefined && outcomeByStartIndex.get(index) === ScopeOutcome.FAILED) {
+        if (name !== null && outcomeByStartIndex.get(index) === ScopeOutcome.FAILED) {
             names.push(name);
         }
     });

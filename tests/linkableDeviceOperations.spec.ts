@@ -210,6 +210,10 @@ describe('getDeviceOperationNames', () => {
     it('skips a missing graph entry', () => {
         expect(getDeviceOperationNames([NULL_NODE, start('Matmul')])).toEqual(['Matmul']);
     });
+
+    it.each([null, 7])('skips a start named %s, which is no device operation', (name) => {
+        expect(getDeviceOperationNames([start(name), start('Matmul')])).toEqual(['Matmul']);
+    });
 });
 
 describe('getAbortReason', () => {
