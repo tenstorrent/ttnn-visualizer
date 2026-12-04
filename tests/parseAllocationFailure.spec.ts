@@ -143,6 +143,12 @@ describe('parseAllocationFailure', () => {
         });
     });
 
+    it('ignores an address-limit message without the address the allocator picked', () => {
+        expect(
+            parseAllocationFailure(operationError('Out of Memory: Cannot allocate at an address below 1048576.')),
+        ).toBeNull();
+    });
+
     it('reads a circular-buffer clash', () => {
         expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_CLASH))).toMatchObject({
             kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,

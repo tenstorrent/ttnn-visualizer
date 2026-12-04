@@ -133,6 +133,10 @@ const getRequestedBufferTypes = (operation: DramFallbackOperation): (BufferType 
         .filter(({ name, value }) => !DRAM_FALLBACK_IGNORED_ARGUMENT_PATTERN.test(name) && isMemoryConfigValue(value))
         .map(({ value }) => getMemoryConfigBufferType(value));
 
+/** Whether any of the op's memory config arguments asks for DRAM. */
+const asksForDram = (operation: DramFallbackOperation): boolean =>
+    getRequestedBufferTypes(operation).includes(BufferType.DRAM);
+
 /**
  * The L1 buffer type the op's memory config arguments ask for, or `null` unless every one of
  * them asks for L1. A mixed request, such as an L1 output with a DRAM scratch buffer, cannot be
@@ -155,12 +159,9 @@ const isL1OutputFailure = (failure: AllocationFailure, failedOperation: DramFall
     switch (failure.kind) {
         case AllocationFailureKind.BANK_OUT_OF_MEMORY:
         case AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES:
-            return (
-                isL1StringBufferType(failure.bufferType) &&
-                !getRequestedBufferTypes(failedOperation).includes(BufferType.DRAM)
-            );
+            return isL1StringBufferType(failure.bufferType) && !asksForDram(failedOperation);
         case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
-            return !getRequestedBufferTypes(failedOperation).includes(BufferType.DRAM);
+            return !asksForDram(failedOperation);
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
         case AllocationFailureKind.CIRCULAR_BUFFERS_CLASH:
             return getL1Request(failedOperation) !== null;

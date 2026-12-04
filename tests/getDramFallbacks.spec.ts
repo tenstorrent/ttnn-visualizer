@@ -303,6 +303,13 @@ describe('getDramFallbacks — retry after an L1 allocation failure', () => {
     const unrelated = (id: number) => makeOperation({ id, name: 'ttnn.add', outputs: [l1Output] });
     const failureByOpId = (failure: AllocationFailure = makeAllocationFailure({ operationId: 10 })) =>
         new Map([[10, failure]]);
+    const belowLimit: AllocationFailure = {
+        operationId: 10,
+        operationName: 'ttnn.linear',
+        kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+        addressLimit: 1048576,
+        allocatedAddress: 1015808,
+    };
 
     it('flags the same-named op that ran next with a DRAM output', () => {
         const fallbacks = getDramFallbacks([failed, unrelated(11), retry(12)], failureByOpId());
@@ -355,44 +362,22 @@ describe('getDramFallbacks — retry after an L1 allocation failure', () => {
                 largestFreeBlockBytes: 65536,
             }),
         ],
-        [
-            'an interleaved L1 buffer below the address limit',
-            {
-                operationId: 10,
-                operationName: 'ttnn.linear',
-                kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
-                addressLimit: 1048576,
-                allocatedAddress: 1015808,
-            },
-        ],
+        ['an interleaved L1 buffer below the address limit', belowLimit],
     ])('flags a retry after %s', (_, failure) => {
         expect(getDramFallbacks([failed, retry(11)], failureByOpId(failure)).has(11)).toBe(true);
     });
 
-    // The L1 bank that ran out held something other than the output it asked to put in DRAM.
-    it('does not flag a retry after an L1 bank failure on an op that asked for DRAM', () => {
+    // The L1 that ran out held something other than the output it asked to put in DRAM.
+    it.each<[string, AllocationFailure]>([
+        ['an L1 bank failure', makeAllocationFailure({ operationId: 10 })],
+        ['an interleaved address-limit failure', belowLimit],
+    ])('does not flag a retry after %s on an op that asked for DRAM', (_, failure) => {
         const failedRequestingDram = makeOperation({
             ...failed,
             arguments: [makeMemoryConfigArgument(StringBufferType.DRAM)],
         });
 
-        expect(getDramFallbacks([failedRequestingDram, retry(11)], failureByOpId()).size).toBe(0);
-    });
-
-    it('does not flag a retry after an interleaved address-limit failure on an op that asked for DRAM', () => {
-        const failedRequestingDram = makeOperation({
-            ...failed,
-            arguments: [makeMemoryConfigArgument(StringBufferType.DRAM)],
-        });
-        const belowLimit: AllocationFailure = {
-            operationId: 10,
-            operationName: 'ttnn.linear',
-            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
-            addressLimit: 1048576,
-            allocatedAddress: 1015808,
-        };
-
-        expect(getDramFallbacks([failedRequestingDram, retry(11)], failureByOpId(belowLimit)).size).toBe(0);
+        expect(getDramFallbacks([failedRequestingDram, retry(11)], failureByOpId(failure)).size).toBe(0);
     });
 
     const circularBufferRange = { operationId: 10, operationName: 'ttnn.linear', coreRange: '[(x=0,y=0) - (x=7,y=7)]' };

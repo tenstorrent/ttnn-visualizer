@@ -86,8 +86,12 @@ def _messages() -> List[str]:
                     f"additional occupied range(s), {placeable} B remained placeable "
                     f"across 2 window(s), largest {largest_placeable} B"
                 )
+    # A gap that is not a whole KiB, and the lowest address, beside the usual case.
     messages += [
-        "Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808",
+        f"Out of Memory: Cannot allocate at an address below 1048576. Allocation at {at}"
+        for at in (1015808, 1000000, 0)
+    ]
+    messages += [
         "Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] "
         "grow to 1600000 B which is beyond max L1 size of 1499136 B",
         "Statically allocated circular buffers in program 166 clash with L1 buffers on "

@@ -418,6 +418,41 @@ class TestErrors:
         assert failure["core_range_full_length"] == len(core_range)
         assert error["diagnosis"]["reason"] == "beyond_end_of_l1"
 
+    def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
+        self, tmp_path
+    ):
+        """The message carries only the limit and where the buffer was placed; the
+        detail must keep the two apart and subtract them the right way round."""
+        registry, handle = _report(
+            tmp_path,
+            operations=[(1, "ttnn.matmul")],
+            errors=[
+                (
+                    1,
+                    "ttnn.matmul",
+                    "TT_THROW",
+                    "TT_THROW @ free_list_opt.cpp:96: tt::exception\ninfo:\nOut of "
+                    "Memory: Cannot allocate at an address below 1048576. Allocation "
+                    "at 1015808\nbacktrace:\n --- tt::tt_metal::FreeListOpt::allocate",
+                )
+            ],
+        )
+
+        error = failures.errors(registry, handle)["errors"][0]
+
+        assert error["allocation_failure"] == {
+            "kind": "below_interleaved_address_limit",
+            "address_limit": 1048576,
+            "allocated_address": 1015808,
+        }
+        assert error["diagnosis"]["reason"] == "outside_interleaved_region"
+        detail = error["diagnosis"]["detail"]
+        assert (
+            "placed it at address 1015808, 32,768 B below the interleaved region"
+            in (detail)
+        )
+        assert "which starts at address 1048576" in detail
+
     def test_failed_device_operations_are_capped_and_counted(self, tmp_path):
         """A graph left with every scope open would name each one, in every answer
         that carries the error."""
