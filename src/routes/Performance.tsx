@@ -4,7 +4,7 @@
 
 import { Helmet } from 'react-helmet-async';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Callout, Intent, Size, Tab, Tabs } from '@blueprintjs/core';
+import { Callout, Intent, NumberRange, Size, Tab, Tabs } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { useAtom, useAtomValue } from 'jotai';
 import { HttpStatusCode } from 'axios';
@@ -63,6 +63,11 @@ const EMPTY_COMPARISON_MAX_CORES: number[] = [];
 const NO_COMPARISON_REPORT_ROWS: PerfTableRow[] = [];
 const NO_COMPARISON_STACKED_ROWS: StackedPerfRow[] = [];
 const NO_FOLDERS: ReportFolder[] = [];
+const NO_TYPED_ROWS: TypedPerfTableRow[] = [];
+
+// Rows whose id is not a number, such as a malformed CSV row, fall outside every range.
+const sliceToRange = (rows: TypedPerfTableRow[], range: NumberRange | null): TypedPerfTableRow[] =>
+    range ? rows.filter((row) => row.id !== null && row.id >= range[0] && row.id <= range[1]) : NO_TYPED_ROWS;
 
 export default function Performance() {
     const [comparisonReportList, setComparisonReportList] = useAtom(comparisonPerformanceReportListAtom);
@@ -202,33 +207,40 @@ export default function Performance() {
         return clampSelectionToRange(selectedRange[0], selectedRange[1], perfRange[0], perfRange[1]);
     }, [selectedRange, perfRange]);
 
-    const rangedData = useMemo(
-        () =>
-            rangeForTable && perfData
-                ? perfData.filter((row) => {
-                      const rowId = typeof row?.id === 'number' ? row.id : parseInt(row?.id, 10);
-                      return rowId >= rangeForTable[0] && rowId <= rangeForTable[1];
-                  })
-                : [],
-        [rangeForTable, perfData],
-    );
-
     // Report finished but range not yet derived (should be rare with the fallback above).
     const isTableLoading = isLoadingPerformance || (!!perfData?.length && rangeForTable === null);
 
-    const typedRows = useMemo(
+    // Enriched over the whole report rather than the range, so a slider tick only slices. A
+    // program's first call is therefore its first in the report, as `program_cache` decides it.
+    const reportTypedRows = useMemo(
         () =>
-            enrichRowData(rangedData, perfTableOpIdsMap, {
-                l1PressureByOpId: l1PressureMap,
-                allocationFailureByOpId,
-                dramFallbackByOpId,
-            }),
-        [rangedData, perfTableOpIdsMap, l1PressureMap, allocationFailureByOpId, dramFallbackByOpId],
+            perfData
+                ? enrichRowData(perfData, perfTableOpIdsMap, {
+                      l1PressureByOpId: l1PressureMap,
+                      allocationFailureByOpId,
+                      dramFallbackByOpId,
+                  })
+                : NO_TYPED_ROWS,
+        [perfData, perfTableOpIdsMap, l1PressureMap, allocationFailureByOpId, dramFallbackByOpId],
     );
 
+    const typedRows = useMemo(() => sliceToRange(reportTypedRows, rangeForTable), [reportTypedRows, rangeForTable]);
+
+    // Resolved from the range: without device meta it falls back to the rows' highest core count,
+    // and the whole report's could change the utilisation flags of a narrowed range.
     const maxCores = useMemo(() => resolveMaxCores(deviceMeta, typedRows), [deviceMeta, typedRows]);
 
-    const enrichedData = useMemo(() => annotatePerfHeuristicFlags(typedRows, maxCores), [typedRows, maxCores]);
+    // Flags depend on the range only through `maxCores`, a number, so a tick that keeps the
+    // device capacity reuses these and the sliced rows keep their identity.
+    const reportFlaggedRows = useMemo(
+        () => annotatePerfHeuristicFlags(reportTypedRows, maxCores),
+        [reportTypedRows, maxCores],
+    );
+
+    const enrichedData = useMemo(
+        () => sliceToRange(reportFlaggedRows, rangeForTable),
+        [reportFlaggedRows, rangeForTable],
+    );
 
     // Each comparison dataset is thresholded with its own device capacity (meta when
     // available, else row/architecture fallback) so cross-architecture compares stay honest.

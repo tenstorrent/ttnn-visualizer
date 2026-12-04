@@ -121,9 +121,6 @@ DETAIL_PHRASES = [
     "leave a placeable window",
     "no single block holds",
     "Short by",
-    "free space inside the interleaved region",
-    "so it may be short by more",
-    "is also limited to the interleaved region",
     "below the interleaved region",
     "past the end of L1",
     "overlap the L1 buffer at",
@@ -1153,6 +1150,26 @@ def _generate_golden() -> Dict:
 
 def test_the_ports_reproduce_the_golden():
     GOLDEN.check(_generate_golden())
+
+
+def test_every_buffer_type_gets_the_same_bank_diagnosis():
+    """Interleaved L1 can use the whole bank since tt-metal #31987, so L1 reads like DRAM."""
+    by_figures: Dict[Tuple, Dict[str, Optional[Dict[str, str]]]] = {}
+    for message in _messages():
+        failure = allocation_failures.parse_allocation_failure(message)
+        if not failure or failure["kind"] not in allocation_failures.BANK_KINDS:
+            continue
+        figures = tuple(
+            (key, value) for key, value in failure.items() if key != "buffer_type"
+        )
+        by_figures.setdefault(figures, {})[failure["buffer_type"]] = (
+            allocation_failures.diagnose(failure)
+        )
+
+    assert by_figures
+    for diagnoses in by_figures.values():
+        assert diagnoses["L1"] == diagnoses["DRAM"]
+        assert diagnoses["L1"] == diagnoses["L1_SMALL"]
 
 
 def test_the_golden_exercises_every_branch():
