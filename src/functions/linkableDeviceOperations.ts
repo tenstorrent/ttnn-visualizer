@@ -18,11 +18,17 @@ export const isMemoryReportLinked = <T>(
 // See `DeviceOperationEndParams.aborted`. `scope_outcomes.py` reads it the same way.
 const ABORTED_PARAM_VALUE = 'true';
 
-// Graphs come straight from the capture, so nodes and `params` are guarded, and only a string is a name (`node_name`).
-export const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => {
+// Captures are unchecked: callers guard nodes, this guards `params` and keeps only a string name (`node_name`).
+const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => {
     const name = node.params?.name;
 
     return typeof name === 'string' ? name : undefined;
+};
+
+export const getDeviceOperationName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => {
+    const name = getNodeName(node);
+
+    return name !== undefined && isDeviceOperation(name) ? name : undefined;
 };
 
 const isAbortedEnd = (node: DeviceOperationNodeEnd): boolean => {
@@ -126,10 +132,10 @@ const getLinkableScopes = (
             return;
         }
 
-        const name = getNodeName(node);
+        const name = getDeviceOperationName(node);
         const startIndex = getStartIndex(index);
 
-        if (name !== undefined && isDeviceOperation(name) && startIndex !== undefined) {
+        if (name !== undefined && startIndex !== undefined) {
             scopes.push({ name, startNodeId: nodes[startIndex].id });
         }
     });
@@ -201,8 +207,8 @@ export const getDeviceOperationNames = (nodes: Node[] | null | undefined): strin
             return [];
         }
 
-        const name = getNodeName(node);
+        const name = getDeviceOperationName(node);
 
-        return typeof name === 'string' && isDeviceOperation(name) ? [name] : [];
+        return name !== undefined ? [name] : [];
     });
 };

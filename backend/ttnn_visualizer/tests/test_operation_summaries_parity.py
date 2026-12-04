@@ -110,7 +110,9 @@ _CURATED_GRAPHS: List[List[Dict]] = [
     # A nameless end closes no named start.
     [_start(0, "BinaryDeviceOperation"), _end(1, None)],
     # Names that are not strings are no name, so the end named 7 closes the start named
-    # null; neither is a device operation, and the scope around them links.
+    # null; neither is a device operation, and the scope around them links. No graph here
+    # can hold a null entry: `_graph_case` stores the graph after `graph_nodes` drops it,
+    # so `tests/linkableDeviceOperations.spec.ts` alone covers one.
     [
         _start(0, "BinaryDeviceOperation"),
         {"id": 1, "node_type": "function_start", "params": {"name": None}},

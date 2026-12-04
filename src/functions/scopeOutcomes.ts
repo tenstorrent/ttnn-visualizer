@@ -4,8 +4,7 @@
 
 import { ScopeOutcome } from '../definitions/ScopeOutcome';
 import { Node, NodeType } from '../model/APIData';
-import { isDeviceOperation } from './filterOperations';
-import { getAbortReason, getNodeName, getScopePairing } from './linkableDeviceOperations';
+import { getAbortReason, getDeviceOperationName, getScopePairing } from './linkableDeviceOperations';
 
 /** One scope closing, and how it ended. */
 export interface ScopeClose {
@@ -130,9 +129,9 @@ export const getFailedDeviceOperationNames = (nodes: Node[] | null | undefined):
 
     // In captured order, not closing order, which runs innermost first.
     nodes.forEach((node, index) => {
-        const name = node.node_type === NodeType.function_start ? getNodeName(node) : undefined;
+        const name = node.node_type === NodeType.function_start ? getDeviceOperationName(node) : undefined;
 
-        if (name !== undefined && isDeviceOperation(name) && outcomeByStartIndex.get(index) === ScopeOutcome.FAILED) {
+        if (name !== undefined && outcomeByStartIndex.get(index) === ScopeOutcome.FAILED) {
             names.push(name);
         }
     });
