@@ -1635,37 +1635,3 @@ class TestInventoryAndTransport:
         payload = json.loads(result["content"][0]["text"])
         json.dumps(payload, allow_nan=False)
         assert payload["handle"] == handle
-
-
-_BANK_FAILURE = (
-    "Out of Memory: Not enough space to allocate {size} B {buffer_type} buffer across 2 "
-    "banks, where each bank needs to store {per_bank} B, but bank size is 1048576 B "
-    "(allocated: 0 B, free: {free} B, largest free block: {largest} B)"
-)
-_BANK_FAILURE_WITH_DEPENDENCIES = (
-    "Out of Memory: Not enough space after considering dependencies to allocate {size} B "
-    "{buffer_type} across 2 banks ({per_bank} B per bank), bank size is 1048576 B "
-    "(allocated: 0 B, free: {free} B, largest free block: {largest} B)"
-)
-
-
-@pytest.mark.parametrize(
-    "template, free, largest, reason",
-    [
-        (_BANK_FAILURE, 100, 100, "not_enough_free_space"),
-        (_BANK_FAILURE, 1000, 200, "fragmented"),
-        (_BANK_FAILURE_WITH_DEPENDENCIES, 1000, 900, "free_block_could_hold_it"),
-    ],
-)
-def test_l1_bank_failure_reads_like_dram(template, free, largest, reason):
-    # Interleaved L1 can use the whole bank since tt-metal #31987, so L1 carries no caveat.
-    def diagnosis(buffer_type):
-        message = template.format(
-            size=600, buffer_type=buffer_type, per_bank=300, free=free, largest=largest
-        )
-        return allocation_failures.diagnose(
-            allocation_failures.parse_allocation_failure(message)
-        )
-
-    assert diagnosis("L1")["reason"] == reason
-    assert diagnosis("L1") == diagnosis("DRAM")

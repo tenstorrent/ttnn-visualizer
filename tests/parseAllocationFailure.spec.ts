@@ -338,6 +338,11 @@ describe('getAllocationFailureDiagnosis', () => {
                 bank({ ...fits, kind: AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES }),
             ),
         ).toEqual(matching(FREE_BLOCK_COULD_HOLD_IT, /space reserved by other allocators overlaps it\.$/));
+        expect(
+            getAllocationFailureDiagnosis(
+                makeAllocationFailure({ ...fits, kind: AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES }),
+            ),
+        ).toEqual(matching(FREE_BLOCK_COULD_HOLD_IT, /space reserved by other allocators overlaps it\.$/));
     });
 
     it("says other allocators' reservations split a block that would have held the request", () => {
