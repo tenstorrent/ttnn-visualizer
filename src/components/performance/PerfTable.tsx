@@ -7,8 +7,8 @@ import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
-import { VirtualItem, useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Range, VirtualItem, defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
+import { FocusEvent, ReactNode, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import 'styles/components/PerfReport.scss';
 import { OpType, PATTERN_COUNT, PERF_TABLE_OVERSCAN } from '../../definitions/Performance';
@@ -512,6 +512,39 @@ function PerfVirtualTableBodyInner({
     // One more than the visible columns, for the tensor-drawer trigger's column.
     const columnCount = visibleColumns.length + 1;
 
+    // The row holding keyboard focus, by key so it follows its row through a sort or filter.
+    const [focusedItemKey, setFocusedItemKey] = useState<string | null>(null);
+    const indexByItemKey = useMemo(() => new Map(displayItems.map((item, index) => [item.key, index])), [displayItems]);
+    const focusedItemIndex = focusedItemKey === null ? undefined : indexByItemKey.get(focusedItemKey);
+
+    // Keeps the focused row mounted when it scrolls out of the window, so focus is not dropped
+    // to the page: unmounting the element that holds focus moves it to `body`.
+    const rangeExtractor = useCallback(
+        (range: Range) => {
+            const indexes = defaultRangeExtractor(range);
+
+            if (focusedItemIndex === undefined || indexes.includes(focusedItemIndex)) {
+                return indexes;
+            }
+
+            return focusedItemIndex < indexes[0] ? [focusedItemIndex, ...indexes] : [...indexes, focusedItemIndex];
+        },
+        [focusedItemIndex],
+    );
+
+    const handleFocus = useCallback((event: FocusEvent<HTMLTableSectionElement>) => {
+        const rowElement = (event.target as Element).closest<HTMLTableRowElement>('tr[data-index]');
+
+        setFocusedItemKey(rowElement ? (rowElement.dataset.itemKey ?? null) : null);
+    }, []);
+
+    const handleBlur = useCallback((event: FocusEvent<HTMLTableSectionElement>) => {
+        // Focus moving to another row is handled by its own focus event.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setFocusedItemKey(null);
+        }
+    }, []);
+
     // Stable per item list: the virtualiser re-derives every item's measurement when these change.
     const estimateSize = useCallback((index: number) => ESTIMATED_ROW_HEIGHT[displayItems[index].kind], [displayItems]);
     const getItemKey = useCallback((index: number) => displayItems[index].key, [displayItems]);
@@ -525,6 +558,7 @@ function PerfVirtualTableBodyInner({
         estimateSize,
         getItemKey,
         overscan: PERF_TABLE_OVERSCAN,
+        rangeExtractor,
     });
 
     const renderedItems = virtualizer.getVirtualItems();
@@ -536,11 +570,6 @@ function PerfVirtualTableBodyInner({
         contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters],
     });
 
-    // Spacers stand in for the rows outside the window; a transform on `tbody` would carry
-    // the sticky header cells with it.
-    const paddingTop = renderedItems[0]?.start ?? 0;
-    const paddingBottom = virtualizer.getTotalSize() - (renderedItems.at(-1)?.end ?? 0);
-
     const renderDisplayItem = (virtualItem: VirtualItem) => {
         const item = displayItems[virtualItem.index];
 
@@ -549,6 +578,7 @@ function PerfVirtualTableBodyInner({
                 <PerfPrimaryRow
                     key={item.key}
                     index={virtualItem.index}
+                    itemKey={item.key}
                     measureRef={virtualizer.measureElement}
                     row={item.row}
                     isFirstOfOpRun={item.isFirstOfOpRun}
@@ -572,6 +602,7 @@ function PerfVirtualTableBodyInner({
                 <PerfComparisonRow
                     key={item.key}
                     index={virtualItem.index}
+                    itemKey={item.key}
                     measureRef={virtualizer.measureElement}
                     subRow={item.subRow}
                     datasetIndex={item.datasetIndex}
@@ -590,6 +621,7 @@ function PerfVirtualTableBodyInner({
             <PerfAdviceRow
                 key={item.key}
                 index={virtualItem.index}
+                itemKey={item.key}
                 measureRef={virtualizer.measureElement}
                 advice={item.row.advice}
                 columnCount={columnCount}
@@ -597,21 +629,44 @@ function PerfVirtualTableBodyInner({
         );
     };
 
+    // Spacers stand in for the rows outside the window, and for the gap a focused row out of view
+    // leaves; a transform on `tbody` would carry the sticky header cells with it.
+    const bodyRows: ReactNode[] = [];
+    let renderedEnd = 0;
+
+    for (const virtualItem of renderedItems) {
+        if (virtualItem.start > renderedEnd) {
+            bodyRows.push(
+                <PerfSpacerRow
+                    key={`spacer-before-${virtualItem.key}`}
+                    height={virtualItem.start - renderedEnd}
+                    columnCount={columnCount}
+                />,
+            );
+        }
+
+        bodyRows.push(renderDisplayItem(virtualItem));
+        renderedEnd = virtualItem.end;
+    }
+
+    const paddingBottom = virtualizer.getTotalSize() - renderedEnd;
+
+    if (paddingBottom > 0) {
+        bodyRows.push(
+            <PerfSpacerRow
+                key='spacer-end'
+                height={paddingBottom}
+                columnCount={columnCount}
+            />,
+        );
+    }
+
     return (
-        <tbody>
-            {paddingTop > 0 && (
-                <PerfSpacerRow
-                    height={paddingTop}
-                    columnCount={columnCount}
-                />
-            )}
-            {renderedItems.map(renderDisplayItem)}
-            {paddingBottom > 0 && (
-                <PerfSpacerRow
-                    height={paddingBottom}
-                    columnCount={columnCount}
-                />
-            )}
+        <tbody
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+        >
+            {bodyRows}
         </tbody>
     );
 }
@@ -707,6 +762,8 @@ const renderPrimaryCell = (
 interface PerfVirtualRowProps {
     /** The row's position in the virtualiser's item list, read back by `measureRef`. */
     index: number;
+    /** The item's key, read back to keep the row mounted while it holds focus. */
+    itemKey: string;
     measureRef: (element: HTMLTableRowElement | null) => void;
 }
 
@@ -726,6 +783,7 @@ interface PerfPrimaryRowProps extends PerfVirtualRowProps {
 
 function PerfPrimaryRowInner({
     index,
+    itemKey,
     measureRef,
     row,
     isFirstOfOpRun,
@@ -743,6 +801,7 @@ function PerfPrimaryRowInner({
         <tr
             ref={measureRef}
             data-index={index}
+            data-item-key={itemKey}
             aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames({
                 'missing-data': row.raw_op_code.includes('MISSING'),
@@ -797,6 +856,7 @@ interface PerfComparisonRowProps extends PerfVirtualRowProps {
 
 function PerfComparisonRowInner({
     index,
+    itemKey,
     measureRef,
     subRow,
     datasetIndex,
@@ -812,6 +872,7 @@ function PerfComparisonRowInner({
         <tr
             ref={measureRef}
             data-index={index}
+            data-item-key={itemKey}
             aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames(
                 {
@@ -855,11 +916,12 @@ interface PerfAdviceRowProps extends PerfVirtualRowProps {
     columnCount: number;
 }
 
-function PerfAdviceRowInner({ index, measureRef, advice, columnCount }: PerfAdviceRowProps) {
+function PerfAdviceRowInner({ index, itemKey, measureRef, advice, columnCount }: PerfAdviceRowProps) {
     return (
         <tr
             ref={measureRef}
             data-index={index}
+            data-item-key={itemKey}
             aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
         >
             <td

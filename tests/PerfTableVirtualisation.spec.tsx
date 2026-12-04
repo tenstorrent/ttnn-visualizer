@@ -254,4 +254,35 @@ describe('PerfTable virtualisation', () => {
         expect(getDataRows()[0]).toBe(firstRow);
         expect(formatCell).not.toHaveBeenCalled();
     });
+
+    it('keeps the focused row mounted, in place, while it is scrolled out of view', () => {
+        renderTable();
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        act(() => trigger.focus());
+        scrollTo(ROW_HEIGHT * 500);
+
+        const [focusedRow, ...windowRows] = getDataRows();
+        const gap = focusedRow.nextElementSibling!;
+
+        expect(document.activeElement).toBe(trigger);
+        expect(focusedRow).toHaveAttribute('aria-rowindex', '2');
+        // First in the body, then a spacer for the rows between it and the window.
+        expect(focusedRow.previousElementSibling).toBeNull();
+        expect(gap).toHaveClass('perf-table-spacer');
+        expect(gap.nextElementSibling).toBe(windowRows[0]);
+        expect(Number(windowRows[0].getAttribute('aria-rowindex'))).toBeGreaterThan(400);
+    });
+
+    it('lets the row go once focus leaves the table', () => {
+        renderTable();
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        act(() => trigger.focus());
+        scrollTo(ROW_HEIGHT * 500);
+        act(() => trigger.blur());
+        scrollTo(ROW_HEIGHT * 520);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
 });

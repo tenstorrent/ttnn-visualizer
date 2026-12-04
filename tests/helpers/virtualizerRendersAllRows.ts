@@ -4,6 +4,9 @@
 
 import { vi } from 'vitest';
 
+// The perf table keeps a focused row mounted through it; the mock calls no range extractor.
+export { defaultRangeExtractor } from '@tanstack/virtual-core';
+
 // jsdom lays nothing out, so a real virtualiser renders no rows. Mock the module with this to
 // render every item instead:
 //     vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
