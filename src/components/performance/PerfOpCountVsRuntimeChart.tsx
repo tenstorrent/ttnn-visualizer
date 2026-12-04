@@ -11,7 +11,7 @@ import { PlotConfiguration } from '../../definitions/PlotConfigurations';
 import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import getPlotLabel from '../../functions/getPlotLabel';
-import { getUniqueChartRawOpCodes } from '../../functions/getUniqueChartRawOpCodes';
+import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 
@@ -21,13 +21,30 @@ interface PerfOpCountVsRuntimeChartProps {
     onOpCodeClick?: OnOpCodeClick;
 }
 
-function PerfOpCountVsRuntimeChart({ selectedOpCodes, datasets = [], onOpCodeClick }: PerfOpCountVsRuntimeChartProps) {
+const NO_DATASETS: TypedPerfTableRow[][] = [];
+
+function PerfOpCountVsRuntimeChart({
+    selectedOpCodes,
+    datasets = NO_DATASETS,
+    onOpCodeClick,
+}: PerfOpCountVsRuntimeChartProps) {
     const perfReport = useAtomValue(activePerformanceReportAtom);
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
-    const opCodes = useMemo(() => getUniqueChartRawOpCodes(datasets.flat()), [datasets]);
+    const groupedDatasets = useMemo(() => datasets.map((data) => groupPerfRowsByOpCode(data)), [datasets]);
+
+    // Dataset order, then first appearance within each: the order the bars stack in.
+    const opCodes = useMemo(
+        () => [...new Set(groupedDatasets.flatMap((grouped) => [...grouped.byOpCode.keys()]))],
+        [groupedDatasets],
+    );
 
     const selectedOpCodeSet = useMemo(
         () => new Set(selectedOpCodes.map((selected) => selected.opCode)),
+        [selectedOpCodes],
+    );
+
+    const colourByOpCode = useMemo(
+        () => new Map<string, Marker['colour']>(selectedOpCodes.map((marker) => [marker.opCode, marker.colour])),
         [selectedOpCodes],
     );
 
@@ -45,42 +62,39 @@ function PerfOpCountVsRuntimeChart({ selectedOpCodes, datasets = [], onOpCodeCli
                     (opCode) =>
                         ({
                             x: [`Op Count % ${datasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
-                            y: [data.filter((row) => row.raw_op_code === opCode).length / data.length],
+                            y: [(groupedDatasets[dataIndex].byOpCode.get(opCode)?.count ?? 0) / data.length],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
                             hovertemplate: `${opCode}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
-                                color: selectedOpCodes.find((selected) => selected.opCode === opCode)?.colour,
+                                color: colourByOpCode.get(opCode),
                             },
                         }) as Partial<PlotData>,
                 ),
             ),
-        [datasets, filteredOpCodes, selectedOpCodes, perfReport, comparisonReportList],
+        [datasets, groupedDatasets, filteredOpCodes, colourByOpCode, perfReport, comparisonReportList],
     );
 
     const opDeviceTimeData = useMemo(
         () =>
-            datasets.map((data, dataIndex) =>
+            groupedDatasets.map((grouped, dataIndex) =>
                 filteredOpCodes.map(
                     (opCode) =>
                         ({
-                            x: [`Device Time % ${datasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
-                            y: [
-                                data.filter((row) => row.raw_op_code === opCode).reduce(getDeviceTimePercentage, 0) /
-                                    data.reduce(getDeviceTimePercentage, 0),
-                            ],
+                            x: [`Device Time % ${groupedDatasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
+                            y: [(grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
                             hovertemplate: `${opCode}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
-                                color: selectedOpCodes.find((selected) => selected.opCode === opCode)?.colour,
+                                color: colourByOpCode.get(opCode),
                             },
                         }) as Partial<PlotData>,
                 ),
             ),
-        [datasets, filteredOpCodes, selectedOpCodes, perfReport, comparisonReportList],
+        [groupedDatasets, filteredOpCodes, colourByOpCode, perfReport, comparisonReportList],
     );
 
     const chartData = useMemo(
@@ -113,7 +127,5 @@ function PerfOpCountVsRuntimeChart({ selectedOpCodes, datasets = [], onOpCodeCli
         />
     );
 }
-
-const getDeviceTimePercentage = (sum: number, row: TypedPerfTableRow) => sum + (row.device_time ?? 0);
 
 export default PerfOpCountVsRuntimeChart;

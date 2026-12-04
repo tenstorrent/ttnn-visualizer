@@ -54,11 +54,16 @@ function PerfKernelDurationUtilizationChart({ datasets, maxCores, chartId }: Per
         [chartData],
     );
 
-    const configuration: PlotConfiguration = {
-        showLegend: true,
-        xAxis: getNsAxisConfig('Device Kernel Duration (ns)'),
-        yAxis: getDeviceUtilizationAxisConfig(maxYValue),
-    };
+    // Memoized because PerfChart derives the Plotly layout from it, and a fresh object redraws
+    // the chart — and re-reads the chart chrome from the stylesheet — on every render.
+    const configuration = useMemo<PlotConfiguration>(
+        () => ({
+            showLegend: true,
+            xAxis: getNsAxisConfig('Device Kernel Duration (ns)'),
+            yAxis: getDeviceUtilizationAxisConfig(maxYValue),
+        }),
+        [maxYValue],
+    );
 
     return (
         <>
