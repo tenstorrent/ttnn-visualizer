@@ -38,6 +38,7 @@ from ttnn_visualizer.agent.bounds import (
     MAX_LIMIT,
     MAX_OP_CODE_CHARS,
 )
+from ttnn_visualizer.agent.captured_graph import UnreadableGraphError
 from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry, load_report
 from ttnn_visualizer.agent.linking import (
     DeviceOperation,
@@ -413,6 +414,31 @@ class TestFailedDeviceOperations:
 
         assert names[NodeOrder.FUNCTION_START] == ["Matmul"]
         assert names[NodeOrder.FUNCTION_END] == ["Matmul"]
+
+    def test_an_entry_that_is_not_a_node_is_skipped(self):
+        nodes = [
+            {"node_type": "function_start", "params": {"name": "Matmul"}},
+            None,
+            {"node_type": "function_end", "params": {"name": "Matmul"}},
+        ]
+
+        names = linking._device_operation_names(json.dumps(nodes))
+
+        assert names[NodeOrder.FUNCTION_START] == ["Matmul"]
+        assert names[NodeOrder.FUNCTION_END] == ["Matmul"]
+
+    @pytest.mark.parametrize("name", [None, 7])
+    def test_a_scope_whose_name_is_not_a_string_refuses_the_graph(self, name):
+        """The app skips it; here it refuses, as a node with no name does."""
+        nodes = [
+            {"node_type": "function_start", "params": {"name": name}},
+            {"node_type": "function_start", "params": {"name": "Matmul"}},
+            {"node_type": "function_end", "params": {"name": "Matmul"}},
+            {"node_type": "function_end", "params": {"name": name}},
+        ]
+
+        with pytest.raises(UnreadableGraphError, match="carries no name"):
+            linking._device_operation_names(json.dumps(nodes))
 
     def test_a_same_named_retry_links_to_its_own_row(self, linked):
         """The failed matmul must not take the retry's row and shift the add."""
