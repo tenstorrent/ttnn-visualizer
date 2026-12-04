@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+// Runs the real virtualiser, unlike the other perf table specs, so it says how many rows mount.
+
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import PerfTable from '../src/components/performance/PerfTable';
+import { TypedPerfTableRow } from '../src/model/PerfTable';
+import { OpType } from '../src/definitions/Performance';
+import { TEST_IDS } from '../src/definitions/TestIds';
+import { formatCell } from '../src/functions/perfFunctions';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
+import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
+import { TestProviders } from './helpers/TestProviders';
+
+vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
+
+vi.mock('../src/hooks/useAPI.tsx', () => ({
+    useGetNPEManifest: vi.fn(),
+    useOpToPerfIdFiltered: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
+    usePerfMeta: vi.fn(),
+}));
+
+// Counts cell renders, so a test can tell which rows re-rendered.
+vi.mock('../src/functions/perfFunctions', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/functions/perfFunctions')>();
+
+    return { ...original, formatCell: vi.fn(original.formatCell) };
+});
+
+const ROW_COUNT = 1_000;
+const VIEWPORT_HEIGHT = 600;
+const ROW_HEIGHT = 30;
+const OVERSCAN = 10;
+
+const makeRow = (id: number): TypedPerfTableRow =>
+    ({
+        id,
+        op: id,
+        raw_op_code: 'Matmul',
+        op_code: 'Matmul',
+        op_type: OpType.DEVICE_OP,
+        advice: [],
+        bound: null,
+        isFirstHashOccurrence: true,
+    }) as unknown as TypedPerfTableRow;
+
+const ROWS = Array.from({ length: ROW_COUNT }, (_, index) => makeRow(index + 1));
+
+// jsdom lays nothing out: give the scroll box a viewport and every row a height, which is
+// what virtual-core reads (`clientHeight` for the box, `offsetHeight` for measured rows).
+const restoreLayout: (() => void)[] = [];
+
+beforeAll(() => {
+    for (const [property, value] of [
+        ['clientHeight', VIEWPORT_HEIGHT],
+        ['offsetHeight', ROW_HEIGHT],
+    ] as const) {
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, property);
+        Object.defineProperty(HTMLElement.prototype, property, { configurable: true, get: () => value });
+        // jsdom defines some of these on `Element.prototype`: dropping the override restores those.
+        restoreLayout.push(() =>
+            descriptor
+                ? Object.defineProperty(HTMLElement.prototype, property, descriptor)
+                : Reflect.deleteProperty(HTMLElement.prototype, property),
+        );
+    }
+});
+
+afterAll(() => restoreLayout.forEach((restore) => restore()));
+
+afterEach(cleanup);
+
+beforeEach(() => {
+    (formatCell as Mock).mockClear();
+    (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
+    (useOpToPerfIdFiltered as Mock).mockReturnValue(ROWS.map((row) => ({ opId: row.op, perfId: String(row.id) })));
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
+    (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
+});
+
+const renderTable = () =>
+    render(
+        <TestProviders>
+            <PerfTable
+                data={ROWS}
+                comparisonData={[]}
+                filters={null}
+                provideMatmulAdvice={false}
+                hiliteHighDispatch={false}
+                reportFolderName='unit-test'
+                maxCores={DEFAULT_MAX_CORES}
+            />
+        </TestProviders>,
+    );
+
+const getDataRows = () => Array.from(document.querySelectorAll('tbody tr:not(.perf-table-spacer)'));
+
+describe('PerfTable virtualisation', () => {
+    it('mounts only the rows in and near the viewport', () => {
+        renderTable();
+
+        const dataRows = getDataRows();
+        const maxRenderedRows = Math.ceil(VIEWPORT_HEIGHT / ROW_HEIGHT) + 2 * OVERSCAN;
+
+        expect(dataRows.length).toBeGreaterThan(0);
+        expect(dataRows.length).toBeLessThanOrEqual(maxRenderedRows);
+
+        const spacers = document.querySelectorAll<HTMLTableRowElement>('tbody tr.perf-table-spacer');
+        expect(spacers).toHaveLength(1);
+        expect(spacers[0].previousElementSibling).not.toBeNull();
+        // Rows not yet measured count at their estimated height, a little under ROW_HEIGHT.
+        expect(parseFloat(spacers[0].querySelector('td')!.style.height)).toBeGreaterThan(
+            (ROW_COUNT - dataRows.length) * ROW_HEIGHT * 0.9,
+        );
+    });
+
+    it('re-renders only the newly selected row when a row is selected', () => {
+        renderTable();
+
+        (formatCell as Mock).mockClear();
+
+        fireEvent.click(screen.getAllByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)[0]);
+
+        const reRenderedRowIds = new Set((formatCell as Mock).mock.calls.map(([row]) => row.id));
+
+        expect(getDataRows()[0]).toHaveClass('is-selected');
+        expect(reRenderedRowIds).toEqual(new Set([ROWS[0].id]));
+    });
+});

@@ -6,7 +6,9 @@ import { Button, ButtonVariant, Icon, Intent, Size, Tooltip } from '@blueprintjs
 import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { Fragment, useEffect, useMemo } from 'react';
+import { useAtomCallback } from 'jotai/utils';
+import { VirtualItem, useVirtualizer } from '@tanstack/react-virtual';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import 'styles/components/PerfReport.scss';
 import { OpType, PATTERN_COUNT } from '../../definitions/Performance';
@@ -31,6 +33,7 @@ import { useGetNPEManifest, useOpToPerfIdFiltered } from '../../hooks/useAPI';
 import useOperationLabels from '../../hooks/useOperationLabels';
 import { OperationLabelSource } from '../../functions/stackTraceSource';
 import useSortTable from '../../hooks/useSortTable';
+import useLockedColumnWidths from '../../hooks/useLockedColumnWidths';
 import { hiddenPerfTableColumnsAtom, hideHostOpsAtom, mergeDevicesAtom, selectedPerfRowIdAtom } from '../../store/app';
 import PerfBoundAnalysisCoverage from './PerfBoundAnalysisCoverage';
 import PerfOpCategoryBreakdown from './PerfOpCategoryBreakdown';
@@ -205,94 +208,113 @@ const PerformanceTable = ({
         }
     }, [canShowTensorDrawer, activeReportRows, selectedPerfRowId, setSelectedPerfRowId]);
 
-    const getTensorDrawerStatus = (row: TypedPerfTableRow): { canOpen: boolean; reason: string } => {
-        if (!isReportsSynced) {
-            return { canOpen: false, reason: 'Load a synced memory report to see tensor details' };
-        }
-
-        if (row.raw_op_code.includes('MISSING')) {
-            return { canOpen: false, reason: 'No tensor data for missing operations' };
-        }
-
-        if (!isValidNumber(row.op)) {
-            return { canOpen: false, reason: NO_LINKED_OPERATION_TEXT };
-        }
-
-        return { canOpen: true, reason: 'View input/output tensor details' };
-    };
-
-    const renderTensorDrawerTrigger = (row: TypedPerfTableRow) => {
-        if (row.op_type === OpType.SIGNPOST) {
-            return null;
-        }
-
-        const status = getTensorDrawerStatus(row);
-
-        return (
-            <Tooltip content={status.reason}>
-                {/* span wrapper lets the Tooltip attach to disabled buttons (Blueprint quirk) */}
-                <span className='perf-tensor-trigger-wrapper'>
-                    <Button
-                        className='perf-tensor-trigger'
-                        disabled={!status.canOpen}
-                        icon={IconNames.FLOW_LINEAR}
-                        intent={Intent.PRIMARY}
-                        variant={ButtonVariant.MINIMAL}
-                        size={Size.SMALL}
-                        aria-label={`View tensor details for ${row.raw_op_code}`}
-                        data-testid={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
-                        onClick={() => {
-                            // The selected row's drawer is already open, so a re-click opens nothing.
-                            if (row.id !== selectedPerfRowId) {
-                                recordDrilldownOpened(DrilldownTarget.TENSOR_DETAILS);
-                            }
-
-                            setSelectedPerfRowId(row.id);
-                        }}
-                    />
-                </span>
-            </Tooltip>
-        );
-    };
-
-    const cellFormattingProxy = (
-        row: TypedPerfTableRow,
-        column: ColumnDefinition,
-        operations?: ReadonlyMap<number, OperationLabelSource>,
-        highlight?: string | null,
-        isFirstOfOpRun: boolean = true,
-    ) => {
-        const { key } = column;
-
-        if (key === ColumnKeys.GlobalCallCount) {
-            // TODO: this is an inefficient way of doing things but its also temporary. will update next iteration
-            const value = parseInt(String(row[key]), 10) || -1; // apparently npe is using 0 as a default value as opposed to no value.
-            const manifestRecord = npeManifest?.find((el) => {
-                return el.global_call_count === value;
-            });
-
-            if (manifestRecord) {
-                return (
-                    npeManifest &&
-                    npeManifest.length > 0 && (
-                        <Tooltip content={`Launch NPE timeline for ${row.raw_op_code}`}>
-                            <Button
-                                icon={IconNames.Random}
-                                onClick={() => navigate(`${ROUTES.NPE}/${manifestRecord.file}`)}
-                                variant={ButtonVariant.MINIMAL}
-                                className='graph-button'
-                                aria-label={`Launch NPE timeline for ${row.raw_op_code}`}
-                                data-testid={TEST_IDS.PERF_NPE_LINK}
-                            />
-                        </Tooltip>
-                    )
-                );
+    // Reads the selection at call time, so the handler stays stable for the memoised rows.
+    const selectRow = useAtomCallback(
+        useCallback((get, set, row: TypedPerfTableRow) => {
+            // The selected row's drawer is already open, so a re-click opens nothing.
+            if (row.id !== get(selectedPerfRowIdAtom)) {
+                recordDrilldownOpened(DrilldownTarget.TENSOR_DETAILS);
             }
 
-            return null;
+            set(selectedPerfRowIdAtom, row.id);
+        }, []),
+    );
+
+    const openNpeTimeline = useCallback((file: string) => navigate(`${ROUTES.NPE}/${file}`), [navigate]);
+
+    const npeFileByCallCount = useMemo<ReadonlyMap<number, string> | null>(
+        () => (npeManifest?.length ? new Map(npeManifest.map((entry) => [entry.global_call_count, entry.file])) : null),
+        [npeManifest],
+    );
+
+    const displayItems = useMemo(
+        () => buildDisplayItems(tableFields, comparisonDataTableFields, provideMatmulAdvice, firstRowOfOpRun),
+        [tableFields, comparisonDataTableFields, provideMatmulAdvice, firstRowOfOpRun],
+    );
+
+    const scrollRef = useRef<HTMLDivElement | null>(null);
+
+    // Stable per item list: the virtualiser re-derives every item's measurement when these change.
+    const estimateSize = useCallback((index: number) => ESTIMATED_ROW_HEIGHT[displayItems[index].kind], [displayItems]);
+    const getItemKey = useCallback((index: number) => displayItems[index].key, [displayItems]);
+
+    // TanStack Virtual's returned methods are not memoisable by the React compiler, a known
+    // limitation; `measureElement` is still a stable instance method, which the memoised rows rely on.
+    // eslint-disable-next-line react-hooks/incompatible-library
+    const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
+        count: displayItems.length,
+        getScrollElement: () => scrollRef.current,
+        estimateSize,
+        getItemKey,
+        overscan: 10,
+    });
+
+    const renderedItems = virtualizer.getVirtualItems();
+    useLockedColumnWidths({
+        scrollRef,
+        layoutKey: [reportFolderName, comparisonData?.length ?? 0, ...visibleColumns.map((column) => column.key)].join(
+            '|',
+        ),
+        // Before the virtualiser has a measured viewport it mounts almost no rows.
+        isReady:
+            !isLoading && data?.length > 0 && (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
+        renderedRowsKey: `${displayItems.length}:${renderedItems[0]?.index}-${renderedItems.at(-1)?.index}`,
+    });
+
+    const renderDisplayItem = (virtualItem: VirtualItem) => {
+        const item = displayItems[virtualItem.index];
+
+        if (item.kind === PerfDisplayItemKind.Primary) {
+            return (
+                <PerfPrimaryRow
+                    key={item.key}
+                    index={virtualItem.index}
+                    measureRef={virtualizer.measureElement}
+                    row={item.row}
+                    isFirstOfOpRun={item.isFirstOfOpRun}
+                    isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
+                    hasTensorDrawerTrigger={isPrimaryActiveReport}
+                    isReportsSynced={isReportsSynced}
+                    visibleColumns={visibleColumns}
+                    operationLabels={operationLabels}
+                    filters={filters}
+                    npeFileByCallCount={npeFileByCallCount}
+                    onSelectRow={selectRow}
+                    onOpenNpe={openNpeTimeline}
+                />
+            );
         }
 
-        return formatCell(row, column, operations, highlight, isFirstOfOpRun);
+        if (item.kind === PerfDisplayItemKind.Comparison) {
+            const isActiveReportRow = item.datasetIndex === activeReportComparisonIndex;
+
+            return (
+                <PerfComparisonRow
+                    key={item.key}
+                    index={virtualItem.index}
+                    measureRef={virtualizer.measureElement}
+                    subRow={item.subRow}
+                    datasetIndex={item.datasetIndex}
+                    isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
+                    hasTensorDrawerTrigger={isActiveReportRow}
+                    isReportsSynced={isReportsSynced}
+                    visibleColumns={visibleColumns}
+                    operationLabels={operationLabels}
+                    filters={filters}
+                    onSelectRow={selectRow}
+                />
+            );
+        }
+
+        return (
+            <PerfAdviceRow
+                key={item.key}
+                index={virtualItem.index}
+                measureRef={virtualizer.measureElement}
+                advice={item.row.advice}
+                columnCount={visibleColumns.length + 1}
+            />
+        );
     };
 
     const renderTable = () => {
@@ -313,8 +335,24 @@ const PerformanceTable = ({
             );
         }
 
+        const virtualItems = renderedItems;
+        // Spacers stand in for the rows outside the window; a transform on `tbody` would carry
+        // the sticky header cells with it.
+        const paddingTop = virtualItems[0]?.start ?? 0;
+        const paddingBottom = virtualizer.getTotalSize() - (virtualItems.at(-1)?.end ?? 0);
+
         return (
-            <PerfTableFrame scrollResetKey={tableFields}>
+            <PerfTableFrame
+                scrollResetKey={tableFields}
+                scrollRef={scrollRef}
+            >
+                {/* Sized by useLockedColumnWidths once the first rows have rendered. */}
+                <colgroup>
+                    <col />
+                    {visibleColumns.map((column) => (
+                        <col key={column.key} />
+                    ))}
+                </colgroup>
                 <thead className='table-header'>
                     <tr>
                         <th
@@ -355,101 +393,19 @@ const PerformanceTable = ({
                 </thead>
 
                 <tbody>
-                    {tableFields?.map((row, i) => {
-                        const isFirstOfOpRun = row.op === undefined || firstRowOfOpRun.has(row);
-                        const isSignpost = row.op_type === OpType.SIGNPOST;
-                        const isPrimarySelected = isPrimaryActiveReport && row.id === selectedPerfRowId;
-
-                        return (
-                            <Fragment key={i}>
-                                <tr
-                                    className={classNames({
-                                        'missing-data': row.raw_op_code.includes('MISSING'),
-                                        'signpost-op': isSignpost,
-                                        'is-selected': isPrimarySelected,
-                                    })}
-                                >
-                                    <td className='cell'>{isPrimaryActiveReport && renderTensorDrawerTrigger(row)}</td>
-                                    {visibleColumns.map((h) => (
-                                        <td
-                                            key={h.key}
-                                            className={classNames('cell', {
-                                                'align-right': h.key === ColumnKeys.MathFidelity,
-                                            })}
-                                        >
-                                            {cellFormattingProxy(
-                                                row,
-                                                h,
-                                                operationLabels,
-                                                filters?.[h.key],
-                                                isFirstOfOpRun,
-                                            )}
-                                        </td>
-                                    ))}
-                                </tr>
-
-                                {comparisonDataTableFields?.length > 0 &&
-                                    comparisonDataTableFields.map((dataset, index) => {
-                                        const subRow = dataset[i];
-                                        const isActiveReportRow = index === activeReportComparisonIndex;
-                                        const isSubRowSelected = isActiveReportRow && subRow?.id === selectedPerfRowId;
-
-                                        return (
-                                            <tr
-                                                key={`comparison-${i}-${index}`}
-                                                className={classNames(
-                                                    {
-                                                        'missing-data': subRow?.raw_op_code?.includes('MISSING'),
-                                                        'signpost-op': subRow?.op_type === OpType.SIGNPOST,
-                                                        'is-selected': isSubRowSelected,
-                                                    },
-                                                    'comparison-row',
-                                                    `pattern-${index >= PATTERN_COUNT ? index - PATTERN_COUNT : index}`,
-                                                )}
-                                            >
-                                                <td className='cell'>
-                                                    {isActiveReportRow && subRow
-                                                        ? renderTensorDrawerTrigger(subRow)
-                                                        : null}
-                                                </td>
-                                                {visibleColumns.map((h) => (
-                                                    <td
-                                                        key={h.key}
-                                                        className={classNames('cell', {
-                                                            'align-right': h.key === ColumnKeys.MathFidelity,
-                                                        })}
-                                                    >
-                                                        {comparisonKeys.has(h.key) &&
-                                                            subRow &&
-                                                            formatCell(
-                                                                subRow,
-                                                                h,
-                                                                operationLabels,
-                                                                filters?.[h.key],
-                                                                true,
-                                                            )}
-                                                    </td>
-                                                ))}
-                                            </tr>
-                                        );
-                                    })}
-                                {provideMatmulAdvice && row.op_code.includes('Matmul') && (
-                                    <tr>
-                                        <td
-                                            colSpan={visibleColumns.length + 1}
-                                            className='cell advice'
-                                        >
-                                            <ul>
-                                                {row?.advice.map((advice, j) => (
-                                                    <li key={`advice-${j}`}>{advice}</li>
-                                                ))}
-                                            </ul>
-                                        </td>
-                                    </tr>
-                                )}
-                            </Fragment>
-                        );
-                    })}
+                    {paddingTop > 0 && (
+                        <PerfSpacerRow
+                            height={paddingTop}
+                            columnCount={visibleColumns.length + 1}
+                        />
+                    )}
+                    {virtualItems.map(renderDisplayItem)}
+                    {paddingBottom > 0 && (
+                        <PerfSpacerRow
+                            height={paddingBottom}
+                            columnCount={visibleColumns.length + 1}
+                        />
+                    )}
                 </tbody>
 
                 <tfoot className='table-footer'>
@@ -509,6 +465,348 @@ const PerformanceTable = ({
         </>
     );
 };
+
+enum PerfDisplayItemKind {
+    Primary = 'primary',
+    Comparison = 'comparison',
+    Advice = 'advice',
+}
+
+type PerfDisplayItem =
+    | { kind: PerfDisplayItemKind.Primary; key: string; row: TypedPerfTableRow; isFirstOfOpRun: boolean }
+    | {
+          kind: PerfDisplayItemKind.Comparison;
+          key: string;
+          subRow: TypedPerfTableRow | undefined;
+          datasetIndex: number;
+      }
+    | { kind: PerfDisplayItemKind.Advice; key: string; row: TypedPerfTableRow };
+
+// First guesses only: every rendered row is measured, since flag chips and pre-wrap cells wrap.
+const ESTIMATED_ROW_HEIGHT: Record<PerfDisplayItemKind, number> = {
+    [PerfDisplayItemKind.Primary]: 34,
+    [PerfDisplayItemKind.Comparison]: 21,
+    [PerfDisplayItemKind.Advice]: 60,
+};
+
+// One item per rendered `<tr>`, so each can be measured on its own: a primary row, its
+// comparison sub-rows, then its advice row. Ids key the rows where they are unique, so a
+// range change keeps the rows it did not move; normalisation placeholders can share an id or
+// have none, and fall back to their position.
+const buildDisplayItems = (
+    tableFields: TypedPerfTableRow[],
+    comparisonDataTableFields: (TypedPerfTableRow | undefined)[][],
+    provideMatmulAdvice: boolean,
+    firstRowOfOpRun: Set<TypedPerfTableRow>,
+): PerfDisplayItem[] => {
+    const items: PerfDisplayItem[] = [];
+    const usedIds = new Set<number>();
+
+    tableFields.forEach((row, index) => {
+        const isUniqueId = row.id !== null && !usedIds.has(row.id);
+        const rowKey = isUniqueId ? `row-${row.id}` : `position-${index}`;
+
+        if (row.id !== null) {
+            usedIds.add(row.id);
+        }
+
+        items.push({
+            kind: PerfDisplayItemKind.Primary,
+            key: rowKey,
+            row,
+            isFirstOfOpRun: row.op === undefined || firstRowOfOpRun.has(row),
+        });
+
+        comparisonDataTableFields.forEach((dataset, datasetIndex) => {
+            items.push({
+                kind: PerfDisplayItemKind.Comparison,
+                key: `${rowKey}-comparison-${datasetIndex}`,
+                subRow: dataset[index],
+                datasetIndex,
+            });
+        });
+
+        if (provideMatmulAdvice && row.op_code.includes('Matmul')) {
+            items.push({ kind: PerfDisplayItemKind.Advice, key: `${rowKey}-advice`, row });
+        }
+    });
+
+    return items;
+};
+
+const getTensorDrawerStatus = (
+    row: TypedPerfTableRow,
+    isReportsSynced: boolean,
+): { canOpen: boolean; reason: string } => {
+    if (!isReportsSynced) {
+        return { canOpen: false, reason: 'Load a synced memory report to see tensor details' };
+    }
+
+    if (row.raw_op_code.includes('MISSING')) {
+        return { canOpen: false, reason: 'No tensor data for missing operations' };
+    }
+
+    if (!isValidNumber(row.op)) {
+        return { canOpen: false, reason: NO_LINKED_OPERATION_TEXT };
+    }
+
+    return { canOpen: true, reason: 'View input/output tensor details' };
+};
+
+interface PerfTensorDrawerTriggerProps {
+    row: TypedPerfTableRow;
+    isReportsSynced: boolean;
+    onSelectRow: (row: TypedPerfTableRow) => void;
+}
+
+const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTensorDrawerTriggerProps) => {
+    if (row.op_type === OpType.SIGNPOST) {
+        return null;
+    }
+
+    const status = getTensorDrawerStatus(row, isReportsSynced);
+
+    return (
+        <Tooltip content={status.reason}>
+            {/* span wrapper lets the Tooltip attach to disabled buttons (Blueprint quirk) */}
+            <span className='perf-tensor-trigger-wrapper'>
+                <Button
+                    className='perf-tensor-trigger'
+                    disabled={!status.canOpen}
+                    icon={IconNames.FLOW_LINEAR}
+                    intent={Intent.PRIMARY}
+                    variant={ButtonVariant.MINIMAL}
+                    size={Size.SMALL}
+                    aria-label={`View tensor details for ${row.raw_op_code}`}
+                    data-testid={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
+                    onClick={() => onSelectRow(row)}
+                />
+            </span>
+        </Tooltip>
+    );
+};
+
+const renderPrimaryCell = (
+    row: TypedPerfTableRow,
+    column: ColumnDefinition,
+    operations: ReadonlyMap<number, OperationLabelSource> | undefined,
+    highlight: string | null | undefined,
+    isFirstOfOpRun: boolean,
+    npeFileByCallCount: ReadonlyMap<number, string> | null,
+    onOpenNpe: (file: string) => void,
+) => {
+    if (column.key !== ColumnKeys.GlobalCallCount) {
+        return formatCell(row, column, operations, highlight, isFirstOfOpRun);
+    }
+
+    const value = parseInt(String(row[column.key]), 10) || -1; // apparently npe is using 0 as a default value as opposed to no value.
+    const npeFile = npeFileByCallCount?.get(value);
+
+    if (npeFile === undefined) {
+        return null;
+    }
+
+    return (
+        <Tooltip content={`Launch NPE timeline for ${row.raw_op_code}`}>
+            <Button
+                icon={IconNames.Random}
+                onClick={() => onOpenNpe(npeFile)}
+                variant={ButtonVariant.MINIMAL}
+                className='graph-button'
+                aria-label={`Launch NPE timeline for ${row.raw_op_code}`}
+                data-testid={TEST_IDS.PERF_NPE_LINK}
+            />
+        </Tooltip>
+    );
+};
+
+interface PerfVirtualRowProps {
+    /** The row's position in the virtualiser's item list, read back by `measureRef`. */
+    index: number;
+    measureRef: (element: HTMLTableRowElement | null) => void;
+}
+
+interface PerfPrimaryRowProps extends PerfVirtualRowProps {
+    row: TypedPerfTableRow;
+    isFirstOfOpRun: boolean;
+    isSelected: boolean;
+    hasTensorDrawerTrigger: boolean;
+    isReportsSynced: boolean;
+    visibleColumns: ColumnDefinition[];
+    operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
+    filters: PerfTableFilters;
+    npeFileByCallCount: ReadonlyMap<number, string> | null;
+    onSelectRow: (row: TypedPerfTableRow) => void;
+    onOpenNpe: (file: string) => void;
+}
+
+function PerfPrimaryRowInner({
+    index,
+    measureRef,
+    row,
+    isFirstOfOpRun,
+    isSelected,
+    hasTensorDrawerTrigger,
+    isReportsSynced,
+    visibleColumns,
+    operationLabels,
+    filters,
+    npeFileByCallCount,
+    onSelectRow,
+    onOpenNpe,
+}: PerfPrimaryRowProps) {
+    return (
+        <tr
+            ref={measureRef}
+            data-index={index}
+            className={classNames({
+                'missing-data': row.raw_op_code.includes('MISSING'),
+                'signpost-op': row.op_type === OpType.SIGNPOST,
+                'is-selected': isSelected,
+            })}
+        >
+            <td className='cell'>
+                {hasTensorDrawerTrigger && (
+                    <PerfTensorDrawerTrigger
+                        row={row}
+                        isReportsSynced={isReportsSynced}
+                        onSelectRow={onSelectRow}
+                    />
+                )}
+            </td>
+            {visibleColumns.map((column) => (
+                <td
+                    key={column.key}
+                    className={classNames('cell', {
+                        'align-right': column.key === ColumnKeys.MathFidelity,
+                    })}
+                >
+                    {renderPrimaryCell(
+                        row,
+                        column,
+                        operationLabels,
+                        filters?.[column.key],
+                        isFirstOfOpRun,
+                        npeFileByCallCount,
+                        onOpenNpe,
+                    )}
+                </td>
+            ))}
+        </tr>
+    );
+}
+
+const PerfPrimaryRow = memo(PerfPrimaryRowInner);
+
+interface PerfComparisonRowProps extends PerfVirtualRowProps {
+    subRow: TypedPerfTableRow | undefined;
+    datasetIndex: number;
+    isSelected: boolean;
+    hasTensorDrawerTrigger: boolean;
+    isReportsSynced: boolean;
+    visibleColumns: ColumnDefinition[];
+    operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
+    filters: PerfTableFilters;
+    onSelectRow: (row: TypedPerfTableRow) => void;
+}
+
+function PerfComparisonRowInner({
+    index,
+    measureRef,
+    subRow,
+    datasetIndex,
+    isSelected,
+    hasTensorDrawerTrigger,
+    isReportsSynced,
+    visibleColumns,
+    operationLabels,
+    filters,
+    onSelectRow,
+}: PerfComparisonRowProps) {
+    return (
+        <tr
+            ref={measureRef}
+            data-index={index}
+            className={classNames(
+                {
+                    'missing-data': subRow?.raw_op_code?.includes('MISSING'),
+                    'signpost-op': subRow?.op_type === OpType.SIGNPOST,
+                    'is-selected': isSelected,
+                },
+                'comparison-row',
+                `pattern-${datasetIndex >= PATTERN_COUNT ? datasetIndex - PATTERN_COUNT : datasetIndex}`,
+            )}
+        >
+            <td className='cell'>
+                {hasTensorDrawerTrigger && subRow ? (
+                    <PerfTensorDrawerTrigger
+                        row={subRow}
+                        isReportsSynced={isReportsSynced}
+                        onSelectRow={onSelectRow}
+                    />
+                ) : null}
+            </td>
+            {visibleColumns.map((column) => (
+                <td
+                    key={column.key}
+                    className={classNames('cell', {
+                        'align-right': column.key === ColumnKeys.MathFidelity,
+                    })}
+                >
+                    {comparisonKeys.has(column.key) &&
+                        subRow &&
+                        formatCell(subRow, column, operationLabels, filters?.[column.key], true)}
+                </td>
+            ))}
+        </tr>
+    );
+}
+
+const PerfComparisonRow = memo(PerfComparisonRowInner);
+
+interface PerfAdviceRowProps extends PerfVirtualRowProps {
+    advice: string[];
+    columnCount: number;
+}
+
+function PerfAdviceRowInner({ index, measureRef, advice, columnCount }: PerfAdviceRowProps) {
+    return (
+        <tr
+            ref={measureRef}
+            data-index={index}
+        >
+            <td
+                colSpan={columnCount}
+                className='cell advice'
+            >
+                <ul>
+                    {advice.map((line, adviceIndex) => (
+                        <li key={`advice-${adviceIndex}`}>{line}</li>
+                    ))}
+                </ul>
+            </td>
+        </tr>
+    );
+}
+
+const PerfAdviceRow = memo(PerfAdviceRowInner);
+
+interface PerfSpacerRowProps {
+    height: number;
+    columnCount: number;
+}
+
+const PerfSpacerRow = ({ height, columnCount }: PerfSpacerRowProps) => (
+    <tr
+        className='perf-table-spacer'
+        aria-hidden
+    >
+        <td
+            colSpan={columnCount}
+            style={{ height }}
+        />
+    </tr>
+);
 
 const getCacheHitSummary = (cacheHits: number, recorded: number, unrecorded: number): string => {
     // A 0% would read as every repeat missing, so say there is nothing to divide instead.

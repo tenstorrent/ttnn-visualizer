@@ -25,6 +25,9 @@ import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 
+// jsdom lays nothing out, so render every row of the virtualised perf table.
+vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
+
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({
@@ -106,6 +109,24 @@ beforeEach(() => {
 });
 
 // #2084: with devices unmerged, each device's row of a linked op carries the same `op`.
+describe('PerfTable rows without a unique id', () => {
+    it('renders every row when normalisation placeholders share an id or have none', () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const placeholderWithoutId = baseRow({ id: null as unknown as number, raw_op_code: 'MISSING - Conv2d' });
+        const placeholderSharingId = baseRow({ id: matmulRow.id, raw_op_code: 'MISSING - Softmax' });
+
+        renderTable([matmulRow, placeholderWithoutId, placeholderSharingId, placeholderWithoutId]);
+
+        const rowTexts = Array.from(document.querySelectorAll('tbody tr')).map((row) => row.textContent);
+
+        expect(rowTexts).toHaveLength(4);
+        expect(rowTexts.filter((text) => text?.includes('MISSING - Conv2d'))).toHaveLength(2);
+        expect(rowTexts.some((text) => text?.includes('MISSING - Softmax'))).toBe(true);
+        expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+        consoleError.mockRestore();
+    });
+});
+
 describe('PerfTable per-device rows of one operation', () => {
     const l1Pressure = {
         l1_fullness_percent: 87.5,
