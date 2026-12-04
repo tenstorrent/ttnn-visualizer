@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 from dataclasses import fields
+from io import StringIO
 
 import matplotlib.pyplot as plt
 import pytest
@@ -79,7 +80,7 @@ def test_repeated_generations_leave_no_figure_open(monkeypatch):
     # Merged and per-device runs open their figure through different pyplot calls.
     for generation in range(_GENERATIONS):
         OpsPerformanceReportQueries._generate_report_uncached(
-            raw_csv,
+            StringIO(raw_csv),
             _options(
                 merge_devices=generation % 2 == 0,
                 hide_host_ops=generation % 3 == 0,
@@ -103,7 +104,7 @@ def test_repeated_generations_leave_no_figure_alive(monkeypatch):
     try:
         for generation in range(_GENERATIONS):
             OpsPerformanceReportQueries._generate_report_uncached(
-                raw_csv, _options(merge_devices=generation % 2 == 0)
+                StringIO(raw_csv), _options(merge_devices=generation % 2 == 0)
             )
         live_after = _live_figures()
     finally:
@@ -124,7 +125,9 @@ def test_a_failed_generation_closes_the_figure_it_opened(monkeypatch):
     open_before = plt.get_fignums()
 
     with pytest.raises(DataFormatError, match="plot failed"):
-        OpsPerformanceReportQueries._generate_report_uncached(raw_csv, _options())
+        OpsPerformanceReportQueries._generate_report_uncached(
+            StringIO(raw_csv), _options()
+        )
 
     assert plt.get_fignums() == open_before
 
@@ -139,7 +142,7 @@ def test_figures_open_before_generation_stay_open(monkeypatch):
     monkeypatch.setattr(perf_report, "plot_stacked_report", _plot)
     existing = plt.figure().number
 
-    OpsPerformanceReportQueries._generate_report_uncached(raw_csv, _options())
+    OpsPerformanceReportQueries._generate_report_uncached(StringIO(raw_csv), _options())
 
     assert plots
     assert plt.get_fignums() == [existing]
