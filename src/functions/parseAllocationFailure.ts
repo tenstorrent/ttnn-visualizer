@@ -29,6 +29,12 @@ const BANK_OUT_OF_MEMORY_PATTERN =
 const BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES_PATTERN =
     /Out of Memory: Not enough space after considering dependencies to allocate (\d+) B (\w+) across (\d+) banks \((\d+) B per bank\), bank size is (\d+) B \(allocated: (\d+) B, free: (\d+) B, largest free block: (\d+) B\)(?:\. After subtracting \d+ dependency range\(s\) and \d+ additional occupied range\(s\), (\d+) B remained placeable across \d+ window\(s\), largest (\d+) B)?/;
 
+// `tt_metal/impl/allocator/algorithms/free_list_opt.cpp`. Only an interleaved L1 buffer has an
+// address limit, so this names no buffer type. Only reports from tt-metal between its #30386
+// (the errors table) and #31987 (the limit equal to the L1 allocator's offset) can carry it.
+const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
+    /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
+
 // `tt_metal/impl/program/program.cpp`
 const CIRCULAR_BUFFERS_BEYOND_L1_PATTERN =
     /Statically allocated circular buffers on core range (.+?) grow to (\d+) B which is beyond max L1 size of (\d+) B/;
@@ -100,6 +106,19 @@ export const parseAllocationFailure = ({
             largestFreeBlockBytes: toNumber(largestFree),
             placeableBytes: toNumber(placeable),
             largestPlaceableBytes: toNumber(largest),
+        };
+    }
+
+    const limitMatch = message.match(BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN);
+
+    if (limitMatch) {
+        const [, addressLimit, allocatedAddress] = limitMatch;
+
+        return {
+            ...operation,
+            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+            addressLimit: Number(addressLimit),
+            allocatedAddress: Number(allocatedAddress),
         };
     }
 
@@ -175,6 +194,8 @@ export const getAllocationFailureSummary = (failure: AllocationFailure, showHex 
 
             return free;
         }
+        case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
+            return `Placed at ${getMemoryAddress(failure.allocatedAddress, showHex)}, below the interleaved L1 address limit at ${getMemoryAddress(failure.addressLimit, showHex)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
             return `Circular buffers on ${failure.coreRange} grow to ${formatBytes(failure.circularBufferRegionEnd)}, beyond the L1 size of ${formatBytes(failure.maxL1Bytes)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_CLASH:
@@ -216,7 +237,7 @@ const getBankFailureDiagnosis = (failure: BankAllocationFailure): AllocationFail
         if (failure.kind !== AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES) {
             // The plain error fires only when no free block is large enough; a block that ends
             // up here was outgrown by the request rounded up to the minimum allocation size.
-            // A block below the interleaved limit throws a different error.
+            // A block below the interleaved limit throws BELOW_INTERLEAVED_ADDRESS_LIMIT instead.
             return diagnose(
                 AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
                 `${fits}, but the allocator could not use it; the message does not say why.`,
@@ -263,6 +284,11 @@ export const getAllocationFailureDiagnosis = (
         case AllocationFailureKind.BANK_OUT_OF_MEMORY:
         case AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES:
             return getBankFailureDiagnosis(failure);
+        case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
+            return diagnose(
+                AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION,
+                `A free block could hold it, but the allocator placed it at ${getMemoryAddress(failure.allocatedAddress, showHex)}, ${formatBytes(failure.addressLimit - failure.allocatedAddress)} below the interleaved region, which starts at ${getMemoryAddress(failure.addressLimit, showHex)}: an interleaved L1 buffer may use only the interleaved region.`,
+            );
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
             return diagnose(
                 AllocationFailureReason.BEYOND_END_OF_L1,

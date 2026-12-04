@@ -86,6 +86,11 @@ def _messages() -> List[str]:
                     f"additional occupied range(s), {placeable} B remained placeable "
                     f"across 2 window(s), largest {largest_placeable} B"
                 )
+    # A gap that is not a whole KiB, and the lowest address, beside the usual case.
+    messages += [
+        f"Out of Memory: Cannot allocate at an address below 1048576. Allocation at {at}"
+        for at in (1015808, 1000000, 0)
+    ]
     messages += [
         "Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] "
         "grow to 1600000 B which is beyond max L1 size of 1499136 B",
@@ -119,6 +124,7 @@ DETAIL_PHRASES = [
     "free space inside the interleaved region",
     "so it may be short by more",
     "is also limited to the interleaved region",
+    "below the interleaved region",
     "past the end of L1",
     "overlap the L1 buffer at",
 ]
@@ -259,6 +265,7 @@ _FALLBACK_ERRORS = [
     "Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] grow "
     "to 1600000 B which is beyond max L1 size of 1499136 B",
     "Operation 'ttnn.add' started but never completed (likely crashed)",
+    "Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808",
 ]
 
 
@@ -342,8 +349,10 @@ def _operation(
 
 def _curated_fallback_runs() -> List[List[Dict]]:
     """Each retry rule once: in the window, at its edge, past it, kept in L1, a CB failure
-    with and without an L1 request, and a later failure overwriting an earlier one."""
+    with and without an L1 request, an interleaved address-limit failure with and without
+    a DRAM request, and a later failure overwriting an earlier one."""
     oom_l1, oom_dram, cb = _FALLBACK_ERRORS[0], _FALLBACK_ERRORS[1], _FALLBACK_ERRORS[2]
+    below_limit = _FALLBACK_ERRORS[4]
     # Unreadable shapes count as NaN, which equals nothing, so this output is no view.
     unreadable = {**_dram(10), "shape": "Shape([1 2])"}
     view_like = {
@@ -432,6 +441,14 @@ def _curated_fallback_runs() -> List[List[Dict]]:
         [
             _operation(1, "ttnn.matmul", [], oom_l1, "DRAM"),
             _operation(2, "ttnn.matmul", [_dram(7)]),
+        ],
+        [
+            _operation(1, "ttnn.matmul", [], below_limit),
+            _operation(2, "ttnn.matmul", [_dram(12)]),
+        ],
+        [
+            _operation(1, "ttnn.matmul", [], below_limit, "DRAM"),
+            _operation(2, "ttnn.matmul", [_dram(13)]),
         ],
         [
             _operation(1, "ttnn.matmul", [], oom_l1),
