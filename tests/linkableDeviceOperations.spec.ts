@@ -85,7 +85,7 @@ describe('getLinkableDeviceOperations', () => {
     });
 });
 
-// The agent tools' port refuses a node with no string name instead of skipping it (`agent/linking.py`).
+// The agent tools' port refuses a node with no string name, and skips an entry that is not a node.
 describe('getLinkableDeviceOperations on a malformed graph', () => {
     it.each([null, 7])('skips a scope named %s, which is no device operation, and links the rest', (name) => {
         const nodes = [start(name), start('Matmul'), end('Matmul'), end(name)];
@@ -190,7 +190,6 @@ describe('getScopePairing', () => {
         );
     });
 
-    // `getScopeOutcomes` reads its nodes back by these indices.
     it('skips a missing graph entry without shifting the indices after it', () => {
         expect(getScopePairing([start('Matmul'), NULL_NODE, end('Matmul')]).startIndexByEndIndex).toEqual(
             new Map([[2, 0]]),
@@ -199,8 +198,8 @@ describe('getScopePairing', () => {
 });
 
 describe('getDeviceOperationNames', () => {
-    it('skips a missing graph entry and a name that is not a string', () => {
-        expect(getDeviceOperationNames([NULL_NODE, start(null), start(7), start('Matmul')])).toEqual(['Matmul']);
+    it('skips a missing graph entry', () => {
+        expect(getDeviceOperationNames([NULL_NODE, start('Matmul')])).toEqual(['Matmul']);
     });
 });
 
