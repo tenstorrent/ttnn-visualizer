@@ -487,8 +487,9 @@ The first three apply only to an operation whose `total_percent` is at least 0.5
 move with a signpost range, over which tt-perf-report recomputes `total_percent`, as the
 view's move with its signpost filter. None applies to a signpost or a host operation.
 Whether a row is its program's first call is decided over the whole report, as
-`program_cache` decides it, even when a range is read: the view decides it over the rows it
-shows, so there a program first called before the window reads as first called inside it.
+`program_cache` decides it, even when a range is read. The view decides it over the report it
+loaded, whatever part of it the range slider shows; under a signpost filter that report is
+the window, so there a program first called before the window reads as first called inside it.
 
 `flag_basis.flagged_rows` counts each flag over every row the answer read — the whole
 report or the signpost range for `top_ops`, every row of the operation for

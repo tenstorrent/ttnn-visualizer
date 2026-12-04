@@ -545,7 +545,8 @@ const computeFooterTotals = (data: TypedPerfTableRow[], hideHostOps: boolean): P
 
         // The hit percentage is out of the repeats that recorded a result, as in `program_cache`
         // (`backend/ttnn_visualizer/agent/tools.py`). Unlike that tool, which reads the whole report,
-        // this counts the rows the table shows: the selected range after any active filters. #2169
+        // this counts the rows the table shows: the selected range after any active filters. Whether
+        // a row is a repeat is still decided over the loaded report, not the range. #2169 #2330
         const repeatCacheOutcome = getRepeatCacheOutcome(row);
 
         if (repeatCacheOutcome === RepeatCacheOutcome.UNRECORDED) {

@@ -140,7 +140,8 @@ export const enrichRowData = (
         };
     });
 
-    // Mark which rows are the first occurrence of each hash
+    // Mark which rows are the first occurrence of each hash. "First" is relative to the rows passed
+    // in, so callers pass a whole loaded report rather than a range of it.
     // Mirrored as `program_calls` in `backend/ttnn_visualizer/agent/perf_flags.py`.
     const hashFirstOccurrence = new Map<string | null, boolean>();
     for (const row of typedRows) {
