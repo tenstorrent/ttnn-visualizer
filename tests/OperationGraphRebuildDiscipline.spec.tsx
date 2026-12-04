@@ -1249,6 +1249,16 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         expectPannedClearOfDetails();
     });
 
+    it('pans a row picked again only as far as it needs, unlike Center', () => {
+        renderWithNodeInColumnBand('3', { withList: true });
+        fireEvent.click(slowestRow('3 matmul_c'));
+        setViewport.mockClear();
+
+        fireEvent.click(slowestRow('3 matmul_c'));
+
+        expectPannedClearOfDetails();
+    });
+
     // The list alone no longer spans the pane, so the graph below it takes clicks and drags. #2087
     describe('side column height', () => {
         it('stretches down the pane only while an op is selected', () => {
@@ -2005,13 +2015,15 @@ describe('OperationGraphReactFlow selection with no side column open', () => {
         expectPannedClearOfDetails();
     });
 
-    it('still pans when the selected operation is asked for again', () => {
+    it('still pans when the selected operation is clicked again', () => {
         // The selection doesn't change, so no commit follows to carry the pan.
         renderWithNodeInColumnBand('3');
         emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
         setViewport.mockClear();
 
-        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
 
         expectPannedClearOfDetails();
     });
@@ -2743,6 +2755,30 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         const centreY = (STORE_NODE.height / 2) * PANNED_ZOOM;
         expect(viewport.x + centreX).toBeCloseTo((PANE.width - SIDE_WIDTH) / 2, 5);
         expect(viewport.y + centreY).toBeCloseTo(TOOLBAR_HEIGHT + (PANE.height - TOOLBAR_HEIGHT) / 2, 5);
+    });
+
+    it("centres an already-visible node from the toolbar's Center button, as Recenter does", () => {
+        // Clear of the toolbar and the details, so the minimal reveal leaves it where it is. #2471
+        absolutePositionById.set('3', { x: 400, y: 800 });
+        renderGraph();
+        setViewport.mockClear();
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        expect(setViewport).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByLabelText('Recenter on operation 3'));
+        const recentred = firstPan();
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        const centred = firstPan();
+        expect(centred).toEqual(recentred);
+        expect(centred.zoom).toBe(PANNED_ZOOM);
+        const centreX = (400 + STORE_NODE.width / 2) * PANNED_ZOOM;
+        const centreY = (800 + STORE_NODE.height / 2) * PANNED_ZOOM;
+        expect(centred.x + centreX).toBeCloseTo((PANE.width - SIDE_WIDTH) / 2, 5);
+        expect(centred.y + centreY).toBeCloseTo(TOOLBAR_HEIGHT + (PANE.height - TOOLBAR_HEIGHT) / 2, 5);
     });
 
     it('holds the viewport across a rebuild', () => {
