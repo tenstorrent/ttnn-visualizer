@@ -55,6 +55,7 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     PerformanceReportNotLoadedException,
+    PerformanceSourceChanged,
     PerfReportExit,
 )
 from ttnn_visualizer.file_source import FileSource
@@ -3032,14 +3033,29 @@ def _generate_performance_report(
     # Opened as `read_text` read it, with the locale's encoding and universal
     # newlines, so every cell reads as it did when the whole text was held. #2333
     with csv_path.open() as csv_file:
+        # The file is read in several passes, not held whole, so it must be the one
+        # `source` names from open to the last read: a rewrite in place between two
+        # passes would join one capture's rows to another's cells. #2333
+        _require_unchanged(source, csv_file)
         try:
-            return OpsPerformanceReportQueries._generate_report_uncached(
+            report = OpsPerformanceReportQueries._generate_report_uncached(
                 csv_file, options
             )
         except PerfReportExit as e:
             # Named here, not in the cached generator, so its signature stays
             # (csv_file, options). The basename only: hosted error bodies reach users.
             raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
+        except DegradedPerformanceReport:
+            # A partial report is still served, so it must not mix captures either.
+            _require_unchanged(source, csv_file)
+            raise
+        _require_unchanged(source, csv_file)
+        return report
+
+
+def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
+    if FileSource.of(source.path, os.fstat(csv_file.fileno())) != source:
+        raise PerformanceSourceChanged(subject=Path(source.path).name)
 
 
 @lru_cache(maxsize=MAX_CACHED_PERFORMANCE_REPORTS)

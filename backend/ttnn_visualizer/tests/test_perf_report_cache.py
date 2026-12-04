@@ -12,8 +12,10 @@ import pytest
 from ttnn_visualizer.csv_queries import (
     MAX_CACHED_PERFORMANCE_REPORTS,
     REPORT_ROW_ID_OFFSET,
+    DegradedPerformanceReport,
     OpsPerformanceReportQueries,
 )
+from ttnn_visualizer.exceptions import PerformanceSourceChanged
 from ttnn_visualizer.models import Instance
 
 # Kernels before multigrain timestamps (Linux 6.13) stamp ctime from the coarse
@@ -199,7 +201,18 @@ def test_each_source_stat_field_participates_in_the_key(field, tmp_path, monkeyp
             return _StatWithOverride(result, overrides)
         return result
 
+    real_fstat = os.fstat
+    source_inode = real_stat(resolved_source).st_ino
+
+    def _fstat(descriptor):
+        # The build checks the open file is still `source`, so it sees the same.
+        result = real_fstat(descriptor)
+        if result.st_ino == source_inode:
+            return _StatWithOverride(result, overrides)
+        return result
+
     monkeypatch.setattr(Path, "stat", _stat)
+    monkeypatch.setattr(os, "fstat", _fstat)
 
     OpsPerformanceReportQueries.generate_report_json(instance)
     overrides[field] = getattr(real_stat(resolved_source), field) + 1
@@ -340,3 +353,46 @@ def test_a_degraded_dict_report_is_returned_rather_than_raised(tmp_path, monkeyp
 
     assert healthy["report"][0]["op_type"] == "tt_dnn_device"
     assert degraded == _as_degraded(healthy)
+
+
+def _rewrite_in_place_during_build(monkeypatch, source_path, outcome):
+    """A build that sees the CSV rewritten in place, as a profiler rerun does."""
+
+    def _build(cls, csv_file, options):
+        source_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Conv2d,extra\n")
+        return outcome()
+
+    monkeypatch.setattr(
+        OpsPerformanceReportQueries, "_generate_report_uncached", classmethod(_build)
+    )
+
+
+def _healthy():
+    return {"report": [], "stacked_report": [], "signposts": []}
+
+
+def _degraded():
+    raise DegradedPerformanceReport(_healthy())
+
+
+@pytest.mark.parametrize("outcome", [_healthy, _degraded])
+def test_a_csv_rewritten_during_the_build_is_refused(outcome, tmp_path, monkeypatch):
+    instance, source_path = _performance_source(tmp_path)
+    _rewrite_in_place_during_build(monkeypatch, source_path, outcome)
+
+    with pytest.raises(PerformanceSourceChanged, match="ops_perf_results.csv"):
+        OpsPerformanceReportQueries.generate_report_json(instance)
+
+
+def test_a_csv_rewritten_between_its_stat_and_open_is_refused(tmp_path, monkeypatch):
+    instance, source_path = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    source = OpsPerformanceReportQueries.report_source(instance)
+    source_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Conv2d,extra\n")
+    monkeypatch.setattr(
+        OpsPerformanceReportQueries, "report_source", staticmethod(lambda _: source)
+    )
+
+    with pytest.raises(PerformanceSourceChanged):
+        OpsPerformanceReportQueries.generate_report_json(instance)
+    assert calls == []
