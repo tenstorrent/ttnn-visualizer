@@ -17,8 +17,8 @@ the same answers from the same inputs.
 Graphs are held as the app reads them, after the `counter` rename, which
 `test_operation_summaries.py` pins through the route. Only inputs where the two sides
 are meant to agree: no frame on line 0 or past `2**31` (`call_site` reads those as no
-call site, where the app labels them), and no name or trace that is not a string
-(the app's functions assume one).
+call site, where the app labels them), and no trace that is not a string
+(`getCallSiteFrame` assumes one).
 
     pnpm run agent:parity-golden    <- regenerates tests/data/operationSummariesParity.json
 """
@@ -109,6 +109,15 @@ _CURATED_GRAPHS: List[List[Dict]] = [
     ],
     # A nameless end closes no named start.
     [_start(0, "BinaryDeviceOperation"), _end(1, None)],
+    # A name that is not a string is no device operation; the scope around it links.
+    [
+        _start(0, "BinaryDeviceOperation"),
+        {"id": 1, "node_type": "function_start", "params": {"name": None}},
+        {"id": 2, "node_type": "function_end", "params": {"name": None}},
+        {"id": 3, "node_type": "function_start", "params": {"name": 7}},
+        {"id": 4, "node_type": "function_end", "params": {"name": 7}},
+        _end(5, "BinaryDeviceOperation"),
+    ],
     # Params that are not an object, and a node with no id.
     [
         {"id": 0, "node_type": "function_start", "params": None},

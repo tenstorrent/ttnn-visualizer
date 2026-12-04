@@ -426,6 +426,34 @@ describe('report matching under a filtered performance tab', () => {
         expect(result.current.map(({ startNodeId }) => startNodeId)).toEqual([11, 10]);
     });
 
+    it.each([
+        ['a node named null', { node_type: 'function_start', params: { name: null } }],
+        ['a node named with a number', { node_type: 'function_end', params: { name: 7 } }],
+        ['a missing node', null as unknown as object],
+    ])('links the whole report past %s in one graph (#2481)', async (_label, badNode) => {
+        const operations = memoryOperations.map((operation, index) => {
+            const [start, end] = operation.device_operations;
+
+            return index === 0 ? { ...operation, device_operations: [start, badNode, end] } : operation;
+        });
+        const serveDefault = vi.mocked(axiosInstance.get).getMockImplementation()!;
+
+        vi.mocked(axiosInstance.get).mockImplementation((url, config) =>
+            url.includes(Endpoints.OPERATION_SUMMARIES)
+                ? Promise.resolve({ data: toOperationSummariesResponse(operations) })
+                : serveDefault(url, config),
+        );
+
+        const { result } = renderWithView(
+            () => useGetDeviceOperationListPerf(),
+            [[activeProfilerReportAtom, ACTIVE_REPORT]],
+        );
+
+        await waitFor(() => expect(result.current).toHaveLength(DEVICE_OP_NAMES.length));
+
+        expect(result.current.map(({ perfData }) => perfData?.raw_op_code)).toEqual(DEVICE_OP_NAMES);
+    });
+
     describe('a failed launch followed by a same-named retry', () => {
         const OUT_OF_MEMORY =
             'Out of Memory: Not enough space to allocate 3276800 B L1 buffer across 4 banks, where each bank needs to store 819200 B, but bank size is only 1382720 B';

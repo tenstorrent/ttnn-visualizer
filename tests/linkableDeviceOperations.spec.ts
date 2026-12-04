@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     getAbortReason,
+    getDeviceOperationNames,
     getLinkableDeviceOperations,
     getScopePairing,
 } from '../src/functions/linkableDeviceOperations';
@@ -13,13 +14,15 @@ import { DeviceOperationNodeEnd, Node, NodeType } from '../src/model/APIData';
 // `TestFailedDeviceOperations` in `backend/ttnn_visualizer/tests/test_agent_linking.py`
 // restates these cases for the agent tools' port. Add a case there too.
 
-const start = (name: string): Node => ({ node_type: NodeType.function_start, params: { name } }) as unknown as Node;
+const start = (name: unknown): Node => ({ node_type: NodeType.function_start, params: { name } }) as unknown as Node;
 
-const end = (name: string, aborted?: string | boolean): Node =>
+const end = (name: unknown, aborted?: string | boolean): Node =>
     ({
         node_type: NodeType.function_end,
         params: aborted === undefined ? { name } : { name, aborted },
     }) as unknown as Node;
+
+const NULL_NODE = null as unknown as Node;
 
 const both = (nodes: Node[]) => {
     const { starts, ends } = getLinkableDeviceOperations(nodes);
@@ -79,6 +82,19 @@ describe('getLinkableDeviceOperations', () => {
 
     it('returns nothing for a missing graph', () => {
         expect(getLinkableDeviceOperations(undefined)).toEqual({ starts: [], ends: [] });
+    });
+});
+
+// The agent tools' port refuses a node with no string name instead of skipping it (`agent/linking.py`).
+describe('getLinkableDeviceOperations on a malformed graph', () => {
+    it.each([null, 7])('skips a scope named %s, which is no device operation, and links the rest', (name) => {
+        const nodes = [start(name), start('Matmul'), end('Matmul'), end(name)];
+
+        expect(both(nodes)).toEqual({ starts: ['Matmul'], ends: ['Matmul'] });
+    });
+
+    it('skips a missing graph entry', () => {
+        expect(both([start('Matmul'), NULL_NODE, end('Matmul')])).toEqual({ starts: ['Matmul'], ends: ['Matmul'] });
     });
 });
 
@@ -172,6 +188,19 @@ describe('getScopePairing', () => {
         expect(getScopePairing([end('Stray', 'true'), start('Matmul'), end('Matmul')]).startIndexByEndIndex).toEqual(
             new Map([[2, 1]]),
         );
+    });
+
+    // `getScopeOutcomes` reads its nodes back by these indices.
+    it('skips a missing graph entry without shifting the indices after it', () => {
+        expect(getScopePairing([start('Matmul'), NULL_NODE, end('Matmul')]).startIndexByEndIndex).toEqual(
+            new Map([[2, 0]]),
+        );
+    });
+});
+
+describe('getDeviceOperationNames', () => {
+    it('skips a missing graph entry and a name that is not a string', () => {
+        expect(getDeviceOperationNames([NULL_NODE, start(null), start(7), start('Matmul')])).toEqual(['Matmul']);
     });
 });
 

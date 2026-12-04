@@ -18,8 +18,8 @@ export const isMemoryReportLinked = <T>(
 // See `DeviceOperationEndParams.aborted`. `scope_outcomes.py` reads it the same way.
 const ABORTED_PARAM_VALUE = 'true';
 
-// Graph params come straight from the capture, so `params` is guarded despite its type.
-const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => node.params?.name;
+// Graphs come straight from the capture, so nodes, `params` and names are guarded despite their types.
+const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): unknown => node.params?.name;
 
 const isAbortedEnd = (node: DeviceOperationNodeEnd): boolean => {
     const aborted = node.params?.aborted;
@@ -43,17 +43,17 @@ export interface ScopePairing {
  * `backend/ttnn_visualizer/agent/scope_outcomes.py`.
  */
 export const getScopePairing = (nodes: Node[]): ScopePairing => {
-    const openStarts: { name: string | undefined; index: number }[] = [];
+    const openStarts: { name: unknown; index: number }[] = [];
     const startIndexByEndIndex = new Map<number, number>();
     const abortedEndIndices = new Set<number>();
 
     nodes.forEach((node, index) => {
-        if (node.node_type === NodeType.function_start) {
+        if (node?.node_type === NodeType.function_start) {
             openStarts.push({ name: getNodeName(node), index });
             return;
         }
 
-        if (node.node_type !== NodeType.function_end) {
+        if (node?.node_type !== NodeType.function_end) {
             return;
         }
 
@@ -118,14 +118,14 @@ const getLinkableScopes = (
     const scopes: LinkableDeviceOperation[] = [];
 
     nodes.forEach((node, index) => {
-        if (node.node_type !== nodeType) {
+        if (node?.node_type !== nodeType) {
             return;
         }
 
         const name = getNodeName(node);
         const startIndex = getStartIndex(index);
 
-        if (name !== undefined && isDeviceOperation(name) && startIndex !== undefined) {
+        if (typeof name === 'string' && isDeviceOperation(name) && startIndex !== undefined) {
             scopes.push({ name, startNodeId: nodes[startIndex].id });
         }
     });
@@ -193,7 +193,7 @@ export const getDeviceOperationNames = (nodes: Node[] | null | undefined): strin
     }
 
     return nodes.flatMap((node) => {
-        if (node.node_type !== NodeType.function_start) {
+        if (node?.node_type !== NodeType.function_start) {
             return [];
         }
 
