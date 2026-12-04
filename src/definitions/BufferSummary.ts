@@ -13,6 +13,7 @@ export enum TAB_IDS {
     L1 = 'L1',
     DRAM = 'DRAM',
     PEAK = 'peak',
+    ALLOCATION_SIZES = 'allocation-sizes',
 }
 
 export enum ColumnKeys {

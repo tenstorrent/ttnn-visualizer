@@ -174,16 +174,16 @@ $row-background: $tt-grey-2;
         background-color: $tt-grey-6;
 
         &.tag-l1 {
-            background-color: $tt-yellow-accent;
+            background-color: var(--buffer-type-l1);
         }
 
         &.tag-dram {
             color: $tt-white;
-            background-color: $tt-teal-shade;
+            background-color: var(--buffer-type-dram);
         }
 
         &.tag-l1-small {
-            background-color: $tt-yellow-tint-1;
+            background-color: var(--buffer-type-l1-small);
         }
     }
 }

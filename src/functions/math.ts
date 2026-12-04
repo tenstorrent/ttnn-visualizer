@@ -197,6 +197,8 @@ export const getCoresInRangeList = (rangeString: string): CoreCoordList => {
 
 export const getCoresInRange = (rangeString: string): number => getCoresInRangeList(rangeString).length;
 
+export const BINARY_SIZE_UNITS: readonly string[] = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+
 /**
  * Convert bytes to human-readable format using binary units (1024-based)
  * Appropriate for memory sizes (L1, DRAM, etc.) as memory is organized in powers of 2
@@ -207,26 +209,24 @@ export const getCoresInRange = (rangeString: string): number => getCoresInRangeL
  * @example convertBytes(22370304) // "21.33 MiB"
  */
 export const formatMemorySize = (bytes: number | undefined, decimals = 0): string => {
-    const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-
     if (bytes === undefined) {
         return 'N/A';
     }
 
     if (bytes === 0) {
-        return `0 ${sizes[0]}`;
+        return `0 ${BINARY_SIZE_UNITS[0]}`;
     }
 
     if (bytes < 1) {
-        return `${formatSize(bytes, decimals)} ${sizes[0]}`;
+        return `${formatSize(bytes, decimals)} ${BINARY_SIZE_UNITS[0]}`;
     }
 
-    const maxIndex = sizes.length - 1;
+    const maxIndex = BINARY_SIZE_UNITS.length - 1;
     const denominationIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), maxIndex);
     const fractionDigits = denominationIndex > 1 ? 2 : decimals; // MiB and up always requires decimals
     const value = formatSize(bytes / 1024 ** denominationIndex, fractionDigits);
 
-    return `${value} ${sizes[denominationIndex]}`;
+    return `${value} ${BINARY_SIZE_UNITS[denominationIndex]}`;
 };
 
 // Formats a memory address to a string with optional hex formatting
