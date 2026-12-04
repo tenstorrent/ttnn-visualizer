@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useAtomValue } from 'jotai';
+import { useLocation } from 'react-router';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { BoundType, ColumnKeys } from '../src/definitions/PerfTable';
@@ -13,6 +14,7 @@ import { PERF_HEURISTIC_FLAG_DEFINITIONS, PerfHeuristicFlag } from '../src/defin
 import { HIGH_DISPATCH_THRESHOLD_US, OpType } from '../src/definitions/Performance';
 import { OperationCategories } from '../src/definitions/StackedPerfTable';
 import { TEST_IDS } from '../src/definitions/TestIds';
+import ROUTES from '../src/definitions/Routes';
 import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import { hiddenPerfTableColumnsAtom, selectedPerfRowIdAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
@@ -69,6 +71,7 @@ interface RenderTableOptions {
     hiddenColumns?: ColumnKeys[];
     hiliteHighDispatch?: boolean;
     hasL1PressureData?: boolean;
+    provideMatmulAdvice?: boolean;
 }
 
 function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}) {
@@ -78,6 +81,7 @@ function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}
         hiddenColumns = [],
         hiliteHighDispatch = false,
         hasL1PressureData = false,
+        provideMatmulAdvice = false,
     } = options;
 
     return render(
@@ -86,7 +90,7 @@ function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}
                 data={rows}
                 comparisonData={comparisonData}
                 filters={null}
-                provideMatmulAdvice={false}
+                provideMatmulAdvice={provideMatmulAdvice}
                 hiliteHighDispatch={hiliteHighDispatch}
                 reportFolderName='unit-test'
                 maxCores={DEFAULT_MAX_CORES}
@@ -108,25 +112,59 @@ beforeEach(() => {
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
 });
 
-// #2084: with devices unmerged, each device's row of a linked op carries the same `op`.
 describe('PerfTable rows without a unique id', () => {
     it('renders every row when normalisation placeholders share an id or have none', () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
         const placeholderWithoutId = baseRow({ id: null as unknown as number, raw_op_code: 'MISSING - Conv2d' });
         const placeholderSharingId = baseRow({ id: matmulRow.id, raw_op_code: 'MISSING - Softmax' });
 
-        renderTable([matmulRow, placeholderWithoutId, placeholderSharingId, placeholderWithoutId]);
+        try {
+            renderTable([matmulRow, placeholderWithoutId, placeholderSharingId, placeholderWithoutId]);
 
-        const rowTexts = Array.from(document.querySelectorAll('tbody tr')).map((row) => row.textContent);
+            const rowTexts = Array.from(document.querySelectorAll('tbody tr')).map((row) => row.textContent);
 
-        expect(rowTexts).toHaveLength(4);
-        expect(rowTexts.filter((text) => text?.includes('MISSING - Conv2d'))).toHaveLength(2);
-        expect(rowTexts.some((text) => text?.includes('MISSING - Softmax'))).toBe(true);
-        expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
-        consoleError.mockRestore();
+            expect(rowTexts).toHaveLength(4);
+            expect(rowTexts.filter((text) => text?.includes('MISSING - Conv2d'))).toHaveLength(2);
+            expect(rowTexts.some((text) => text?.includes('MISSING - Softmax'))).toBe(true);
+            expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+        } finally {
+            // A failed assertion must not leave console.error muted for the rest of the file.
+            consoleError.mockRestore();
+        }
     });
 });
 
+describe('PerfTable Matmul advice', () => {
+    const adviceMatmul = baseRow({ id: 1, raw_op_code: 'Matmul', op: 11, advice: ['Use more cores', 'Try bfloat8_b'] });
+    const softmax = baseRow({ id: 2, raw_op_code: 'Softmax', op: 12, advice: ['Unused'] });
+    const comparisonMatmul = baseRow({ id: 1, raw_op_code: 'Matmul', op: 11 });
+    const comparisonSoftmax = baseRow({ id: 2, raw_op_code: 'Softmax', op: 12 });
+
+    it('follows a Matmul row and its comparison rows with its advice, across every column', () => {
+        renderTable([adviceMatmul, softmax], {
+            provideMatmulAdvice: true,
+            comparisonData: [[comparisonMatmul, comparisonSoftmax]],
+        });
+
+        const bodyRows = Array.from(document.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+        const adviceCell = bodyRows[2].querySelector<HTMLTableCellElement>('td.advice')!;
+        const columnCount = document.querySelectorAll('thead th').length;
+
+        expect(bodyRows).toHaveLength(5);
+        expect(bodyRows[1]).toHaveClass('comparison-row');
+        expect(adviceCell.colSpan).toBe(columnCount);
+        expect(
+            within(adviceCell)
+                .getAllByRole('listitem')
+                .map((item) => item.textContent),
+        ).toEqual(['Use more cores', 'Try bfloat8_b']);
+        expect(bodyRows[3]).toHaveTextContent('Softmax');
+        expect(bodyRows[4]).toHaveClass('comparison-row');
+        expect(document.querySelectorAll('td.advice')).toHaveLength(1);
+    });
+});
+
+// #2084: with devices unmerged, each device's row of a linked op carries the same `op`.
 describe('PerfTable per-device rows of one operation', () => {
     const l1Pressure = {
         l1_fullness_percent: 87.5,
@@ -900,6 +938,32 @@ describe('PerfTable NPE timeline link', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_NPE_LINK)).toBeNull();
     });
 
+    it('opens the matching NPE timeline when the link is clicked', () => {
+        (useGetNPEManifest as Mock).mockReturnValue({
+            data: [{ global_call_count: 2049, file: '_ID2049.npeviz.zst' }],
+            error: null,
+        });
+
+        render(
+            <TestProviders>
+                <PerfTable
+                    data={[npeRow(2049)]}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+                <LocationProbe />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Launch NPE timeline for Matmul' }));
+
+        expect(screen.getByTestId('location-probe')).toHaveTextContent(`${ROUTES.NPE}/_ID2049.npeviz.zst`);
+    });
+
     it('never matches a zero global call count, which NPE uses as "no value"', () => {
         // `parseInt(...) || -1` maps 0 to -1 deliberately, so a manifest entry of 0
         // must not light up every unnumbered row. Pinned in both directions because
@@ -914,6 +978,12 @@ describe('PerfTable NPE timeline link', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_NPE_LINK)).toBeNull();
     });
 });
+
+function LocationProbe() {
+    const { pathname } = useLocation();
+
+    return <span data-testid='location-probe'>{pathname}</span>;
+}
 
 function SelectedRowProbe() {
     const selected = useAtomValue(selectedPerfRowIdAtom);

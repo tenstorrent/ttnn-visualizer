@@ -5,13 +5,14 @@
 // Runs the real virtualiser, unlike the other perf table specs, so it says how many rows mount.
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
-import { OpType } from '../src/definitions/Performance';
+import { OpType, PERF_TABLE_OVERSCAN } from '../src/definitions/Performance';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { formatCell } from '../src/functions/perfFunctions';
+import SortableHeaderLabel from '../src/components/performance/SortableHeaderLabel';
 import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
 import { TestProviders } from './helpers/TestProviders';
@@ -33,10 +34,16 @@ vi.mock('../src/functions/perfFunctions', async (importOriginal) => {
     return { ...original, formatCell: vi.fn(original.formatCell) };
 });
 
+// Counts header renders, so a test can tell whether a scroll re-rendered more than the body.
+vi.mock('../src/components/performance/SortableHeaderLabel', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/components/performance/SortableHeaderLabel')>();
+
+    return { default: vi.fn(original.default) };
+});
+
 const ROW_COUNT = 1_000;
 const VIEWPORT_HEIGHT = 600;
 const ROW_HEIGHT = 30;
-const OVERSCAN = 10;
 
 const makeRow = (id: number): TypedPerfTableRow =>
     ({
@@ -101,12 +108,35 @@ const renderTable = () =>
 
 const getDataRows = () => Array.from(document.querySelectorAll('tbody tr:not(.perf-table-spacer)'));
 
+const getSpacerHeights = () =>
+    Array.from(document.querySelectorAll<HTMLTableRowElement>('tbody tr.perf-table-spacer'), (spacer) =>
+        parseFloat(spacer.querySelector('td')!.style.height),
+    );
+
+// The op code is shared, so a row's trigger is told apart by the row it sits in.
+const getRowIds = () =>
+    getDataRows().map((row) => Number(within(row as HTMLElement).getAllByRole('cell')[1].textContent));
+
+const scrollTo = (scrollTop: number) => {
+    const region = screen.getByRole('region', { name: 'Performance table' });
+
+    act(() => {
+        region.scrollTop = scrollTop;
+        fireEvent.scroll(region);
+    });
+};
+
+const selectRow = (position: number) =>
+    fireEvent.click(
+        within(getDataRows()[position] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON),
+    );
+
 describe('PerfTable virtualisation', () => {
     it('mounts only the rows in and near the viewport', () => {
         renderTable();
 
         const dataRows = getDataRows();
-        const maxRenderedRows = Math.ceil(VIEWPORT_HEIGHT / ROW_HEIGHT) + 2 * OVERSCAN;
+        const maxRenderedRows = Math.ceil(VIEWPORT_HEIGHT / ROW_HEIGHT) + 2 * PERF_TABLE_OVERSCAN;
 
         expect(dataRows.length).toBeGreaterThan(0);
         expect(dataRows.length).toBeLessThanOrEqual(maxRenderedRows);
@@ -131,5 +161,63 @@ describe('PerfTable virtualisation', () => {
 
         expect(getDataRows()[0]).toHaveClass('is-selected');
         expect(reRenderedRowIds).toEqual(new Set([ROWS[0].id]));
+    });
+
+    it('moves a re-render from the old selected row to the new one only', () => {
+        renderTable();
+        selectRow(0);
+
+        (formatCell as Mock).mockClear();
+        selectRow(1);
+
+        const reRenderedRowIds = new Set((formatCell as Mock).mock.calls.map(([row]) => row.id));
+        const [firstRow, secondRow] = getDataRows();
+
+        expect(reRenderedRowIds).toEqual(new Set([ROWS[0].id, ROWS[1].id]));
+        expect(firstRow).not.toHaveClass('is-selected');
+        expect(secondRow).toHaveClass('is-selected');
+    });
+
+    it('mounts later rows behind a top spacer when scrolled', () => {
+        renderTable();
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        const [topSpacerHeight] = getSpacerHeights();
+
+        expect(getSpacerHeights()).toHaveLength(2);
+        expect(topSpacerHeight).toBeGreaterThan(0);
+        expect(getRowIds()[0]).toBeGreaterThan(400);
+    });
+
+    it('re-renders only the body, not the header, when the window moves', () => {
+        renderTable();
+
+        (SortableHeaderLabel as Mock).mockClear();
+        (formatCell as Mock).mockClear();
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(formatCell).toHaveBeenCalled();
+        expect(SortableHeaderLabel).not.toHaveBeenCalled();
+    });
+
+    it('keeps a selected row selected when it scrolls out of view and back', () => {
+        renderTable();
+        selectRow(0);
+
+        scrollTo(ROW_HEIGHT * 500);
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+
+        scrollTo(0);
+        expect(getRowIds()[0]).toBe(ROWS[0].id);
+        expect(getDataRows()[0]).toHaveClass('is-selected');
+    });
+
+    it('keeps the spacer rows out of the accessibility tree', () => {
+        renderTable();
+
+        const bodyRows = within(document.querySelector('tbody')!).getAllByRole('row');
+
+        expect(bodyRows).toHaveLength(getDataRows().length);
     });
 });

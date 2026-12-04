@@ -4,8 +4,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { createRef } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import PerfTableFrame from '../src/components/performance/PerfTableFrame';
 
 const BODY = (
@@ -40,11 +39,11 @@ describe('PerfTableFrame', () => {
         expect(region.scrollTop).toBe(0);
     });
 
-    it('hands a caller its scroll box and still resets it', () => {
-        const scrollRef = createRef<HTMLDivElement>();
-        const { rerender } = render(
+    it('hands a caller its scroll box, still resets it, and takes it back on unmount', () => {
+        const onScrollBoxChange = vi.fn();
+        const { rerender, unmount } = render(
             <PerfTableFrame
-                scrollRef={scrollRef}
+                onScrollBoxChange={onScrollBoxChange}
                 scrollResetKey={[1]}
             >
                 {BODY}
@@ -52,17 +51,20 @@ describe('PerfTableFrame', () => {
         );
         const region = screen.getByRole('region', { name: 'Performance table' });
 
-        expect(scrollRef.current).toBe(region);
+        expect(onScrollBoxChange).toHaveBeenLastCalledWith(region);
 
         region.scrollTop = 500;
         rerender(
             <PerfTableFrame
-                scrollRef={scrollRef}
+                onScrollBoxChange={onScrollBoxChange}
                 scrollResetKey={[2]}
             >
                 {BODY}
             </PerfTableFrame>,
         );
         expect(region.scrollTop).toBe(0);
+
+        unmount();
+        expect(onScrollBoxChange).toHaveBeenLastCalledWith(null);
     });
 });

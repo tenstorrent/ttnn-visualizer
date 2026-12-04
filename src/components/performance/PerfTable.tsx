@@ -8,10 +8,10 @@ import classNames from 'classnames';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
 import { VirtualItem, useVirtualizer } from '@tanstack/react-virtual';
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import 'styles/components/PerfReport.scss';
-import { OpType, PATTERN_COUNT } from '../../definitions/Performance';
+import { OpType, PATTERN_COUNT, PERF_TABLE_OVERSCAN } from '../../definitions/Performance';
 import {
     ColumnDefinition,
     ColumnKeys,
@@ -232,90 +232,14 @@ const PerformanceTable = ({
         [tableFields, comparisonDataTableFields, provideMatmulAdvice, firstRowOfOpRun],
     );
 
-    const scrollRef = useRef<HTMLDivElement | null>(null);
+    // State, not a ref: the body's virtualiser reads the box, and only a re-render hands it a new one.
+    const [scrollBox, setScrollBox] = useState<HTMLDivElement | null>(null);
 
-    // Stable per item list: the virtualiser re-derives every item's measurement when these change.
-    const estimateSize = useCallback((index: number) => ESTIMATED_ROW_HEIGHT[displayItems[index].kind], [displayItems]);
-    const getItemKey = useCallback((index: number) => displayItems[index].key, [displayItems]);
-
-    // TanStack Virtual's returned methods are not memoisable by the React compiler, a known
-    // limitation; `measureElement` is still a stable instance method, which the memoised rows rely on.
-    // eslint-disable-next-line react-hooks/incompatible-library
-    const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
-        count: displayItems.length,
-        getScrollElement: () => scrollRef.current,
-        estimateSize,
-        getItemKey,
-        overscan: 10,
-    });
-
-    const renderedItems = virtualizer.getVirtualItems();
-    useLockedColumnWidths({
-        scrollRef,
-        layoutKey: [reportFolderName, comparisonData?.length ?? 0, ...visibleColumns.map((column) => column.key)].join(
-            '|',
-        ),
-        // Before the virtualiser has a measured viewport it mounts almost no rows.
-        isReady:
-            !isLoading && data?.length > 0 && (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
-        renderedRowsKey: `${displayItems.length}:${renderedItems[0]?.index}-${renderedItems.at(-1)?.index}`,
-    });
-
-    const renderDisplayItem = (virtualItem: VirtualItem) => {
-        const item = displayItems[virtualItem.index];
-
-        if (item.kind === PerfDisplayItemKind.Primary) {
-            return (
-                <PerfPrimaryRow
-                    key={item.key}
-                    index={virtualItem.index}
-                    measureRef={virtualizer.measureElement}
-                    row={item.row}
-                    isFirstOfOpRun={item.isFirstOfOpRun}
-                    isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
-                    hasTensorDrawerTrigger={isPrimaryActiveReport}
-                    isReportsSynced={isReportsSynced}
-                    visibleColumns={visibleColumns}
-                    operationLabels={operationLabels}
-                    filters={filters}
-                    npeFileByCallCount={npeFileByCallCount}
-                    onSelectRow={selectRow}
-                    onOpenNpe={openNpeTimeline}
-                />
-            );
-        }
-
-        if (item.kind === PerfDisplayItemKind.Comparison) {
-            const isActiveReportRow = item.datasetIndex === activeReportComparisonIndex;
-
-            return (
-                <PerfComparisonRow
-                    key={item.key}
-                    index={virtualItem.index}
-                    measureRef={virtualizer.measureElement}
-                    subRow={item.subRow}
-                    datasetIndex={item.datasetIndex}
-                    isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
-                    hasTensorDrawerTrigger={isActiveReportRow}
-                    isReportsSynced={isReportsSynced}
-                    visibleColumns={visibleColumns}
-                    operationLabels={operationLabels}
-                    filters={filters}
-                    onSelectRow={selectRow}
-                />
-            );
-        }
-
-        return (
-            <PerfAdviceRow
-                key={item.key}
-                index={virtualItem.index}
-                measureRef={virtualizer.measureElement}
-                advice={item.row.advice}
-                columnCount={visibleColumns.length + 1}
-            />
-        );
-    };
+    const layoutKey = [
+        reportFolderName,
+        comparisonData?.length ?? 0,
+        ...visibleColumns.map((column) => column.key),
+    ].join('|');
 
     const renderTable = () => {
         if (isLoading) {
@@ -335,16 +259,10 @@ const PerformanceTable = ({
             );
         }
 
-        const virtualItems = renderedItems;
-        // Spacers stand in for the rows outside the window; a transform on `tbody` would carry
-        // the sticky header cells with it.
-        const paddingTop = virtualItems[0]?.start ?? 0;
-        const paddingBottom = virtualizer.getTotalSize() - (virtualItems.at(-1)?.end ?? 0);
-
         return (
             <PerfTableFrame
                 scrollResetKey={tableFields}
-                scrollRef={scrollRef}
+                onScrollBoxChange={setScrollBox}
             >
                 {/* Sized by useLockedColumnWidths once the first rows have rendered. */}
                 <colgroup>
@@ -392,21 +310,20 @@ const PerformanceTable = ({
                     </tr>
                 </thead>
 
-                <tbody>
-                    {paddingTop > 0 && (
-                        <PerfSpacerRow
-                            height={paddingTop}
-                            columnCount={visibleColumns.length + 1}
-                        />
-                    )}
-                    {virtualItems.map(renderDisplayItem)}
-                    {paddingBottom > 0 && (
-                        <PerfSpacerRow
-                            height={paddingBottom}
-                            columnCount={visibleColumns.length + 1}
-                        />
-                    )}
-                </tbody>
+                <PerfVirtualTableBody
+                    scrollBox={scrollBox}
+                    displayItems={displayItems}
+                    layoutKey={layoutKey}
+                    visibleColumns={visibleColumns}
+                    selectedPerfRowId={selectedPerfRowId}
+                    activeReportComparisonIndex={activeReportComparisonIndex}
+                    isReportsSynced={isReportsSynced}
+                    operationLabels={operationLabels}
+                    filters={filters}
+                    npeFileByCallCount={npeFileByCallCount}
+                    onSelectRow={selectRow}
+                    onOpenNpe={openNpeTimeline}
+                />
 
                 <tfoot className='table-footer'>
                     <tr>
@@ -467,26 +384,26 @@ const PerformanceTable = ({
 };
 
 enum PerfDisplayItemKind {
-    Primary = 'primary',
-    Comparison = 'comparison',
-    Advice = 'advice',
+    PRIMARY = 'primary',
+    COMPARISON = 'comparison',
+    ADVICE = 'advice',
 }
 
 type PerfDisplayItem =
-    | { kind: PerfDisplayItemKind.Primary; key: string; row: TypedPerfTableRow; isFirstOfOpRun: boolean }
+    | { kind: PerfDisplayItemKind.PRIMARY; key: string; row: TypedPerfTableRow; isFirstOfOpRun: boolean }
     | {
-          kind: PerfDisplayItemKind.Comparison;
+          kind: PerfDisplayItemKind.COMPARISON;
           key: string;
           subRow: TypedPerfTableRow | undefined;
           datasetIndex: number;
       }
-    | { kind: PerfDisplayItemKind.Advice; key: string; row: TypedPerfTableRow };
+    | { kind: PerfDisplayItemKind.ADVICE; key: string; row: TypedPerfTableRow };
 
 // First guesses only: every rendered row is measured, since flag chips and pre-wrap cells wrap.
 const ESTIMATED_ROW_HEIGHT: Record<PerfDisplayItemKind, number> = {
-    [PerfDisplayItemKind.Primary]: 34,
-    [PerfDisplayItemKind.Comparison]: 21,
-    [PerfDisplayItemKind.Advice]: 60,
+    [PerfDisplayItemKind.PRIMARY]: 34,
+    [PerfDisplayItemKind.COMPARISON]: 21,
+    [PerfDisplayItemKind.ADVICE]: 60,
 };
 
 // One item per rendered `<tr>`, so each can be measured on its own: a primary row, its
@@ -511,7 +428,7 @@ const buildDisplayItems = (
         }
 
         items.push({
-            kind: PerfDisplayItemKind.Primary,
+            kind: PerfDisplayItemKind.PRIMARY,
             key: rowKey,
             row,
             isFirstOfOpRun: row.op === undefined || firstRowOfOpRun.has(row),
@@ -519,7 +436,7 @@ const buildDisplayItems = (
 
         comparisonDataTableFields.forEach((dataset, datasetIndex) => {
             items.push({
-                kind: PerfDisplayItemKind.Comparison,
+                kind: PerfDisplayItemKind.COMPARISON,
                 key: `${rowKey}-comparison-${datasetIndex}`,
                 subRow: dataset[index],
                 datasetIndex,
@@ -527,12 +444,153 @@ const buildDisplayItems = (
         });
 
         if (provideMatmulAdvice && row.op_code.includes('Matmul')) {
-            items.push({ kind: PerfDisplayItemKind.Advice, key: `${rowKey}-advice`, row });
+            items.push({ kind: PerfDisplayItemKind.ADVICE, key: `${rowKey}-advice`, row });
         }
     });
 
     return items;
 };
+
+interface PerfVirtualTableBodyProps {
+    scrollBox: HTMLDivElement | null;
+    displayItems: PerfDisplayItem[];
+    /** Changes when the columns or the report change, which takes new column widths. */
+    layoutKey: string;
+    visibleColumns: ColumnDefinition[];
+    selectedPerfRowId: number | null;
+    activeReportComparisonIndex: number | null;
+    isReportsSynced: boolean;
+    operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
+    filters: PerfTableFilters;
+    npeFileByCallCount: ReadonlyMap<number, string> | null;
+    onSelectRow: (row: TypedPerfTableRow) => void;
+    onOpenNpe: (file: string) => void;
+}
+
+// Holds the virtualiser apart from the table: it re-renders whenever the window of rows moves,
+// which would otherwise re-render the header, footer and every panel beside the table.
+function PerfVirtualTableBodyInner({
+    scrollBox,
+    displayItems,
+    layoutKey,
+    visibleColumns,
+    selectedPerfRowId,
+    activeReportComparisonIndex,
+    isReportsSynced,
+    operationLabels,
+    filters,
+    npeFileByCallCount,
+    onSelectRow,
+    onOpenNpe,
+}: PerfVirtualTableBodyProps) {
+    const isPrimaryActiveReport = activeReportComparisonIndex === null;
+    // One more than the visible columns, for the tensor-drawer trigger's column.
+    const columnCount = visibleColumns.length + 1;
+
+    // Stable per item list: the virtualiser re-derives every item's measurement when these change.
+    const estimateSize = useCallback((index: number) => ESTIMATED_ROW_HEIGHT[displayItems[index].kind], [displayItems]);
+    const getItemKey = useCallback((index: number) => displayItems[index].key, [displayItems]);
+
+    // TanStack Virtual's returned methods are not memoisable by the React compiler, a known
+    // limitation; `measureElement` is still a stable instance method, which the memoised rows rely on.
+    // eslint-disable-next-line react-hooks/incompatible-library
+    const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
+        count: displayItems.length,
+        getScrollElement: () => scrollBox,
+        estimateSize,
+        getItemKey,
+        overscan: PERF_TABLE_OVERSCAN,
+    });
+
+    const renderedItems = virtualizer.getVirtualItems();
+    useLockedColumnWidths({
+        scrollBox,
+        layoutKey,
+        // Before the virtualiser has a measured viewport it mounts almost no rows.
+        isReady: (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
+    });
+
+    // Spacers stand in for the rows outside the window; a transform on `tbody` would carry
+    // the sticky header cells with it.
+    const paddingTop = renderedItems[0]?.start ?? 0;
+    const paddingBottom = virtualizer.getTotalSize() - (renderedItems.at(-1)?.end ?? 0);
+
+    const renderDisplayItem = (virtualItem: VirtualItem) => {
+        const item = displayItems[virtualItem.index];
+
+        if (item.kind === PerfDisplayItemKind.PRIMARY) {
+            return (
+                <PerfPrimaryRow
+                    key={item.key}
+                    index={virtualItem.index}
+                    measureRef={virtualizer.measureElement}
+                    row={item.row}
+                    isFirstOfOpRun={item.isFirstOfOpRun}
+                    isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
+                    hasTensorDrawerTrigger={isPrimaryActiveReport}
+                    isReportsSynced={isReportsSynced}
+                    visibleColumns={visibleColumns}
+                    operationLabels={operationLabels}
+                    filters={filters}
+                    npeFileByCallCount={npeFileByCallCount}
+                    onSelectRow={onSelectRow}
+                    onOpenNpe={onOpenNpe}
+                />
+            );
+        }
+
+        if (item.kind === PerfDisplayItemKind.COMPARISON) {
+            const isActiveReportRow = item.datasetIndex === activeReportComparisonIndex;
+
+            return (
+                <PerfComparisonRow
+                    key={item.key}
+                    index={virtualItem.index}
+                    measureRef={virtualizer.measureElement}
+                    subRow={item.subRow}
+                    datasetIndex={item.datasetIndex}
+                    isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
+                    hasTensorDrawerTrigger={isActiveReportRow}
+                    isReportsSynced={isReportsSynced}
+                    visibleColumns={visibleColumns}
+                    operationLabels={operationLabels}
+                    filters={filters}
+                    onSelectRow={onSelectRow}
+                />
+            );
+        }
+
+        return (
+            <PerfAdviceRow
+                key={item.key}
+                index={virtualItem.index}
+                measureRef={virtualizer.measureElement}
+                advice={item.row.advice}
+                columnCount={columnCount}
+            />
+        );
+    };
+
+    return (
+        <tbody>
+            {paddingTop > 0 && (
+                <PerfSpacerRow
+                    height={paddingTop}
+                    columnCount={columnCount}
+                />
+            )}
+            {renderedItems.map(renderDisplayItem)}
+            {paddingBottom > 0 && (
+                <PerfSpacerRow
+                    height={paddingBottom}
+                    columnCount={columnCount}
+                />
+            )}
+        </tbody>
+    );
+}
+
+const PerfVirtualTableBody = memo(PerfVirtualTableBodyInner);
 
 const getTensorDrawerStatus = (
     row: TypedPerfTableRow,
