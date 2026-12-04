@@ -21,7 +21,6 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field
 from functools import lru_cache
-from io import StringIO
 from pathlib import Path
 from typing import (
     IO,
@@ -934,6 +933,61 @@ class _PerformanceReportOptions:
     # more than their own. Opt-in: the agent's registry keeps its reports' dicts per
     # handle and no tool reads them.
     device_row_ids: bool
+
+
+@dataclass
+class _RawCells:
+    """The raw CSV's cells a report reads, for the records it keeps. #2333
+
+    Not a dict per record: a report reads a few dozen of a capture's 100+ columns,
+    and holding every record whole cost more than the CSV's own text.
+    """
+
+    header: List[str]
+    has_records: bool
+    cells_by_index: Dict[int, Tuple[Optional[str], ...]] = field(default_factory=dict)
+    column_slots: Dict[str, int] = field(default_factory=dict)
+
+    def get(self, index: int, column: str) -> Optional[str]:
+        """The cell, or None where the record, the column or the cell is missing."""
+        cells = self.cells_by_index.get(index)
+        slot = self.column_slots.get(column)
+        if cells is None or slot is None:
+            return None
+        return cells[slot]
+
+
+# Characters read at a time when counting a CSV's lines.
+_LINE_COUNT_CHUNK_CHARS = 1 << 20
+
+
+def _physical_line_count(text_file: IO[str]) -> int:
+    """`len(text.strip().split("\\n"))` over the file's text, without holding it.
+
+    Physical lines, not records: a quoted cell spanning lines counts each. That is
+    what the report has always counted to refuse a header-only CSV and to skip the
+    stacked report for one row, so it stays the count. #2333
+    """
+    text_file.seek(0)
+    newlines = 0
+    # Newlines after the last non-whitespace character so far: they count only once
+    # more text follows, as `strip()` drops them otherwise.
+    trailing_newlines = 0
+    started = False
+    for chunk in iter(lambda: text_file.read(_LINE_COUNT_CHUNK_CHARS), ""):
+        if not started:
+            chunk = chunk.lstrip()
+            if not chunk:
+                continue
+            started = True
+        content = chunk.rstrip()
+        if content:
+            newlines += trailing_newlines + content.count("\n")
+            trailing_newlines = chunk.count("\n", len(content))
+        else:
+            trailing_newlines += chunk.count("\n")
+    text_file.seek(0)
+    return newlines + 1
 
 
 class LocalCSVQueryRunner:
@@ -2238,24 +2292,53 @@ class OpsPerformanceReportQueries:
         return value
 
     @staticmethod
-    def extract_signposts(csv_file, resolved: "ResolvedSignposts"):
-        """The raw rows, and the signposts a range can name.
+    def read_raw_cells(
+        csv_file: IO[str],
+        kept_indexes: Set[int],
+        columns_for: Callable[[List[str]], Iterable[str]],
+    ) -> "_RawCells":
+        """The columns `columns_for` picks from the header, for the records at
+        `kept_indexes` only. #2333
 
-        Signpost names are not unique, but tt-perf-report resolves a name to one of
-        its rows, so the list holds one entry per name at that row.
+        Read as `csv.DictReader` reads it, so every cell is the one a dict of its
+        row would hold: the header is the first record even when it is blank, blank
+        records are skipped and not counted, a short record has `None` past its end,
+        and a column named twice is read from the later one.
         """
-        logger.info("Reading raw CSV for signpost extraction...")
         csv_file.seek(0)
-        ops_perf_results = list(csv.DictReader(csv_file))
-        return ops_perf_results, resolved.listing()
+        reader = csv.reader(csv_file)
+        header = next(reader, None)
+        if header is None:
+            return _RawCells(header=[], has_records=False)
+
+        position_by_name = {name: position for position, name in enumerate(header)}
+        wanted = [
+            name
+            for name in dict.fromkeys(columns_for(header))
+            if name in position_by_name
+        ]
+        positions = [position_by_name[name] for name in wanted]
+        cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
+        index = -1
+        for record in reader:
+            if not record:
+                continue
+            index += 1
+            if index in kept_indexes:
+                cells_by_index[index] = tuple(
+                    record[position] if position < len(record) else None
+                    for position in positions
+                )
+        return _RawCells(
+            header=header,
+            has_records=index >= 0,
+            cells_by_index=cells_by_index,
+            column_slots={name: slot for slot, name in enumerate(wanted)},
+        )
 
     @staticmethod
-    def set_op_type_from_results(processed_row, idx, ops_perf_results):
-        if 0 <= idx < len(ops_perf_results):
-            processed_row["op_type"] = ops_perf_results[idx].get(_OP_TYPE_COLUMN)
-        else:
-            processed_row["op_type"] = None
-
+    def set_op_type_from_results(processed_row, idx, raw_cells: "_RawCells"):
+        processed_row["op_type"] = raw_cells.get(idx, _OP_TYPE_COLUMN)
         return processed_row
 
     @staticmethod
@@ -2273,20 +2356,16 @@ class OpsPerformanceReportQueries:
                     logger.warning(f"Could not delete temporary file {file_path}: {e}")
 
     @staticmethod
-    def set_hash_from_results(processed_row, idx, ops_perf_results):
-        if 0 <= idx < len(ops_perf_results):
-            hash_value = ops_perf_results[idx].get(PROGRAM_HASH_COLUMN)
-            processed_row["hash"] = hash_value if hash_value else None
+    def set_hash_from_results(processed_row, idx, raw_cells: "_RawCells"):
+        hash_value = raw_cells.get(idx, PROGRAM_HASH_COLUMN)
+        processed_row["hash"] = hash_value if hash_value else None
 
-            cache_hit_value = ops_perf_results[idx].get(PROGRAM_CACHE_HIT_COLUMN)
-            if cache_hit_value == "True":
-                processed_row["cache_hit"] = True
-            elif cache_hit_value == "False":
-                processed_row["cache_hit"] = False
-            else:
-                processed_row["cache_hit"] = None
+        cache_hit_value = raw_cells.get(idx, PROGRAM_CACHE_HIT_COLUMN)
+        if cache_hit_value == "True":
+            processed_row["cache_hit"] = True
+        elif cache_hit_value == "False":
+            processed_row["cache_hit"] = False
         else:
-            processed_row["hash"] = None
             processed_row["cache_hit"] = None
 
         return processed_row
@@ -2371,17 +2450,20 @@ class OpsPerformanceReportQueries:
 
     @classmethod
     def _generate_report_uncached(
-        cls, raw_csv: str, options: _PerformanceReportOptions
+        cls, csv_file: IO[str], options: _PerformanceReportOptions
     ):
-        csv_file = StringIO(raw_csv)
+        """The report of the CSV `csv_file` reads, which must be seekable.
 
+        Read from the file rather than from its text, which held a copy of the
+        whole CSV, and a second one split into lines, for the whole build. #2333
+        """
         # Validate that we have CSV data with rows
-        csv_lines = raw_csv.strip().split("\n")
-        logger.info(f"CSV has {len(csv_lines)} lines (header + data rows)")
+        line_count = _physical_line_count(csv_file)
+        logger.info(f"CSV has {line_count} lines (header + data rows)")
 
-        if len(csv_lines) < 2:
+        if line_count < 2:
             raise DataFormatError(
-                f"CSV must have at least header + 1 data row, got {len(csv_lines)} lines"
+                f"CSV must have at least header + 1 data row, got {line_count} lines"
             )
 
         # Resolved before generating, so a range tt-perf-report would answer from
@@ -2394,7 +2476,7 @@ class OpsPerformanceReportQueries:
         _check_device_count(resolved_signposts)
 
         # Determine if we should skip stacked report
-        data_row_count = len(csv_lines) - 1
+        data_row_count = line_count - 1
         no_stacked_report = options.no_stacked_report
 
         if data_row_count <= 1:
@@ -2482,22 +2564,10 @@ class OpsPerformanceReportQueries:
             finally:
                 _close_figures_opened_since(open_figures)
 
-            try:
-                ops_perf_results, signposts = cls.extract_signposts(
-                    csv_file, resolved_signposts
-                )
-            except Exception as e:
-                logger.error(f"Error extracting signposts: {e}")
-                ops_perf_results = []
-                signposts = []
-                degraded = True
-
-            logger.info(f"Found {len(signposts)} signposts...")
-            counter_header = hardware_counters.discover(
-                ops_perf_results[0] if ops_perf_results else ()
-            )
-
-            report: List[Dict] = []
+            # Each kept row's cells from tt-perf-report, and the raw record it came
+            # from: the raw CSV is read once these are known, for those records only.
+            parsed_rows: List[Tuple[Dict, int, int]] = []
+            output_failed = False
 
             try:
                 logger.info(f"Processing CSV output file: {csv_output_file.name}")
@@ -2511,20 +2581,11 @@ class OpsPerformanceReportQueries:
                                 logger.warning(
                                     "CSV output file is empty, no report data generated"
                                 )
-                                report = []
                             else:
                                 column_indexes = cls._resolve_report_column_indexes(
                                     header
                                 )
                                 id_index = column_indexes.get("id")
-                                passthrough_columns = (
-                                    {**cls.PASSTHROUGH_COLUMNS, **cls.DETAIL_COLUMNS}
-                                    if options.detail_columns
-                                    else cls.PASSTHROUGH_COLUMNS
-                                )
-                                counter_columns = hardware_counters.report_columns(
-                                    counter_header, detail=options.detail_columns
-                                )
                                 for row in reader:
                                     try:
                                         if id_index is None or id_index >= len(row):
@@ -2533,8 +2594,6 @@ class OpsPerformanceReportQueries:
                                             )
 
                                         op_id = int(row[id_index])
-                                        idx = op_id - REPORT_ROW_ID_OFFSET
-
                                         processed_row = cls._parse_report_row(
                                             column_indexes, row
                                         )
@@ -2549,49 +2608,13 @@ class OpsPerformanceReportQueries:
                                         else:
                                             processed_row["advice"] = []
 
-                                        for (
-                                            key,
-                                            value,
-                                        ) in passthrough_columns.items():
-                                            if 0 <= idx < len(ops_perf_results):
-                                                processed_row[key] = ops_perf_results[
-                                                    idx
-                                                ].get(value)
-                                            else:
-                                                processed_row[key] = None
-                                        if options.detail_columns:
-                                            _intern_detail_cells(processed_row)
-                                        for (
-                                            key,
-                                            column,
-                                        ) in counter_columns.items():
-                                            processed_row[key] = (
-                                                hardware_counters.cell_value(
-                                                    ops_perf_results[idx].get(column)
-                                                )
-                                                if 0 <= idx < len(ops_perf_results)
-                                                else None
+                                        parsed_rows.append(
+                                            (
+                                                processed_row,
+                                                op_id - REPORT_ROW_ID_OFFSET,
+                                                op_id,
                                             )
-
-                                        # Get the op type from the raw file for this row as it is not returned from tt-perf-report
-                                        cls.set_op_type_from_results(
-                                            processed_row, idx, ops_perf_results
                                         )
-
-                                        cls.set_hash_from_results(
-                                            processed_row, idx, ops_perf_results
-                                        )
-
-                                        # A row that stands only for itself has no
-                                        # other device's row to link, so it's left
-                                        # off: most captures are single-device.
-                                        device_row_ids = device_rows_by_id.get(op_id)
-                                        if device_row_ids and len(device_row_ids) > 1:
-                                            processed_row["device_row_ids"] = list(
-                                                device_row_ids
-                                            )
-
-                                        report.append(processed_row)
                                     except (ValueError, IndexError) as e:
                                         logger.error(f"Error processing row {row}: {e}")
                                         continue
@@ -2604,8 +2627,90 @@ class OpsPerformanceReportQueries:
                     )
             except Exception as e:
                 logger.error(f"Error processing CSV output file: {e}")
-                report = []
+                parsed_rows = []
+                output_failed = True
                 degraded = True
+
+            passthrough_columns = (
+                {**cls.PASSTHROUGH_COLUMNS, **cls.DETAIL_COLUMNS}
+                if options.detail_columns
+                else cls.PASSTHROUGH_COLUMNS
+            )
+
+            def raw_columns(raw_header: List[str]) -> List[str]:
+                counter_columns = hardware_counters.report_columns(
+                    hardware_counters.discover(dict.fromkeys(raw_header)),
+                    detail=options.detail_columns,
+                )
+                return [
+                    *passthrough_columns.values(),
+                    *counter_columns.values(),
+                    _OP_TYPE_COLUMN,
+                    PROGRAM_HASH_COLUMN,
+                    PROGRAM_CACHE_HIT_COLUMN,
+                ]
+
+            try:
+                logger.info("Reading the raw CSV's cells for the report's rows...")
+                raw_cells = cls.read_raw_cells(
+                    csv_file, {idx for _, idx, _ in parsed_rows}, raw_columns
+                )
+                # Signpost names are not unique, but tt-perf-report resolves a name
+                # to one of its rows, so the list holds one entry per name at that row.
+                signposts = resolved_signposts.listing()
+            except Exception as e:
+                logger.error(f"Error reading the raw CSV: {e}")
+                raw_cells = _RawCells(header=[], has_records=False)
+                # The signposts went with the raw rows when both came from one read,
+                # so a degraded report keeps the shape it always had.
+                signposts = []
+                degraded = True
+
+            logger.info(f"Found {len(signposts)} signposts...")
+            # The header's columns, as a dict of the first record holds them: none
+            # without a record.
+            counter_header = hardware_counters.discover(
+                dict.fromkeys(raw_cells.header) if raw_cells.has_records else ()
+            )
+
+            report: List[Dict] = []
+
+            if not output_failed:
+                try:
+                    counter_columns = hardware_counters.report_columns(
+                        counter_header, detail=options.detail_columns
+                    )
+                    for processed_row, idx, op_id in parsed_rows:
+                        try:
+                            for key, column in passthrough_columns.items():
+                                processed_row[key] = raw_cells.get(idx, column)
+                            if options.detail_columns:
+                                _intern_detail_cells(processed_row)
+                            for key, column in counter_columns.items():
+                                processed_row[key] = hardware_counters.cell_value(
+                                    raw_cells.get(idx, column)
+                                )
+
+                            # Get the op type from the raw file for this row as it is
+                            # not returned from tt-perf-report
+                            cls.set_op_type_from_results(processed_row, idx, raw_cells)
+                            cls.set_hash_from_results(processed_row, idx, raw_cells)
+
+                            # A row that stands only for itself has no other device's
+                            # row to link, so it's left off: most captures are
+                            # single-device.
+                            device_row_ids = device_rows_by_id.get(op_id)
+                            if device_row_ids and len(device_row_ids) > 1:
+                                processed_row["device_row_ids"] = list(device_row_ids)
+
+                            report.append(processed_row)
+                        except (ValueError, IndexError) as e:
+                            logger.error(f"Error processing row {processed_row}: {e}")
+                            continue
+                except Exception as e:
+                    logger.error(f"Error processing CSV output file: {e}")
+                    report = []
+                    degraded = True
 
             stacked_report: List[Dict] = []
 
@@ -2913,13 +3018,17 @@ def _generate_performance_report(
     source: FileSource, options: _PerformanceReportOptions
 ) -> Dict:
     csv_path = Path(source.path)
-    raw_csv = csv_path.read_text()
-    try:
-        return OpsPerformanceReportQueries._generate_report_uncached(raw_csv, options)
-    except PerfReportExit as e:
-        # Named here, not in the cached generator, so its signature stays
-        # (raw_csv, options). The basename only: hosted error bodies reach users.
-        raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
+    # Opened as `read_text` read it, with the locale's encoding and universal
+    # newlines, so every cell reads as it did when the whole text was held. #2333
+    with csv_path.open() as csv_file:
+        try:
+            return OpsPerformanceReportQueries._generate_report_uncached(
+                csv_file, options
+            )
+        except PerfReportExit as e:
+            # Named here, not in the cached generator, so its signature stays
+            # (csv_file, options). The basename only: hosted error bodies reach users.
+            raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
 
 
 @lru_cache(maxsize=MAX_CACHED_PERFORMANCE_REPORTS)

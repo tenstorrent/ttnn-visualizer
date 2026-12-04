@@ -256,8 +256,8 @@ def test_failed_generation_is_retried(tmp_path, monkeypatch):
     instance, _ = _performance_source(tmp_path)
     calls = []
 
-    def _fail_once(cls, raw_csv, options):
-        calls.append((raw_csv, options))
+    def _fail_once(cls, csv_file, options):
+        calls.append(options)
         if len(calls) == 1:
             raise RuntimeError("generation failed")
         return {"report": [], "stacked_report": [], "signposts": []}
@@ -282,13 +282,13 @@ def test_failed_generation_is_retried(tmp_path, monkeypatch):
 def _swallow_one_generation_failure(monkeypatch):
     """The next generation succeeds with an error swallowed, so it is degraded."""
     failures = iter([OSError(24, "Too many open files")])
-    real_extract_signposts = OpsPerformanceReportQueries.extract_signposts
+    real_read_raw_cells = OpsPerformanceReportQueries.read_raw_cells
 
-    def _extract_signposts_failing_once(csv_file, resolved):
+    def _read_raw_cells_failing_once(csv_file, kept_indexes, columns_for):
         failure = next(failures, None)
         if failure is not None:
             raise failure
-        return real_extract_signposts(csv_file, resolved)
+        return real_read_raw_cells(csv_file, kept_indexes, columns_for)
 
     def _write_one_row_perf_report(*args):
         # args[8] is the output CSV path tt-perf-report would fill. A row, so the
@@ -297,8 +297,8 @@ def _swallow_one_generation_failure(monkeypatch):
 
     monkeypatch.setattr(
         OpsPerformanceReportQueries,
-        "extract_signposts",
-        staticmethod(_extract_signposts_failing_once),
+        "read_raw_cells",
+        staticmethod(_read_raw_cells_failing_once),
     )
     monkeypatch.setattr(
         "ttnn_visualizer.csv_queries.perf_report.generate_perf_report",
