@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import (
     IO,
+    Any,
     Callable,
     Dict,
     Hashable,
@@ -61,12 +62,8 @@ from ttnn_visualizer.exceptions import (
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import is_zstd_trace
-from ttnn_visualizer.perf_report_cache import (
-    discard_entry,
-    entry_key,
-    read_entry,
-    write_entry,
-)
+from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
+from ttnn_visualizer.perf_report_cache import discard_entry, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
 
 logger = logging.getLogger(__name__)
@@ -2434,34 +2431,52 @@ class OpsPerformanceReportQueries:
     ) -> bytes:
         """The performance report as JSON, reusing one stored in `cache_directory`.
 
-        Without a directory every call builds afresh. A degraded report is served
-        but never stored, and a build that raises stores nothing. #2333
+        Without a directory every call builds afresh, in this process. With one, a
+        large CSV builds in a child process, once however many requests want it.
+        A degraded report is served but never stored, and a build that raises
+        stores nothing. #2333
         """
         source = cls.report_source(instance)
         options = cls._report_options(**kwargs)
-        entry = (
-            None
-            if cache_directory is None
-            else (cache_directory, entry_key(source, options))
-        )
-        if entry is not None:
-            frame = read_entry(*entry)
-            if frame is not None:
-                try:
-                    return zstd.uncompress(frame)
-                except zstd.Error:
-                    discard_entry(*entry)
+        if cache_directory is None:
+            return build_report_json(source, options)[0]
+
+        directory = cache_directory
+        key = entry_key(source, options)
+
+        def _frame() -> bytes:
+            return report_frame(
+                source,
+                options,
+                directory,
+                key,
+                lambda: build_report_json(source, options),
+            )
 
         try:
-            report = _generate_performance_report(source, options)
-        except DegradedPerformanceReport as degraded:
-            return orjson.dumps(degraded.report)
-        # Bytes rather than the dicts: under half the memory, and a hit skips
-        # serialisation.
-        report_json = orjson.dumps(report)
-        if entry is not None:
-            write_entry(*entry, report_json)
-        return report_json
+            return zstd.uncompress(_frame())
+        except zstd.Error:
+            # Only disk damage breaks a stored frame; build it once more.
+            discard_entry(directory, key)
+        return zstd.uncompress(_frame())
+
+    @staticmethod
+    def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
+        """Start building the view a newly opened report first shows, if large.
+
+        Returns whether a build started; see `start_prebuild`.
+        """
+        csv_path = newest_ops_perf_file(Path(performance_path))
+        if csv_path is None:
+            return False
+        source = FileSource.at(csv_path)
+        return start_prebuild(
+            source,
+            LINKED_VIEW_OPTIONS,
+            cache_directory,
+            entry_key(source, LINKED_VIEW_OPTIONS),
+            lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+        )
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -3075,6 +3090,34 @@ def _generate_performance_report(
             raise
         _require_unchanged(source, csv_file)
         return report
+
+
+def build_report_json(
+    source: FileSource, options: _PerformanceReportOptions
+) -> Tuple[bytes, bool]:
+    """The report's JSON, and whether it is healthy: a degraded one must not be
+    stored. Bytes rather than the dicts: under half the memory, and a hit skips
+    serialisation."""
+    try:
+        return orjson.dumps(_generate_performance_report(source, options)), True
+    except DegradedPerformanceReport as degraded:
+        return orjson.dumps(degraded.report), False
+
+
+def report_options(fields: Dict[str, Any]) -> _PerformanceReportOptions:
+    """Options from `dataclasses.asdict` of some, as a build process receives them."""
+    return _PerformanceReportOptions(**fields)
+
+
+# What the Performance route asks for with no filter touched, which is also the
+# view the operations list links to: one prebuild serves both. The route's
+# `hide_host_ops` default differs from the class's, so a test pins this to what the
+# route parses from the SPA's query.
+LINKED_VIEW_OPTIONS = OpsPerformanceReportQueries._report_options(
+    hide_host_ops=True,
+    group_by="operation",
+    device_row_ids=True,
+)
 
 
 def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:

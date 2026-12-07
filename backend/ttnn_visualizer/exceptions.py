@@ -282,6 +282,17 @@ class PerformanceSourceChanged(DataFormatError):
         super().__init__(f"{subject} changed while it was read; load it again")
 
 
+class PerformanceReportBuildFailed(Exception):
+    """A performance report's build process failed or ran past its deadline. #2333
+
+    The message is safe to show: it names no path, since hosted error bodies reach
+    users.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(f"The performance report could not be built: it {reason}")
+
+
 class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
 

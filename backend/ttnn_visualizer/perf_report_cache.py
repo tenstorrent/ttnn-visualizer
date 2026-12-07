@@ -20,7 +20,7 @@ import time
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import orjson
 import zstd
@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 
 # Under APP_DATA_DIRECTORY, which every worker and restart of one install shares.
 PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME = "performance-report-cache"
+
+
+def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
+    """Where an app with `config` keeps its performance reports."""
+    return Path(config["APP_DATA_DIRECTORY"]) / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
+
 
 # Bump by hand whenever the visualizer's own post-processing changes the report's
 # JSON: a development checkout keeps one application version while its code moves.
@@ -105,6 +111,11 @@ def read_entry(directory: Path, key: str) -> Optional[bytes]:
     return frame
 
 
+def compress_report(json_bytes: bytes) -> bytes:
+    """A report's JSON as an entry's frame, also for one served but not stored."""
+    return zstd.compress(json_bytes, ENTRY_ZSTD_LEVEL)
+
+
 def discard_entry(directory: Path, key: str) -> None:
     path = _entry_path(directory, key)
     logger.warning("Removing damaged performance report cache entry %s", path)
@@ -120,7 +131,7 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     A directory that can't be written (read-only data directory, full disk) costs
     the entry, not the report.
     """
-    frame = zstd.compress(json_bytes, ENTRY_ZSTD_LEVEL)
+    frame = compress_report(json_bytes)
     path = _entry_path(directory, key)
     try:
         directory.mkdir(parents=True, exist_ok=True)

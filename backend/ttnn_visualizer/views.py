@@ -66,6 +66,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     InvalidSignpostRange,
+    PerformanceReportBuildFailed,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
@@ -134,7 +135,7 @@ from ttnn_visualizer.operation_summaries import (
     call_site,
     summarise_graph,
 )
-from ttnn_visualizer.perf_report_cache import PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
+from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -1698,8 +1699,7 @@ def get_performance_results_report(instance: Instance):
     try:
         report_json = OpsPerformanceReportQueries.generate_report_json(
             instance,
-            cache_directory=Path(current_app.config["APP_DATA_DIRECTORY"])
-            / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME,
+            cache_directory=performance_report_cache_directory(current_app.config),
             start_signpost=start_signpost,
             print_signposts=print_signposts,
             end_signpost=end_signpost,
@@ -1715,6 +1715,8 @@ def get_performance_results_report(instance: Instance):
         return response_bad_request(str(error))
     except DataFormatError as error:
         return response_unprocessable_entity(str(error))
+    except PerformanceReportBuildFailed as error:
+        return response_internal_server_error(str(error))
 
     return Response(report_json, mimetype="application/json")
 
