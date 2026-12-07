@@ -256,7 +256,7 @@ describe('performance row', () => {
 });
 
 describe('operation navigation', () => {
-    const renderAtOperation = () => {
+    const renderAtOperation = (overrides: Partial<RenderToolbarOptions> = {}) => {
         const onGoToOperation = vi.fn();
         const onCenterOperation = vi.fn();
         renderToolbar({
@@ -266,9 +266,24 @@ describe('operation navigation', () => {
             nextOperationId: 3,
             onGoToOperation,
             onCenterOperation,
+            ...overrides,
         });
         return { onGoToOperation, onCenterOperation };
     };
+
+    it.each<[string, Partial<RenderToolbarOptions>, string]>([
+        ['nothing is selected', { selectedOperationId: null }, 'No operation selected'],
+        ['the graph is being laid out', { isDisabled: true }, 'Center on operation 2'],
+    ])('disables Center while %s', (_, overrides, name) => {
+        const { onGoToOperation, onCenterOperation } = renderAtOperation(overrides);
+        const center = screen.getByRole('button', { name });
+
+        fireEvent.click(center);
+
+        expect(center).toBeDisabled();
+        expect(onCenterOperation).not.toHaveBeenCalled();
+        expect(onGoToOperation).not.toHaveBeenCalled();
+    });
 
     it('centres on the selected operation rather than stepping to it', () => {
         const { onGoToOperation, onCenterOperation } = renderAtOperation();

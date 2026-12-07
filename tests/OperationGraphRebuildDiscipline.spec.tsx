@@ -2776,7 +2776,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         fireEvent.click(screen.getByLabelText('Center on operation 3'));
 
-        // Recenter's own spec above pins where that viewport puts the node.
+        // Recenter's spec above pins the centring maths; this one pins that Center takes the same path.
         expect(setViewport).toHaveBeenCalledTimes(1);
         expect(firstPan()).toEqual(recentred);
         expect(runBuild).not.toHaveBeenCalled();
