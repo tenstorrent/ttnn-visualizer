@@ -15,30 +15,15 @@ import {
     buildOperationBarTraces,
     buildSecondaryLineTraces,
     buildUtilisationTraces,
+    getChartOperationsPerColumn,
     getMarkerScatterType,
     getReportLabelFields,
-    getReportTraceFields,
 } from '../src/functions/perfChartTraces';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 
 vi.mock('../src/functions/isWebGlAvailable', () => ({ default: vi.fn(() => true) }));
 
 const BASE_ONLY = { reportName: 'Base', comparisonReportList: null };
-
-describe('getReportTraceFields', () => {
-    const rows = [{}, {}, {}] as TypedPerfTableRow[];
-
-    it.each<[number, string]>([
-        [0, 'Base'],
-        [1, 'Other'],
-    ])("numbers the ops from 1, and names and groups report %i's traces after it", (dataIndex, name) => {
-        expect(getReportTraceFields(rows, dataIndex, { reportName: 'Base', comparisonReportList: ['Other'] })).toEqual({
-            x: [1, 2, 3],
-            name,
-            legendgroup: `group${dataIndex}`,
-        });
-    });
-});
 
 describe('getReportLabelFields', () => {
     it('names and groups a report without plotting its operations', () => {
@@ -79,46 +64,6 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         const [, markers] = buildLineTracesWithIsolatedMarkers(line([5]));
 
         expect(markers).toMatchObject({ x: [1], y: [5], mode: 'markers' });
-    });
-
-    // Alternating values and gaps isolate every value: 8,000 of them over 16,000 operations, so each
-    // column covers 8 operations and holds 4 isolated values in the given order.
-    it.each<[string, number[], number[], number[]]>([
-        ['the high value first', [100, 50, 1, 50], [1, 5], [100, 1]],
-        ['the low value first', [1, 50, 100, 50], [1, 5], [1, 100]],
-        ['middling values around them', [50, 100, 50, 1], [3, 7], [100, 1]],
-    ])(
-        'past the column budget, keeps only the lowest and highest isolated value per column, with %s',
-        (_label, columnValues, firstColumnX, firstColumnY) => {
-            const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 8 }, (_, index) =>
-                index % 2 === 1 ? null : columnValues[(index % 8) / 2],
-            );
-            const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
-            const xs = markers.x as number[];
-
-            expect(xs).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS * 2);
-            expect(new Set(markers.y as number[])).toEqual(new Set([1, 100]));
-            expect(xs.slice(0, 2)).toEqual(firstColumnX);
-            expect(markers.y?.slice(0, 2)).toEqual(firstColumnY);
-            expect(xs.every((x, index) => index === 0 || x > xs[index - 1])).toBe(true);
-            expect(markers.type).toBeUndefined();
-        },
-    );
-
-    it('keeps one marker for a run whose isolated values are all equal, in operation order', () => {
-        // 6,000 operations: columns of 3, each holding one or two isolated 5s.
-        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 3 }, (_, index) => (index % 2 === 0 ? 5 : null));
-        const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
-        const xs = markers.x as number[];
-
-        expect(xs).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS);
-        expect(xs).toEqual([...xs].sort((a, b) => a - b));
-    });
-
-    it('keeps every isolated value up to the column budget', () => {
-        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 }, (_, index) => (index % 2 === 0 ? 1 : null));
-
-        expect(buildLineTracesWithIsolatedMarkers(line(y))[1].x).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS);
     });
 
     it('reads NaN as a gap, as Plotly does', () => {
@@ -190,6 +135,77 @@ describe('buildSecondaryLineTraces', () => {
 
         expect(traces).toHaveLength(2);
         expect(traces.map((trace) => trace.yaxis)).toEqual([undefined, undefined]);
+    });
+
+    it('past the column budget, keeps the highest of each run, centred on the bars of the same grid', () => {
+        const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 + 1 }, (_, index) => index % 7);
+        const {
+            traces: [line],
+            maxValue,
+        } = buildSecondaryLineTraces([rows(values)], getIdealTime, OPTIONS);
+        const {
+            traces: [bars],
+        } = buildOperationBarTraces([rows(values)], getIdealTime, {
+            valueHoverTemplate: 'Ideal time: %{y} ns',
+            summary: OperationBinSummary.HIGHEST,
+            ...BASE_ONLY,
+        });
+
+        expect(line.x).toHaveLength(Math.ceil(values.length / 3));
+        expect(line.x).toEqual(bars.x);
+        expect(line.y?.slice(0, 3)).toEqual([2, 5, 6]);
+        expect(line.customdata?.slice(0, 2)).toEqual([
+            [1, 3],
+            [4, 6],
+        ]);
+        expect(line.hovertemplate).toBe(
+            '<b>%{data.name}</b><br />Operations: %{customdata[0]}–%{customdata[1]}<br />Ideal time: %{y} ns (highest)<extra></extra>',
+        );
+        expect(maxValue).toBe(6);
+    });
+
+    it('keeps every report within the budget, its isolated-value markers too', () => {
+        // Alternating values and gaps isolate every value of a report at one point per operation.
+        const sparse = rows(Array.from({ length: 100_000 }, (_, index) => (index % 2 === 0 ? index : null)));
+        const { traces } = buildSecondaryLineTraces([sparse, sparse], getIdealTime, OPTIONS);
+        const pointCount = traces.reduce((count, trace) => count + trace.x!.length, 0);
+
+        // A line and at most as many markers per report, each a ceiling of the shared grid.
+        expect(pointCount).toBeLessThanOrEqual(2 * (PERF_CHART_MAX_BAR_COLUMNS + 2));
+    });
+
+    it("bins a short comparison onto the long report's grid, on its own bars", () => {
+        const datasets = [rows(Array(PERF_CHART_MAX_BAR_COLUMNS * 2).fill(1)), rows([1, 2, 3])];
+        const lines = buildSecondaryLineTraces(datasets, getIdealTime, OPTIONS).traces;
+        const bars = buildOperationBarTraces(datasets, getIdealTime, {
+            valueHoverTemplate: 'Ideal time: %{y} ns',
+            summary: OperationBinSummary.HIGHEST,
+            ...BASE_ONLY,
+        }).traces;
+
+        expect(lines[1].x).toEqual(bars[1].x);
+        // 4,003 operations put 3 in each column, so the comparison's 3 share one point.
+        expect(lines[1]).toMatchObject({ x: [2], y: [3], customdata: [[1, 3]] });
+    });
+
+    it('still marks a value left isolated once binned', () => {
+        const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 }, (_, index) =>
+            index === 2 || index === 3 ? 9 : null,
+        );
+        const [line, markers] = buildSecondaryLineTraces([rows(values)], getIdealTime, OPTIONS).traces;
+
+        expect(line.y?.slice(0, 3)).toEqual([null, 9, null]);
+        expect(markers).toMatchObject({ x: [3.5], y: [9], mode: 'markers' });
+    });
+});
+
+describe('getChartOperationsPerColumn', () => {
+    it.each<{ name: string; lengths: number[]; expected: number }>([
+        { name: 'a report within the budget', lengths: [PERF_CHART_MAX_BAR_COLUMNS], expected: 1 },
+        { name: 'reports that together pass the budget', lengths: [1_500, 1_500], expected: 2 },
+        { name: 'no reports', lengths: [], expected: 1 },
+    ])('gives $name $expected operations per column', ({ lengths, expected }) => {
+        expect(getChartOperationsPerColumn(lengths.map((length) => Array(length)))).toBe(expected);
     });
 });
 

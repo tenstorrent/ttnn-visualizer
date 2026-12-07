@@ -168,10 +168,11 @@ describe('getOperationBarHints', () => {
     });
 
     it.each(Object.values(OperationBinSummary))(
-        'says each bar keeps the %s value of a run of operations',
+        'says each bar keeps the %s value of a run of operations, and the line the highest',
         (summary) => {
             expect(getOperationBarHints(51, summary)).toEqual([
                 `Each bar shows the ${summary} value of up to 51 consecutive operations`,
+                "The line shows the highest value of each bar's operations",
             ]);
         },
     );

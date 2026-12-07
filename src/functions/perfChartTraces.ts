@@ -7,10 +7,11 @@ import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
 import {
     OperationBinSummary,
+    PERF_CHART_LINE_BIN_SUMMARY,
     PERF_CHART_MAX_BAR_COLUMNS,
     PERF_CHART_WEBGL_POINT_THRESHOLD,
 } from '../definitions/PerformanceCharts';
-import { binOperationSeries, getBarsEnd, getOperationBucketSize } from './binOperationSeries';
+import { OperationRange, binOperationSeries, getBarsEnd, getOperationBucketSize } from './binOperationSeries';
 import isWebGlAvailable from './isWebGlAvailable';
 import getCoreUtilization from './getCoreUtilization';
 import getPlotLabel from './getPlotLabel';
@@ -68,55 +69,6 @@ export const getMarkerScatterType = (datasets: unknown[][]): 'scatter' | 'scatte
         ? 'scattergl'
         : 'scatter';
 
-/**
- * Past the column budget, keeps the lowest and the highest isolated value in each run of operations,
- * so neither a slow nor an underused operation loses its mark: at most two markers per column. Each
- * one is an SVG marker; WebGL would cost a context per chart, and with a line on every bar chart the
- * tab would mount more WebGL figures than a browser keeps alive at once.
- */
-const reduceIsolatedIndices = (indices: number[], y: (number | null)[]): number[] => {
-    if (indices.length <= PERF_CHART_MAX_BAR_COLUMNS) {
-        return indices;
-    }
-
-    const operationsPerColumn = Math.ceil(y.length / PERF_CHART_MAX_BAR_COLUMNS);
-    const kept: number[] = [];
-    let currentColumn = -1;
-    let lowestIndex = -1;
-    let highestIndex = -1;
-
-    const keepColumn = () => {
-        if (currentColumn === -1) {
-            return;
-        }
-
-        kept.push(Math.min(lowestIndex, highestIndex));
-
-        if (lowestIndex !== highestIndex) {
-            kept.push(Math.max(lowestIndex, highestIndex));
-        }
-    };
-
-    indices.forEach((index) => {
-        const column = Math.floor(index / operationsPerColumn);
-        const value = y[index] as number;
-
-        if (column !== currentColumn) {
-            keepColumn();
-            currentColumn = column;
-            lowestIndex = index;
-            highestIndex = index;
-        } else if (value < (y[lowestIndex] as number)) {
-            lowestIndex = index;
-        } else if (value > (y[highestIndex] as number)) {
-            highestIndex = index;
-        }
-    });
-    keepColumn();
-
-    return kept;
-};
-
 // What every trace of a report shares, so a chart's bars and line for that report stay paired.
 export const getReportLabelFields = (
     dataIndex: number,
@@ -126,28 +78,59 @@ export const getReportLabelFields = (
     legendgroup: `group${dataIndex}`,
 });
 
-// The report's shared fields, plotted at one x per operation.
-export const getReportTraceFields = (
-    data: TypedPerfTableRow[],
-    dataIndex: number,
-    reportLabels: ReportLabels,
-): { x: number[]; name: string | undefined; legendgroup: string } => ({
-    x: data.map((_row, index) => index + 1),
-    ...getReportLabelFields(dataIndex, reportLabels),
-});
+interface OperationSeriesFields {
+    x: number[];
+    y: (number | null)[];
+    customdata?: OperationRange[];
+    hovertemplate: string;
+}
+
+/**
+ * Operations per column on a chart of these reports: its bars and the lines beside them share one
+ * grid, sized from every report's operations together (see `getOperationBucketSize`).
+ */
+export const getChartOperationsPerColumn = (datasets: unknown[][]): number =>
+    getOperationBucketSize(
+        datasets.reduce((count, data) => count + data.length, 0),
+        PERF_CHART_MAX_BAR_COLUMNS,
+    );
+
+/**
+ * A report's x, y and hover, at one point per operation or, past the budget, one per run of
+ * `operationsPerColumn` operations holding the run's `summary` value, centred on the run.
+ */
+const getOperationSeriesFields = (
+    values: (number | null)[],
+    operationsPerColumn: number,
+    valueHoverTemplate: string,
+    summary: OperationBinSummary,
+): OperationSeriesFields => {
+    if (operationsPerColumn === 1) {
+        return {
+            x: values.map((_value, index) => index + 1),
+            y: values,
+            hovertemplate: getOperationHoverTemplate(valueHoverTemplate),
+        };
+    }
+
+    const { x, y, operationRanges } = binOperationSeries(values, operationsPerColumn, summary);
+
+    return {
+        x,
+        y,
+        customdata: operationRanges,
+        hovertemplate: getBinnedOperationHoverTemplate(valueHoverTemplate, summary),
+    };
+};
 
 // Plotly's lines mode draws nothing for a value with no neighbour on either side, so those values get a
-// markers-only trace; it skips hover, since the line trace already hovers on them. Sparse data can isolate
-// tens of thousands of values, so past the column budget each run keeps only its lowest and highest.
+// markers-only trace; it skips hover, since the line trace already hovers on them.
 export const buildLineTracesWithIsolatedMarkers = (
     line: Partial<PlotData> & { x: number[]; y: (number | null)[] },
 ): Partial<PlotData>[] => {
     const { x, y } = line;
-    const isolated = reduceIsolatedIndices(
-        y.flatMap((_value, index) =>
-            hasValueAt(y, index) && !hasValueAt(y, index - 1) && !hasValueAt(y, index + 1) ? [index] : [],
-        ),
-        y,
+    const isolated = y.flatMap((_value, index) =>
+        hasValueAt(y, index) && !hasValueAt(y, index - 1) && !hasValueAt(y, index + 1) ? [index] : [],
     );
 
     if (isolated.length === 0) {
@@ -169,20 +152,30 @@ export const buildLineTracesWithIsolatedMarkers = (
     ];
 };
 
+/**
+ * A line per report, at one point per operation or, past the column budget, one per run of operations
+ * holding the run's highest value, on the same grid and centred like the bars it is drawn over, so the
+ * chart's points stay bounded. See `PERF_CHART_LINE_BIN_SUMMARY` for why the highest.
+ */
 export const buildSecondaryLineTraces = (
     datasets: TypedPerfTableRow[][],
     getValue: (row: TypedPerfTableRow) => number | null,
     { valueHoverTemplate, yaxis, ...reportLabels }: SecondaryLineTraceOptions,
 ): SecondaryLineTraces => {
     const values = datasets.map((data) => data.map(getValue));
+    const operationsPerColumn = getChartOperationsPerColumn(datasets);
 
     return {
-        traces: datasets.flatMap((data, dataIndex) =>
+        traces: values.flatMap((datasetValues, dataIndex) =>
             buildLineTracesWithIsolatedMarkers({
-                ...getReportTraceFields(data, dataIndex, reportLabels),
-                y: values[dataIndex],
+                ...getOperationSeriesFields(
+                    datasetValues,
+                    operationsPerColumn,
+                    valueHoverTemplate,
+                    PERF_CHART_LINE_BIN_SUMMARY,
+                ),
+                ...getReportLabelFields(dataIndex, reportLabels),
                 yaxis,
-                hovertemplate: getOperationHoverTemplate(valueHoverTemplate),
                 marker: {
                     color: getSecondaryDataColours(dataIndex),
                 },
@@ -213,36 +206,18 @@ export const buildOperationBarTraces = (
     getValue: (row: TypedPerfTableRow) => number | null,
     { valueHoverTemplate, summary, ...reportLabels }: OperationBarTraceOptions,
 ): OperationBarTraces => {
-    const totalOperationCount = datasets.reduce((count, data) => count + data.length, 0);
-    const operationsPerBar = getOperationBucketSize(totalOperationCount, PERF_CHART_MAX_BAR_COLUMNS);
+    const operationsPerBar = getChartOperationsPerColumn(datasets);
 
     return {
         operationsPerBar,
         barsEnd: getBarsEnd(getMaxDatasetLength(datasets), operationsPerBar),
-        traces: datasets.map((data, dataIndex) => {
-            const marker = { color: getPrimaryDataColours(dataIndex) };
-
-            if (operationsPerBar === 1) {
-                return {
-                    ...getReportTraceFields(data, dataIndex, reportLabels),
-                    y: data.map(getValue),
-                    type: 'bar',
-                    hovertemplate: getOperationHoverTemplate(valueHoverTemplate),
-                    marker,
-                } as Partial<PlotData>;
-            }
-
-            const binned = binOperationSeries(data.map(getValue), operationsPerBar, summary);
-
-            return {
-                x: binned.x,
-                y: binned.y,
-                customdata: binned.operationRanges,
+        traces: datasets.map(
+            (data, dataIndex): Partial<PlotData> => ({
+                ...getOperationSeriesFields(data.map(getValue), operationsPerBar, valueHoverTemplate, summary),
                 ...getReportLabelFields(dataIndex, reportLabels),
                 type: 'bar',
-                hovertemplate: getBinnedOperationHoverTemplate(valueHoverTemplate, summary),
-                marker,
-            } as Partial<PlotData>;
-        }),
+                marker: { color: getPrimaryDataColours(dataIndex) },
+            }),
+        ),
     };
 };
