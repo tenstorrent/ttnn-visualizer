@@ -197,7 +197,12 @@ def decoded_report(
 
 
 def read_gzip(directory: Path, key: str) -> Optional[bytes]:
-    """The stored gzip body for `key`, or None. Keeps its entry recently used."""
+    """The stored gzip body for `key`, or None. Keeps its entry recently used.
+
+    Sent as it is, unchecked, like the frame: verifying its CRC would mean
+    inflating tens of megabytes on the server's loop for every hit. A damaged body
+    fails in the browser, which refuses a gzip stream whose CRC doesn't match.
+    """
     path = _gzip_path(directory, key)
     try:
         body = path.read_bytes()
@@ -244,7 +249,17 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
 
 
 def write_gzip(directory: Path, key: str, body: bytes) -> None:
-    """Store the gzip body of an entry stored without one, before #2333's PR D."""
+    """Store the gzip body of an entry stored without one, before #2333's PR D.
+
+    Only beside its frame, and only if the pair fits the budget: a body alone is
+    never read, since a request finds its report by the frame.
+    """
+    try:
+        frame_bytes = _entry_path(directory, key).stat().st_size
+    except OSError:
+        return
+    if frame_bytes + len(body) > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+        return
     _store(directory, [(_gzip_path(directory, key), body)])
 
 

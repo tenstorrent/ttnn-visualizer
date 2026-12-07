@@ -115,6 +115,26 @@ class TestEncoding:
         assert response.status_code == 200
         assert response.headers.get("Content-Encoding") == expected
 
+    @pytest.mark.parametrize(
+        "accept_encoding", ["gzip;q=0, zstd;q=0, identity;q=0", "*;q=0"]
+    )
+    def test_refusing_every_encoding_is_not_acceptable(
+        self, client, instance_id, cache_directory, builds, accept_encoding
+    ):
+        response = _get(client, instance_id, accept_encoding)
+
+        assert response.status_code == 406
+        assert "Accept-Encoding" in response.get_json()["error"]
+        assert builds == []
+
+    def test_a_wildcard_refusal_still_allows_a_named_encoding(
+        self, client, instance_id
+    ):
+        response = _get(client, instance_id, "*;q=0, gzip")
+
+        assert response.status_code == 200
+        assert response.headers["Content-Encoding"] == "gzip"
+
     def test_every_encoding_varies_and_is_revalidated(self, client, instance_id):
         for accept_encoding in (None, "gzip", "zstd"):
             response = _get(client, instance_id, accept_encoding)
@@ -198,6 +218,25 @@ class TestStoredEntries:
         body = _only(cache_directory, perf_report_cache.GZIP_SUFFIX).read_bytes()
         assert body == response.data
         assert len(builds) == 1
+
+    def test_a_gzip_body_is_never_stored_without_its_frame(self, tmp_path):
+        perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_gzip_body_is_not_stored_when_the_pair_is_over_budget(
+        self, tmp_path, monkeypatch
+    ):
+        frame = perf_report_cache.write_entry(tmp_path, "key", b"{}")
+        _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
+        monkeypatch.setattr(
+            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", len(frame) + 1
+        )
+
+        perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
+
+        assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
+        assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
 
     @pytest.mark.parametrize("accept_encoding", [None, "gzip"])
     def test_a_damaged_entry_is_rebuilt(

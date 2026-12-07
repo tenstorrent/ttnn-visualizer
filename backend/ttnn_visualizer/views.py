@@ -139,7 +139,11 @@ from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
 )
-from ttnn_visualizer.perf_report_response import not_modified, report_response
+from ttnn_visualizer.perf_report_response import (
+    not_acceptable,
+    not_modified,
+    report_response,
+)
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -1718,6 +1722,10 @@ def get_performance_results_report(instance: Instance):
         return OpsPerformanceReportQueries.generate_report_frame(
             instance, cache_directory, **options
         )
+
+    refused = not_acceptable()
+    if refused is not None:
+        return refused
 
     try:
         unchanged = not_modified(

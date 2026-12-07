@@ -7,7 +7,9 @@
 A large report is tens of megabytes of JSON. Its cache entry is already a zstd
 frame with a gzip body beside it, so a browser gets whichever it accepts without
 the server compressing anything, and only a client that names neither (scripts,
-`curl` without `--compressed`) costs a decode. The entry key names everything the
+`curl` without `--compressed`) costs a decode. Neither stored encoding is checked
+before it is sent; only that decode finds and rebuilds a damaged entry. The entry
+key names everything the
 report depends on, so it is the report's validator: a browser that kept a report
 revalidates it with a 304 and no build.
 """
@@ -16,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from flask import Response, request
+from ttnn_visualizer.exceptions import response_not_acceptable
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     decoded_report,
@@ -30,6 +33,29 @@ from ttnn_visualizer.static_assets import SUPPORTED_ENCODINGS
 REPORT_CACHE_CONTROL = "private, no-cache"
 
 _JSON_MIMETYPE = "application/json"
+
+
+def not_acceptable() -> Optional[Tuple[Response, int]]:
+    """A 406 if the client refuses every encoding this route can send."""
+    if request.accept_encodings.best_match(SUPPORTED_ENCODINGS) is not None:
+        return None
+    if _accepts_identity():
+        return None
+    return response_not_acceptable(
+        "The report can be sent as zstd, gzip or uncompressed JSON; "
+        "Accept-Encoding refuses all three."
+    )
+
+
+def _accepts_identity() -> bool:
+    # RFC 9110: identity is acceptable unless refused by name, or by `*` when it
+    # isn't named.
+    qualities = {value.lower(): quality for value, quality in request.accept_encodings}
+    if "identity" in qualities:
+        return qualities["identity"] > 0
+    if "*" in qualities:
+        return qualities["*"] > 0
+    return True
 
 
 def not_modified(key: str) -> Optional[Response]:

@@ -50,6 +50,12 @@ def response_unprocessable_entity(
     return error_response(HTTPStatus.UNPROCESSABLE_ENTITY, message, detail)
 
 
+def response_not_acceptable(
+    message: Optional[str] = None, detail: Optional[str] = None
+):
+    return error_response(HTTPStatus.NOT_ACCEPTABLE, message, detail)
+
+
 def response_internal_server_error(
     message: Optional[str] = None, detail: Optional[str] = None
 ):
