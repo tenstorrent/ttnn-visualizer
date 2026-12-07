@@ -15,14 +15,18 @@ import PerfDeviceTimeChart from '../src/components/performance/PerfDeviceTimeCha
 import PerfKernelDurationUtilizationChart from '../src/components/performance/PerfKernelDurationUtilizationChart';
 import PerfOperationKernelUtilizationChart from '../src/components/performance/PerfOperationKernelUtilizationChart';
 import {
+    OperationBinSummary,
     PERF_CHART_MAX_BAR_COLUMNS,
     PERF_CHART_WEBGL_POINT_THRESHOLD,
     PerfChartId,
     getOperationBarHints,
 } from '../src/definitions/PerformanceCharts';
+import isWebGlAvailable from '../src/functions/isWebGlAvailable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
 import { makeTypedPerfRow } from './helpers/perfRowFixtures';
+
+vi.mock('../src/functions/isWebGlAvailable', () => ({ default: vi.fn(() => true) }));
 
 vi.mock('../src/hooks/useAPI', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../src/hooks/useAPI')>()),
@@ -38,32 +42,35 @@ const makeRows = (count: number): TypedPerfTableRow[] => {
 // One operation past the budget puts two operations in each bar.
 const LARGE_REPORT = [makeRows(PERF_CHART_MAX_BAR_COLUMNS + 1)];
 const SMALL_REPORT = [makeRows(3)];
-const [BINNED_HINT] = getOperationBarHints(2);
+const BINNED_HINT_PATTERN = /^Each bar shows the/;
 
-// One tall operation in the second bar, raising both its core count and its device time.
-const TALL_ROW_INDEX = 2;
-const TALL_ROW = makeTypedPerfRow({ cores: 63, device_time: 9_000 });
-const TALL_CORES = 63;
-const TALL_DEVICE_TIME_NS = 9_000_000;
+// One operation in the second bar that ran on 1 core for a long time: the outlier each chart's bars must keep.
+const STANDOUT_ROW_INDEX = 2;
+const STANDOUT_ROW = makeTypedPerfRow({ cores: 1, device_time: 9_000 });
+const STANDOUT_CORES = 1;
+const STANDOUT_DEVICE_TIME_NS = 9_000_000;
 
-const withTallRow = (rows: TypedPerfTableRow[]): TypedPerfTableRow[] =>
-    rows.map((row, index) => (index === TALL_ROW_INDEX ? TALL_ROW : row));
+const withStandoutRow = (rows: TypedPerfTableRow[]): TypedPerfTableRow[] =>
+    rows.map((row, index) => (index === STANDOUT_ROW_INDEX ? STANDOUT_ROW : row));
 
 interface BarChartCase {
     name: string;
-    tallBarValue: number;
+    summary: OperationBinSummary;
+    standoutBarValue: number;
     renderChart: (datasets: TypedPerfTableRow[][]) => ReactElement;
 }
 
 const BAR_CHARTS: BarChartCase[] = [
     {
         name: 'Core Count + Device Kernel Runtime',
-        tallBarValue: TALL_CORES,
+        summary: OperationBinSummary.LOWEST,
+        standoutBarValue: STANDOUT_CORES,
         renderChart: (datasets) => <PerfDeviceKernelRuntimeChart datasets={datasets} />,
     },
     {
         name: 'Core Count + Utilization',
-        tallBarValue: TALL_CORES,
+        summary: OperationBinSummary.LOWEST,
+        standoutBarValue: STANDOUT_CORES,
         renderChart: (datasets) => (
             <PerfCoreCountUtilizationChart
                 datasets={datasets}
@@ -74,7 +81,8 @@ const BAR_CHARTS: BarChartCase[] = [
     },
     {
         name: 'Device Time + Ideal Time',
-        tallBarValue: TALL_DEVICE_TIME_NS,
+        summary: OperationBinSummary.HIGHEST,
+        standoutBarValue: STANDOUT_DEVICE_TIME_NS,
         renderChart: (datasets) => (
             <PerfDeviceTimeChart
                 datasets={datasets}
@@ -84,7 +92,8 @@ const BAR_CHARTS: BarChartCase[] = [
     },
     {
         name: 'Device Kernel Duration + Utilization',
-        tallBarValue: TALL_DEVICE_TIME_NS,
+        summary: OperationBinSummary.HIGHEST,
+        standoutBarValue: STANDOUT_DEVICE_TIME_NS,
         renderChart: (datasets) => (
             <PerfOperationKernelUtilizationChart
                 datasets={datasets}
@@ -109,18 +118,21 @@ describe('Operation bar charts on a large report', () => {
         render(<TestProviders>{renderChart(SMALL_REPORT)}</TestProviders>);
 
         expect(getBarTraces()[0].x).toEqual([1, 2, 3]);
-        expect(screen.queryByText(BINNED_HINT)).not.toBeInTheDocument();
+        expect(screen.queryByText(BINNED_HINT_PATTERN)).not.toBeInTheDocument();
     });
 
-    it.each(BAR_CHARTS)('$name draws at most the column budget and says each bar is a run', ({ renderChart }) => {
-        render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
+    it.each(BAR_CHARTS)(
+        '$name draws at most the column budget and says each bar is a run',
+        ({ renderChart, summary }) => {
+            render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
 
-        const [bars] = getBarTraces();
+            const [bars] = getBarTraces();
 
-        expect(bars.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
-        expect(bars.customdata?.[0]).toEqual([1, 2]);
-        expect(screen.getByText(BINNED_HINT)).toBeInTheDocument();
-    });
+            expect(bars.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
+            expect(bars.customdata?.[0]).toEqual([1, 2]);
+            expect(screen.getByText(getOperationBarHints(2, summary)[0])).toBeInTheDocument();
+        },
+    );
 });
 
 describe('Operation bar charts on a large report, in detail', () => {
@@ -136,10 +148,10 @@ describe('Operation bar charts on a large report, in detail', () => {
         );
     });
 
-    it.each(BAR_CHARTS)('$name keeps the highest value in each bar', ({ renderChart, tallBarValue }) => {
-        render(<TestProviders>{renderChart([withTallRow(LARGE_REPORT[0])])}</TestProviders>);
+    it.each(BAR_CHARTS)('$name keeps the $summary value in each bar', ({ renderChart, standoutBarValue }) => {
+        render(<TestProviders>{renderChart([withStandoutRow(LARGE_REPORT[0])])}</TestProviders>);
 
-        expect(getBarTraces()[0].y?.[1]).toBe(tallBarValue);
+        expect(getBarTraces()[0].y?.[1]).toBe(standoutBarValue);
     });
 
     it.each(BAR_CHARTS)('$name keeps its lines at one point per operation', ({ renderChart }) => {
@@ -167,6 +179,32 @@ describe('Operation bar charts on a large report, in detail', () => {
     });
 });
 
+describe('Operation bar charts with a short active report and a long comparison', () => {
+    const SHORT_ACTIVE_OPERATIONS = 1_500;
+    const LONG_COMPARISON_OPERATIONS = 100_000;
+    // Sized from both reports' operations: ceil(101,500 / 2,000).
+    const OPERATIONS_PER_BAR = 51;
+
+    it.each(BAR_CHARTS)('$name sizes its bars from every report, not the first', ({ renderChart }) => {
+        render(
+            <TestProviders>
+                {renderChart([makeRows(SHORT_ACTIVE_OPERATIONS), makeRows(LONG_COMPARISON_OPERATIONS)])}
+            </TestProviders>,
+        );
+
+        const [activeBars, comparisonBars] = getBarTraces();
+        const layout = getPlotInstances().at(-1)?.layout as Partial<Layout>;
+
+        expect(activeBars.customdata?.[0]).toEqual([1, OPERATIONS_PER_BAR]);
+        expect(activeBars.x).toHaveLength(Math.ceil(SHORT_ACTIVE_OPERATIONS / OPERATIONS_PER_BAR));
+        expect(comparisonBars.x).toHaveLength(Math.ceil(LONG_COMPARISON_OPERATIONS / OPERATIONS_PER_BAR));
+        expect(activeBars.x!.length + comparisonBars.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
+        expect((layout.xaxis?.range as number[])[1]).toBeGreaterThanOrEqual(
+            (comparisonBars.x as number[]).at(-1)! + OPERATIONS_PER_BAR / 2,
+        );
+    });
+});
+
 describe('Marker scatter charts on a large report', () => {
     it.each<{ name: string; renderChart: (datasets: TypedPerfTableRow[][]) => ReactElement }>([
         {
@@ -190,5 +228,11 @@ describe('Marker scatter charts on a large report', () => {
         cleanup();
         render(<TestProviders>{renderChart([makeRows(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)])}</TestProviders>);
         expect(getLatestTraces()[0].type).toBe('scattergl');
+
+        // Without WebGL, Plotly would cover a scattergl plot with an error panel instead of its points.
+        cleanup();
+        vi.mocked(isWebGlAvailable).mockReturnValueOnce(false);
+        render(<TestProviders>{renderChart([makeRows(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)])}</TestProviders>);
+        expect(getLatestTraces()[0].type).toBe('scatter');
     });
 });

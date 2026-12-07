@@ -5,8 +5,13 @@
 import type { PlotData } from 'plotly.js';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
-import { PERF_CHART_MAX_BAR_COLUMNS, PERF_CHART_WEBGL_POINT_THRESHOLD } from '../definitions/PerformanceCharts';
-import { binOperationSeries, getBinnedBarsEnd, getOperationBucketSize } from './binOperationSeries';
+import {
+    OperationBinSummary,
+    PERF_CHART_MAX_BAR_COLUMNS,
+    PERF_CHART_WEBGL_POINT_THRESHOLD,
+} from '../definitions/PerformanceCharts';
+import { binOperationSeries, getBarsEnd, getOperationBucketSize } from './binOperationSeries';
+import isWebGlAvailable from './isWebGlAvailable';
 import getCoreUtilization from './getCoreUtilization';
 import getPlotLabel from './getPlotLabel';
 import isValidNumber from './isValidNumber';
@@ -24,13 +29,15 @@ interface SecondaryLineTraceOptions extends ReportLabels {
 
 interface OperationBarTraceOptions extends ReportLabels {
     valueHoverTemplate: string;
+    /** Which value a bar keeps once it covers a run of operations. */
+    summary: OperationBinSummary;
 }
 
 export interface OperationBarTraces {
     traces: Partial<PlotData>[];
     /** 1 when every operation has its own bar. */
     operationsPerBar: number;
-    /** The x the axis must reach to show the last binned bar whole; see `getBinnedBarsEnd`. */
+    /** The x the axis must reach to show the last bar whole; see `getBarsEnd`. */
     barsEnd: number;
 }
 
@@ -44,19 +51,50 @@ const hasValueAt = (values: (number | null)[], index: number) => isValidNumber(v
 export const getOperationHoverTemplate = (valueHoverTemplate: string): string =>
     `<b>%{data.name}</b><br />Operation: %{x}<br />${valueHoverTemplate}<extra></extra>`;
 
-export const getBinnedOperationHoverTemplate = (valueHoverTemplate: string): string =>
-    `<b>%{data.name}</b><br />Operations: %{customdata[0]}–%{customdata[1]}<br />${valueHoverTemplate} (highest)<extra></extra>`;
+export const getBinnedOperationHoverTemplate = (valueHoverTemplate: string, summary: OperationBinSummary): string =>
+    `<b>%{data.name}</b><br />Operations: %{customdata[0]}–%{customdata[1]}<br />${valueHoverTemplate} (${summary})<extra></extra>`;
 
 const getMaxDatasetLength = (datasets: unknown[][]): number =>
     datasets.reduce((max, data) => Math.max(max, data.length), 0);
 
 export const getRowCores = (row: TypedPerfTableRow): number | null => row.cores;
 
-/** Above the threshold an SVG scatter costs a DOM node per point, so it draws through WebGL instead. */
+/**
+ * Above the threshold an SVG scatter costs a DOM node per point, so it draws through WebGL instead,
+ * where the browser has it. Without WebGL the chart keeps its points on SVG, slow but readable.
+ */
 export const getMarkerScatterType = (datasets: unknown[][]): 'scatter' | 'scattergl' =>
-    datasets.reduce((count, data) => count + data.length, 0) > PERF_CHART_WEBGL_POINT_THRESHOLD
+    datasets.reduce((count, data) => count + data.length, 0) > PERF_CHART_WEBGL_POINT_THRESHOLD && isWebGlAvailable()
         ? 'scattergl'
         : 'scatter';
+
+/**
+ * Past the column budget, keeps the highest isolated value in each run of operations. Each one is an
+ * SVG marker; WebGL would cost a context per chart, and with a line on every bar chart the tab would
+ * mount more WebGL figures than a browser keeps alive at once.
+ */
+const reduceIsolatedIndices = (indices: number[], y: (number | null)[]): number[] => {
+    if (indices.length <= PERF_CHART_MAX_BAR_COLUMNS) {
+        return indices;
+    }
+
+    const operationsPerMarker = Math.ceil(y.length / PERF_CHART_MAX_BAR_COLUMNS);
+    const kept: number[] = [];
+    let currentBucket = -1;
+
+    indices.forEach((index) => {
+        const bucket = Math.floor(index / operationsPerMarker);
+
+        if (bucket !== currentBucket) {
+            kept.push(index);
+            currentBucket = bucket;
+        } else if ((y[index] as number) > (y[kept[kept.length - 1]] as number)) {
+            kept[kept.length - 1] = index;
+        }
+    });
+
+    return kept;
+};
 
 // What every trace of a report shares, so a chart's bars and line for that report stay paired.
 export const getReportLabelFields = (
@@ -79,13 +117,16 @@ export const getReportTraceFields = (
 
 // Plotly's lines mode draws nothing for a value with no neighbour on either side, so those values get a
 // markers-only trace; it skips hover, since the line trace already hovers on them. Sparse data can isolate
-// thousands of values, and an SVG marker is a DOM node each, so past the threshold they draw through WebGL.
+// tens of thousands of values, so past the column budget they're reduced like the bars beneath them.
 export const buildLineTracesWithIsolatedMarkers = (
     line: Partial<PlotData> & { x: number[]; y: (number | null)[] },
 ): Partial<PlotData>[] => {
     const { x, y } = line;
-    const isolated = y.flatMap((_value, index) =>
-        hasValueAt(y, index) && !hasValueAt(y, index - 1) && !hasValueAt(y, index + 1) ? [index] : [],
+    const isolated = reduceIsolatedIndices(
+        y.flatMap((_value, index) =>
+            hasValueAt(y, index) && !hasValueAt(y, index - 1) && !hasValueAt(y, index + 1) ? [index] : [],
+        ),
+        y,
     );
 
     if (isolated.length === 0) {
@@ -97,7 +138,6 @@ export const buildLineTracesWithIsolatedMarkers = (
         {
             x: isolated.map((index) => x[index]),
             y: isolated.map((index) => y[index]),
-            ...(getMarkerScatterType([isolated]) === 'scattergl' ? { type: 'scattergl' as const } : {}),
             mode: 'markers',
             yaxis: line.yaxis,
             legendgroup: line.legendgroup,
@@ -143,21 +183,21 @@ export const buildUtilisationTraces = (
     });
 
 /**
- * One bar per operation, or, past `PERF_CHART_MAX_BAR_COLUMNS` operations, one bar per run of
- * consecutive operations holding the run's highest value. Every report on the chart bins onto
- * the same grid so their bars still group side by side.
+ * One bar per operation, or, past `PERF_CHART_MAX_BAR_COLUMNS` operations across every report, one
+ * bar per run of consecutive operations holding the run's highest or lowest value. Every report on
+ * the chart bins onto the same grid so their bars still group side by side.
  */
 export const buildOperationBarTraces = (
     datasets: TypedPerfTableRow[][],
     getValue: (row: TypedPerfTableRow) => number | null,
-    { valueHoverTemplate, ...reportLabels }: OperationBarTraceOptions,
+    { valueHoverTemplate, summary, ...reportLabels }: OperationBarTraceOptions,
 ): OperationBarTraces => {
-    const maxOperationCount = getMaxDatasetLength(datasets);
-    const operationsPerBar = getOperationBucketSize(maxOperationCount, PERF_CHART_MAX_BAR_COLUMNS);
+    const totalOperationCount = datasets.reduce((count, data) => count + data.length, 0);
+    const operationsPerBar = getOperationBucketSize(totalOperationCount, PERF_CHART_MAX_BAR_COLUMNS);
 
     return {
         operationsPerBar,
-        barsEnd: getBinnedBarsEnd(maxOperationCount, operationsPerBar),
+        barsEnd: getBarsEnd(getMaxDatasetLength(datasets), operationsPerBar),
         traces: datasets.map((data, dataIndex) => {
             const marker = { color: getPrimaryDataColours(dataIndex) };
 
@@ -171,7 +211,7 @@ export const buildOperationBarTraces = (
                 } as Partial<PlotData>;
             }
 
-            const binned = binOperationSeries(data.map(getValue), operationsPerBar);
+            const binned = binOperationSeries(data.map(getValue), operationsPerBar, summary);
 
             return {
                 x: binned.x,
@@ -179,7 +219,7 @@ export const buildOperationBarTraces = (
                 customdata: binned.operationRanges,
                 ...getReportLabelFields(dataIndex, reportLabels),
                 type: 'bar',
-                hovertemplate: getBinnedOperationHoverTemplate(valueHoverTemplate),
+                hovertemplate: getBinnedOperationHoverTemplate(valueHoverTemplate, summary),
                 marker,
             } as Partial<PlotData>;
         }),

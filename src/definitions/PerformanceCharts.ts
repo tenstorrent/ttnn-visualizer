@@ -156,10 +156,20 @@ export const PERF_CHART_MAX_BAR_COLUMNS = 2000;
  */
 export const PERF_CHART_WEBGL_POINT_THRESHOLD = 5000;
 
+/**
+ * Which value a bar keeps when it covers a run of operations: the one a reader scans the chart for.
+ * Device time keeps the highest, so one slow operation stands out; core count keeps the lowest, so an
+ * operation that ran on few cores does, beside the runtime or utilisation drawn over it.
+ */
+export enum OperationBinSummary {
+    HIGHEST = 'highest',
+    LOWEST = 'lowest',
+}
+
 const NO_OPERATION_BAR_HINTS: string[] = [];
 
 /** Says so when a chart's bars each summarise a run of operations rather than one. */
-export const getOperationBarHints = (operationsPerBar: number): string[] =>
+export const getOperationBarHints = (operationsPerBar: number, summary: OperationBinSummary): string[] =>
     operationsPerBar > 1
-        ? [`Each bar shows the highest value of up to ${operationsPerBar.toLocaleString()} consecutive operations`]
+        ? [`Each bar shows the ${summary} value of up to ${operationsPerBar.toLocaleString()} consecutive operations`]
         : NO_OPERATION_BAR_HINTS;

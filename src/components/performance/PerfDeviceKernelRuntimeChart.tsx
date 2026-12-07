@@ -13,7 +13,12 @@ import {
     getCoreCountAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getOperationBarHints,
+} from '../../definitions/PerformanceCharts';
 import getPlotLabel from '../../functions/getPlotLabel';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
@@ -41,6 +46,7 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
         () =>
             buildOperationBarTraces(datasets, getRowCores, {
                 valueHoverTemplate: 'Cores: %{y}',
+                summary: OperationBinSummary.LOWEST,
                 reportName: perfReport?.reportName ?? null,
                 comparisonReportList,
             }),
@@ -91,7 +97,7 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
             title={PERF_CHART_LABELS[PerfChartId.CoreCountKernelRuntime]}
             chartData={chartData}
             configuration={configuration}
-            hints={getOperationBarHints(operationsPerBar)}
+            hints={getOperationBarHints(operationsPerBar, OperationBinSummary.LOWEST)}
         />
     );
 }

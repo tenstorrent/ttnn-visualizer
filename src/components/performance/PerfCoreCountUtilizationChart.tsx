@@ -11,7 +11,12 @@ import {
     getCoreCountAxisConfig,
     getDeviceUtilizationAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getOperationBarHints,
+} from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
@@ -37,6 +42,7 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
         () =>
             buildOperationBarTraces(datasets, getRowCores, {
                 valueHoverTemplate: 'Cores: %{y}',
+                summary: OperationBinSummary.LOWEST,
                 reportName,
                 comparisonReportList,
             }),
@@ -77,7 +83,7 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
                 title={PERF_CHART_LABELS[chartId]}
                 chartData={chartData}
                 configuration={configuration}
-                hints={getOperationBarHints(operationsPerBar)}
+                hints={getOperationBarHints(operationsPerBar, OperationBinSummary.LOWEST)}
             />
         </>
     );

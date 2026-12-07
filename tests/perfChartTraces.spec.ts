@@ -2,9 +2,14 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../src/definitions/PerformancePlotColours';
-import { PERF_CHART_MAX_BAR_COLUMNS, PERF_CHART_WEBGL_POINT_THRESHOLD } from '../src/definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_MAX_BAR_COLUMNS,
+    PERF_CHART_WEBGL_POINT_THRESHOLD,
+} from '../src/definitions/PerformanceCharts';
+import isWebGlAvailable from '../src/functions/isWebGlAvailable';
 import {
     buildLineTracesWithIsolatedMarkers,
     buildOperationBarTraces,
@@ -15,6 +20,8 @@ import {
     getReportTraceFields,
 } from '../src/functions/perfChartTraces';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
+
+vi.mock('../src/functions/isWebGlAvailable', () => ({ default: vi.fn(() => true) }));
 
 const BASE_ONLY = { reportName: 'Base', comparisonReportList: null };
 
@@ -74,17 +81,27 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         expect(markers).toMatchObject({ x: [1], y: [5], mode: 'markers' });
     });
 
-    it('draws isolated markers through WebGL only past the threshold', () => {
-        // Alternating values and gaps isolate every value.
-        const alternating = (valueCount: number) =>
-            Array.from({ length: valueCount * 2 }, (_, index) => (index % 2 === 0 ? 1 : null));
+    it('past the column budget, keeps the highest isolated value per run of operations, on SVG', () => {
+        // Alternating values and gaps isolate every value: 4,000 of them over 8,000 operations, so each
+        // marker covers 4 operations, holding a 1 and a 100.
+        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 4 }, (_, index) => {
+            if (index % 2 === 1) {
+                return null;
+            }
 
-        expect(buildLineTracesWithIsolatedMarkers(line(alternating(PERF_CHART_WEBGL_POINT_THRESHOLD)))[1].type).toBe(
-            undefined,
-        );
-        expect(
-            buildLineTracesWithIsolatedMarkers(line(alternating(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)))[1].type,
-        ).toBe('scattergl');
+            return index % 4 === 2 ? 100 : 1;
+        });
+        const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
+
+        expect(markers.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
+        expect(new Set(markers.y as number[])).toEqual(new Set([100]));
+        expect(markers.type).toBeUndefined();
+    });
+
+    it('keeps every isolated value up to the column budget', () => {
+        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 }, (_, index) => (index % 2 === 0 ? 1 : null));
+
+        expect(buildLineTracesWithIsolatedMarkers(line(y))[1].x).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS);
     });
 
     it('reads NaN as a gap, as Plotly does', () => {
@@ -180,14 +197,14 @@ describe('buildUtilisationTraces', () => {
 describe('buildOperationBarTraces', () => {
     const rows = (values: (number | null)[]) => values.map((cores) => ({ cores }) as TypedPerfTableRow);
     const getCores = (row: TypedPerfTableRow) => row.cores;
-    const OPTIONS = { valueHoverTemplate: 'Cores: %{y}', ...BASE_ONLY };
+    const OPTIONS = { valueHoverTemplate: 'Cores: %{y}', summary: OperationBinSummary.HIGHEST, ...BASE_ONLY };
 
     it('draws a bar per operation up to the column budget, as before', () => {
         const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS }, (_, index) => index);
         const { traces, operationsPerBar, barsEnd } = buildOperationBarTraces([rows(values)], getCores, OPTIONS);
 
         expect(operationsPerBar).toBe(1);
-        expect(barsEnd).toBe(0);
+        expect(barsEnd).toBe(PERF_CHART_MAX_BAR_COLUMNS + 0.5);
         expect(traces).toEqual([
             {
                 x: values.map((_, index) => index + 1),
@@ -236,13 +253,51 @@ describe('buildOperationBarTraces', () => {
             }),
         );
     });
+
+    it('keeps the lowest value of each run when asked, and says so on hover', () => {
+        const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 }, (_, index) => (index === 1 ? 1 : 64));
+        const {
+            traces: [bars],
+        } = buildOperationBarTraces([rows(values)], getCores, { ...OPTIONS, summary: OperationBinSummary.LOWEST });
+
+        expect(bars.y?.slice(0, 2)).toEqual([1, 64]);
+        expect(bars.hovertemplate).toContain('Cores: %{y} (lowest)');
+    });
+
+    it('sizes the bars from every report, so a short first report still bins with a long comparison', () => {
+        const { traces, operationsPerBar, barsEnd } = buildOperationBarTraces(
+            [rows(Array(1_500).fill(1)), rows(Array(100_000).fill(1))],
+            getCores,
+            OPTIONS,
+        );
+
+        expect(operationsPerBar).toBe(51);
+        expect(traces.map((trace) => trace.x?.length)).toEqual([30, 1961]);
+        expect(barsEnd).toBe(1961 * 51 + 0.5);
+    });
+
+    it('keeps the budget per chart, not per report', () => {
+        const { traces } = buildOperationBarTraces(
+            Array.from({ length: 4 }, () => rows(Array(100_000).fill(1))),
+            getCores,
+            OPTIONS,
+        );
+        const barCount = traces.reduce((count, trace) => count + trace.x!.length, 0);
+
+        // A ceiling per report can add one bar each past the budget.
+        expect(barCount).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS + traces.length);
+    });
 });
 
 describe('buildOperationBarTraces with no reports', () => {
-    it('draws nothing and leaves the axis to the chart', () => {
+    it('draws nothing', () => {
         expect(
-            buildOperationBarTraces([], (row) => row.cores, { valueHoverTemplate: 'Cores: %{y}', ...BASE_ONLY }),
-        ).toEqual({ traces: [], operationsPerBar: 1, barsEnd: 0 });
+            buildOperationBarTraces([], (row) => row.cores, {
+                valueHoverTemplate: 'Cores: %{y}',
+                summary: OperationBinSummary.HIGHEST,
+                ...BASE_ONLY,
+            }),
+        ).toMatchObject({ traces: [], operationsPerBar: 1 });
     });
 });
 
@@ -260,5 +315,11 @@ describe('getMarkerScatterType', () => {
         ],
     ])('draws %s as %s', (_label, expected, datasets) => {
         expect(getMarkerScatterType(datasets)).toBe(expected);
+    });
+
+    it('stays on SVG past the threshold where the browser has no WebGL', () => {
+        vi.mocked(isWebGlAvailable).mockReturnValueOnce(false);
+
+        expect(getMarkerScatterType([points(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)])).toBe('scatter');
     });
 });

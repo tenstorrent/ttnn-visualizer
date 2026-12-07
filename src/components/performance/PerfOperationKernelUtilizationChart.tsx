@@ -11,7 +11,12 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getOperationBarHints,
+} from '../../definitions/PerformanceCharts';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { buildOperationBarTraces, buildUtilisationTraces } from '../../functions/perfChartTraces';
@@ -42,6 +47,7 @@ function PerfOperationKernelUtilizationChart({
         () =>
             buildOperationBarTraces(datasets, getDeviceTimeNs, {
                 valueHoverTemplate: 'Duration: %{y} ns',
+                summary: OperationBinSummary.HIGHEST,
                 reportName,
                 comparisonReportList,
             }),
@@ -96,7 +102,7 @@ function PerfOperationKernelUtilizationChart({
                 title={PERF_CHART_LABELS[chartId]}
                 chartData={chartData}
                 configuration={configuration}
-                hints={getOperationBarHints(operationsPerBar)}
+                hints={getOperationBarHints(operationsPerBar, OperationBinSummary.HIGHEST)}
             />
         </>
     );

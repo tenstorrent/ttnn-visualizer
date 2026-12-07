@@ -3,7 +3,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { binOperationSeries, getBinnedBarsEnd, getOperationBucketSize } from '../src/functions/binOperationSeries';
+import { OperationBinSummary } from '../src/definitions/PerformanceCharts';
+import { binOperationSeries, getBarsEnd, getOperationBucketSize } from '../src/functions/binOperationSeries';
 
 describe('getOperationBucketSize', () => {
     it.each<[number, number, number]>([
@@ -40,6 +41,17 @@ describe('binOperationSeries', () => {
 
     it('takes the highest value of each bucket, so a lone slow operation survives', () => {
         expect(binOperationSeries([1, 900, 2, 3, 4, 5], 3).y).toEqual([900, 5]);
+    });
+
+    it('takes the lowest value of each bucket when asked, so a lone few-core operation survives', () => {
+        expect(binOperationSeries([64, 1, 64, 64, 32, 64], 3, OperationBinSummary.LOWEST).y).toEqual([1, 32]);
+    });
+
+    it('skips missing and non-finite values for the lowest too', () => {
+        expect(binOperationSeries([null, NaN, 8, -Infinity, null, null], 3, OperationBinSummary.LOWEST).y).toEqual([
+            8,
+            null,
+        ]);
     });
 
     it('skips missing and non-finite values, and leaves a bucket of none empty', () => {
@@ -81,20 +93,18 @@ describe('binOperationSeries', () => {
     });
 });
 
-describe('getBinnedBarsEnd', () => {
-    it('leaves the axis to the chart when every operation has its own bar', () => {
-        expect(getBinnedBarsEnd(2000, 1)).toBe(0);
-    });
-
+describe('getBarsEnd', () => {
     it.each<[number, number, number]>([
+        [2000, 1, 2000.5],
         [2001, 2, 2002.5],
         [100000, 50, 100000.5],
         [100001, 51, 100011.5],
     ])('ends %i operations in buckets of %i at %d', (operations, bucketSize, expected) => {
-        expect(getBinnedBarsEnd(operations, bucketSize)).toBe(expected);
+        expect(getBarsEnd(operations, bucketSize)).toBe(expected);
     });
 
     it.each<[number, number]>([
+        [2000, 1],
         [2001, 2],
         [7, 3],
         [100001, 51],
@@ -104,6 +114,6 @@ describe('getBinnedBarsEnd', () => {
             bucketSize,
         );
 
-        expect(x.at(-1)! + bucketSize / 2).toBeLessThanOrEqual(getBinnedBarsEnd(operations, bucketSize));
+        expect(x.at(-1)! + bucketSize / 2).toBeLessThanOrEqual(getBarsEnd(operations, bucketSize));
     });
 });
