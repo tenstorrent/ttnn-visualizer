@@ -269,6 +269,90 @@ class TestOneBuildPerKey:
         assert calls == []
         assert zstd.uncompress(results["frame"]) == b'{"built":"elsewhere"}'
 
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_a_lock_held_past_any_build_fails_the_request_without_a_build(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_LOCK_WAIT_SECONDS", SETTLE_SECONDS
+        )
+        source = _source(tmp_path)
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        descriptor = os.open(directory / "key.lock", os.O_CREAT | os.O_RDWR)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        calls = []
+        try:
+            with pytest.raises(PerformanceReportBuildFailed, match="waited longer"):
+                perf_report_builder.report_frame(
+                    source,
+                    LINKED_VIEW_OPTIONS,
+                    directory,
+                    "key",
+                    lambda: calls.append("built") or (b"{}", True),
+                )
+        finally:
+            os.close(descriptor)
+
+        assert calls == []
+
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_every_build_locks_the_same_file(self, tmp_path):
+        """An unlinked lock lets a newcomer lock a new inode beside a queued worker
+        still holding the old one."""
+        source = _source(tmp_path)
+        directory = tmp_path / "cache"
+        perf_report_builder.report_frame(
+            source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
+        )
+        inode = (directory / "key.lock").stat().st_ino
+
+        perf_report_builder.report_frame(
+            source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
+        )
+
+        assert (directory / "key.lock").stat().st_ino == inode
+
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_a_worker_queued_for_a_build_slot_does_not_hold_the_lock(
+        self, tmp_path, in_child, monkeypatch
+    ):
+        monkeypatch.setattr(perf_report_builder, "MAX_CONCURRENT_REPORT_BUILDS", 1)
+        perf_report_builder._build_slots.cache_clear()
+        built = []
+
+        def _build_in_child(source, options, directory, key):
+            built.append(key)
+            return perf_report_cache.write_entry(directory, key, b"{}")
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+        source = _source(tmp_path)
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        slots = perf_report_builder._build_slots()
+        slots.acquire()
+        try:
+            queued, results = _in_thread(
+                lambda: perf_report_builder.report_frame(
+                    source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"", True)
+                )
+            )
+            time.sleep(SETTLE_SECONDS)
+            # Another worker can take the key's lock while this one queues.
+            descriptor = os.open(directory / "key.lock", os.O_CREAT | os.O_RDWR)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+        finally:
+            slots.release()
+            queued.join(BACKGROUND_DEADLINE_SECONDS)
+            perf_report_builder._build_slots.cache_clear()
+
+        assert built == ["key"]
+        assert zstd.uncompress(results["frame"]) == b"{}"
+
 
 class TestPrebuild:
     @pytest.fixture

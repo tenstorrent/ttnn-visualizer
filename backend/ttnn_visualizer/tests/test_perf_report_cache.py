@@ -596,6 +596,24 @@ def test_a_stale_temporary_file_is_swept_with_evictions(
     assert fresh.exists()
 
 
+def test_a_build_lock_untouched_past_any_build_is_swept(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    cache_directory.mkdir()
+    stale = cache_directory / f"abandoned{perf_report_cache.LOCK_SUFFIX}"
+    fresh = cache_directory / f"in-use{perf_report_cache.LOCK_SUFFIX}"
+    stale.touch()
+    fresh.touch()
+    _age(stale, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    _report_json(cache_directory, instance)
+
+    assert not stale.exists()
+    assert fresh.exists()
+
+
 def test_a_stale_temporary_file_is_swept_even_when_the_write_fails(
     cache_directory, tmp_path, monkeypatch
 ):
@@ -630,7 +648,10 @@ def test_a_failed_swap_leaves_no_entry_and_no_temporary_file(
     report = _report_json(cache_directory, instance)
 
     assert orjson.loads(report)["report"] == [{"op_code": "default"}]
-    assert list(cache_directory.iterdir()) == []
+    # Only the build's lock, which stays for the next build of the key.
+    assert [path.suffix for path in cache_directory.iterdir()] == [
+        perf_report_cache.LOCK_SUFFIX
+    ]
 
 
 def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
