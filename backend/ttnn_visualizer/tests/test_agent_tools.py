@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 import matplotlib
 import pytest
-from ttnn_visualizer import csv_queries
+from ttnn_visualizer import csv_queries, perf_report_cache
 from ttnn_visualizer.agent import handles, row_cells, server, tools
 from ttnn_visualizer.agent.bounds import MAX_LIMIT
 from ttnn_visualizer.agent.handles import (
@@ -1037,16 +1037,16 @@ class TestReportFacts:
 
     def test_a_missing_tt_perf_report_gives_a_null_version(self, tmp_path):
         write_ops_perf(tmp_path, smoke_rows())
-        handles._tt_perf_report_version.cache_clear()
+        perf_report_cache.tt_perf_report_version.cache_clear()
         try:
             with patch.object(
-                handles,
+                perf_report_cache,
                 "distribution_version",
-                side_effect=handles.PackageNotFoundError,
+                side_effect=perf_report_cache.PackageNotFoundError,
             ):
                 loaded = load_report(ReportRegistry(), performance_path=str(tmp_path))
         finally:
-            handles._tt_perf_report_version.cache_clear()
+            perf_report_cache.tt_perf_report_version.cache_clear()
 
         assert loaded["tt_perf_report_version"] is None
 
