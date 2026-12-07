@@ -13,11 +13,17 @@ import {
     getCoreCountAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getOperationBarHints,
+} from '../../definitions/PerformanceCharts';
 import getPlotLabel from '../../functions/getPlotLabel';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
-import { getPrimaryDataColours, getSecondaryDataColours } from '../../definitions/PerformancePlotColours';
+import { getSecondaryDataColours } from '../../definitions/PerformancePlotColours';
+import { buildOperationBarTraces, getRowCores } from '../../functions/perfChartTraces';
 import { usePerfMeta } from '../../hooks/useAPI';
 import { resolveMaxCores } from '../../functions/getCoreCount';
 
@@ -32,20 +38,18 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
     const maxDataSize = datasets.reduce((max, data) => Math.max(max, data?.length || 0), 0);
     const maxCores = resolveMaxCores(deviceMeta, datasets[0] ?? []);
 
-    const chartDataCoreCount = useMemo(
+    const {
+        traces: chartDataCoreCount,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
-            datasets.map((data, dataIndex) => ({
-                x: data?.map((_row, index) => index + 1),
-                y: data?.map((row) => row.cores),
-                type: 'bar',
-                hovertemplate: `Operation: %{x}<br />Cores: %{y}`,
-                name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                showlegend: true,
-                legendgroup: `group${dataIndex}`,
-                marker: {
-                    color: getPrimaryDataColours(dataIndex),
-                },
-            })) as Partial<PlotData>[],
+            buildOperationBarTraces(datasets, getRowCores, {
+                valueHoverTemplate: 'Cores: %{y}',
+                summary: OperationBinSummary.LOWEST,
+                reportName: perfReport?.reportName ?? null,
+                comparisonReportList,
+            }),
         [datasets, perfReport, comparisonReportList],
     );
 
@@ -74,12 +78,12 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
             showLegend: true,
             xAxis: {
                 title: { text: 'Operation' },
-                range: [0, maxDataSize],
+                range: [0, Math.max(maxDataSize, barsEnd)],
             },
             yAxis: getCoreCountAxisConfig(maxCores),
             yAxis2: getNsAxisConfig('Device Kernel Duration (ns)'),
         }),
-        [maxDataSize, maxCores],
+        [maxDataSize, barsEnd, maxCores],
     );
 
     const chartData = useMemo(
@@ -93,6 +97,7 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
             title={PERF_CHART_LABELS[PerfChartId.CoreCountKernelRuntime]}
             chartData={chartData}
             configuration={configuration}
+            hints={getOperationBarHints(operationsPerBar, OperationBinSummary.LOWEST)}
         />
     );
 }

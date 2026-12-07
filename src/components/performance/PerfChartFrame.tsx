@@ -17,9 +17,10 @@ interface PerfChartFrameProps {
     subtitle?: ReactNode;
     isClickable: boolean;
     /**
-     * Guidance for in-plot controls the chart draws itself, e.g. the duration bucket buttons.
-     * Plotly anchors annotation hover labels beside the annotation with no way to place them
-     * above it, so per-control tooltips read poorly and the guidance lives here instead.
+     * One line each below the title: guidance for in-plot controls the chart draws itself, e.g. the
+     * duration bucket buttons, or a note on how the plotted data is summarised, e.g. bars that each
+     * cover a run of operations. Plotly anchors annotation hover labels beside the annotation with no
+     * way to place them above it, so per-control tooltips read poorly and the guidance lives here instead.
      */
     hints?: string[];
     children: ReactNode;

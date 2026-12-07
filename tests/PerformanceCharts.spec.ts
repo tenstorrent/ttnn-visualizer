@@ -7,7 +7,9 @@ import {
     CONV_CHART_ENTRIES,
     FILTERABLE_CHART_ENTRIES,
     MATMUL_CHART_ENTRIES,
+    OperationBinSummary,
     PerfChartGroup,
+    getOperationBarHints,
 } from '../src/definitions/PerformanceCharts';
 import {
     buildChartIndexEntries,
@@ -157,5 +159,24 @@ describe('buildChartIndexEntries', () => {
             ...MATMUL_IDS,
             ...CONV_IDS,
         ]);
+    });
+});
+
+describe('getOperationBarHints', () => {
+    it('has nothing to say when every operation has its own bar', () => {
+        expect(getOperationBarHints(1, OperationBinSummary.HIGHEST)).toEqual([]);
+    });
+
+    it.each(Object.values(OperationBinSummary))(
+        'says each bar keeps the %s value of a run of operations',
+        (summary) => {
+            expect(getOperationBarHints(51, summary)).toEqual([
+                `Each bar shows the ${summary} value of up to 51 consecutive operations`,
+            ]);
+        },
+    );
+
+    it('groups the digits of a large run', () => {
+        expect(getOperationBarHints(1500, OperationBinSummary.HIGHEST)[0]).toMatch(/up to 1.500 consecutive/);
     });
 });

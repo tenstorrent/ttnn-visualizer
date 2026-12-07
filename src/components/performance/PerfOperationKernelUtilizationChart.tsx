@@ -2,7 +2,6 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { TypedPerfTableRow } from '../../model/PerfTable';
@@ -12,16 +11,16 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import {
+    OperationBinSummary,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getOperationBarHints,
+} from '../../definitions/PerformanceCharts';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
-import {
-    buildUtilisationTraces,
-    getOperationHoverTemplate,
-    getReportTraceFields,
-} from '../../functions/perfChartTraces';
+import { buildOperationBarTraces, buildUtilisationTraces } from '../../functions/perfChartTraces';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
-import { getPrimaryDataColours } from '../../definitions/PerformancePlotColours';
 import PerfMultiDeviceNotice from './PerfMultiDeviceNotice';
 import { getMaxFiniteValue } from '../../functions/numericExtent';
 
@@ -40,17 +39,18 @@ function PerfOperationKernelUtilizationChart({
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
     const mergeDevices = useAtomValue(mergeDevicesAtom);
 
-    const chartDataDuration = useMemo(
+    const {
+        traces: chartDataDuration,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
-            datasets.map((data, dataIndex) => ({
-                ...getReportTraceFields(data, dataIndex, { reportName, comparisonReportList }),
-                y: data.map(getDeviceTimeNs),
-                type: 'bar',
-                hovertemplate: getOperationHoverTemplate('Duration: %{y} ns'),
-                marker: {
-                    color: getPrimaryDataColours(dataIndex),
-                },
-            })) as Partial<PlotData>[],
+            buildOperationBarTraces(datasets, getDeviceTimeNs, {
+                valueHoverTemplate: 'Duration: %{y} ns',
+                summary: OperationBinSummary.HIGHEST,
+                reportName,
+                comparisonReportList,
+            }),
         [datasets, reportName, comparisonReportList],
     );
 
@@ -76,7 +76,7 @@ function PerfOperationKernelUtilizationChart({
             },
             showLegend: true,
             xAxis: {
-                range: [0, getAxisUpperRange(datasets)],
+                range: [0, Math.max(getAxisUpperRange(datasets), barsEnd)],
                 title: {
                     text: 'Operation',
                 },
@@ -86,7 +86,7 @@ function PerfOperationKernelUtilizationChart({
             }),
             yAxis2: getDeviceUtilizationAxisConfig(maxY2Value),
         }),
-        [datasets, maxYValue, maxY2Value],
+        [datasets, barsEnd, maxYValue, maxY2Value],
     );
 
     const chartData = useMemo(
@@ -102,6 +102,7 @@ function PerfOperationKernelUtilizationChart({
                 title={PERF_CHART_LABELS[chartId]}
                 chartData={chartData}
                 configuration={configuration}
+                hints={getOperationBarHints(operationsPerBar, OperationBinSummary.HIGHEST)}
             />
         </>
     );
