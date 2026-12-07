@@ -167,10 +167,22 @@ export enum OperationBinSummary {
     LOWEST = 'lowest',
 }
 
+/**
+ * Which value a line beside the bars keeps once a point covers a run of operations. Always the highest,
+ * whatever its bars keep, so one outlying operation still shows on the line.
+ */
+export const PERF_CHART_LINE_BIN_SUMMARY = OperationBinSummary.HIGHEST;
+
 const NO_OPERATION_BAR_HINTS: string[] = [];
 
-/** Says so when a chart's bars each summarise a run of operations rather than one. */
+/**
+ * Says so when a chart's bars, and the line drawn over them, each summarise a run of operations rather
+ * than one. The line keeps `PERF_CHART_LINE_BIN_SUMMARY`, which can differ from the bars' summary.
+ */
 export const getOperationBarHints = (operationsPerBar: number, summary: OperationBinSummary): string[] =>
     operationsPerBar > 1
-        ? [`Each bar shows the ${summary} value of up to ${operationsPerBar.toLocaleString()} consecutive operations`]
+        ? [
+              `Each bar shows the ${summary} value of up to ${operationsPerBar.toLocaleString()} consecutive operations`,
+              `The line shows the ${PERF_CHART_LINE_BIN_SUMMARY} value of each bar's operations`,
+          ]
         : NO_OPERATION_BAR_HINTS;
