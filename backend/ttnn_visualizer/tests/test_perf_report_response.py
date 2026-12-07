@@ -6,11 +6,12 @@
 
 import gzip
 import os
+import subprocess
 
 import orjson
 import pytest
 import zstd
-from ttnn_visualizer import csv_queries, perf_report_cache
+from ttnn_visualizer import csv_queries, perf_report_builder, perf_report_cache
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
@@ -70,6 +71,12 @@ def _get(client, instance_id, accept_encoding=None, **headers):
     return client.get(
         REPORT_ENDPOINT, query_string={"instanceId": instance_id}, headers=headers
     )
+
+
+def _assert_caching_headers(response):
+    """What a 200 carries, which RFC 9110 15.4.5 wants a 304 to carry too."""
+    assert "Accept-Encoding" in response.vary
+    assert response.headers["Cache-Control"] == REPORT_CACHE_CONTROL
 
 
 def _only(directory, suffix):
@@ -144,6 +151,13 @@ class TestEncoding:
         assert "Content-Encoding" not in response.headers
         assert orjson.loads(response.data)["report"]
 
+    def test_a_named_identity_tied_with_a_wildcard_still_gets_zstd(
+        self, client, instance_id
+    ):
+        response = _get(client, instance_id, "*, identity")
+
+        assert response.headers["Content-Encoding"] == "zstd"
+
     def test_every_encoding_varies_and_is_revalidated(self, client, instance_id):
         for accept_encoding in (None, "gzip", "zstd"):
             response = _get(client, instance_id, accept_encoding)
@@ -180,6 +194,7 @@ class TestRevalidation:
         assert response.status_code == 304
         assert response.data == b""
         assert response.headers["ETag"] == etag
+        _assert_caching_headers(response)
         assert len(builds) == 1
 
     def test_a_wildcard_is_not_modified_once_the_report_is_built(
@@ -189,6 +204,7 @@ class TestRevalidation:
 
         assert response.status_code == 304
         assert response.headers["ETag"].startswith('W/"')
+        _assert_caching_headers(response)
         assert len(builds) == 1
 
     def test_a_wildcard_does_not_hide_a_failed_build(
@@ -223,6 +239,12 @@ class TestDegraded:
 
         monkeypatch.setattr(csv_queries, "build_report_json", _degraded)
 
+    def test_a_wildcard_is_never_a_304_for_it(self, client, instance_id):
+        response = _get(client, instance_id, "zstd", **{"If-None-Match": "*"})
+
+        assert response.status_code == 200
+        assert "ETag" not in response.headers
+
     @pytest.mark.parametrize("accept_encoding", [None, "gzip", "zstd"])
     def test_it_is_compressed_per_request_and_never_stored_or_tagged(
         self, client, instance_id, cache_directory, accept_encoding
@@ -233,6 +255,41 @@ class TestDegraded:
         assert response.headers.get("Content-Encoding") == accept_encoding
         assert "ETag" not in response.headers
         assert list(cache_directory.glob("*.json.*")) == []
+
+
+# The child imports the builder afresh, so a patch in this process can't reach it:
+# the command is rerun through this, which degrades every build before `main`.
+_DEGRADED_CHILD = """
+import sys
+
+from ttnn_visualizer import csv_queries, perf_report_builder
+
+build = csv_queries.build_report_json
+csv_queries.build_report_json = lambda source, options: (build(source, options)[0], False)
+sys.exit(perf_report_builder.main(sys.argv[1:]))
+"""
+
+
+def test_a_degraded_report_built_in_a_child_goes_out_untagged(
+    client, instance_id, cache_directory, monkeypatch
+):
+    monkeypatch.setattr(perf_report_builder, "MAX_INLINE_REPORT_CSV_BYTES", 0)
+    run = subprocess.run
+
+    def _run_degraded(command, **kwargs):
+        module = command.index("-m")
+        return run(
+            [command[0], "-c", _DEGRADED_CHILD, *command[module + 2 :]], **kwargs
+        )
+
+    monkeypatch.setattr(perf_report_builder.subprocess, "run", _run_degraded)
+
+    response = _get(client, instance_id, "zstd")
+
+    assert response.status_code == 200
+    assert orjson.loads(zstd.uncompress(response.data))["report"]
+    assert "ETag" not in response.headers
+    assert list(cache_directory.glob("*.json.*")) == []
 
 
 class TestStoredEntries:
@@ -259,14 +316,66 @@ class TestStoredEntries:
     ):
         frame = perf_report_cache.write_entry(tmp_path, "key", b"{}")
         _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
+        body = gzip.compress(b"{}")
+        # Room for the body alone, not beside its frame.
+        budget = len(frame) + len(body) - 1
+        assert len(body) <= budget
         monkeypatch.setattr(
-            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", len(frame) + 1
+            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", budget
+        )
+
+        perf_report_cache.write_gzip(tmp_path, "key", body)
+
+        assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
+        assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
+
+    def test_a_pair_over_budget_stores_neither(self, tmp_path, monkeypatch):
+        frame = perf_report_cache.compress_report(b"{}")
+        monkeypatch.setattr(
+            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", len(frame)
+        )
+
+        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_body_whose_frame_was_evicted_meanwhile_is_removed(
+        self, tmp_path, monkeypatch
+    ):
+        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+        _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
+        evict = perf_report_cache._evict_to_budget
+
+        def _another_worker_evicts(directory, incoming_bytes, keep):
+            evict(directory, incoming_bytes, keep)
+            (directory / f"key{perf_report_cache.ENTRY_SUFFIX}").unlink()
+
+        monkeypatch.setattr(
+            perf_report_cache, "_evict_to_budget", _another_worker_evicts
         )
 
         perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
 
-        assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
-        assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_gzip_hit_keeps_its_entry_recently_used(
+        self, client, instance_id, cache_directory
+    ):
+        _get(client, instance_id)
+        frame = _only(cache_directory, perf_report_cache.ENTRY_SUFFIX)
+        earlier = frame.stat().st_mtime - 600
+        os.utime(frame, (earlier, earlier))
+
+        perf_report_cache.read_gzip(cache_directory, frame.name.split(".")[0])
+
+        assert frame.stat().st_mtime > earlier + 300
+
+    def test_discarding_an_entry_removes_its_gzip_body(self, tmp_path):
+        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+
+        perf_report_cache.discard_entry(tmp_path, "key")
+
+        assert list(tmp_path.iterdir()) == []
 
     def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path, monkeypatch):
         """Under budget pressure, room for the body comes from other entries."""
@@ -305,3 +414,54 @@ class TestStoredEntries:
         assert len(builds) == 2
         frame = _only(cache_directory, perf_report_cache.ENTRY_SUFFIX).read_bytes()
         assert zstd.uncompress(frame) == plain
+
+
+def _zero_filled(path):
+    path.write_bytes(bytes(path.stat().st_size))
+
+
+def _emptied(path):
+    path.write_bytes(b"")
+
+
+def _truncated(path):
+    path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(("frame", _zero_filled), id="frame zero-filled"),
+        pytest.param(("frame", _emptied), id="frame emptied"),
+        pytest.param(("gzip", _emptied), id="gzip emptied"),
+        pytest.param(("gzip", _truncated), id="gzip truncated"),
+        pytest.param(("both", _emptied), id="both emptied"),
+    ],
+)
+@pytest.mark.parametrize("accept_encoding", ["zstd", "gzip"])
+def test_a_damaged_stored_file_is_never_sent(
+    client, instance_id, cache_directory, builds, damage, accept_encoding
+):
+    plain = _get(client, instance_id).data
+    which, harm = damage
+    suffixes = {
+        "frame": [perf_report_cache.ENTRY_SUFFIX],
+        "gzip": [perf_report_cache.GZIP_SUFFIX],
+        "both": [perf_report_cache.ENTRY_SUFFIX, perf_report_cache.GZIP_SUFFIX],
+    }[which]
+    for suffix in suffixes:
+        harm(_only(cache_directory, suffix))
+
+    response = _get(client, instance_id, accept_encoding)
+
+    decode = zstd.uncompress if accept_encoding == "zstd" else gzip.decompress
+    assert decode(response.data) == plain
+    # A broken frame costs a rebuild only if this request reads the frame.
+    frame_read = which != "gzip"
+    assert len(builds) == (2 if frame_read else 1)
+    # Whatever was damaged and read is sound again on disk.
+    frame = _only(cache_directory, perf_report_cache.ENTRY_SUFFIX).read_bytes()
+    assert zstd.uncompress(frame) == plain
+    if accept_encoding == "gzip" or which != "gzip":
+        body = _only(cache_directory, perf_report_cache.GZIP_SUFFIX).read_bytes()
+        assert gzip.decompress(body) == plain

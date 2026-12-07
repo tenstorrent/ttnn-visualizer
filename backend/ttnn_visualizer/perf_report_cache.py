@@ -39,8 +39,8 @@ PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME = "performance-report-cache"
 class ReportFrame(NamedTuple):
     """A report as a zstd frame, and the key it is stored under.
 
-    `key` is None for a report that must not be stored or validated against: a
-    degraded one, or one built with no cache directory.
+    `key` is None for a degraded report, which must not be stored or validated
+    against.
     """
 
     frame: bytes
@@ -64,8 +64,9 @@ MAX_PERFORMANCE_REPORT_CACHE_BYTES = 1 << 30
 # ratio gained past it is a few percent for several times the build-path cost.
 ENTRY_ZSTD_LEVEL = 3
 
-# For a client that can't decode zstd: Safari and most scripts. On a 100k-row report (110 MB of JSON) level 6 took 0.5 s for 8.0 MB, against
-# 0.2 s for 12.2 MB at level 1, beside a 17.7 s build.
+# For a client that can't decode zstd: Safari and most scripts. On a 100k-row
+# report (110 MB of JSON) level 6 took 0.5 s for 8.0 MB, against 0.2 s for 12.2 MB
+# at level 1, beside a 17.7 s build.
 GZIP_LEVEL = 6
 
 ENTRY_SUFFIX = ".json.zst"
@@ -144,9 +145,10 @@ def read_entry(directory: Path, key: str) -> Optional[bytes]:
     """The stored zstd frame for `key`, or None.
 
     Not decoded here: entries are swapped in whole, so only disk damage could
-    break one, and the reader that decodes it passes a bad one to `discard_entry`.
-    Frames carry no checksum (python-zstd writes none), so damage that still
-    decodes is served; that is left to the disk's own error correction.
+    break one. The reader checks its header (`frame_content_size`) or decodes it,
+    and passes a bad one to `discard_entry`. Frames carry no checksum (python-zstd
+    writes none), so damage inside the data that still decodes is served; that is
+    left to the disk's own error correction.
     """
     path = _entry_path(directory, key)
     try:
@@ -193,12 +195,51 @@ def decoded_report(
     return rebuilt, zstd.uncompress(rebuilt.frame)
 
 
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+_GZIP_MAGIC = b"\x1f\x8b"
+# Frame_Content_Size's width by its flag, the top two bits of the frame header
+# descriptor (RFC 8878 3.1.1.1.1); flag 0 means 1 byte if single-segment, else none.
+_FCS_BYTES = (0, 2, 4, 8)
+
+
+def frame_content_size(frame: bytes) -> Optional[int]:
+    """The JSON size a zstd frame declares, or None if it isn't a frame that says.
+
+    A structural check, not a decode: it reads a few header bytes, so it rejects an
+    empty, zero-filled or foreign file before it is sent, but not a flipped bit
+    inside the data. python-zstd always records the content size.
+    """
+    if len(frame) < 6 or frame[:4] != _ZSTD_MAGIC:
+        return None
+    descriptor = frame[4]
+    single_segment = bool(descriptor & 0x20)
+    offset = 5 + (0 if single_segment else 1) + (0, 1, 2, 4)[descriptor & 0x03]
+    width = _FCS_BYTES[descriptor >> 6] or (1 if single_segment else 0)
+    if width == 0 or len(frame) < offset + width:
+        return None
+    size = int.from_bytes(frame[offset : offset + width], "little")
+    # A 2-byte field stores the size less 256.
+    return size + 256 if width == 2 else size
+
+
+def gzip_matches(body: bytes, content_size: int) -> bool:
+    """Whether `body` is a gzip stream that ends declaring `content_size` bytes.
+
+    Its trailer's ISIZE is the size modulo 2**32. Like `frame_content_size`, a
+    header-and-trailer check: it rejects an empty or cut-short body, not a corrupt
+    one, whose CRC the browser checks.
+    """
+    if len(body) < 18 or body[:2] != _GZIP_MAGIC:
+        return False
+    return int.from_bytes(body[-4:], "little") == content_size % (1 << 32)
+
+
 def read_gzip(directory: Path, key: str) -> Optional[bytes]:
     """The stored gzip body for `key`, or None. Keeps its entry recently used.
 
-    Sent as it is, unchecked, like the frame: verifying its CRC would mean
-    inflating tens of megabytes on the server's loop for every hit. A damaged body
-    fails in the browser, which refuses a gzip stream whose CRC doesn't match.
+    Checked only structurally before it is sent, against its frame (see
+    `gzip_matches`): verifying its CRC would mean inflating tens of megabytes on
+    the server's loop for every hit.
     """
     path = _gzip_path(directory, key)
     try:
@@ -247,7 +288,7 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
 
 
 def write_gzip(directory: Path, key: str, body: bytes) -> None:
-    """Store the gzip body of an entry stored without one, before #2333's PR D.
+    """Store the gzip body of an entry whose own could not be stored or was damaged.
 
     Only beside its frame, and only if the pair fits the budget: a body alone is
     never read, since a request finds its report by the frame.
