@@ -466,89 +466,71 @@ def test_stack_source_routes_answer_an_error_when_the_remote_host_gives_no_answe
     assert "detail" not in response.get_json()
 
 
+# The literal path is missing, so both routes list the tt-metal roots to remap it.
+# `/test` takes any failed `test -f` as missing; `/read` remaps only once `cat` says so.
+CAT_MISSING = "cat: /x/tt-metal/a.py: No such file or directory"
+
+
 @pytest.mark.parametrize(
-    "execute_command, message",
+    "endpoint, execute_command, message",
     [
-        # The literal path is missing, and the host goes while its tt-metal roots are listed
+        # The host goes while its tt-metal roots are listed
         pytest.param(
+            "test",
             [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
             UNREACHABLE,
-            id="lost-listing-roots",
+            id="lost-listing-roots-test",
         ),
-        # A root was found, and the host goes while the remapped path is checked
         pytest.param(
+            "read",
+            [RemoteCommandFailedError(CAT_MISSING), NoValidConnectionsError("lost")],
+            UNREACHABLE,
+            id="lost-listing-roots-read",
+        ),
+        # A root was found, and the host goes while the remapped path is checked or read
+        pytest.param(
+            "test",
             [
                 RemoteCommandFailedError(""),
                 "/opt/tt-metal\n",
                 NoValidConnectionsError("lost"),
             ],
             UNREACHABLE,
-            id="lost-checking-remap",
+            id="lost-checking-remap-test",
         ),
-        # Listing the roots fails some other way, as a parse error would
         pytest.param(
-            [RemoteCommandFailedError(""), RuntimeError("roots listing broke")],
-            "roots listing broke",
-            id="other-listing-roots",
-        ),
-    ],
-)
-def test_stack_source_availability_is_an_error_when_a_remap_fails(
-    app, client, make_report, execute_command, message
-):
-    response = _ask_over_ssh(
-        app, client, make_report, "test", "/x/tt-metal/a.py", execute_command
-    )
-
-    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-    assert response.get_json()["error"].startswith(message)
-    assert "detail" not in response.get_json()
-
-
-@pytest.mark.parametrize(
-    "execute_command, message",
-    [
-        # The literal path is missing, and the host goes while its tt-metal roots are listed
-        pytest.param(
+            "read",
             [
-                RemoteCommandFailedError(
-                    "cat: /x/tt-metal/a.py: No such file or directory"
-                ),
-                NoValidConnectionsError("lost"),
-            ],
-            UNREACHABLE,
-            id="lost-listing-roots",
-        ),
-        # A root was found, and the host goes while the remapped path is read
-        pytest.param(
-            [
-                RemoteCommandFailedError(
-                    "cat: /x/tt-metal/a.py: No such file or directory"
-                ),
+                RemoteCommandFailedError(CAT_MISSING),
                 "/opt/tt-metal\n",
                 NoValidConnectionsError("lost"),
             ],
             UNREACHABLE,
-            id="lost-reading-remap",
+            id="lost-reading-remap-read",
         ),
         # Listing the roots fails some other way, as a parse error would
         pytest.param(
+            "test",
+            [RemoteCommandFailedError(""), RuntimeError("roots listing broke")],
+            "roots listing broke",
+            id="other-listing-roots-test",
+        ),
+        pytest.param(
+            "read",
             [
-                RemoteCommandFailedError(
-                    "cat: /x/tt-metal/a.py: No such file or directory"
-                ),
+                RemoteCommandFailedError(CAT_MISSING),
                 RuntimeError("roots listing broke"),
             ],
             "roots listing broke",
-            id="other-listing-roots",
+            id="other-listing-roots-read",
         ),
     ],
 )
-def test_stack_source_read_is_an_error_when_a_remap_fails(
-    app, client, make_report, execute_command, message
+def test_stack_source_routes_answer_an_error_when_a_remap_fails(
+    app, client, make_report, endpoint, execute_command, message
 ):
     response = _ask_over_ssh(
-        app, client, make_report, "read", "/x/tt-metal/a.py", execute_command
+        app, client, make_report, endpoint, "/x/tt-metal/a.py", execute_command
     )
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
