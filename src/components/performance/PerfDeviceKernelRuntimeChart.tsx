@@ -2,7 +2,6 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { TypedPerfTableRow } from '../../model/PerfTable';
@@ -19,11 +18,9 @@ import {
     PerfChartId,
     getOperationBarHints,
 } from '../../definitions/PerformanceCharts';
-import getPlotLabel from '../../functions/getPlotLabel';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
-import { getSecondaryDataColours } from '../../definitions/PerformancePlotColours';
-import { buildOperationBarTraces, getRowCores } from '../../functions/perfChartTraces';
+import { buildOperationBarTraces, buildSecondaryLineTraces, getRowCores } from '../../functions/perfChartTraces';
 import { usePerfMeta } from '../../hooks/useAPI';
 import { resolveMaxCores } from '../../functions/getCoreCount';
 
@@ -53,20 +50,14 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
         [datasets, perfReport, comparisonReportList],
     );
 
-    const chartDataDuration = useMemo(
+    const { traces: chartDataDuration } = useMemo(
         () =>
-            datasets.map((data, dataIndex) => ({
-                x: data?.map((_row, index) => index + 1),
-                y: data?.map(getDeviceTimeNs),
+            buildSecondaryLineTraces(datasets, getDeviceTimeNs, {
+                valueHoverTemplate: 'Device Kernel Duration: %{y} ns',
                 yaxis: 'y2',
-                hovertemplate: `Operation: %{x}<br />Device Kernel Duration: %{y} ns`,
-                name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                showlegend: true,
-                legendgroup: `group${dataIndex}`,
-                marker: {
-                    color: getSecondaryDataColours(dataIndex),
-                },
-            })) as Partial<PlotData>[],
+                reportName: perfReport?.reportName ?? null,
+                comparisonReportList,
+            }),
         [datasets, perfReport, comparisonReportList],
     );
 
