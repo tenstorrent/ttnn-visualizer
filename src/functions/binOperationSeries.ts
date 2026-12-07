@@ -37,8 +37,8 @@ export const getBarsEnd = (maxOperationCount: number, bucketSize: number): numbe
  *
  * Buckets sit on a fixed grid from operation 1, not split proportionally like `reduceToColumns`,
  * so a comparison report of a different length still bins onto the same x positions. A bar is
- * centred on its bucket's nominal span, so the x axis stays in operation numbers and a full-
- * resolution line drawn over the bars still lines up with them.
+ * centred on its bucket's nominal span, so the x axis stays in operation numbers, and a line binned
+ * the same way puts each point over its bar.
  */
 export function binOperationSeries(
     values: readonly (number | null)[],

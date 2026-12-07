@@ -99,7 +99,8 @@ const KERNEL_DURATION_CHARTS: DeviceTimeChart[] = [
     {
         name: PERF_CHART_LABELS[PerfChartId.CoreCountKernelRuntime],
         renderChart: (datasets) => <PerfDeviceKernelRuntimeChart datasets={datasets} />,
-        isDeviceTimeTrace: (trace) => trace.yaxis === 'y2',
+        // The line, not the markers it adds for a value with no neighbour.
+        isDeviceTimeTrace: (trace) => trace.yaxis === 'y2' && trace.mode !== 'markers',
         coordinate: 'y',
         axis: 'yaxis2',
         axisTitle: KERNEL_DURATION_AXIS_TITLE,

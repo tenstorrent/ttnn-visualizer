@@ -108,18 +108,38 @@ const getLatestTraces = () => getPlotInstances().at(-1)?.data as Partial<PlotDat
 
 const getBarTraces = () => getLatestTraces().filter((trace) => trace.type === 'bar');
 
+const getLineTraces = () => getLatestTraces().filter((trace) => trace.type !== 'bar' && trace.mode !== 'markers');
+
 afterEach(() => {
     cleanup();
     resetPlotPropsCapture();
 });
 
 describe('Operation bar charts on a large report', () => {
-    it.each(BAR_CHARTS)('$name keeps a bar per operation, with no hint, on a small report', ({ renderChart }) => {
-        render(<TestProviders>{renderChart(SMALL_REPORT)}</TestProviders>);
+    it.each(BAR_CHARTS)(
+        '$name keeps a bar and a line point per operation, with no hint, on a small report',
+        ({ renderChart }) => {
+            render(<TestProviders>{renderChart(SMALL_REPORT)}</TestProviders>);
 
-        expect(getBarTraces()[0].x).toEqual([1, 2, 3]);
-        expect(screen.queryByText(BINNED_HINT_PATTERN)).not.toBeInTheDocument();
-    });
+            expect(getBarTraces()[0].x).toEqual([1, 2, 3]);
+            getLineTraces().forEach((line) => {
+                expect(line.x).toEqual([1, 2, 3]);
+                expect(line.customdata).toBeUndefined();
+            });
+            expect(screen.queryByText(BINNED_HINT_PATTERN)).not.toBeInTheDocument();
+        },
+    );
+
+    it.each(BAR_CHARTS)(
+        '$name draws every trace within the column budget on a 100,000-operation report',
+        ({ renderChart }) => {
+            render(<TestProviders>{renderChart([makeRows(100_000)])}</TestProviders>);
+
+            getLatestTraces().forEach((trace) =>
+                expect(trace.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS),
+            );
+        },
+    );
 
     it.each(BAR_CHARTS)(
         '$name draws at most the column budget and says each bar is a run',
@@ -154,15 +174,17 @@ describe('Operation bar charts on a large report, in detail', () => {
         expect(getBarTraces()[0].y?.[1]).toBe(standoutBarValue);
     });
 
-    it.each(BAR_CHARTS)('$name keeps its lines at one point per operation', ({ renderChart }) => {
+    it.each(BAR_CHARTS)('$name bins its lines onto its bars, keeping the highest of each run', ({ renderChart }) => {
         render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
 
-        const lines = getLatestTraces().filter((trace) => trace.type !== 'bar' && trace.mode !== 'markers');
+        const [bars] = getBarTraces();
+        const lines = getLineTraces();
 
         expect(lines.length).toBeGreaterThan(0);
         lines.forEach((line) => {
-            expect(line.x).toHaveLength(LARGE_REPORT[0].length);
-            expect(line.x?.[0]).toBe(1);
+            expect(line.x).toEqual(bars.x);
+            expect(line.customdata?.[0]).toEqual([1, 2]);
+            expect(line.hovertemplate).toContain('(highest)');
         });
     });
 
