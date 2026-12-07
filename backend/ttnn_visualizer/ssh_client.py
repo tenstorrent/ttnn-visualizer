@@ -365,10 +365,14 @@ class SSHClient:
         """
         Read a remote file using SSH cat command.
 
+        Only ``cat`` exiting non-zero is a failure to read the file. Any other
+        ``SSHException`` is a connection that gave no answer, so it propagates to be
+        reported as one rather than as an unreadable file.
+
         :param remote_path: Path to the remote file
         :param timeout: Timeout in seconds
         :return: File contents as bytes
-        :raises: RemoteFileReadException
+        :raises: RemoteFileReadException, SSHException
         """
         path = Path(remote_path)
         logger.info(f"Reading remote file {path}")
@@ -378,9 +382,9 @@ class SSHClient:
                 RemoteCommand.of("cat", remote_path), timeout=timeout
             )
             return result.encode("utf-8")
-        except SSHException as e:
+        except RemoteCommandFailedError as e:
             msg = str(e).lower()
-            # Map only clear "not found" errors to 404; handle other SSH failures appropriately.
+            # Map only clear "not found" errors to 404.
             if "no such file" in msg or "not found" in msg:
                 raise RemoteFileReadException(
                     message="File not found.",

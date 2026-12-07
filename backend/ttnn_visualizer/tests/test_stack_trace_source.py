@@ -363,6 +363,26 @@ def test_read_stack_source_remote_remaps_after_not_found(monkeypatch):
     assert resolved == f"{remote_root}/foo/bar.c"
 
 
+# Remapping follows only a missing file; a host that gave no answer said nothing about it.
+def test_read_stack_source_remote_does_not_remap_when_the_host_gives_no_answer(
+    monkeypatch,
+):
+    import ttnn_visualizer.stack_trace_source as sts
+
+    discover_roots = MagicMock(return_value=["/opt/tt-metal"])
+    monkeypatch.setattr(sts, "_discover_tt_metal_roots_remote", discover_roots)
+    error = NoValidConnectionsError("lost")
+    ssh = MagicMock()
+    ssh.read_file.side_effect = error
+
+    with pytest.raises(NoValidConnectionsError) as excinfo:
+        read_stack_source_remote(ssh, "/x/tt-metal/a.py")
+
+    assert excinfo.value is error
+    discover_roots.assert_not_called()
+    ssh.read_file.assert_called_once_with("/x/tt-metal/a.py")
+
+
 def test_check_stack_source_remote_tries_each_remapped_root(monkeypatch):
     import ttnn_visualizer.stack_trace_source as sts
     from ttnn_visualizer.stack_trace_source import check_stack_source_remote
