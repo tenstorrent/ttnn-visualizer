@@ -15,10 +15,7 @@ from pathlib import Path
 import pytest
 from ttnn_visualizer import event_logging, usage_collection
 from ttnn_visualizer.app import create_app
-from ttnn_visualizer.csv_queries import (
-    clear_performance_report_cache,
-    clear_sum_profiling_cache,
-)
+from ttnn_visualizer.csv_queries import clear_sum_profiling_cache
 from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
     RUN_ID_ENV_VAR,
@@ -53,13 +50,11 @@ def client(app):
 
 
 @pytest.fixture(autouse=True)
-def _clear_performance_report_cache():
-    """The report cache is per process, so a cached real report would outlive its test,
-    and so would whether a CSV ran with sum profiling."""
-    clear_performance_report_cache()
+def _clear_sum_profiling_cache():
+    """Whether a CSV ran with sum profiling is cached per process, so it would
+    outlive its test."""
     clear_sum_profiling_cache()
     yield
-    clear_performance_report_cache()
     clear_sum_profiling_cache()
 
 
