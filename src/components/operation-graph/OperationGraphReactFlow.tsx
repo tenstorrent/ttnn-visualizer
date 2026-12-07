@@ -960,9 +960,9 @@ const OperationGraphInner = ({
         [pannableNodeAt, nodeIdByOperationId, panIntoView],
     );
 
-    // What the panel's Recenter button does, and the one mover that acts on an
-    // already-visible target. `panIntoView` is minimal by design and returns no
-    // shift once the node fits, so routing this through it made the button do
+    // What the panel's Recenter and the toolbar's Center buttons do, and the one mover
+    // that acts on an already-visible target. `panIntoView` is minimal by design and
+    // returns no shift once the node fits, so routing them through it made each do
     // nothing in exactly the case it is pressed: while reading that node's panel.
     const centerOperation = useCallback(
         (id: number) => {
@@ -2042,6 +2042,7 @@ const OperationGraphInner = ({
                 previousOperationId={previousOperationId}
                 nextOperationId={nextOperationId}
                 onGoToOperation={selectOperation}
+                onCenterOperation={centerOperation}
                 hideDeallocate={hideDeallocate}
                 onHideDeallocateChange={handleHideDeallocateChange}
                 isDimUnrelatedEdges={isDimUnrelatedEdges}
