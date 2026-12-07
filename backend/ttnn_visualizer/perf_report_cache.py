@@ -38,8 +38,7 @@ def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
     return Path(config["APP_DATA_DIRECTORY"]) / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
 
 
-# Bump by hand whenever the visualizer's own post-processing changes the report's
-# JSON: a development checkout keeps one application version while its code moves.
+# Bump by hand to drop every entry, for a change the code digest below can't see.
 CACHE_FORMAT_VERSION = 1
 
 # An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
@@ -70,13 +69,46 @@ def tt_perf_report_version() -> Optional[str]:
         return None
 
 
+def _source_digest() -> Optional[str]:
+    """SHA-256 over this package's Python source, tests aside.
+
+    The release version moves only at release commits, while the report-building
+    code moves between them, and every checkout, worktree and installed release of
+    one version shares the data directory. The whole package rather than a list of
+    report modules, so a new import can't be missed; 1.7 MB hashes in milliseconds.
+    """
+    package = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    try:
+        for path in sorted(package.rglob("*.py")):
+            relative = path.relative_to(package)
+            if relative.parts[0] == "tests":
+                continue
+            digest.update(relative.as_posix().encode())
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    except OSError:
+        logger.warning("Could not read the visualizer's source to key reports")
+        return None
+    return digest.hexdigest()
+
+
+# Read once, at import: the code that builds a report is the code this process
+# loaded, not what an in-place upgrade has since put on disk.
+_BUILDING_CODE = {
+    "visualizer": get_application_version(),
+    "tt_perf_report": tt_perf_report_version(),
+    "source": _source_digest(),
+}
+
+
 def entry_key(source: FileSource, options: Any) -> str:
     """The entry name for a report of `source` built with `options`, a dataclass."""
     identity = {
         "format": CACHE_FORMAT_VERSION,
         "source": dataclasses.astuple(source),
-        "tt_perf_report": tt_perf_report_version(),
-        "visualizer": get_application_version(),
+        "code": _BUILDING_CODE,
         "options": dataclasses.asdict(options),
     }
     return hashlib.sha256(
@@ -93,6 +125,8 @@ def read_entry(directory: Path, key: str) -> Optional[bytes]:
 
     Not decoded here: entries are swapped in whole, so only disk damage could
     break one, and the reader that decodes it passes a bad one to `discard_entry`.
+    Frames carry no checksum (python-zstd writes none), so damage that still
+    decodes is served; that is left to the disk's own error correction.
     """
     path = _entry_path(directory, key)
     try:
@@ -133,8 +167,21 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     """
     frame = compress_report(json_bytes)
     path = _entry_path(directory, key)
+    if len(frame) > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+        # Storing it would evict every other entry and then the frame itself.
+        logger.warning(
+            "Not storing performance report cache entry %s: %d bytes is over the "
+            "cache's %d",
+            path,
+            len(frame),
+            MAX_PERFORMANCE_REPORT_CACHE_BYTES,
+        )
+        return frame
     try:
         directory.mkdir(parents=True, exist_ok=True)
+        # Room is made first, so a disk filled by stale temporary files or old
+        # entries frees space before this write needs it.
+        _evict_to_budget(directory, incoming_bytes=len(frame))
         # A unique temporary name per write and an atomic swap, so a reader never
         # sees half an entry and two workers writing one key cannot clobber each
         # other's file mid-write.
@@ -149,7 +196,6 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
         except BaseException:
             temporary_path.unlink(missing_ok=True)
             raise
-        _evict_to_budget(directory)
     except OSError:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
@@ -157,7 +203,7 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     return frame
 
 
-def _evict_to_budget(directory: Path) -> None:
+def _evict_to_budget(directory: Path, incoming_bytes: int) -> None:
     entries = []
     now = time.time()
     for path in directory.iterdir():
@@ -173,7 +219,7 @@ def _evict_to_budget(directory: Path) -> None:
         ):
             path.unlink(missing_ok=True)
 
-    total = sum(size for _, size, _ in entries)
+    total = incoming_bytes + sum(size for _, size, _ in entries)
     for _, size, path in sorted(entries):
         if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
             break
