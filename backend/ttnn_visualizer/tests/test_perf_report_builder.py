@@ -6,6 +6,7 @@
 
 import os
 import subprocess
+import sys
 import threading
 import time
 
@@ -150,6 +151,29 @@ class TestFailedChild:
         assert str(tmp_path) not in response.get_json()["error"]
         assert "boom" in caplog.text
 
+    def test_a_child_on_upgraded_code_stores_nothing_under_the_old_key(
+        self, app, client, instance_id, monkeypatch, caplog
+    ):
+        """An in-place upgrade between the server's start and the child's: the
+        child's key names other code than the one it was handed."""
+        run = subprocess.run
+
+        def _run_with_another_key(command, **kwargs):
+            command = list(command)
+            command[command.index("--key") + 1] = "0" * 64
+            return run(command, **kwargs)
+
+        monkeypatch.setattr(
+            perf_report_builder.subprocess, "run", _run_with_another_key
+        )
+
+        response = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
+
+        assert response.status_code == 500
+        assert "upgraded" in response.get_json()["error"]
+        assert "restart it" in caplog.text
+        assert _entries(_cache_directory(app)) == []
+
 
 def _source(tmp_path):
     csv_path = tmp_path / "ops_perf_results.csv"
@@ -248,7 +272,10 @@ class TestOneBuildPerKey:
         directory = tmp_path / "cache"
         directory.mkdir()
         # Another worker's lock: a separate open file description, as flock sees it.
-        descriptor = os.open(directory / "key.lock", os.O_CREAT | os.O_RDWR)
+        descriptor = os.open(
+            perf_report_builder.build_lock_path(directory, "key"),
+            os.O_CREAT | os.O_RDWR,
+        )
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         calls = []
 
@@ -280,7 +307,10 @@ class TestOneBuildPerKey:
         source = _source(tmp_path)
         directory = tmp_path / "cache"
         directory.mkdir()
-        descriptor = os.open(directory / "key.lock", os.O_CREAT | os.O_RDWR)
+        descriptor = os.open(
+            perf_report_builder.build_lock_path(directory, "key"),
+            os.O_CREAT | os.O_RDWR,
+        )
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         calls = []
         try:
@@ -306,13 +336,31 @@ class TestOneBuildPerKey:
         perf_report_builder.report_frame(
             source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
         )
-        inode = (directory / "key.lock").stat().st_ino
+        inode = perf_report_builder.build_lock_path(directory, "key").stat().st_ino
 
         perf_report_builder.report_frame(
             source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
         )
 
-        assert (directory / "key.lock").stat().st_ino == inode
+        assert (
+            perf_report_builder.build_lock_path(directory, "key").stat().st_ino == inode
+        )
+
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_lock_files_stay_a_fixed_set_however_many_keys_build(self, tmp_path):
+        source = _source(tmp_path)
+        directory = tmp_path / "cache"
+        for index in range(perf_report_builder.BUILD_LOCK_STRIPES * 3):
+            perf_report_builder.report_frame(
+                source,
+                LINKED_VIEW_OPTIONS,
+                directory,
+                f"key-{index}",
+                lambda: (b"{}", False),
+            )
+
+        locks = list(directory.glob("*.lock"))
+        assert 1 < len(locks) <= perf_report_builder.BUILD_LOCK_STRIPES
 
     @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
     def test_a_worker_queued_for_a_build_slot_does_not_hold_the_lock(
@@ -342,7 +390,10 @@ class TestOneBuildPerKey:
             )
             time.sleep(SETTLE_SECONDS)
             # Another worker can take the key's lock while this one queues.
-            descriptor = os.open(directory / "key.lock", os.O_CREAT | os.O_RDWR)
+            descriptor = os.open(
+                perf_report_builder.build_lock_path(directory, "key"),
+                os.O_CREAT | os.O_RDWR,
+            )
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
@@ -458,3 +509,91 @@ def test_the_linked_view_is_what_the_route_parses_from_the_spa(
     assert OpsPerformanceReportQueries._report_options(**captured_report_kwargs) == (
         LINKED_VIEW_OPTIONS
     )
+
+
+# Run in a fresh interpreter, patched as gunicorn's gevent worker patches it before
+# importing the app. Two requests for one key and one for another, with one build
+# slot, so it covers a child build, a same-key wait and a wait for a slot.
+_UNDER_GEVENT = """
+from gevent import monkey
+
+monkey.patch_all()
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import gevent
+from ttnn_visualizer import perf_report_builder
+from ttnn_visualizer.csv_queries import LINKED_VIEW_OPTIONS, build_report_json
+from ttnn_visualizer.file_source import FileSource
+from ttnn_visualizer.perf_report_cache import entry_key
+from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
+
+root = Path(sys.argv[1])
+perf_report_builder.MAX_INLINE_REPORT_CSV_BYTES = 0
+perf_report_builder.MAX_CONCURRENT_REPORT_BUILDS = 1
+first = FileSource.at(write_ops_perf(root / "first", smoke_rows()))
+second = FileSource.at(write_ops_perf(root / "second", smoke_rows()[:-1]))
+
+
+def request(source):
+    return perf_report_builder.report_frame(
+        source,
+        LINKED_VIEW_OPTIONS,
+        root / "cache",
+        entry_key(source, LINKED_VIEW_OPTIONS),
+        lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+    )
+
+
+gaps = []
+running = True
+
+
+def heartbeat():
+    last = time.monotonic()
+    while running:
+        gevent.sleep(0.01)
+        now = time.monotonic()
+        gaps.append(now - last)
+        last = now
+
+
+beating = gevent.spawn(heartbeat)
+started = time.monotonic()
+requests = [gevent.spawn(request, source) for source in (first, first, second)]
+gevent.joinall(requests, raise_error=True)
+elapsed = time.monotonic() - started
+running = False
+beating.join()
+print(json.dumps({
+    "elapsed": elapsed,
+    "longest_gap": max(gaps),
+    "same_key_shared": requests[0].value is requests[1].value,
+    "entries": len(list((root / "cache").glob("*.json.zst"))),
+}))
+"""
+
+# A child takes over a second to start, so a loop blocked by one would stall for
+# far longer than this.
+MAX_LOOP_STALL_SECONDS = 0.25
+
+
+def test_the_gevent_loop_keeps_running_while_children_build(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, "-c", _UNDER_GEVENT, str(tmp_path)],
+        capture_output=True,
+        timeout=BACKGROUND_DEADLINE_SECONDS * 4,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode()[-4000:]
+    outcome = orjson.loads(completed.stdout.splitlines()[-1])
+
+    # Two builds, one after the other for the one slot, so the loop was watched
+    # for the length of both.
+    assert outcome["entries"] == 2
+    assert outcome["same_key_shared"]
+    assert outcome["elapsed"] > 2 * MAX_LOOP_STALL_SECONDS
+    assert outcome["longest_gap"] < MAX_LOOP_STALL_SECONDS

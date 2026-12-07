@@ -71,12 +71,9 @@ GZIP_LEVEL = 6
 ENTRY_SUFFIX = ".json.zst"
 GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
-# Builders' cross-worker locks, which `perf_report_builder` keeps beside entries.
-LOCK_SUFFIX = ".lock"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
-# older than any write could take is swept with the evictions, as is a build lock
-# untouched for as long, since a holder touches it as it takes it.
+# older than any write could take is swept with the evictions.
 STALE_TEMPORARY_SECONDS = 60 * 60
 
 # Its release decides the report rows and derived values, such as which
@@ -327,7 +324,7 @@ def _evict_to_budget(directory: Path, incoming_bytes: int) -> None:
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
         elif (
-            path.name.endswith((_TEMPORARY_SUFFIX, LOCK_SUFFIX))
+            path.name.endswith(_TEMPORARY_SUFFIX)
             and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
         ):
             path.unlink(missing_ok=True)

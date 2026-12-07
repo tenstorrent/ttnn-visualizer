@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -40,9 +41,9 @@ from ttnn_visualizer.exceptions import (
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
-    LOCK_SUFFIX,
     ReportFrame,
     compress_report,
+    entry_key,
     read_entry,
     write_entry,
 )
@@ -76,6 +77,11 @@ CROSS_WORKER_POLL_SECONDS = 0.1
 # A holder builds for at most MAX_REPORT_BUILD_SECONDS, plus reading and storing.
 MAX_LOCK_WAIT_SECONDS = MAX_REPORT_BUILD_SECONDS + 60
 
+# Keys share this many lock files, picked by hash. A fixed set never grows with the
+# views requested and is never removed, so every worker always locks the same
+# inode; two keys in one stripe only build one after the other.
+BUILD_LOCK_STRIPES = 64
+
 # The tail of a failed child's stderr kept in the log.
 MAX_LOGGED_CHILD_STDERR_CHARS = 4_000
 
@@ -90,6 +96,7 @@ class _Outcome:
     OK = "ok"
     INVALID_SIGNPOST_RANGE = "invalid_signpost_range"
     DATA_FORMAT = "data_format"
+    OTHER_CODE = "other_code"
 
 
 @dataclasses.dataclass
@@ -222,14 +229,13 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     past that is a stuck worker: this request fails rather than build beside it.
     Where the directory can't be written or there is no `fcntl`, it builds unlocked.
 
-    The lock file stays, so every worker locks the same inode; `write_entry`'s
-    eviction sweeps one untouched for longer than any build.
+    The lock is one of `BUILD_LOCK_STRIPES` files, never removed.
     """
     if fcntl is None:
         yield
         return
 
-    lock_path = directory / f"{key}{LOCK_SUFFIX}"
+    lock_path = build_lock_path(directory, key)
     try:
         directory.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
@@ -251,12 +257,15 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
                         "another build of it"
                     )
                 time.sleep(CROSS_WORKER_POLL_SECONDS)
-        with contextlib.suppress(OSError):
-            # Marks it in use, so the sweep leaves it.
-            os.utime(lock_path)
         yield
     finally:
         os.close(descriptor)
+
+
+def build_lock_path(directory: Path, key: str) -> Path:
+    """The lock file `key`'s builds take: one of a fixed set, picked by its hash."""
+    stripe = zlib.crc32(key.encode()) % BUILD_LOCK_STRIPES
+    return directory / f"build-{stripe:02d}.lock"
 
 
 def _build_in_child(
@@ -312,6 +321,15 @@ def _build_in_child(
         outcome = result["outcome"]
         if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
             raise InvalidSignpostRange(result["message"])
+        if outcome == _Outcome.OTHER_CODE:
+            logger.error(
+                "Performance report build of %s ran on code upgraded since this "
+                "server started; restart it",
+                source.path,
+            )
+            raise PerformanceReportBuildFailed(
+                "ran on code upgraded since the server started"
+            )
         if outcome == _Outcome.DATA_FORMAT:
             # The subclass stays in the child; every one is a 422 with its message.
             raise DataFormatError(result["message"])
@@ -337,6 +355,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     source = FileSource(**orjson.loads(args.source))
     options = report_options(orjson.loads(args.options))
     result: Dict[str, Any]
+    if entry_key(source, options) != args.key:
+        # An in-place upgrade since the parent started: this interpreter loaded
+        # other code, whose report must not be stored under the parent's key.
+        result = {"outcome": _Outcome.OTHER_CODE}
+        (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
+        return 0
     try:
         report_json, healthy = build_report_json(source, options)
     except InvalidSignpostRange as error:
