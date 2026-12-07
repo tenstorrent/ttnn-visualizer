@@ -22,6 +22,9 @@ import {
     getOperationBarHints,
 } from '../src/definitions/PerformanceCharts';
 import isWebGlAvailable from '../src/functions/isWebGlAvailable';
+import { getOperationHoverTemplate } from '../src/functions/perfChartTraces';
+import { ReportFolder } from '../src/definitions/Reports';
+import { activePerformanceReportAtom } from '../src/store/app';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
 import { makeTypedPerfRow } from './helpers/perfRowFixtures';
@@ -33,8 +36,9 @@ vi.mock('../src/hooks/useAPI', async (importOriginal) => ({
     usePerfMeta: () => ({ data: undefined }),
 }));
 
+// A modelled ideal time, so the ideal-time and utilisation lines have values to plot.
 const makeRows = (count: number): TypedPerfTableRow[] => {
-    const row = makeTypedPerfRow();
+    const row = makeTypedPerfRow({ pm_ideal_ns: 1_000 });
 
     return Array.from({ length: count }, () => row);
 };
@@ -45,10 +49,14 @@ const SMALL_REPORT = [makeRows(3)];
 const BINNED_HINT_PATTERN = /^Each bar shows the/;
 
 // One operation in the second bar that ran on 1 core for a long time: the outlier each chart's bars must keep.
+// Its ideal time also puts it above the other operations on every line.
 const STANDOUT_ROW_INDEX = 2;
-const STANDOUT_ROW = makeTypedPerfRow({ cores: 1, device_time: 9_000 });
+const STANDOUT_ROW = makeTypedPerfRow({ cores: 1, device_time: 9_000, pm_ideal_ns: 4_500_000 });
 const STANDOUT_CORES = 1;
 const STANDOUT_DEVICE_TIME_NS = 9_000_000;
+const STANDOUT_IDEAL_NS = 4_500_000;
+// (4.5 ms ideal / 9 ms kernel) × (64 cores available / 1 used); every other operation is at 0.004.
+const STANDOUT_UTILISATION = 32;
 
 const withStandoutRow = (rows: TypedPerfTableRow[]): TypedPerfTableRow[] =>
     rows.map((row, index) => (index === STANDOUT_ROW_INDEX ? STANDOUT_ROW : row));
@@ -57,6 +65,8 @@ interface BarChartCase {
     name: string;
     summary: OperationBinSummary;
     standoutBarValue: number;
+    /** The standout's value on the chart's line, higher than its run's other operation. */
+    standoutLineValue: number;
     renderChart: (datasets: TypedPerfTableRow[][]) => ReactElement;
 }
 
@@ -65,12 +75,14 @@ const BAR_CHARTS: BarChartCase[] = [
         name: 'Core Count + Device Kernel Runtime',
         summary: OperationBinSummary.LOWEST,
         standoutBarValue: STANDOUT_CORES,
+        standoutLineValue: STANDOUT_DEVICE_TIME_NS,
         renderChart: (datasets) => <PerfDeviceKernelRuntimeChart datasets={datasets} />,
     },
     {
         name: 'Core Count + Utilization',
         summary: OperationBinSummary.LOWEST,
         standoutBarValue: STANDOUT_CORES,
+        standoutLineValue: STANDOUT_UTILISATION,
         renderChart: (datasets) => (
             <PerfCoreCountUtilizationChart
                 datasets={datasets}
@@ -83,6 +95,7 @@ const BAR_CHARTS: BarChartCase[] = [
         name: 'Device Time + Ideal Time',
         summary: OperationBinSummary.HIGHEST,
         standoutBarValue: STANDOUT_DEVICE_TIME_NS,
+        standoutLineValue: STANDOUT_IDEAL_NS,
         renderChart: (datasets) => (
             <PerfDeviceTimeChart
                 datasets={datasets}
@@ -94,6 +107,7 @@ const BAR_CHARTS: BarChartCase[] = [
         name: 'Device Kernel Duration + Utilization',
         summary: OperationBinSummary.HIGHEST,
         standoutBarValue: STANDOUT_DEVICE_TIME_NS,
+        standoutLineValue: STANDOUT_UTILISATION,
         renderChart: (datasets) => (
             <PerfOperationKernelUtilizationChart
                 datasets={datasets}
@@ -109,6 +123,19 @@ const getLatestTraces = () => getPlotInstances().at(-1)?.data as Partial<PlotDat
 const getBarTraces = () => getLatestTraces().filter((trace) => trace.type === 'bar');
 
 const getLineTraces = () => getLatestTraces().filter((trace) => trace.type !== 'bar' && trace.mode !== 'markers');
+
+// Each report's line sits on that report's own bars, a comparison's included.
+const expectLinesOnTheirBars = () => {
+    const bars = getBarTraces();
+    const lines = getLineTraces();
+
+    expect(lines).toHaveLength(bars.length);
+    lines.forEach((line, dataIndex) => {
+        expect(line.legendgroup).toBe(bars[dataIndex].legendgroup);
+        expect(line.x).toEqual(bars[dataIndex].x);
+        expect(line.customdata).toEqual(bars[dataIndex].customdata);
+    });
+};
 
 afterEach(() => {
     cleanup();
@@ -142,7 +169,7 @@ describe('Operation bar charts on a large report', () => {
     );
 
     it.each(BAR_CHARTS)(
-        '$name draws at most the column budget and says each bar is a run',
+        '$name draws at most the column budget and says each bar and line point is a run',
         ({ renderChart, summary }) => {
             render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
 
@@ -150,7 +177,7 @@ describe('Operation bar charts on a large report', () => {
 
             expect(bars.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
             expect(bars.customdata?.[0]).toEqual([1, 2]);
-            expect(screen.getByText(getOperationBarHints(2, summary)[0])).toBeInTheDocument();
+            getOperationBarHints(2, summary).forEach((hint) => expect(screen.getByText(hint)).toBeInTheDocument());
         },
     );
 });
@@ -174,19 +201,20 @@ describe('Operation bar charts on a large report, in detail', () => {
         expect(getBarTraces()[0].y?.[1]).toBe(standoutBarValue);
     });
 
-    it.each(BAR_CHARTS)('$name bins its lines onto its bars, keeping the highest of each run', ({ renderChart }) => {
-        render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
+    it.each(BAR_CHARTS)(
+        '$name bins its line onto its bars, keeping the highest of each run',
+        ({ renderChart, standoutLineValue }) => {
+            render(<TestProviders>{renderChart([withStandoutRow(LARGE_REPORT[0])])}</TestProviders>);
 
-        const [bars] = getBarTraces();
-        const lines = getLineTraces();
+            const [bars] = getBarTraces();
+            const [line] = getLineTraces();
 
-        expect(lines.length).toBeGreaterThan(0);
-        lines.forEach((line) => {
             expect(line.x).toEqual(bars.x);
             expect(line.customdata?.[0]).toEqual([1, 2]);
+            expect(line.y?.[1]).toBe(standoutLineValue);
             expect(line.hovertemplate).toContain('(highest)');
-        });
-    });
+        },
+    );
 
     it.each(BAR_CHARTS)("$name bins a short comparison report onto the long report's grid", ({ renderChart }) => {
         render(<TestProviders>{renderChart([LARGE_REPORT[0], makeRows(3)])}</TestProviders>);
@@ -198,6 +226,7 @@ describe('Operation bar charts on a large report, in detail', () => {
             [1, 2],
             [3, 3],
         ]);
+        expectLinesOnTheirBars();
     });
 });
 
@@ -224,6 +253,32 @@ describe('Operation bar charts with a short active report and a long comparison'
         expect((layout.xaxis?.range as number[])[1]).toBeGreaterThanOrEqual(
             (comparisonBars.x as number[]).at(-1)! + OPERATIONS_PER_BAR / 2,
         );
+        expectLinesOnTheirBars();
+    });
+});
+
+describe('Core Count + Device Kernel Runtime on a small report', () => {
+    it('plots its kernel runtime like the other lines, marking a value with no neighbour', () => {
+        const ACTIVE_REPORT = { path: 'base', reportName: 'Base' } as ReportFolder;
+        const valid = makeTypedPerfRow();
+        const missing = makeTypedPerfRow({ device_time: null });
+
+        render(
+            <TestProviders initialAtomValues={[[activePerformanceReportAtom, ACTIVE_REPORT]]}>
+                <PerfDeviceKernelRuntimeChart datasets={[[valid, missing, valid, missing, valid]]} />
+            </TestProviders>,
+        );
+
+        const runtimeTraces = getLatestTraces().filter((trace) => trace.yaxis === 'y2');
+        const [line] = runtimeTraces.filter((trace) => trace.mode !== 'markers');
+        const [markers] = runtimeTraces.filter((trace) => trace.mode === 'markers');
+
+        expect(line).toMatchObject({
+            name: 'Base',
+            x: [1, 2, 3, 4, 5],
+            hovertemplate: getOperationHoverTemplate('Device Kernel Duration: %{y} ns'),
+        });
+        expect(markers).toMatchObject({ x: [1, 3, 5], showlegend: false, hoverinfo: 'skip' });
     });
 });
 

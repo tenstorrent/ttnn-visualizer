@@ -7,6 +7,7 @@ import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
 import {
     OperationBinSummary,
+    PERF_CHART_LINE_BIN_SUMMARY,
     PERF_CHART_MAX_BAR_COLUMNS,
     PERF_CHART_WEBGL_POINT_THRESHOLD,
 } from '../definitions/PerformanceCharts';
@@ -154,7 +155,7 @@ export const buildLineTracesWithIsolatedMarkers = (
 /**
  * A line per report, at one point per operation or, past the column budget, one per run of operations
  * holding the run's highest value, on the same grid and centred like the bars it is drawn over, so the
- * chart's points stay bounded. The highest, as for the bars, so one outlying operation still shows.
+ * chart's points stay bounded. See `PERF_CHART_LINE_BIN_SUMMARY` for why the highest.
  */
 export const buildSecondaryLineTraces = (
     datasets: TypedPerfTableRow[][],
@@ -171,7 +172,7 @@ export const buildSecondaryLineTraces = (
                     datasetValues,
                     operationsPerColumn,
                     valueHoverTemplate,
-                    OperationBinSummary.HIGHEST,
+                    PERF_CHART_LINE_BIN_SUMMARY,
                 ),
                 ...getReportLabelFields(dataIndex, reportLabels),
                 yaxis,

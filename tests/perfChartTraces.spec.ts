@@ -136,6 +136,7 @@ describe('buildSecondaryLineTraces', () => {
         expect(traces).toHaveLength(2);
         expect(traces.map((trace) => trace.yaxis)).toEqual([undefined, undefined]);
     });
+
     it('past the column budget, keeps the highest of each run, centred on the bars of the same grid', () => {
         const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 + 1 }, (_, index) => index % 7);
         const {
@@ -173,6 +174,20 @@ describe('buildSecondaryLineTraces', () => {
         expect(pointCount).toBeLessThanOrEqual(2 * (PERF_CHART_MAX_BAR_COLUMNS + 2));
     });
 
+    it("bins a short comparison onto the long report's grid, on its own bars", () => {
+        const datasets = [rows(Array(PERF_CHART_MAX_BAR_COLUMNS * 2).fill(1)), rows([1, 2, 3])];
+        const lines = buildSecondaryLineTraces(datasets, getIdealTime, OPTIONS).traces;
+        const bars = buildOperationBarTraces(datasets, getIdealTime, {
+            valueHoverTemplate: 'Ideal time: %{y} ns',
+            summary: OperationBinSummary.HIGHEST,
+            ...BASE_ONLY,
+        }).traces;
+
+        expect(lines[1].x).toEqual(bars[1].x);
+        // 4,003 operations put 3 in each column, so the comparison's 3 share one point.
+        expect(lines[1]).toMatchObject({ x: [2], y: [3], customdata: [[1, 3]] });
+    });
+
     it('still marks a value left isolated once binned', () => {
         const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 }, (_, index) =>
             index === 2 || index === 3 ? 9 : null,
@@ -185,11 +200,11 @@ describe('buildSecondaryLineTraces', () => {
 });
 
 describe('getChartOperationsPerColumn', () => {
-    it.each<[string, number[], number]>([
-        ['a report within the budget', [PERF_CHART_MAX_BAR_COLUMNS], 1],
-        ['reports that together pass the budget', [1_500, 1_500], 2],
-        ['no reports', [], 1],
-    ])('gives %s %i operations per column', (_, lengths, expected) => {
+    it.each<{ name: string; lengths: number[]; expected: number }>([
+        { name: 'a report within the budget', lengths: [PERF_CHART_MAX_BAR_COLUMNS], expected: 1 },
+        { name: 'reports that together pass the budget', lengths: [1_500, 1_500], expected: 2 },
+        { name: 'no reports', lengths: [], expected: 1 },
+    ])('gives $name $expected operations per column', ({ lengths, expected }) => {
         expect(getChartOperationsPerColumn(lengths.map((length) => Array(length)))).toBe(expected);
     });
 });
