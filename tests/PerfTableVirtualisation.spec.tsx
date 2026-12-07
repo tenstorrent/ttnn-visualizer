@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+// Runs the real virtualiser, unlike the other perf table specs, so it says how many rows mount.
+
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import PerfTable from '../src/components/performance/PerfTable';
+import { TypedPerfTableRow } from '../src/model/PerfTable';
+import { OpType, PERF_TABLE_OVERSCAN } from '../src/definitions/Performance';
+import { TEST_IDS } from '../src/definitions/TestIds';
+import { formatCell } from '../src/functions/perfFunctions';
+import SortableHeaderLabel from '../src/components/performance/SortableHeaderLabel';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
+import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
+import { TestProviders } from './helpers/TestProviders';
+
+vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
+
+vi.mock('../src/hooks/useAPI.tsx', () => ({
+    useGetNPEManifest: vi.fn(),
+    useOpToPerfIdFiltered: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
+    usePerfMeta: vi.fn(),
+}));
+
+// Counts cell renders, so a test can tell which rows re-rendered.
+vi.mock('../src/functions/perfFunctions', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/functions/perfFunctions')>();
+
+    return { ...original, formatCell: vi.fn(original.formatCell) };
+});
+
+// Counts header renders, so a test can tell whether a scroll re-rendered more than the body.
+vi.mock('../src/components/performance/SortableHeaderLabel', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/components/performance/SortableHeaderLabel')>();
+
+    return { default: vi.fn(original.default) };
+});
+
+const ROW_COUNT = 1_000;
+const VIEWPORT_HEIGHT = 600;
+const ROW_HEIGHT = 30;
+
+const makeRow = (id: number): TypedPerfTableRow =>
+    ({
+        id,
+        op: id,
+        raw_op_code: 'Matmul',
+        op_code: 'Matmul',
+        op_type: OpType.DEVICE_OP,
+        advice: [],
+        bound: null,
+        isFirstHashOccurrence: true,
+    }) as unknown as TypedPerfTableRow;
+
+const ROWS = Array.from({ length: ROW_COUNT }, (_, index) => makeRow(index + 1));
+
+// jsdom lays nothing out: give the scroll box a viewport and every row a height, which is
+// what virtual-core reads (`clientHeight` for the box, `offsetHeight` for measured rows).
+const restoreLayout: (() => void)[] = [];
+
+beforeAll(() => {
+    for (const [property, value] of [
+        ['clientHeight', VIEWPORT_HEIGHT],
+        ['offsetHeight', ROW_HEIGHT],
+    ] as const) {
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, property);
+        Object.defineProperty(HTMLElement.prototype, property, { configurable: true, get: () => value });
+        // jsdom defines some of these on `Element.prototype`: dropping the override restores those.
+        restoreLayout.push(() =>
+            descriptor
+                ? Object.defineProperty(HTMLElement.prototype, property, descriptor)
+                : Reflect.deleteProperty(HTMLElement.prototype, property),
+        );
+    }
+});
+
+afterAll(() => restoreLayout.forEach((restore) => restore()));
+
+afterEach(cleanup);
+
+beforeEach(() => {
+    (formatCell as Mock).mockClear();
+    (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
+    (useOpToPerfIdFiltered as Mock).mockReturnValue(ROWS.map((row) => ({ opId: row.op, perfId: String(row.id) })));
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
+    (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
+});
+
+const renderTable = (rows: TypedPerfTableRow[] = ROWS) =>
+    render(
+        <TestProviders>
+            <PerfTable
+                data={rows}
+                comparisonData={[]}
+                filters={null}
+                provideMatmulAdvice={false}
+                hiliteHighDispatch={false}
+                reportFolderName='unit-test'
+                maxCores={DEFAULT_MAX_CORES}
+            />
+        </TestProviders>,
+    );
+
+const getDataRows = () => Array.from(document.querySelectorAll('tbody tr:not(.perf-table-spacer)'));
+
+const getSpacerHeights = () =>
+    Array.from(document.querySelectorAll<HTMLTableRowElement>('tbody tr.perf-table-spacer'), (spacer) =>
+        parseFloat(spacer.querySelector('td')!.style.height),
+    );
+
+// The op code is shared, so a row's trigger is told apart by the row it sits in.
+const getRowIds = () =>
+    getDataRows().map((row) => Number(within(row as HTMLElement).getAllByRole('cell')[1].textContent));
+
+const scrollTo = (scrollTop: number) => {
+    const region = screen.getByRole('region', { name: 'Performance table' });
+
+    act(() => {
+        region.scrollTop = scrollTop;
+        fireEvent.scroll(region);
+    });
+};
+
+const selectRow = (position: number) =>
+    fireEvent.click(
+        within(getDataRows()[position] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON),
+    );
+
+describe('PerfTable virtualisation', () => {
+    it('mounts only the rows in and near the viewport', () => {
+        renderTable();
+
+        const dataRows = getDataRows();
+        const maxRenderedRows = Math.ceil(VIEWPORT_HEIGHT / ROW_HEIGHT) + 2 * PERF_TABLE_OVERSCAN;
+
+        expect(dataRows.length).toBeGreaterThan(0);
+        expect(dataRows.length).toBeLessThanOrEqual(maxRenderedRows);
+
+        const spacers = document.querySelectorAll<HTMLTableRowElement>('tbody tr.perf-table-spacer');
+        expect(spacers).toHaveLength(1);
+        expect(spacers[0].previousElementSibling).not.toBeNull();
+        // Rows not yet measured count at their estimated height, a little under ROW_HEIGHT.
+        expect(parseFloat(spacers[0].querySelector('td')!.style.height)).toBeGreaterThan(
+            (ROW_COUNT - dataRows.length) * ROW_HEIGHT * 0.9,
+        );
+    });
+
+    it('re-renders only the newly selected row when a row is selected', () => {
+        renderTable();
+
+        (formatCell as Mock).mockClear();
+
+        fireEvent.click(screen.getAllByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)[0]);
+
+        const reRenderedRowIds = new Set((formatCell as Mock).mock.calls.map(([row]) => row.id));
+
+        expect(getDataRows()[0]).toHaveClass('is-selected');
+        expect(reRenderedRowIds).toEqual(new Set([ROWS[0].id]));
+    });
+
+    it('moves a re-render from the old selected row to the new one only', () => {
+        renderTable();
+        selectRow(0);
+
+        (formatCell as Mock).mockClear();
+        selectRow(1);
+
+        const reRenderedRowIds = new Set((formatCell as Mock).mock.calls.map(([row]) => row.id));
+        const [firstRow, secondRow] = getDataRows();
+
+        expect(reRenderedRowIds).toEqual(new Set([ROWS[0].id, ROWS[1].id]));
+        expect(firstRow).not.toHaveClass('is-selected');
+        expect(secondRow).toHaveClass('is-selected');
+    });
+
+    it('mounts later rows behind a top spacer when scrolled', () => {
+        renderTable();
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        const [topSpacerHeight] = getSpacerHeights();
+
+        expect(getSpacerHeights()).toHaveLength(2);
+        expect(topSpacerHeight).toBeGreaterThan(0);
+        expect(getRowIds()[0]).toBeGreaterThan(400);
+    });
+
+    it('re-renders only the body, not the header, when the window moves', () => {
+        renderTable();
+
+        (SortableHeaderLabel as Mock).mockClear();
+        (formatCell as Mock).mockClear();
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(formatCell).toHaveBeenCalled();
+        expect(SortableHeaderLabel).not.toHaveBeenCalled();
+    });
+
+    it('keeps a selected row selected when it scrolls out of view and back', () => {
+        renderTable();
+        selectRow(0);
+
+        scrollTo(ROW_HEIGHT * 500);
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+
+        scrollTo(0);
+        expect(getRowIds()[0]).toBe(ROWS[0].id);
+        expect(getDataRows()[0]).toHaveClass('is-selected');
+    });
+
+    it('keeps the spacer rows out of the accessibility tree', () => {
+        renderTable();
+
+        const bodyRows = within(document.querySelector('tbody')!).getAllByRole('row');
+
+        expect(bodyRows).toHaveLength(getDataRows().length);
+    });
+
+    it("states the full row count and each mounted row's position", () => {
+        renderTable();
+        scrollTo(ROW_HEIGHT * 500);
+
+        // The header and footer rows count with the data rows.
+        expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', String(ROW_COUNT + 2));
+        expect(document.querySelector('thead tr')).toHaveAttribute('aria-rowindex', '1');
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', String(getRowIds()[0] + 1));
+        expect(document.querySelector('tfoot tr')).toHaveAttribute('aria-rowindex', String(ROW_COUNT + 2));
+    });
+
+    it('keeps the mounted rows, unrendered, when rows after them are dropped', () => {
+        const { rerender } = renderTable();
+        const [firstRow] = getDataRows();
+
+        (formatCell as Mock).mockClear();
+        rerender(
+            <TestProviders>
+                <PerfTable
+                    data={ROWS.slice(0, ROW_COUNT - 100)}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+            </TestProviders>,
+        );
+
+        expect(getDataRows()[0]).toBe(firstRow);
+        expect(formatCell).not.toHaveBeenCalled();
+    });
+
+    it('keeps the focused row mounted, in place, while it is scrolled out of view', () => {
+        renderTable();
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        act(() => trigger.focus());
+        scrollTo(ROW_HEIGHT * 500);
+
+        const [focusedRow, ...windowRows] = getDataRows();
+        const gap = focusedRow.nextElementSibling!;
+
+        expect(document.activeElement).toBe(trigger);
+        expect(focusedRow).toHaveAttribute('aria-rowindex', '2');
+        // First in the body, then a spacer for the rows between it and the window.
+        expect(focusedRow.previousElementSibling).toBeNull();
+        expect(gap).toHaveClass('perf-table-spacer');
+        expect(gap.nextElementSibling).toBe(windowRows[0]);
+        expect(Number(windowRows[0].getAttribute('aria-rowindex'))).toBeGreaterThan(400);
+    });
+
+    it('lets the row go once focus leaves the table', () => {
+        renderTable();
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        act(() => trigger.focus());
+        scrollTo(ROW_HEIGHT * 500);
+        act(() => trigger.blur());
+        scrollTo(ROW_HEIGHT * 520);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
+});

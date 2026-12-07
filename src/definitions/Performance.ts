@@ -34,6 +34,9 @@ export enum DeviceLogZonePhase {
 
 export const PATTERN_COUNT = 3; // Number of row patterns defined in PerfReport.scss
 
+/** Rows the virtualised perf table renders beyond each edge of the viewport, so a short scroll shows no gap. */
+export const PERF_TABLE_OVERSCAN = 10;
+
 export const HIGH_DISPATCH_THRESHOLD_US = 6.5; // Threshold for flagging high dispatch latency ops
 
 // Shown when a performance report request fails without a message of its own.
