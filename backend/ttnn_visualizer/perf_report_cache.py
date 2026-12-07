@@ -145,7 +145,7 @@ def read_entry(directory: Path, key: str) -> Optional[bytes]:
     """The stored zstd frame for `key`, or None.
 
     Not decoded here: entries are swapped in whole, so only disk damage could
-    break one. The reader checks its header (`frame_content_size`) or decodes it,
+    break one. The reader checks its structure (`frame_content_size`) or decodes it,
     and passes a bad one to `discard_entry`. Frames carry no checksum (python-zstd
     writes none), so damage inside the data that still decodes is served; that is
     left to the disk's own error correction.
@@ -203,11 +203,13 @@ _FCS_BYTES = (0, 2, 4, 8)
 
 
 def frame_content_size(frame: bytes) -> Optional[int]:
-    """The JSON size a zstd frame declares, or None if it isn't a frame that says.
+    """The JSON size a zstd frame declares, or None if it isn't a whole frame.
 
-    A structural check, not a decode: it reads a few header bytes, so it rejects an
-    empty, zero-filled or foreign file before it is sent, but not a flipped bit
-    inside the data. python-zstd always records the content size.
+    A structural check, not a decode: it reads the header, then steps over each
+    block by its 3-byte header to the last one, which must end the file. So it
+    rejects an empty, zero-filled, cut-short or foreign file before it is sent, in
+    well under a millisecond, but not a flipped bit inside a block. python-zstd
+    always records the content size.
     """
     if len(frame) < 6 or frame[:4] != _ZSTD_MAGIC:
         return None
@@ -218,8 +220,29 @@ def frame_content_size(frame: bytes) -> Optional[int]:
     if width == 0 or len(frame) < offset + width:
         return None
     size = int.from_bytes(frame[offset : offset + width], "little")
+    checksum_bytes = 4 if descriptor & 0x04 else 0
+    if not _blocks_end_frame(frame, offset + width, checksum_bytes):
+        return None
     # A 2-byte field stores the size less 256.
     return size + 256 if width == 2 else size
+
+
+def _blocks_end_frame(frame: bytes, position: int, checksum_bytes: int) -> bool:
+    """Whether the blocks from `position` run to a last block that ends `frame`.
+
+    Each block header (RFC 8878 3.1.1.2) is 3 little-endian bytes: bit 0 marks the
+    last block, bits 1-2 its type, the rest its size. An RLE block holds one byte
+    whatever its size; type 3 is reserved, so never valid.
+    """
+    while position + 3 <= len(frame):
+        header = int.from_bytes(frame[position : position + 3], "little")
+        block_type = (header >> 1) & 0x03
+        if block_type == 3:
+            return False
+        position += 3 + (1 if block_type == 1 else header >> 3)
+        if header & 0x01:
+            return position + checksum_bytes == len(frame)
+    return False
 
 
 def gzip_matches(body: bytes, content_size: int) -> bool:

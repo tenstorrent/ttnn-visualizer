@@ -433,6 +433,7 @@ def _truncated(path):
     [
         pytest.param(("frame", _zero_filled), id="frame zero-filled"),
         pytest.param(("frame", _emptied), id="frame emptied"),
+        pytest.param(("frame", _truncated), id="frame truncated"),
         pytest.param(("gzip", _emptied), id="gzip emptied"),
         pytest.param(("gzip", _truncated), id="gzip truncated"),
         pytest.param(("both", _emptied), id="both emptied"),
