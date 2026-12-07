@@ -81,23 +81,29 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         expect(markers).toMatchObject({ x: [1], y: [5], mode: 'markers' });
     });
 
-    it('past the column budget, keeps the lowest and highest isolated value per run of operations, on SVG', () => {
-        // Alternating values and gaps isolate every value: 4,000 of them over 8,000 operations, so each
-        // column covers 4 operations, holding one low value and one high value, then two middling ones.
-        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 4 }, (_, index) => {
-            if (index % 2 === 1) {
-                return null;
-            }
+    // Alternating values and gaps isolate every value: 8,000 of them over 16,000 operations, so each
+    // column covers 8 operations and holds 4 isolated values in the given order.
+    it.each<[string, number[], number[], number[]]>([
+        ['the high value first', [100, 50, 1, 50], [1, 5], [100, 1]],
+        ['the low value first', [1, 50, 100, 50], [1, 5], [1, 100]],
+        ['middling values around them', [50, 100, 50, 1], [3, 7], [100, 1]],
+    ])(
+        'past the column budget, keeps only the lowest and highest isolated value per column, with %s',
+        (_label, columnValues, firstColumnX, firstColumnY) => {
+            const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 8 }, (_, index) =>
+                index % 2 === 1 ? null : columnValues[(index % 8) / 2],
+            );
+            const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
+            const xs = markers.x as number[];
 
-            return index % 4 === 2 ? 100 : 1;
-        });
-        const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
-
-        expect(markers.x).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS * 2);
-        expect(markers.x?.slice(0, 4)).toEqual([1, 3, 5, 7]);
-        expect(markers.y?.slice(0, 4)).toEqual([1, 100, 1, 100]);
-        expect(markers.type).toBeUndefined();
-    });
+            expect(xs).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS * 2);
+            expect(new Set(markers.y as number[])).toEqual(new Set([1, 100]));
+            expect(xs.slice(0, 2)).toEqual(firstColumnX);
+            expect(markers.y?.slice(0, 2)).toEqual(firstColumnY);
+            expect(xs.every((x, index) => index === 0 || x > xs[index - 1])).toBe(true);
+            expect(markers.type).toBeUndefined();
+        },
+    );
 
     it('keeps one marker for a run whose isolated values are all equal, in operation order', () => {
         // 6,000 operations: columns of 3, each holding one or two isolated 5s.
