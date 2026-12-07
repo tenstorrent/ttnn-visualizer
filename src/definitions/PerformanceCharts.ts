@@ -143,10 +143,11 @@ export const CONV_CHART_ENTRIES: PerfChartIndexEntry[] = [
 ];
 
 /**
- * Most bars an operation-indexed bar trace draws before consecutive operations share a bar.
- * Plotly lays out one SVG path per bar and its cost grows faster than the count: 2,000 bars
- * plot in tens of milliseconds, 20,000 in about a second and 100,000 in over twenty. Two
- * thousand is still about one bar per pixel across a full-width chart.
+ * Most bars an operation-indexed bar chart draws, across all its reports, before consecutive
+ * operations share a bar. Plotly lays out one SVG path per bar and its cost grows faster than the
+ * count: 2,000 bars plot in tens of milliseconds, 20,000 in about a second and 100,000 in over
+ * twenty. Two thousand is still about one bar per pixel across a full-width chart. A comparison
+ * shares the budget, so two 1,500-operation reports already draw two operations per bar.
  */
 export const PERF_CHART_MAX_BAR_COLUMNS = 2000;
 

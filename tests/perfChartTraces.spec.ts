@@ -81,9 +81,9 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         expect(markers).toMatchObject({ x: [1], y: [5], mode: 'markers' });
     });
 
-    it('past the column budget, keeps the highest isolated value per run of operations, on SVG', () => {
+    it('past the column budget, keeps the lowest and highest isolated value per run of operations, on SVG', () => {
         // Alternating values and gaps isolate every value: 4,000 of them over 8,000 operations, so each
-        // marker covers 4 operations, holding a 1 and a 100.
+        // column covers 4 operations, holding one low value and one high value, then two middling ones.
         const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 4 }, (_, index) => {
             if (index % 2 === 1) {
                 return null;
@@ -93,9 +93,20 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         });
         const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
 
-        expect(markers.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
-        expect(new Set(markers.y as number[])).toEqual(new Set([100]));
+        expect(markers.x).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS * 2);
+        expect(markers.x?.slice(0, 4)).toEqual([1, 3, 5, 7]);
+        expect(markers.y?.slice(0, 4)).toEqual([1, 100, 1, 100]);
         expect(markers.type).toBeUndefined();
+    });
+
+    it('keeps one marker for a run whose isolated values are all equal, in operation order', () => {
+        // 6,000 operations: columns of 3, each holding one or two isolated 5s.
+        const y = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 3 }, (_, index) => (index % 2 === 0 ? 5 : null));
+        const [, markers] = buildLineTracesWithIsolatedMarkers(line(y));
+        const xs = markers.x as number[];
+
+        expect(xs).toHaveLength(PERF_CHART_MAX_BAR_COLUMNS);
+        expect(xs).toEqual([...xs].sort((a, b) => a - b));
     });
 
     it('keeps every isolated value up to the column budget', () => {

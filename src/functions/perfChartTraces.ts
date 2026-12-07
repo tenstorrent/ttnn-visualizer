@@ -69,29 +69,50 @@ export const getMarkerScatterType = (datasets: unknown[][]): 'scatter' | 'scatte
         : 'scatter';
 
 /**
- * Past the column budget, keeps the highest isolated value in each run of operations. Each one is an
- * SVG marker; WebGL would cost a context per chart, and with a line on every bar chart the tab would
- * mount more WebGL figures than a browser keeps alive at once.
+ * Past the column budget, keeps the lowest and the highest isolated value in each run of operations,
+ * so neither a slow nor an underused operation loses its mark: at most two markers per column. Each
+ * one is an SVG marker; WebGL would cost a context per chart, and with a line on every bar chart the
+ * tab would mount more WebGL figures than a browser keeps alive at once.
  */
 const reduceIsolatedIndices = (indices: number[], y: (number | null)[]): number[] => {
     if (indices.length <= PERF_CHART_MAX_BAR_COLUMNS) {
         return indices;
     }
 
-    const operationsPerMarker = Math.ceil(y.length / PERF_CHART_MAX_BAR_COLUMNS);
+    const operationsPerColumn = Math.ceil(y.length / PERF_CHART_MAX_BAR_COLUMNS);
     const kept: number[] = [];
-    let currentBucket = -1;
+    let currentColumn = -1;
+    let lowestIndex = -1;
+    let highestIndex = -1;
+
+    const keepColumn = () => {
+        if (currentColumn === -1) {
+            return;
+        }
+
+        kept.push(Math.min(lowestIndex, highestIndex));
+
+        if (lowestIndex !== highestIndex) {
+            kept.push(Math.max(lowestIndex, highestIndex));
+        }
+    };
 
     indices.forEach((index) => {
-        const bucket = Math.floor(index / operationsPerMarker);
+        const column = Math.floor(index / operationsPerColumn);
+        const value = y[index] as number;
 
-        if (bucket !== currentBucket) {
-            kept.push(index);
-            currentBucket = bucket;
-        } else if ((y[index] as number) > (y[kept[kept.length - 1]] as number)) {
-            kept[kept.length - 1] = index;
+        if (column !== currentColumn) {
+            keepColumn();
+            currentColumn = column;
+            lowestIndex = index;
+            highestIndex = index;
+        } else if (value < (y[lowestIndex] as number)) {
+            lowestIndex = index;
+        } else if (value > (y[highestIndex] as number)) {
+            highestIndex = index;
         }
     });
+    keepColumn();
 
     return kept;
 };
@@ -117,7 +138,7 @@ export const getReportTraceFields = (
 
 // Plotly's lines mode draws nothing for a value with no neighbour on either side, so those values get a
 // markers-only trace; it skips hover, since the line trace already hovers on them. Sparse data can isolate
-// tens of thousands of values, so past the column budget they're reduced like the bars beneath them.
+// tens of thousands of values, so past the column budget each run keeps only its lowest and highest.
 export const buildLineTracesWithIsolatedMarkers = (
     line: Partial<PlotData> & { x: number[]; y: (number | null)[] },
 ): Partial<PlotData>[] => {
