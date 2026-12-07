@@ -135,7 +135,11 @@ from ttnn_visualizer.operation_summaries import (
     call_site,
     summarise_graph,
 )
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    ReportFrame,
+    performance_report_cache_directory,
+)
+from ttnn_visualizer.perf_report_response import not_modified, report_response
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -1696,29 +1700,38 @@ def get_performance_results_report(instance: Instance):
 
     _apply_requested_performance_name(instance)
 
-    try:
-        report_json = OpsPerformanceReportQueries.generate_report_json(
-            instance,
-            cache_directory=performance_report_cache_directory(current_app.config),
-            start_signpost=start_signpost,
-            print_signposts=print_signposts,
-            end_signpost=end_signpost,
-            hide_host_ops=hide_host_ops,
-            merge_devices=merge_devices,
-            tracing_mode=tracing_mode,
-            group_by=group_by,
-            # What the frontend links every device's row of an operation through
-            # while devices are unmerged (#2177); only a merged report can carry it.
-            device_row_ids=merge_devices,
+    cache_directory = performance_report_cache_directory(current_app.config)
+    options = dict(
+        start_signpost=start_signpost,
+        print_signposts=print_signposts,
+        end_signpost=end_signpost,
+        hide_host_ops=hide_host_ops,
+        merge_devices=merge_devices,
+        tracing_mode=tracing_mode,
+        group_by=group_by,
+        # What the frontend links every device's row of an operation through
+        # while devices are unmerged (#2177); only a merged report can carry it.
+        device_row_ids=merge_devices,
+    )
+
+    def _report() -> ReportFrame:
+        return OpsPerformanceReportQueries.generate_report_frame(
+            instance, cache_directory, **options
         )
+
+    try:
+        unchanged = not_modified(
+            OpsPerformanceReportQueries.report_entry_key(instance, **options)
+        )
+        if unchanged is not None:
+            return unchanged
+        return report_response(_report(), cache_directory, _report)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:
         return response_unprocessable_entity(str(error))
     except PerformanceReportBuildFailed as error:
         return response_internal_server_error(str(error))
-
-    return Response(report_json, mimetype="application/json")
 
 
 @api.route("/performance/counters/<perf_id>", methods=["GET"])

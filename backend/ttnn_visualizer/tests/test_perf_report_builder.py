@@ -171,7 +171,7 @@ def _in_thread(target):
 
     def _run():
         try:
-            results["frame"] = target()
+            results["report"] = target()
         except BaseException as error:
             results["error"] = error
 
@@ -202,8 +202,9 @@ class TestOneBuildPerKey:
         second.join()
 
         assert len(calls) == 1
-        assert first_results["frame"] == second_results["frame"]
-        assert zstd.uncompress(first_results["frame"]) == b'{"report":[]}'
+        assert first_results["report"] == second_results["report"]
+        assert first_results["report"].key == "key"
+        assert zstd.uncompress(first_results["report"].frame) == b'{"report":[]}'
 
     def test_a_failed_build_fails_every_request_waiting_on_it(self, tmp_path):
         source = _source(tmp_path)
@@ -267,7 +268,7 @@ class TestOneBuildPerKey:
         waiter.join(BACKGROUND_DEADLINE_SECONDS)
 
         assert calls == []
-        assert zstd.uncompress(results["frame"]) == b'{"built":"elsewhere"}'
+        assert zstd.uncompress(results["report"].frame) == b'{"built":"elsewhere"}'
 
 
 class TestPrebuild:
@@ -351,18 +352,9 @@ class TestPrebuild:
 
 
 def test_the_linked_view_is_what_the_route_parses_from_the_spa(
-    client, app, tmp_path, monkeypatch
+    client, app, tmp_path, captured_report_kwargs
 ):
     """The query the SPA sends with no filter touched, as axios serialises it."""
-    captured = {}
-
-    def _capture(instance, cache_directory=None, **kwargs):
-        captured.update(kwargs)
-        return b"{}"
-
-    monkeypatch.setattr(
-        OpsPerformanceReportQueries, "generate_report_json", staticmethod(_capture)
-    )
     instance_id = _mounted(app, tmp_path)
 
     client.get(
@@ -376,6 +368,6 @@ def test_the_linked_view_is_what_the_route_parses_from_the_spa(
         },
     )
 
-    assert OpsPerformanceReportQueries._report_options(**captured) == (
+    assert OpsPerformanceReportQueries._report_options(**captured_report_kwargs) == (
         LINKED_VIEW_OPTIONS
     )

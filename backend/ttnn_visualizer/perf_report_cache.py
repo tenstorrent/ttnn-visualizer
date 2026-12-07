@@ -2,16 +2,19 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""Performance reports kept on disk as zstd frames, bounded by bytes. #2333
+"""Performance reports kept on disk as zstd frames and gzip bodies, bounded by bytes.
 
 A report costs seconds to build and its JSON is tens of megabytes, so an entry
 outlives the worker that built it and is shared by every worker of the data
 directory. Its key names everything the bytes depend on, so a rewritten CSV, an
 upgraded tt-perf-report or visualizer, or another view never reads a stale entry.
+Both encodings are sent to the browser as they are stored. #2333
 """
 
+import contextlib
 import dataclasses
 import functools
+import gzip
 import hashlib
 import logging
 import os
@@ -20,7 +23,7 @@ import time
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import orjson
 import zstd
@@ -33,6 +36,17 @@ logger = logging.getLogger(__name__)
 PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME = "performance-report-cache"
 
 
+class ReportFrame(NamedTuple):
+    """A report as a zstd frame, and the key it is stored under.
+
+    `key` is None for a report that must not be stored or validated against: a
+    degraded one, or one built with no cache directory.
+    """
+
+    frame: bytes
+    key: Optional[str]
+
+
 def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
     """Where an app with `config` keeps its performance reports."""
     return Path(config["APP_DATA_DIRECTORY"]) / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
@@ -43,14 +57,20 @@ def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
 CACHE_FORMAT_VERSION = 1
 
 # An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
-# compresses ~13.8x), so this keeps roughly 150 large reports or far more small ones.
+# compresses ~13.8x), with a gzip body of similar size beside it, so this keeps
+# roughly 75 large reports or far more small ones.
 MAX_PERFORMANCE_REPORT_CACHE_BYTES = 1 << 30
 
 # Entries are written once per build and read on every hit, so a fast level: the
 # ratio gained past it is a few percent for several times the build-path cost.
 ENTRY_ZSTD_LEVEL = 3
 
+# For a client that can't decode zstd: Safari and most scripts. On a 100k-row report (110 MB of JSON) level 6 took 0.5 s for 8.0 MB, against
+# 0.2 s for 12.2 MB at level 1, beside a 17.7 s build.
+GZIP_LEVEL = 6
+
 ENTRY_SUFFIX = ".json.zst"
+GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
@@ -116,23 +136,81 @@ def compress_report(json_bytes: bytes) -> bytes:
     return zstd.compress(json_bytes, ENTRY_ZSTD_LEVEL)
 
 
+def gzip_report(json_bytes: bytes) -> bytes:
+    """A report's JSON as a gzip body, for a client that can't decode zstd."""
+    return gzip.compress(json_bytes, compresslevel=GZIP_LEVEL, mtime=0)
+
+
+def decoded_report(
+    report: ReportFrame, directory: Path, rebuild: Callable[[], ReportFrame]
+) -> Tuple[ReportFrame, bytes]:
+    """`report`'s JSON. A stored frame that won't decode is removed and rebuilt.
+
+    Entries are swapped in whole, so only disk damage breaks one; a frame that was
+    never stored was compressed just now and decodes.
+    """
+    try:
+        return report, zstd.uncompress(report.frame)
+    except zstd.Error:
+        if report.key is None:
+            raise
+        discard_entry(directory, report.key)
+    rebuilt = rebuild()
+    return rebuilt, zstd.uncompress(rebuilt.frame)
+
+
+def read_gzip(directory: Path, key: str) -> Optional[bytes]:
+    """The stored gzip body for `key`, or None. Keeps its entry recently used."""
+    path = _gzip_path(directory, key)
+    try:
+        body = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        logger.exception("Could not read performance report cache entry %s", path)
+        return None
+
+    with contextlib.suppress(OSError):
+        os.utime(_entry_path(directory, key))
+    return body
+
+
 def discard_entry(directory: Path, key: str) -> None:
     path = _entry_path(directory, key)
     logger.warning("Removing damaged performance report cache entry %s", path)
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        logger.exception("Could not remove performance report cache entry %s", path)
+    for damaged in (path, _gzip_path(directory, key)):
+        try:
+            damaged.unlink(missing_ok=True)
+        except OSError:
+            logger.exception(
+                "Could not remove performance report cache entry %s", damaged
+            )
 
 
 def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     """Compress `json_bytes`, store it under `key` and return the frame.
 
-    A directory that can't be written (read-only data directory, full disk) costs
-    the entry, not the report.
+    The gzip body is stored beside it, so serving a client without zstd never
+    compresses on the server's loop. A directory that can't be written (read-only
+    data directory, full disk) costs the entry, not the report.
     """
     frame = compress_report(json_bytes)
-    path = _entry_path(directory, key)
+    # The gzip body first: a reader that finds the frame then finds it too.
+    if _store(directory, _gzip_path(directory, key), gzip_report(json_bytes)):
+        _store(directory, _entry_path(directory, key), frame)
+    return frame
+
+
+def write_gzip(directory: Path, key: str, body: bytes) -> None:
+    """Store the gzip body of an entry stored without one, before #2333's PR D."""
+    _store(directory, _gzip_path(directory, key), body)
+
+
+def _gzip_path(directory: Path, key: str) -> Path:
+    return directory / f"{key}{GZIP_SUFFIX}"
+
+
+def _store(directory: Path, path: Path, data: bytes) -> bool:
     try:
         directory.mkdir(parents=True, exist_ok=True)
         # A unique temporary name per write and an atomic swap, so a reader never
@@ -144,7 +222,7 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
         temporary_path = Path(temporary_name)
         try:
             with os.fdopen(descriptor, "wb") as temporary_file:
-                temporary_file.write(frame)
+                temporary_file.write(data)
             temporary_path.replace(path)
         except BaseException:
             temporary_path.unlink(missing_ok=True)
@@ -154,29 +232,43 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
         )
-    return frame
+        return False
+    return True
 
 
 def _evict_to_budget(directory: Path) -> None:
-    entries = []
+    # An entry's frame and gzip body are counted and evicted together, as recently
+    # used as the later of the two.
+    entries: Dict[str, Tuple[float, int, List[Path]]] = {}
     now = time.time()
     for path in directory.iterdir():
         try:
             stat = path.stat()
         except FileNotFoundError:
             continue
-        if path.name.endswith(ENTRY_SUFFIX):
-            entries.append((stat.st_mtime, stat.st_size, path))
+        key = _key_of(path.name)
+        if key is not None:
+            used, size, paths = entries.get(key, (0.0, 0, []))
+            entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
+            paths.append(path)
         elif (
             path.name.endswith(_TEMPORARY_SUFFIX)
             and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
         ):
             path.unlink(missing_ok=True)
 
-    total = sum(size for _, size, _ in entries)
-    for _, size, path in sorted(entries):
+    total = sum(size for _, size, _ in entries.values())
+    for _, size, paths in sorted(entries.values(), key=lambda entry: entry[0]):
         if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
             break
         # Another worker may have evicted it first, which serves the same end.
-        path.unlink(missing_ok=True)
+        for path in paths:
+            path.unlink(missing_ok=True)
         total -= size
+
+
+def _key_of(name: str) -> Optional[str]:
+    for suffix in (ENTRY_SUFFIX, GZIP_SUFFIX):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return None

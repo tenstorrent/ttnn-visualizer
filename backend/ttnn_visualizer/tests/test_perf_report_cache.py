@@ -286,22 +286,27 @@ def test_entries_are_evicted_by_bytes_least_recently_used_first(
     calls = _capture_uncached_generations(monkeypatch)
     _report_json(cache_directory, instance, group_by="group-0")
     (group_0_entry,) = _entries(cache_directory)
-    # Room for two entries, not three.
+    # Room for two entries, each its frame and gzip body, not three.
+    entry_bytes = _stored_bytes(cache_directory)
     monkeypatch.setattr(
         perf_report_cache,
         "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
-        group_0_entry.stat().st_size * 2 + group_0_entry.stat().st_size // 2,
+        entry_bytes * 2 + entry_bytes // 2,
     )
-    _age(group_0_entry, seconds=20)
+    _age_entry(group_0_entry, seconds=20)
     _report_json(cache_directory, instance, group_by="group-1")
     (group_1_entry,) = set(_entries(cache_directory)) - {group_0_entry}
-    _age(group_1_entry, seconds=10)
+    _age_entry(group_1_entry, seconds=10)
     # A hit makes group-0 the most recently used, so group-1 goes first.
     _report_json(cache_directory, instance, group_by="group-0")
     _report_json(cache_directory, instance, group_by="group-2")
 
     assert len(calls) == 3
     assert len(_entries(cache_directory)) == 2
+    # Each gzip body went with its frame.
+    assert {_gzip_body_of(entry) for entry in _entries(cache_directory)} == set(
+        cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}")
+    )
     _report_json(cache_directory, instance, group_by="group-0")
     _report_json(cache_directory, instance, group_by="group-1")
     assert [options.group_by for _, options in calls] == [
@@ -316,6 +321,21 @@ def _age(path, seconds):
     """Back-date `path`, since entries written within one clock tick would tie."""
     earlier = time.time() - seconds
     os.utime(path, (earlier, earlier))
+
+
+def _age_entry(entry, seconds):
+    """Back-date an entry's frame and the gzip body stored beside it."""
+    _age(entry, seconds)
+    _age(_gzip_body_of(entry), seconds)
+
+
+def _gzip_body_of(entry):
+    key = entry.name.removesuffix(perf_report_cache.ENTRY_SUFFIX)
+    return entry.with_name(f"{key}{perf_report_cache.GZIP_SUFFIX}")
+
+
+def _stored_bytes(cache_directory):
+    return sum(path.stat().st_size for path in cache_directory.iterdir())
 
 
 def test_failed_generation_is_retried(cache_directory, tmp_path, monkeypatch):
