@@ -30,6 +30,8 @@ afterEach(() => {
 
 describe('useNearViewport', () => {
     it('is true at once where IntersectionObserver is unavailable', () => {
+        // Set explicitly rather than relying on jsdom lacking it.
+        vi.stubGlobal('IntersectionObserver', undefined);
         render(<Harness />);
 
         expect(screen.getByText('true')).toBeInTheDocument();
