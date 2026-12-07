@@ -461,6 +461,8 @@ def test_read_file_reports_a_non_zero_cat_exit_as_a_failed_read(
     "error",
     [
         AuthenticationException(SSH_AUTH_FAILURE_MESSAGE),
+        # The same words as `cat`'s own unreadable-file error, which is still a 403
+        AuthenticationException("Permission denied (publickey)"),
         HostKeyVerificationException("Host key verification failed."),
         NoValidConnectionsError("SSH connection failed: Connection refused"),
         NoValidConnectionsError("SSH connection failed: Connection timed out"),
@@ -469,6 +471,7 @@ def test_read_file_reports_a_non_zero_cat_exit_as_a_failed_read(
     ],
     ids=[
         "rejected-key",
+        "rejected-key-permission-text",
         "host-key",
         "refused",
         "connect-timeout",
