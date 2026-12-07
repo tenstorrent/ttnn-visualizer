@@ -444,7 +444,7 @@ NO_ANSWER_CASES = [
     pytest.param(
         SSHException("SSH command timed out"),
         HTTPStatus.INTERNAL_SERVER_ERROR,
-        "SSH connection error to worker-01.internal: SSH command timed out",
+        f"SSH connection error to {HOST}: SSH command timed out",
         id="timeout",
     ),
 ]
@@ -506,7 +506,7 @@ def test_stack_source_availability_is_an_error_when_a_remap_fails(
 
 
 @pytest.mark.parametrize(
-    "execute_command",
+    "execute_command, message",
     [
         # The literal path is missing, and the host goes while its tt-metal roots are listed
         pytest.param(
@@ -516,6 +516,7 @@ def test_stack_source_availability_is_an_error_when_a_remap_fails(
                 ),
                 NoValidConnectionsError("lost"),
             ],
+            UNREACHABLE,
             id="lost-listing-roots",
         ),
         # A root was found, and the host goes while the remapped path is read
@@ -527,19 +528,31 @@ def test_stack_source_availability_is_an_error_when_a_remap_fails(
                 "/opt/tt-metal\n",
                 NoValidConnectionsError("lost"),
             ],
+            UNREACHABLE,
             id="lost-reading-remap",
+        ),
+        # Listing the roots fails some other way, as a parse error would
+        pytest.param(
+            [
+                RemoteCommandFailedError(
+                    "cat: /x/tt-metal/a.py: No such file or directory"
+                ),
+                RuntimeError("roots listing broke"),
+            ],
+            "roots listing broke",
+            id="other-listing-roots",
         ),
     ],
 )
-def test_stack_source_read_is_an_error_when_the_host_goes_during_a_remap(
-    app, client, make_report, execute_command
+def test_stack_source_read_is_an_error_when_a_remap_fails(
+    app, client, make_report, execute_command, message
 ):
     response = _ask_over_ssh(
         app, client, make_report, "read", "/x/tt-metal/a.py", execute_command
     )
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-    assert response.get_json()["error"].startswith(UNREACHABLE)
+    assert response.get_json()["error"].startswith(message)
     assert "detail" not in response.get_json()
 
 
