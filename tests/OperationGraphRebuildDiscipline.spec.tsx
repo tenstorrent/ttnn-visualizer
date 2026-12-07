@@ -1249,14 +1249,16 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         expectPannedClearOfDetails();
     });
 
-    it('pans a row picked again only as far as it needs, unlike Center', () => {
+    it('pans a row picked again only as far as it needs', () => {
         renderWithNodeInColumnBand('3', { withList: true });
         fireEvent.click(slowestRow('3 matmul_c'));
         setViewport.mockClear();
+        runBuild.mockClear();
 
         fireEvent.click(slowestRow('3 matmul_c'));
 
         expectPannedClearOfDetails();
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     // The list alone no longer spans the pane, so the graph below it takes clicks and drags. #2087
@@ -2020,12 +2022,14 @@ describe('OperationGraphReactFlow selection with no side column open', () => {
         renderWithNodeInColumnBand('3');
         emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
         setViewport.mockClear();
+        runBuild.mockClear();
 
         act(() => {
             harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
         });
 
         expectPannedClearOfDetails();
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     it('pans once per selection, not again on a rebuild', () => {
@@ -2768,17 +2772,14 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         fireEvent.click(screen.getByLabelText('Recenter on operation 3'));
         const recentred = firstPan();
         setViewport.mockClear();
+        runBuild.mockClear();
 
         fireEvent.click(screen.getByLabelText('Center on operation 3'));
 
+        // Recenter's own spec above pins where that viewport puts the node.
         expect(setViewport).toHaveBeenCalledTimes(1);
-        const centred = firstPan();
-        expect(centred).toEqual(recentred);
-        expect(centred.zoom).toBe(PANNED_ZOOM);
-        const centreX = (400 + STORE_NODE.width / 2) * PANNED_ZOOM;
-        const centreY = (800 + STORE_NODE.height / 2) * PANNED_ZOOM;
-        expect(centred.x + centreX).toBeCloseTo((PANE.width - SIDE_WIDTH) / 2, 5);
-        expect(centred.y + centreY).toBeCloseTo(TOOLBAR_HEIGHT + (PANE.height - TOOLBAR_HEIGHT) / 2, 5);
+        expect(firstPan()).toEqual(recentred);
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     it('holds the viewport across a rebuild', () => {
