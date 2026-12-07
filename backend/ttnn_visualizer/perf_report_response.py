@@ -35,9 +35,19 @@ REPORT_CACHE_CONTROL = "private, no-cache"
 _JSON_MIMETYPE = "application/json"
 
 
+# Identity last, so it wins only when the client ranks it above both encodings.
+_NEGOTIATED_ENCODINGS = (*SUPPORTED_ENCODINGS, "identity")
+
+
+def _negotiated_encoding() -> Optional[str]:
+    """The encoding to send, or None for identity."""
+    encoding = request.accept_encodings.best_match(_NEGOTIATED_ENCODINGS)
+    return None if encoding == "identity" else encoding
+
+
 def not_acceptable() -> Optional[Tuple[Response, int]]:
     """A 406 if the client refuses every encoding this route can send."""
-    if request.accept_encodings.best_match(SUPPORTED_ENCODINGS) is not None:
+    if _negotiated_encoding() is not None:
         return None
     if _accepts_identity():
         return None
@@ -59,9 +69,15 @@ def _accepts_identity() -> bool:
 
 
 def not_modified(key: str) -> Optional[Response]:
-    """A 304 if the client already holds the report stored under `key`."""
+    """A 304 if the client already holds the report stored under `key`.
+
+    Only for a tag it names: `*` claims no particular report, so it is answered
+    once the report has been built, in `report_response`, and a request that would
+    fail still fails.
+    """
+    if_none_match = request.if_none_match
     # Weak, as the tag covers every encoding of the report.
-    if not request.if_none_match.contains_weak(key):
+    if if_none_match.star_tag or not if_none_match.contains_weak(key):
         return None
     response = Response(status=304)
     _set_caching_headers(response, key)
@@ -76,7 +92,12 @@ def report_response(
     `rebuild` builds it again if its stored entry turns out damaged. A degraded
     report (no key) is compressed for this response alone and carries no tag.
     """
-    encoding = request.accept_encodings.best_match(SUPPORTED_ENCODINGS)
+    if request.if_none_match.star_tag and report.key is not None:
+        response = Response(status=304)
+        _set_caching_headers(response, report.key)
+        return response
+
+    encoding = _negotiated_encoding()
     if encoding == "zstd":
         body = report.frame
     elif encoding == "gzip":

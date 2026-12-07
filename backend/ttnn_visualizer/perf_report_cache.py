@@ -237,6 +237,7 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     # The gzip body first: a reader that finds the frame then finds it too.
     _store(
         directory,
+        key,
         [
             (_gzip_path(directory, key), gzip_report(json_bytes)),
             (_entry_path(directory, key), frame),
@@ -257,15 +258,22 @@ def write_gzip(directory: Path, key: str, body: bytes) -> None:
         return
     if frame_bytes + len(body) > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
         return
-    _store(directory, [(_gzip_path(directory, key), body)])
+    _store(directory, key, [(_gzip_path(directory, key), body)])
+    if not _entry_path(directory, key).exists():
+        # Another worker evicted the frame meanwhile; the body would be an orphan.
+        with contextlib.suppress(OSError):
+            _gzip_path(directory, key).unlink()
 
 
 def _gzip_path(directory: Path, key: str) -> Path:
     return directory / f"{key}{GZIP_SUFFIX}"
 
 
-def _store(directory: Path, files: List[Tuple[Path, bytes]]) -> None:
-    """Write each of `files` in turn, stopping at the first that fails."""
+def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
+    """Write each of `key`'s `files` in turn, stopping at the first that fails.
+
+    `key`'s own files are never evicted to make room for them.
+    """
     incoming_bytes = sum(len(data) for _, data in files)
     path = files[-1][0]
     if incoming_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
@@ -282,7 +290,7 @@ def _store(directory: Path, files: List[Tuple[Path, bytes]]) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         # Room is made first, so a disk filled by stale temporary files or old
         # entries frees space before this write needs it.
-        _evict_to_budget(directory, incoming_bytes=incoming_bytes)
+        _evict_to_budget(directory, incoming_bytes=incoming_bytes, keep=key)
         for path, data in files:
             _swap_in(directory, path, data)
     except OSError:
@@ -308,7 +316,7 @@ def _swap_in(directory: Path, path: Path, data: bytes) -> None:
         raise
 
 
-def _evict_to_budget(directory: Path, incoming_bytes: int) -> None:
+def _evict_to_budget(directory: Path, incoming_bytes: int, keep: str) -> None:
     # An entry's frame and gzip body are counted and evicted together, as recently
     # used as the later of the two.
     entries: Dict[str, Tuple[float, int, List[Path]]] = {}
@@ -330,7 +338,8 @@ def _evict_to_budget(directory: Path, incoming_bytes: int) -> None:
             path.unlink(missing_ok=True)
 
     total = incoming_bytes + sum(size for _, size, _ in entries.values())
-    for _, size, paths in sorted(entries.values(), key=lambda entry: entry[0]):
+    evictable = [entry for key, entry in entries.items() if key != keep]
+    for _, size, paths in sorted(evictable, key=lambda entry: entry[0]):
         if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
             break
         # Another worker may have evicted it first, which serves the same end.

@@ -5,11 +5,13 @@
 """Performance reports sent compressed as stored, and revalidated by key. #2333"""
 
 import gzip
+import os
 
 import orjson
 import pytest
 import zstd
 from ttnn_visualizer import csv_queries, perf_report_cache
+from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_response import REPORT_CACHE_CONTROL
@@ -135,6 +137,13 @@ class TestEncoding:
         assert response.status_code == 200
         assert response.headers["Content-Encoding"] == "gzip"
 
+    def test_identity_ranked_above_both_encodings_is_sent(self, client, instance_id):
+        response = _get(client, instance_id, "identity;q=1, gzip;q=0.1")
+
+        assert response.status_code == 200
+        assert "Content-Encoding" not in response.headers
+        assert orjson.loads(response.data)["report"]
+
     def test_every_encoding_varies_and_is_revalidated(self, client, instance_id):
         for accept_encoding in (None, "gzip", "zstd"):
             response = _get(client, instance_id, accept_encoding)
@@ -172,6 +181,27 @@ class TestRevalidation:
         assert response.data == b""
         assert response.headers["ETag"] == etag
         assert len(builds) == 1
+
+    def test_a_wildcard_is_not_modified_once_the_report_is_built(
+        self, client, instance_id, builds
+    ):
+        response = _get(client, instance_id, "zstd", **{"If-None-Match": "*"})
+
+        assert response.status_code == 304
+        assert response.headers["ETag"].startswith('W/"')
+        assert len(builds) == 1
+
+    def test_a_wildcard_does_not_hide_a_failed_build(
+        self, client, instance_id, monkeypatch
+    ):
+        def _unreadable(source, options):
+            raise DataFormatError("The CSV could not be read")
+
+        monkeypatch.setattr(csv_queries, "build_report_json", _unreadable)
+
+        response = _get(client, instance_id, **{"If-None-Match": "*"})
+
+        assert response.status_code == 422
 
     def test_a_rewritten_csv_is_sent_again(self, client, instance_id, smoke_path):
         etag = _get(client, instance_id).headers["ETag"]
@@ -237,6 +267,28 @@ class TestStoredEntries:
 
         assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
         assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
+
+    def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path, monkeypatch):
+        """Under budget pressure, room for the body comes from other entries."""
+        older = perf_report_cache.write_entry(tmp_path, "older", b'{"a":1}')
+        perf_report_cache.write_entry(tmp_path, "newer", b'{"b":2}')
+        older_frame = tmp_path / f"older{perf_report_cache.ENTRY_SUFFIX}"
+        (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").unlink()
+        earlier = older_frame.stat().st_mtime - 60
+        os.utime(older_frame, (earlier, earlier))
+        body = gzip.compress(b'{"a":1}')
+        # Room for the older entry's pair alone.
+        monkeypatch.setattr(
+            perf_report_cache,
+            "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
+            len(older) + len(body),
+        )
+
+        perf_report_cache.write_gzip(tmp_path, "older", body)
+
+        assert older_frame.read_bytes() == older
+        assert (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").read_bytes() == body
+        assert not (tmp_path / f"newer{perf_report_cache.ENTRY_SUFFIX}").exists()
 
     @pytest.mark.parametrize("accept_encoding", [None, "gzip"])
     def test_a_damaged_entry_is_rebuilt(
