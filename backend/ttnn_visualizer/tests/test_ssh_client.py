@@ -18,9 +18,14 @@ import pytest
 from pydantic import ValidationError
 from ttnn_visualizer.enums import HostKeyIssue
 from ttnn_visualizer.exceptions import (
+    AuthenticationException,
     AuthenticationFailedException,
+    ConnectionDroppedError,
+    HostKeyVerificationException,
     HostKeyVerificationFailedException,
+    NoValidConnectionsError,
     RemoteCommandFailedError,
+    RemoteFileReadException,
     SSHException,
 )
 from ttnn_visualizer.known_hosts import resolve_ssh_target
@@ -31,7 +36,7 @@ from ttnn_visualizer.models import (
     RemoteConnection,
 )
 from ttnn_visualizer.remote_command import RemoteCommand
-from ttnn_visualizer.ssh_client import SSHClient
+from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE, SSHClient
 from ttnn_visualizer.tests.test_ssh_host_key_errors import (
     CHANGED_HOST_STDERR,
     UNKNOWN_HOST_STDERR,
@@ -413,3 +418,69 @@ def test_execute_command_keeps_a_failed_connection_apart_from_a_command_failure(
             client.execute_command(RemoteCommand.of("test", "-f", "/src/a.py"))
 
     assert not isinstance(excinfo.value, RemoteCommandFailedError)
+
+
+@pytest.mark.parametrize(
+    "stderr, status, message",
+    [
+        (
+            "cat: /src/a.py: No such file or directory",
+            HTTPStatus.NOT_FOUND,
+            "File not found.",
+        ),
+        (
+            "cat: /src/a.py: Permission denied",
+            HTTPStatus.FORBIDDEN,
+            "Permission denied when reading remote file.",
+        ),
+        (
+            "cat: /src/a.py: Is a directory",
+            HTTPStatus.BAD_GATEWAY,
+            "Failed to read remote file.",
+        ),
+    ],
+    ids=["missing", "unreadable", "other"],
+)
+def test_read_file_reports_a_non_zero_cat_exit_as_a_failed_read(
+    stderr, status, message
+):
+    client = SSHClient(_connection())
+    failed = RemoteCommandFailedError(f"Command failed: {stderr}")
+
+    with patch.object(client, "execute_command", side_effect=failed):
+        with pytest.raises(RemoteFileReadException) as excinfo:
+            client.read_file("/src/a.py")
+
+    assert excinfo.value.http_status == status
+    assert excinfo.value.message == message
+
+
+# Only `cat` exiting non-zero says anything about the file, so every other failure has to
+# reach `remote_exception_handler` as the error it is.
+@pytest.mark.parametrize(
+    "error",
+    [
+        AuthenticationException(SSH_AUTH_FAILURE_MESSAGE),
+        HostKeyVerificationException("Host key verification failed."),
+        NoValidConnectionsError("SSH connection failed: Connection refused"),
+        NoValidConnectionsError("SSH connection failed: Connection timed out"),
+        ConnectionDroppedError("SSH connection lost: Broken pipe"),
+        SSHException("SSH command timed out: cat /src/a.py"),
+    ],
+    ids=[
+        "rejected-key",
+        "host-key",
+        "refused",
+        "connect-timeout",
+        "dropped",
+        "command-timeout",
+    ],
+)
+def test_read_file_lets_a_connection_failure_through(error):
+    client = SSHClient(_connection())
+
+    with patch.object(client, "execute_command", side_effect=error):
+        with pytest.raises(SSHException) as excinfo:
+            client.read_file("/src/a.py")
+
+    assert excinfo.value is error

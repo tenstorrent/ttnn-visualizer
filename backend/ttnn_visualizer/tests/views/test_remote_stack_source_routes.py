@@ -509,18 +509,111 @@ def test_stack_source_read_is_an_error_when_the_host_goes_while_roots_are_listed
     assert response.get_json()["error"].startswith(UNREACHABLE)
 
 
-# Until #2467: `read_file` maps SSH failures itself, so the handler never sees this one.
-def test_stack_source_read_answers_a_host_lost_mid_read_as_a_failed_read(
-    app, client, make_report
+# A host that gives no answer is not a failed read, so `/read` answers as `/test` above
+# does, with no raw SSH error in `detail`.
+@pytest.mark.parametrize(
+    "file_path, execute_command, status, message",
+    [
+        (
+            "/any/path",
+            NoValidConnectionsError("SSH connection failed: Connection refused"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        (
+            "/any/path",
+            NoValidConnectionsError("SSH connection failed: Connection timed out"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+        (
+            "/any/path",
+            ConnectionDroppedError("SSH connection lost: Broken pipe"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            DROPPED,
+        ),
+        (
+            "/any/path",
+            AuthenticationException("Permission denied (publickey)"),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            SSH_AUTH_FAILURE_MESSAGE,
+        ),
+        (
+            "/any/path",
+            HostKeyVerificationException("Host key verification failed."),
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            "Host key verification failed.",
+        ),
+        (
+            "/any/path",
+            SSHException("SSH command timed out: cat /any/path"),
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            "SSH connection error to worker-01.internal: SSH command timed out",
+        ),
+        # The literal path is missing, and the host goes while the remapped path is read
+        (
+            "/x/tt-metal/a.py",
+            [
+                RemoteCommandFailedError(
+                    "cat: /x/tt-metal/a.py: No such file or directory"
+                ),
+                "/opt/tt-metal\n",
+                NoValidConnectionsError("lost"),
+            ],
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            UNREACHABLE,
+        ),
+    ],
+    ids=[
+        "unreachable",
+        "connect-timeout",
+        "dropped",
+        "auth",
+        "host-key",
+        "timeout",
+        "lost-reading-remap",
+    ],
+)
+def test_stack_source_read_is_an_error_when_the_remote_host_gives_no_answer(
+    app, client, make_report, file_path, execute_command, status, message
 ):
     response = _ask_over_ssh(
-        app,
-        client,
-        make_report,
-        "read",
-        "/any/path",
-        NoValidConnectionsError("lost"),
+        app, client, make_report, "read", file_path, execute_command
     )
 
-    assert response.status_code == HTTPStatus.BAD_GATEWAY
-    assert response.get_json()["error"] == "Failed to read remote file."
+    assert response.status_code == status
+    assert response.get_json()["error"].startswith(message)
+    assert "detail" not in response.get_json()
+
+
+# `cat` exiting non-zero is the host's answer about the file, so it is still a failed read.
+@pytest.mark.parametrize(
+    "stderr, status, message",
+    [
+        (
+            "cat: /any/path: No such file or directory",
+            HTTPStatus.NOT_FOUND,
+            "File not found.",
+        ),
+        (
+            "cat: /any/path: Permission denied",
+            HTTPStatus.FORBIDDEN,
+            "Permission denied when reading remote file.",
+        ),
+        (
+            "cat: /any/path: Is a directory",
+            HTTPStatus.BAD_GATEWAY,
+            "Failed to read remote file.",
+        ),
+    ],
+    ids=["missing", "unreadable", "other"],
+)
+def test_stack_source_read_is_a_failed_read_when_cat_exits_non_zero(
+    app, client, make_report, stderr, status, message
+):
+    failed = RemoteCommandFailedError(f"Command failed: {stderr}")
+
+    response = _ask_over_ssh(app, client, make_report, "read", "/any/path", failed)
+
+    assert response.status_code == status
+    assert response.get_json() == {"error": message, "detail": str(failed)}
