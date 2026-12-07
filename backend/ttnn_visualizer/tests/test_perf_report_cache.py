@@ -9,14 +9,16 @@ from pathlib import Path
 
 import orjson
 import pytest
+import zstd
+from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.csv_queries import (
-    MAX_CACHED_PERFORMANCE_REPORTS,
     REPORT_ROW_ID_OFFSET,
     DegradedPerformanceReport,
     OpsPerformanceReportQueries,
 )
 from ttnn_visualizer.exceptions import PerformanceSourceChanged
-from ttnn_visualizer.models import Instance
+from ttnn_visualizer.extensions import db
+from ttnn_visualizer.models import Instance, InstanceTable
 
 # Kernels before multigrain timestamps (Linux 6.13) stamp ctime from the coarse
 # clock, which ticks every 1-4 ms; waiting past this guarantees a new ctime.
@@ -32,6 +34,23 @@ def _performance_source(tmp_path: Path, folder: str = "report"):
         instance_id=f"instance-{folder}", performance_path=str(performance_path)
     )
     return instance, source_path
+
+
+@pytest.fixture
+def cache_directory(tmp_path):
+    return tmp_path / "report-cache"
+
+
+def _report_json(cache_directory, instance, **options):
+    return OpsPerformanceReportQueries.generate_report_json(
+        instance, cache_directory=cache_directory, **options
+    )
+
+
+def _entries(cache_directory):
+    if not cache_directory.exists():
+        return []
+    return sorted(cache_directory.glob(f"*{perf_report_cache.ENTRY_SUFFIX}"))
 
 
 def _capture_uncached_generations(monkeypatch):
@@ -53,20 +72,23 @@ def _capture_uncached_generations(monkeypatch):
     return calls
 
 
-def test_identical_source_and_options_generate_once(tmp_path, monkeypatch):
+def test_identical_source_and_options_generate_once(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
-    first = OpsPerformanceReportQueries.generate_report_json(instance)
-    second = OpsPerformanceReportQueries.generate_report_json(instance)
+    first = _report_json(cache_directory, instance)
+    second = _report_json(cache_directory, instance)
 
-    assert first is second
+    assert first == second
     assert orjson.loads(first) == {
         "report": [{"op_code": "default"}],
         "stacked_report": [],
         "signposts": [],
     }
     assert len(calls) == 1
+    assert len(_entries(cache_directory)) == 1
 
 
 def test_the_dict_report_is_never_cached(tmp_path, monkeypatch):
@@ -79,23 +101,28 @@ def test_the_dict_report_is_never_cached(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_the_dict_report_does_not_fill_the_json_cache(tmp_path, monkeypatch):
+def test_the_dict_report_does_not_fill_the_json_cache(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
     OpsPerformanceReportQueries.generate_report(instance)
-    OpsPerformanceReportQueries.generate_report_json(instance)
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
+    _report_json(cache_directory, instance)
 
     assert len(calls) == 2
 
 
-def test_explicit_defaults_share_the_omitted_defaults_entry(tmp_path, monkeypatch):
+def test_explicit_defaults_share_the_omitted_defaults_entry(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
-    OpsPerformanceReportQueries.generate_report_json(
+    _report_json(cache_directory, instance)
+    _report_json(
+        cache_directory,
         instance,
         start_signpost=None,
         end_signpost=None,
@@ -126,54 +153,56 @@ def test_explicit_defaults_share_the_omitted_defaults_entry(tmp_path, monkeypatc
     ],
 )
 def test_every_generation_option_participates_in_the_key(
-    option, value, tmp_path, monkeypatch
+    cache_directory, option, value, tmp_path, monkeypatch
 ):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
-    OpsPerformanceReportQueries.generate_report_json(instance, **{option: value})
+    _report_json(cache_directory, instance)
+    _report_json(cache_directory, instance, **{option: value})
 
     assert len(calls) == 2
     assert getattr(calls[1][1], option) == value
 
 
-def test_a_different_source_path_generates_again(tmp_path, monkeypatch):
+def test_a_different_source_path_generates_again(
+    cache_directory, tmp_path, monkeypatch
+):
     first_instance, _ = _performance_source(tmp_path, "first")
     second_instance, _ = _performance_source(tmp_path, "second")
     calls = _capture_uncached_generations(monkeypatch)
 
-    OpsPerformanceReportQueries.generate_report_json(first_instance)
-    OpsPerformanceReportQueries.generate_report_json(second_instance)
+    _report_json(cache_directory, first_instance)
+    _report_json(cache_directory, second_instance)
 
     assert len(calls) == 2
 
 
-def test_a_new_source_mtime_generates_again(tmp_path, monkeypatch):
+def test_a_new_source_mtime_generates_again(cache_directory, tmp_path, monkeypatch):
     instance, source_path = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     original_stat = source_path.stat()
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
     newer_ns = original_stat.st_mtime_ns + 1_000_000_000
     os.utime(source_path, ns=(newer_ns, newer_ns))
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
 
     assert len(calls) == 2
 
 
-def test_a_new_source_size_generates_again(tmp_path, monkeypatch):
+def test_a_new_source_size_generates_again(cache_directory, tmp_path, monkeypatch):
     instance, source_path = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     original_stat = source_path.stat()
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
     source_path.write_text(source_path.read_text() + "tt_dnn_device,Add\n")
     os.utime(
         source_path,
         ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
     )
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
 
     assert len(calls) == 2
 
@@ -188,7 +217,9 @@ class _StatWithOverride:
 
 
 @pytest.mark.parametrize("field", ["st_mtime_ns", "st_ctime_ns", "st_ino", "st_size"])
-def test_each_source_stat_field_participates_in_the_key(field, tmp_path, monkeypatch):
+def test_each_source_stat_field_participates_in_the_key(
+    cache_directory, field, tmp_path, monkeypatch
+):
     instance, source_path = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     resolved_source = source_path.resolve()
@@ -214,9 +245,9 @@ def test_each_source_stat_field_participates_in_the_key(field, tmp_path, monkeyp
     monkeypatch.setattr(Path, "stat", _stat)
     monkeypatch.setattr(os, "fstat", _fstat)
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
     overrides[field] = getattr(real_stat(resolved_source), field) + 1
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
 
     assert len(calls) == 2
 
@@ -225,12 +256,14 @@ def test_each_source_stat_field_participates_in_the_key(field, tmp_path, monkeyp
     sys.platform == "win32",
     reason="st_ctime is the creation time on Windows, so a rewrite does not change it",
 )
-def test_same_size_rewrite_with_preserved_mtime_generates_again(tmp_path, monkeypatch):
+def test_same_size_rewrite_with_preserved_mtime_generates_again(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, source_path = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     original_stat = source_path.stat()
 
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
     while time.time_ns() < original_stat.st_ctime_ns + COARSE_CLOCK_MARGIN_NS:
         time.sleep(0.001)
     source_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Conv2d\n")
@@ -238,7 +271,7 @@ def test_same_size_rewrite_with_preserved_mtime_generates_again(tmp_path, monkey
         source_path,
         ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
     )
-    OpsPerformanceReportQueries.generate_report_json(instance)
+    _report_json(cache_directory, instance)
 
     rewritten_stat = source_path.stat()
     assert rewritten_stat.st_size == original_stat.st_size
@@ -246,26 +279,46 @@ def test_same_size_rewrite_with_preserved_mtime_generates_again(tmp_path, monkey
     assert len(calls) == 2
 
 
-def test_report_cache_evicts_the_least_recently_used_entry(tmp_path, monkeypatch):
+def test_entries_are_evicted_by_bytes_least_recently_used_first(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
-
-    for index in range(MAX_CACHED_PERFORMANCE_REPORTS):
-        OpsPerformanceReportQueries.generate_report_json(
-            instance, group_by=f"group-{index}"
-        )
-
-    OpsPerformanceReportQueries.generate_report_json(instance, group_by="group-0")
-    OpsPerformanceReportQueries.generate_report_json(
-        instance, group_by=f"group-{MAX_CACHED_PERFORMANCE_REPORTS}"
+    _report_json(cache_directory, instance, group_by="group-0")
+    (group_0_entry,) = _entries(cache_directory)
+    # Room for two entries, not three.
+    monkeypatch.setattr(
+        perf_report_cache,
+        "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
+        group_0_entry.stat().st_size * 2 + group_0_entry.stat().st_size // 2,
     )
-    OpsPerformanceReportQueries.generate_report_json(instance, group_by="group-0")
-    OpsPerformanceReportQueries.generate_report_json(instance, group_by="group-1")
+    _age(group_0_entry, seconds=20)
+    _report_json(cache_directory, instance, group_by="group-1")
+    (group_1_entry,) = set(_entries(cache_directory)) - {group_0_entry}
+    _age(group_1_entry, seconds=10)
+    # A hit makes group-0 the most recently used, so group-1 goes first.
+    _report_json(cache_directory, instance, group_by="group-0")
+    _report_json(cache_directory, instance, group_by="group-2")
 
-    assert len(calls) == MAX_CACHED_PERFORMANCE_REPORTS + 2
+    assert len(calls) == 3
+    assert len(_entries(cache_directory)) == 2
+    _report_json(cache_directory, instance, group_by="group-0")
+    _report_json(cache_directory, instance, group_by="group-1")
+    assert [options.group_by for _, options in calls] == [
+        "group-0",
+        "group-1",
+        "group-2",
+        "group-1",
+    ]
 
 
-def test_failed_generation_is_retried(tmp_path, monkeypatch):
+def _age(path, seconds):
+    """Back-date `path`, since entries written within one clock tick would tie."""
+    earlier = time.time() - seconds
+    os.utime(path, (earlier, earlier))
+
+
+def test_failed_generation_is_retried(cache_directory, tmp_path, monkeypatch):
     instance, _ = _performance_source(tmp_path)
     calls = []
 
@@ -282,9 +335,10 @@ def test_failed_generation_is_retried(tmp_path, monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="generation failed"):
-        OpsPerformanceReportQueries.generate_report_json(instance)
+        _report_json(cache_directory, instance)
+    assert _entries(cache_directory) == []
 
-    assert orjson.loads(OpsPerformanceReportQueries.generate_report_json(instance)) == {
+    assert orjson.loads(_report_json(cache_directory, instance)) == {
         "report": [],
         "stacked_report": [],
         "signposts": [],
@@ -293,7 +347,10 @@ def test_failed_generation_is_retried(tmp_path, monkeypatch):
 
 
 def _swallow_one_generation_failure(monkeypatch):
-    """The next generation succeeds with an error swallowed, so it is degraded."""
+    """The next generation succeeds with an error swallowed, so it is degraded.
+
+    Returns the list tt-perf-report's calls are appended to, one per build."""
+    builds = []
     failures = iter([OSError(24, "Too many open files")])
     real_read_raw_cells = OpsPerformanceReportQueries.read_raw_cells
 
@@ -306,6 +363,7 @@ def _swallow_one_generation_failure(monkeypatch):
     def _write_one_row_perf_report(*args):
         # args[8] is the output CSV path tt-perf-report would fill. A row, so the
         # degraded report cannot match an empty one by accident.
+        builds.append(args[8])
         Path(args[8]).write_text(f"ID,OP Code\n{REPORT_ROW_ID_OFFSET},Matmul\n")
 
     monkeypatch.setattr(
@@ -317,6 +375,7 @@ def _swallow_one_generation_failure(monkeypatch):
         "ttnn_visualizer.csv_queries.perf_report.generate_perf_report",
         _write_one_row_perf_report,
     )
+    return builds
 
 
 def _as_degraded(healthy):
@@ -329,16 +388,20 @@ def _as_degraded(healthy):
     }
 
 
-def test_a_swallowed_generation_failure_is_not_cached(tmp_path, monkeypatch):
+def test_a_swallowed_generation_failure_is_not_cached(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, _ = _performance_source(tmp_path)
-    _swallow_one_generation_failure(monkeypatch)
+    builds = _swallow_one_generation_failure(monkeypatch)
 
-    first = OpsPerformanceReportQueries.generate_report_json(instance)
-    second = OpsPerformanceReportQueries.generate_report_json(instance)
-    third = OpsPerformanceReportQueries.generate_report_json(instance)
+    first = _report_json(cache_directory, instance)
+    assert _entries(cache_directory) == []
+    second = _report_json(cache_directory, instance)
+    third = _report_json(cache_directory, instance)
 
-    assert first is not second
-    assert second is third
+    assert len(builds) == 2
+    assert first != second
+    assert second == third
     healthy = orjson.loads(second)
     assert healthy["report"][0]["op_type"] == "tt_dnn_device"
     assert orjson.loads(first) == _as_degraded(healthy)
@@ -376,15 +439,20 @@ def _degraded():
 
 
 @pytest.mark.parametrize("outcome", [_healthy, _degraded])
-def test_a_csv_rewritten_during_the_build_is_refused(outcome, tmp_path, monkeypatch):
+def test_a_csv_rewritten_during_the_build_is_refused(
+    cache_directory, outcome, tmp_path, monkeypatch
+):
     instance, source_path = _performance_source(tmp_path)
     _rewrite_in_place_during_build(monkeypatch, source_path, outcome)
 
     with pytest.raises(PerformanceSourceChanged, match="ops_perf_results.csv"):
-        OpsPerformanceReportQueries.generate_report_json(instance)
+        _report_json(cache_directory, instance)
+    assert _entries(cache_directory) == []
 
 
-def test_a_csv_rewritten_between_its_stat_and_open_is_refused(tmp_path, monkeypatch):
+def test_a_csv_rewritten_between_its_stat_and_open_is_refused(
+    cache_directory, tmp_path, monkeypatch
+):
     instance, source_path = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     source = OpsPerformanceReportQueries.report_source(instance)
@@ -394,5 +462,130 @@ def test_a_csv_rewritten_between_its_stat_and_open_is_refused(tmp_path, monkeypa
     )
 
     with pytest.raises(PerformanceSourceChanged):
-        OpsPerformanceReportQueries.generate_report_json(instance)
+        _report_json(cache_directory, instance)
     assert calls == []
+    assert _entries(cache_directory) == []
+
+
+def test_an_entry_outlives_the_process_that_wrote_it(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    written = _report_json(cache_directory, instance)
+    # A restarted worker holds no state of its own, only the directory.
+    perf_report_cache.tt_perf_report_version.cache_clear()
+
+    assert _report_json(cache_directory, instance) == written
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "attribute, value",
+    [
+        ("tt_perf_report_version", lambda: "999.0.0"),
+        ("get_application_version", lambda: "999.0.0"),
+        ("CACHE_FORMAT_VERSION", perf_report_cache.CACHE_FORMAT_VERSION + 1),
+    ],
+)
+def test_a_new_version_reads_no_older_entry(
+    attribute, value, cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance)
+
+    monkeypatch.setattr(perf_report_cache, attribute, value)
+    _report_json(cache_directory, instance)
+
+    assert len(calls) == 2
+
+
+def test_a_damaged_entry_is_rebuilt_and_replaced(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    written = _report_json(cache_directory, instance)
+    (entry,) = _entries(cache_directory)
+    entry.write_bytes(b"not a zstd frame")
+
+    assert _report_json(cache_directory, instance) == written
+    assert len(calls) == 2
+    assert zstd.uncompress(entry.read_bytes()) == written
+
+
+def test_an_unwritable_cache_directory_still_serves_the_report(
+    tmp_path, monkeypatch, caplog
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    # A file where the directory should be, so it can never be created.
+    blocked = tmp_path / "blocked"
+    blocked.write_text("")
+
+    first = _report_json(blocked, instance)
+    second = _report_json(blocked, instance)
+
+    assert first == second
+    assert orjson.loads(first)["report"] == [{"op_code": "default"}]
+    assert len(calls) == 2
+    assert "Could not store performance report cache entry" in caplog.text
+
+
+def test_without_a_cache_directory_every_call_builds(tmp_path, monkeypatch):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+
+    OpsPerformanceReportQueries.generate_report_json(instance)
+    OpsPerformanceReportQueries.generate_report_json(instance)
+
+    assert len(calls) == 2
+
+
+def test_a_stale_temporary_file_is_swept_with_evictions(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    cache_directory.mkdir()
+    stale = cache_directory / "left-by-a-killed-worker.json.zst.abc.tmp"
+    fresh = cache_directory / "being-written.json.zst.def.tmp"
+    stale.write_bytes(b"partial")
+    fresh.write_bytes(b"partial")
+    _age(stale, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    _report_json(cache_directory, instance)
+
+    assert not stale.exists()
+    assert fresh.exists()
+
+
+def test_the_route_stores_reports_under_the_app_data_directory(
+    app, client, tmp_path, monkeypatch
+):
+    _, source_path = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    with app.app_context():
+        db.session.add(
+            InstanceTable(
+                instance_id="pytest-perf-cache",
+                active_report={},
+                performance_path=str(source_path.parent),
+            )
+        )
+        db.session.commit()
+
+    for _ in range(2):
+        response = client.get(
+            "/api/performance/perf-results/report",
+            query_string={"instanceId": "pytest-perf-cache"},
+        )
+        assert response.status_code == 200
+
+    cache_directory = (
+        Path(app.config["APP_DATA_DIRECTORY"])
+        / perf_report_cache.PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
+    )
+    assert len(_entries(cache_directory)) == 1
+    assert len(calls) == 1

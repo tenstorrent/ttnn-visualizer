@@ -134,6 +134,7 @@ from ttnn_visualizer.operation_summaries import (
     call_site,
     summarise_graph,
 )
+from ttnn_visualizer.perf_report_cache import PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -1697,6 +1698,8 @@ def get_performance_results_report(instance: Instance):
     try:
         report_json = OpsPerformanceReportQueries.generate_report_json(
             instance,
+            cache_directory=Path(current_app.config["APP_DATA_DIRECTORY"])
+            / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME,
             start_signpost=start_signpost,
             print_signposts=print_signposts,
             end_signpost=end_signpost,

@@ -61,6 +61,12 @@ from ttnn_visualizer.exceptions import (
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import is_zstd_trace
+from ttnn_visualizer.perf_report_cache import (
+    discard_entry,
+    entry_key,
+    read_entry,
+    write_entry,
+)
 from ttnn_visualizer.utils import newest_ops_perf_file
 
 logger = logging.getLogger(__name__)
@@ -356,13 +362,6 @@ MAX_COUNTED_ZONE_NAMES = 1_000
 # is read alone. The largest local log, 184 MiB, holds 251k.
 MAX_KEPT_ZONE_INTERVALS = 4_000_000
 
-# Serialised reports kept per process. The cache is shared by every user, instance
-# and comparison report the worker serves, so four entries only cover one session's
-# toggle-back path (a linked report, the current view and two recent filter shapes)
-# when little else is being served. The bound is on count, not bytes: a 20k-row
-# report is about 22 MB of JSON, so a worker can keep roughly 90 MB alive for its
-# lifetime. Each `group_by` value is its own entry with a full copy of the rows.
-MAX_CACHED_PERFORMANCE_REPORTS = 4
 # Whether each CSV ran with sum profiling, one bool per file the counters route reads.
 MAX_CACHED_SUM_PROFILING_FACTS = 64
 
@@ -2430,15 +2429,39 @@ class OpsPerformanceReportQueries:
         return _generate_performance_report(source, cls._report_options(**kwargs))
 
     @classmethod
-    def generate_report_json(cls, instance, **kwargs) -> bytes:
-        """The performance report as JSON, reusing a cached one when nothing changed."""
+    def generate_report_json(
+        cls, instance, cache_directory: Optional[Path] = None, **kwargs
+    ) -> bytes:
+        """The performance report as JSON, reusing one stored in `cache_directory`.
+
+        Without a directory every call builds afresh. A degraded report is served
+        but never stored, and a build that raises stores nothing. #2333
+        """
         source = cls.report_source(instance)
+        options = cls._report_options(**kwargs)
+        entry = (
+            None
+            if cache_directory is None
+            else (cache_directory, entry_key(source, options))
+        )
+        if entry is not None:
+            frame = read_entry(*entry)
+            if frame is not None:
+                try:
+                    return zstd.uncompress(frame)
+                except zstd.Error:
+                    discard_entry(*entry)
+
         try:
-            return _cached_generate_performance_report_json(
-                source, cls._report_options(**kwargs)
-            )
+            report = _generate_performance_report(source, options)
         except DegradedPerformanceReport as degraded:
             return orjson.dumps(degraded.report)
+        # Bytes rather than the dicts: under half the memory, and a hit skips
+        # serialisation.
+        report_json = orjson.dumps(report)
+        if entry is not None:
+            write_entry(*entry, report_json)
+        return report_json
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -3017,8 +3040,9 @@ def check_signpost_range(
 class DegradedPerformanceReport(Exception):
     """A report generated with swallowed errors, raised so no cache keeps it.
 
-    `lru_cache` only skips raised results, so the partial report rides on the
-    exception; the agent's registry likewise keeps it per handle, not shared.
+    The partial report rides on the exception, so a caller that stores reports
+    stores only those returned; the agent's registry likewise keeps it per handle,
+    not shared.
     """
 
     def __init__(self, report: Dict):
@@ -3056,19 +3080,6 @@ def _generate_performance_report(
 def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
     if FileSource.of(source.path, os.fstat(csv_file.fileno())) != source:
         raise PerformanceSourceChanged(subject=Path(source.path).name)
-
-
-@lru_cache(maxsize=MAX_CACHED_PERFORMANCE_REPORTS)
-def _cached_generate_performance_report_json(
-    source: FileSource, options: _PerformanceReportOptions
-) -> bytes:
-    # Bytes rather than the dicts: under half the memory, a hit skips
-    # serialisation, and callers sharing an entry cannot modify it.
-    return orjson.dumps(_generate_performance_report(source, options))
-
-
-def clear_performance_report_cache() -> None:
-    _cached_generate_performance_report_json.cache_clear()
 
 
 def clear_sum_profiling_cache() -> None:
