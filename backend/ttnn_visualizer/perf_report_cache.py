@@ -52,8 +52,7 @@ def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
     return Path(config["APP_DATA_DIRECTORY"]) / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
 
 
-# Bump by hand whenever the visualizer's own post-processing changes the report's
-# JSON: a development checkout keeps one application version while its code moves.
+# Bump by hand to drop every entry, for a change the code digest below can't see.
 CACHE_FORMAT_VERSION = 1
 
 # An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
@@ -72,9 +71,12 @@ GZIP_LEVEL = 6
 ENTRY_SUFFIX = ".json.zst"
 GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
+# Builders' cross-worker locks, which `perf_report_builder` keeps beside entries.
+LOCK_SUFFIX = ".lock"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
-# older than any write could take is swept with the evictions.
+# older than any write could take is swept with the evictions, as is a build lock
+# untouched for as long, since a holder touches it as it takes it.
 STALE_TEMPORARY_SECONDS = 60 * 60
 
 # Its release decides the report rows and derived values, such as which
@@ -90,13 +92,46 @@ def tt_perf_report_version() -> Optional[str]:
         return None
 
 
+def _source_digest() -> Optional[str]:
+    """SHA-256 over this package's Python source, tests aside.
+
+    The release version moves only at release commits, while the report-building
+    code moves between them, and every checkout, worktree and installed release of
+    one version shares the data directory. The whole package rather than a list of
+    report modules, so a new import can't be missed; 1.7 MB hashes in milliseconds.
+    """
+    package = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    try:
+        for path in sorted(package.rglob("*.py")):
+            relative = path.relative_to(package)
+            if relative.parts[0] == "tests":
+                continue
+            digest.update(relative.as_posix().encode())
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    except OSError:
+        logger.warning("Could not read the visualizer's source to key reports")
+        return None
+    return digest.hexdigest()
+
+
+# Read once, at import: the code that builds a report is the code this process
+# loaded, not what an in-place upgrade has since put on disk.
+_BUILDING_CODE = {
+    "visualizer": get_application_version(),
+    "tt_perf_report": tt_perf_report_version(),
+    "source": _source_digest(),
+}
+
+
 def entry_key(source: FileSource, options: Any) -> str:
     """The entry name for a report of `source` built with `options`, a dataclass."""
     identity = {
         "format": CACHE_FORMAT_VERSION,
         "source": dataclasses.astuple(source),
-        "tt_perf_report": tt_perf_report_version(),
-        "visualizer": get_application_version(),
+        "code": _BUILDING_CODE,
         "options": dataclasses.asdict(options),
     }
     return hashlib.sha256(
@@ -113,6 +148,8 @@ def read_entry(directory: Path, key: str) -> Optional[bytes]:
 
     Not decoded here: entries are swapped in whole, so only disk damage could
     break one, and the reader that decodes it passes a bad one to `discard_entry`.
+    Frames carry no checksum (python-zstd writes none), so damage that still
+    decodes is served; that is left to the disk's own error correction.
     """
     path = _entry_path(directory, key)
     try:
@@ -196,47 +233,70 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
     """
     frame = compress_report(json_bytes)
     # The gzip body first: a reader that finds the frame then finds it too.
-    if _store(directory, _gzip_path(directory, key), gzip_report(json_bytes)):
-        _store(directory, _entry_path(directory, key), frame)
+    _store(
+        directory,
+        [
+            (_gzip_path(directory, key), gzip_report(json_bytes)),
+            (_entry_path(directory, key), frame),
+        ],
+    )
     return frame
 
 
 def write_gzip(directory: Path, key: str, body: bytes) -> None:
     """Store the gzip body of an entry stored without one, before #2333's PR D."""
-    _store(directory, _gzip_path(directory, key), body)
+    _store(directory, [(_gzip_path(directory, key), body)])
 
 
 def _gzip_path(directory: Path, key: str) -> Path:
     return directory / f"{key}{GZIP_SUFFIX}"
 
 
-def _store(directory: Path, path: Path, data: bytes) -> bool:
+def _store(directory: Path, files: List[Tuple[Path, bytes]]) -> None:
+    """Write each of `files` in turn, stopping at the first that fails."""
+    incoming_bytes = sum(len(data) for _, data in files)
+    path = files[-1][0]
+    if incoming_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+        # Storing it would evict every other entry and then this one itself.
+        logger.warning(
+            "Not storing performance report cache entry %s: %d bytes is over the "
+            "cache's %d",
+            path,
+            incoming_bytes,
+            MAX_PERFORMANCE_REPORT_CACHE_BYTES,
+        )
+        return
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        # A unique temporary name per write and an atomic swap, so a reader never
-        # sees half an entry and two workers writing one key cannot clobber each
-        # other's file mid-write.
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f"{path.name}.", suffix=_TEMPORARY_SUFFIX, dir=directory
-        )
-        temporary_path = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "wb") as temporary_file:
-                temporary_file.write(data)
-            temporary_path.replace(path)
-        except BaseException:
-            temporary_path.unlink(missing_ok=True)
-            raise
-        _evict_to_budget(directory)
+        # Room is made first, so a disk filled by stale temporary files or old
+        # entries frees space before this write needs it.
+        _evict_to_budget(directory, incoming_bytes=incoming_bytes)
+        for path, data in files:
+            _swap_in(directory, path, data)
     except OSError:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
         )
-        return False
-    return True
 
 
-def _evict_to_budget(directory: Path) -> None:
+def _swap_in(directory: Path, path: Path, data: bytes) -> None:
+    # A unique temporary name per write and an atomic swap, so a reader never sees
+    # half an entry and two workers writing one key cannot clobber each other's
+    # file mid-write.
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=_TEMPORARY_SUFFIX, dir=directory
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as temporary_file:
+            temporary_file.write(data)
+        temporary_path.replace(path)
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def _evict_to_budget(directory: Path, incoming_bytes: int) -> None:
     # An entry's frame and gzip body are counted and evicted together, as recently
     # used as the later of the two.
     entries: Dict[str, Tuple[float, int, List[Path]]] = {}
@@ -252,12 +312,12 @@ def _evict_to_budget(directory: Path) -> None:
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
         elif (
-            path.name.endswith(_TEMPORARY_SUFFIX)
+            path.name.endswith((_TEMPORARY_SUFFIX, LOCK_SUFFIX))
             and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
         ):
             path.unlink(missing_ok=True)
 
-    total = sum(size for _, size, _ in entries.values())
+    total = incoming_bytes + sum(size for _, size, _ in entries.values())
     for _, size, paths in sorted(entries.values(), key=lambda entry: entry[0]):
         if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
             break

@@ -40,6 +40,7 @@ from ttnn_visualizer.exceptions import (
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
+    LOCK_SUFFIX,
     ReportFrame,
     compress_report,
     read_entry,
@@ -71,6 +72,9 @@ MAX_REPORT_BUILD_SECONDS = 300
 
 # How often a request polls for another worker's build of the same key to end.
 CROSS_WORKER_POLL_SECONDS = 0.1
+
+# A holder builds for at most MAX_REPORT_BUILD_SECONDS, plus reading and storing.
+MAX_LOCK_WAIT_SECONDS = MAX_REPORT_BUILD_SECONDS + 60
 
 # The tail of a failed child's stderr kept in the log.
 MAX_LOGGED_CHILD_STDERR_CHARS = 4_000
@@ -188,18 +192,24 @@ def _build_once_across_workers(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
-    with _cross_worker_lock(directory, key):
-        # Another worker may have stored it while this one waited for the lock.
-        frame = read_entry(directory, key)
-        if frame is not None:
-            return ReportFrame(frame, key)
-        if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+    if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+        with _cross_worker_lock(directory, key):
+            # Another worker may have stored it while this one waited for the lock.
+            frame = read_entry(directory, key)
+            if frame is not None:
+                return ReportFrame(frame, key)
             report_json, healthy = build_inline()
             if healthy:
                 return ReportFrame(write_entry(directory, key, report_json), key)
             return ReportFrame(compress_report(report_json), None)
-        with _build_slots():
-            return _build_in_child(source, options, directory, key)
+
+    # The slot is taken before the lock, so a worker holds the lock only while it
+    # builds, never while it queues: how long the lock is held stays bounded.
+    with _build_slots(), _cross_worker_lock(directory, key):
+        frame = read_entry(directory, key)
+        if frame is not None:
+            return ReportFrame(frame, key)
+        return _build_in_child(source, options, directory, key)
 
 
 @contextlib.contextmanager
@@ -207,15 +217,19 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     """Hold `key` against other workers sharing `directory`.
 
     Polled with a non-blocking `flock` and a sleep, both cooperative under gevent: a
-    blocking `flock` would stall the whole worker while another one builds. Past one
-    build's deadline it gives up and builds anyway, as it does where the directory
-    can't be written or there is no `fcntl`.
+    blocking `flock` would stall the whole worker while another one builds. The
+    holder only builds, and a child is killed at its deadline, so a lock held well
+    past that is a stuck worker: this request fails rather than build beside it.
+    Where the directory can't be written or there is no `fcntl`, it builds unlocked.
+
+    The lock file stays, so every worker locks the same inode; `write_entry`'s
+    eviction sweeps one untouched for longer than any build.
     """
     if fcntl is None:
         yield
         return
 
-    lock_path = directory / f"{key}.lock"
+    lock_path = directory / f"{key}{LOCK_SUFFIX}"
     try:
         directory.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
@@ -223,7 +237,7 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
         yield
         return
 
-    deadline = time.monotonic() + MAX_REPORT_BUILD_SECONDS
+    deadline = time.monotonic() + MAX_LOCK_WAIT_SECONDS
     try:
         while True:
             try:
@@ -231,16 +245,17 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
-                    logger.warning("Building %s without its lock: held too long", key)
-                    break
+                    logger.error("Another build of %s held its lock too long", key)
+                    raise PerformanceReportBuildFailed(
+                        f"waited longer than {MAX_LOCK_WAIT_SECONDS} s for "
+                        "another build of it"
+                    )
                 time.sleep(CROSS_WORKER_POLL_SECONDS)
+        with contextlib.suppress(OSError):
+            # Marks it in use, so the sweep leaves it.
+            os.utime(lock_path)
         yield
     finally:
-        # Unlinked while held, so lock files don't pile up one per key. A worker
-        # that opened the old file then locks it after this one and re-reads the
-        # cache, so the worst case is a duplicate build, never a wrong report.
-        with contextlib.suppress(OSError):
-            lock_path.unlink()
         os.close(descriptor)
 
 

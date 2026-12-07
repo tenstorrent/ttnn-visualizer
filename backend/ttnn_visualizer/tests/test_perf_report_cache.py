@@ -493,32 +493,67 @@ def test_an_entry_outlives_the_process_that_wrote_it(
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     written = _report_json(cache_directory, instance)
-    # A restarted worker holds no state of its own, only the directory.
-    perf_report_cache.tt_perf_report_version.cache_clear()
 
+    # A restarted worker holds no state of its own, only the directory.
     assert _report_json(cache_directory, instance) == written
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize(
-    "attribute, value",
-    [
-        ("tt_perf_report_version", lambda: "999.0.0"),
-        ("get_application_version", lambda: "999.0.0"),
-        ("CACHE_FORMAT_VERSION", perf_report_cache.CACHE_FORMAT_VERSION + 1),
-    ],
-)
-def test_a_new_version_reads_no_older_entry(
-    attribute, value, cache_directory, tmp_path, monkeypatch
+@pytest.mark.parametrize("code", ["visualizer", "tt_perf_report", "source"])
+def test_other_code_reads_no_older_entry(code, cache_directory, tmp_path, monkeypatch):
+    """Another release, or another checkout of the same one."""
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance)
+
+    monkeypatch.setitem(perf_report_cache._BUILDING_CODE, code, "other")
+    _report_json(cache_directory, instance)
+
+    assert len(calls) == 2
+
+
+def test_a_new_format_version_reads_no_older_entry(
+    cache_directory, tmp_path, monkeypatch
 ):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
     _report_json(cache_directory, instance)
 
-    monkeypatch.setattr(perf_report_cache, attribute, value)
+    monkeypatch.setattr(
+        perf_report_cache,
+        "CACHE_FORMAT_VERSION",
+        perf_report_cache.CACHE_FORMAT_VERSION + 1,
+    )
     _report_json(cache_directory, instance)
 
     assert len(calls) == 2
+
+
+def test_an_upgrade_on_disk_does_not_rename_the_running_code(
+    cache_directory, tmp_path, monkeypatch
+):
+    """`pip install -U` under a running server must not let its old code write
+    entries the upgraded server would then read."""
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance)
+
+    monkeypatch.setattr(perf_report_cache, "get_application_version", lambda: "999.0.0")
+    monkeypatch.setattr(perf_report_cache, "distribution_version", lambda _: "9.9.9")
+    perf_report_cache.tt_perf_report_version.cache_clear()
+    try:
+        _report_json(cache_directory, instance)
+    finally:
+        perf_report_cache.tt_perf_report_version.cache_clear()
+
+    assert len(calls) == 1
+
+
+def test_the_source_digest_is_the_one_read_at_import():
+    digest = perf_report_cache._source_digest()
+
+    assert digest is not None
+    assert digest == perf_report_cache._BUILDING_CODE["source"]
 
 
 def test_a_damaged_entry_is_rebuilt_and_replaced(
@@ -579,6 +614,83 @@ def test_a_stale_temporary_file_is_swept_with_evictions(
 
     assert not stale.exists()
     assert fresh.exists()
+
+
+def test_a_build_lock_untouched_past_any_build_is_swept(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    cache_directory.mkdir()
+    stale = cache_directory / f"abandoned{perf_report_cache.LOCK_SUFFIX}"
+    fresh = cache_directory / f"in-use{perf_report_cache.LOCK_SUFFIX}"
+    stale.touch()
+    fresh.touch()
+    _age(stale, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    _report_json(cache_directory, instance)
+
+    assert not stale.exists()
+    assert fresh.exists()
+
+
+def test_a_stale_temporary_file_is_swept_even_when_the_write_fails(
+    cache_directory, tmp_path, monkeypatch
+):
+    """A killed worker's temporary file that filled the disk must not block every
+    later write, and so its own removal."""
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    cache_directory.mkdir()
+    stale = cache_directory / "left-by-a-killed-worker.json.zst.abc.tmp"
+    stale.write_bytes(b"partial")
+    _age(stale, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    def _disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(perf_report_cache.tempfile, "mkstemp", _disk_full)
+    _report_json(cache_directory, instance)
+
+    assert not stale.exists()
+
+
+def test_a_failed_swap_leaves_no_entry_and_no_temporary_file(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+
+    def _failed_swap(self, target):
+        raise OSError("swap failed")
+
+    monkeypatch.setattr(Path, "replace", _failed_swap)
+    report = _report_json(cache_directory, instance)
+
+    assert orjson.loads(report)["report"] == [{"op_code": "default"}]
+    # Only the build's lock, which stays for the next build of the key.
+    assert [path.suffix for path in cache_directory.iterdir()] == [
+        perf_report_cache.LOCK_SUFFIX
+    ]
+
+
+def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
+    cache_directory, tmp_path, monkeypatch, caplog
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="small")
+    (kept,) = _entries(cache_directory)
+    monkeypatch.setattr(
+        perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", kept.stat().st_size
+    )
+
+    _report_json(cache_directory, instance, group_by="a much larger report")
+
+    assert _entries(cache_directory) == [kept]
+    assert "Not storing performance report cache entry" in caplog.text
+    _report_json(cache_directory, instance, group_by="small")
+    assert len(calls) == 2
 
 
 def test_the_route_stores_reports_under_the_app_data_directory(
