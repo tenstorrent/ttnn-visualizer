@@ -3,11 +3,14 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { getSecondaryDataColours } from '../src/definitions/PerformancePlotColours';
+import { getPrimaryDataColours, getSecondaryDataColours } from '../src/definitions/PerformancePlotColours';
+import { PERF_CHART_MAX_BAR_COLUMNS, PERF_CHART_WEBGL_POINT_THRESHOLD } from '../src/definitions/PerformanceCharts';
 import {
     buildLineTracesWithIsolatedMarkers,
+    buildOperationBarTraces,
     buildSecondaryLineTraces,
     buildUtilisationTraces,
+    getMarkerScatterType,
     getReportTraceFields,
 } from '../src/functions/perfChartTraces';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -148,5 +151,81 @@ describe('buildUtilisationTraces', () => {
             ],
             maxValue: 1,
         });
+    });
+});
+
+describe('buildOperationBarTraces', () => {
+    const rows = (values: (number | null)[]) => values.map((cores) => ({ cores }) as TypedPerfTableRow);
+    const getCores = (row: TypedPerfTableRow) => row.cores;
+    const OPTIONS = { valueHoverTemplate: 'Cores: %{y}', ...BASE_ONLY };
+
+    it('draws a bar per operation up to the column budget, as before', () => {
+        const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS }, (_, index) => index);
+        const { traces, operationsPerBar } = buildOperationBarTraces([rows(values)], getCores, OPTIONS);
+
+        expect(operationsPerBar).toBe(1);
+        expect(traces).toEqual([
+            {
+                x: values.map((_, index) => index + 1),
+                y: values,
+                name: 'Base',
+                legendgroup: 'group0',
+                type: 'bar',
+                hovertemplate: '<b>%{data.name}</b><br />Operation: %{x}<br />Cores: %{y}<extra></extra>',
+                marker: { color: getPrimaryDataColours(0) },
+            },
+        ]);
+    });
+
+    it('past the budget, bins every report onto one grid of highest values', () => {
+        const longer = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 + 1 }, (_, index) => index % 7);
+        const shorter = Array.from({ length: 5 }, () => 1);
+        const { traces, operationsPerBar } = buildOperationBarTraces([rows(longer), rows(shorter)], getCores, {
+            ...OPTIONS,
+            comparisonReportList: ['Other'],
+        });
+
+        expect(operationsPerBar).toBe(3);
+        expect(traces[0].x).toHaveLength(Math.ceil(longer.length / 3));
+        expect(traces[0].y?.slice(0, 3)).toEqual([2, 5, 6]);
+        expect(traces[0].customdata?.slice(0, 2)).toEqual([
+            [1, 3],
+            [4, 6],
+        ]);
+        expect(traces[1]).toMatchObject({
+            x: [2, 5],
+            y: [1, 1],
+            customdata: [
+                [1, 3],
+                [4, 5],
+            ],
+            name: 'Other',
+        });
+        traces.forEach((trace, dataIndex) =>
+            expect(trace).toMatchObject({
+                type: 'bar',
+                legendgroup: `group${dataIndex}`,
+                hovertemplate:
+                    '<b>%{data.name}</b><br />Operations: %{customdata[0]}–%{customdata[1]}<br />Cores: %{y} (highest)<extra></extra>',
+                marker: { color: getPrimaryDataColours(dataIndex) },
+            }),
+        );
+    });
+});
+
+describe('getMarkerScatterType', () => {
+    const points = (count: number) => Array.from({ length: count }, () => ({}));
+
+    it.each<[string, string, unknown[][]]>([
+        ['no points', 'scatter', []],
+        ['points up to the threshold', 'scatter', [points(PERF_CHART_WEBGL_POINT_THRESHOLD)]],
+        ['points past the threshold', 'scattergl', [points(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)]],
+        [
+            'reports that together pass the threshold',
+            'scattergl',
+            [points(PERF_CHART_WEBGL_POINT_THRESHOLD), points(1)],
+        ],
+    ])('draws %s as %s', (_label, expected, datasets) => {
+        expect(getMarkerScatterType(datasets)).toBe(expected);
     });
 });

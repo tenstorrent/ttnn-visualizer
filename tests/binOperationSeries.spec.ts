@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+import { describe, expect, it } from 'vitest';
+import { binOperationSeries, getOperationBucketSize } from '../src/functions/binOperationSeries';
+
+describe('getOperationBucketSize', () => {
+    it.each<[number, number, number]>([
+        [0, 2000, 1],
+        [2000, 2000, 1],
+        [2001, 2000, 2],
+        [4000, 2000, 2],
+        [100000, 2000, 50],
+        [100001, 2000, 51],
+    ])('gives %i operations over at most %i columns %i operations per bar', (operations, columns, expected) => {
+        expect(getOperationBucketSize(operations, columns)).toBe(expected);
+    });
+
+    it('never draws more bars than the budget', () => {
+        const operations = 100001;
+        const bucketSize = getOperationBucketSize(operations, 2000);
+
+        expect(Math.ceil(operations / bucketSize)).toBeLessThanOrEqual(2000);
+    });
+});
+
+describe('binOperationSeries', () => {
+    it('keeps each value as its own bar at a bucket size of 1', () => {
+        expect(binOperationSeries([3, null, 5], 1)).toEqual({
+            x: [1, 2, 3],
+            y: [3, null, 5],
+            operationRanges: [
+                [1, 1],
+                [2, 2],
+                [3, 3],
+            ],
+        });
+    });
+
+    it('takes the highest value of each bucket, so a lone slow operation survives', () => {
+        expect(binOperationSeries([1, 900, 2, 3, 4, 5], 3).y).toEqual([900, 5]);
+    });
+
+    it('skips missing and non-finite values, and leaves a bucket of none empty', () => {
+        expect(binOperationSeries([null, undefined, NaN, 7, Infinity, null], 3).y).toEqual([null, 7]);
+    });
+
+    it('names the 1-based operations each bar covers, the last one short', () => {
+        expect(binOperationSeries([1, 2, 3, 4, 5, 6, 7], 3).operationRanges).toEqual([
+            [1, 3],
+            [4, 6],
+            [7, 7],
+        ]);
+    });
+
+    it('centres each bar on its bucket in operation numbers', () => {
+        expect(binOperationSeries([1, 2, 3, 4, 5, 6, 7], 3).x).toEqual([2, 5, 8]);
+        expect(binOperationSeries([1, 2, 3, 4], 2).x).toEqual([1.5, 3.5]);
+    });
+
+    it('puts reports of different lengths on the same grid', () => {
+        const longer = binOperationSeries(
+            Array.from({ length: 10 }, () => 1),
+            4,
+        );
+        const shorter = binOperationSeries(
+            Array.from({ length: 6 }, () => 1),
+            4,
+        );
+
+        expect(shorter.x).toEqual(longer.x.slice(0, shorter.x.length));
+    });
+
+    it.each([0, -1])('returns no bars for a bucket size of %i', (bucketSize) => {
+        expect(binOperationSeries([1, 2], bucketSize)).toEqual({ x: [], y: [], operationRanges: [] });
+    });
+
+    it('returns no bars for no operations', () => {
+        expect(binOperationSeries([], 5)).toEqual({ x: [], y: [], operationRanges: [] });
+    });
+});

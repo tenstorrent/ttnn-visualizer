@@ -141,3 +141,25 @@ export const CONV_CHART_ENTRIES: PerfChartIndexEntry[] = [
         group: PerfChartGroup.CONV,
     },
 ];
+
+/**
+ * Most bars an operation-indexed bar trace draws before consecutive operations share a bar.
+ * Plotly lays out one SVG path per bar and its cost grows faster than the count: 2,000 bars
+ * plot in tens of milliseconds, 20,000 in about a second and 100,000 in over twenty. Two
+ * thousand is still about one bar per pixel across a full-width chart.
+ */
+export const PERF_CHART_MAX_BAR_COLUMNS = 2000;
+
+/**
+ * Points above which a markers-only scatter draws through WebGL. An SVG scatter adds one DOM
+ * node per point; below this the SVG version is cheap and keeps its exact look.
+ */
+export const PERF_CHART_WEBGL_POINT_THRESHOLD = 5000;
+
+const NO_OPERATION_BAR_HINTS: string[] = [];
+
+/** Says so when a chart's bars each summarise a run of operations rather than one. */
+export const getOperationBarHints = (operationsPerBar: number): string[] =>
+    operationsPerBar > 1
+        ? [`Each bar shows the highest value of up to ${operationsPerBar.toLocaleString()} consecutive operations`]
+        : NO_OPERATION_BAR_HINTS;

@@ -2,24 +2,18 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PERF_CHART_WIDE_LEFT_MARGIN, PlotConfiguration, getNsAxisConfig } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
-import {
-    buildSecondaryLineTraces,
-    getOperationHoverTemplate,
-    getReportTraceFields,
-} from '../../functions/perfChartTraces';
+import { buildOperationBarTraces, buildSecondaryLineTraces } from '../../functions/perfChartTraces';
 import { getMaxValue } from '../../functions/numericExtent';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import isUnmodelledIdealTime from '../../functions/isUnmodelledIdealTime';
-import { getPrimaryDataColours } from '../../definitions/PerformancePlotColours';
 
 const getDeviceTimeNsOrZero = (row: TypedPerfTableRow): number => getDeviceTimeNs(row) ?? 0;
 
@@ -35,17 +29,13 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
     const reportName = useAtomValue(activePerformanceReportAtom)?.reportName ?? null;
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
 
-    const deviceTimes = useMemo(
+    const { traces: deviceTimes, operationsPerBar } = useMemo(
         () =>
-            datasets.map((data, dataIndex) => ({
-                ...getReportTraceFields(data, dataIndex, { reportName, comparisonReportList }),
-                y: data.map(getDeviceTimeNsOrZero),
-                type: 'bar',
-                hovertemplate: getOperationHoverTemplate('Device time: %{y} ns'),
-                marker: {
-                    color: getPrimaryDataColours(dataIndex),
-                },
-            })) as Partial<PlotData>[],
+            buildOperationBarTraces(datasets, getDeviceTimeNsOrZero, {
+                valueHoverTemplate: 'Device time: %{y} ns',
+                reportName,
+                comparisonReportList,
+            }),
         [datasets, reportName, comparisonReportList],
     );
 
@@ -85,6 +75,7 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
             title={PERF_CHART_LABELS[chartId]}
             chartData={chartData}
             configuration={configuration}
+            hints={getOperationBarHints(operationsPerBar)}
         />
     );
 }

@@ -2,7 +2,6 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { TypedPerfTableRow } from '../../model/PerfTable';
@@ -12,17 +11,14 @@ import {
     getCoreCountAxisConfig,
     getDeviceUtilizationAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
-import {
-    buildUtilisationTraces,
-    getOperationHoverTemplate,
-    getReportTraceFields,
-} from '../../functions/perfChartTraces';
-import { getPrimaryDataColours } from '../../definitions/PerformancePlotColours';
+import { buildOperationBarTraces, buildUtilisationTraces } from '../../functions/perfChartTraces';
 import PerfMultiDeviceNotice from './PerfMultiDeviceNotice';
+
+const getCoreCount = (row: TypedPerfTableRow): number | null => row.cores;
 
 interface PerfCoreCountUtilizationChartProps {
     datasets?: TypedPerfTableRow[][];
@@ -35,17 +31,13 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
     const mergeDevices = useAtomValue(mergeDevicesAtom);
 
-    const chartDataDuration = useMemo(
+    const { traces: chartDataDuration, operationsPerBar } = useMemo(
         () =>
-            datasets.map((data, dataIndex) => ({
-                ...getReportTraceFields(data, dataIndex, { reportName, comparisonReportList }),
-                y: data.map((row) => row.cores),
-                type: 'bar',
-                hovertemplate: getOperationHoverTemplate('Cores: %{y}'),
-                marker: {
-                    color: getPrimaryDataColours(dataIndex),
-                },
-            })) as Partial<PlotData>[],
+            buildOperationBarTraces(datasets, getCoreCount, {
+                valueHoverTemplate: 'Cores: %{y}',
+                reportName,
+                comparisonReportList,
+            }),
         [datasets, reportName, comparisonReportList],
     );
 
@@ -83,6 +75,7 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
                 title={PERF_CHART_LABELS[chartId]}
                 chartData={chartData}
                 configuration={configuration}
+                hints={getOperationBarHints(operationsPerBar)}
             />
         </>
     );
