@@ -11,6 +11,7 @@ import {
     buildSecondaryLineTraces,
     buildUtilisationTraces,
     getMarkerScatterType,
+    getReportLabelFields,
     getReportTraceFields,
 } from '../src/functions/perfChartTraces';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -28,6 +29,15 @@ describe('getReportTraceFields', () => {
             x: [1, 2, 3],
             name,
             legendgroup: `group${dataIndex}`,
+        });
+    });
+});
+
+describe('getReportLabelFields', () => {
+    it('names and groups a report without plotting its operations', () => {
+        expect(getReportLabelFields(1, { reportName: 'Base', comparisonReportList: ['Other'] })).toEqual({
+            name: 'Other',
+            legendgroup: 'group1',
         });
     });
 });
@@ -62,6 +72,19 @@ describe('buildLineTracesWithIsolatedMarkers', () => {
         const [, markers] = buildLineTracesWithIsolatedMarkers(line([5]));
 
         expect(markers).toMatchObject({ x: [1], y: [5], mode: 'markers' });
+    });
+
+    it('draws isolated markers through WebGL only past the threshold', () => {
+        // Alternating values and gaps isolate every value.
+        const alternating = (valueCount: number) =>
+            Array.from({ length: valueCount * 2 }, (_, index) => (index % 2 === 0 ? 1 : null));
+
+        expect(buildLineTracesWithIsolatedMarkers(line(alternating(PERF_CHART_WEBGL_POINT_THRESHOLD)))[1].type).toBe(
+            undefined,
+        );
+        expect(
+            buildLineTracesWithIsolatedMarkers(line(alternating(PERF_CHART_WEBGL_POINT_THRESHOLD + 1)))[1].type,
+        ).toBe('scattergl');
     });
 
     it('reads NaN as a gap, as Plotly does', () => {
@@ -161,9 +184,10 @@ describe('buildOperationBarTraces', () => {
 
     it('draws a bar per operation up to the column budget, as before', () => {
         const values = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS }, (_, index) => index);
-        const { traces, operationsPerBar } = buildOperationBarTraces([rows(values)], getCores, OPTIONS);
+        const { traces, operationsPerBar, barsEnd } = buildOperationBarTraces([rows(values)], getCores, OPTIONS);
 
         expect(operationsPerBar).toBe(1);
+        expect(barsEnd).toBe(0);
         expect(traces).toEqual([
             {
                 x: values.map((_, index) => index + 1),
@@ -180,12 +204,13 @@ describe('buildOperationBarTraces', () => {
     it('past the budget, bins every report onto one grid of highest values', () => {
         const longer = Array.from({ length: PERF_CHART_MAX_BAR_COLUMNS * 2 + 1 }, (_, index) => index % 7);
         const shorter = Array.from({ length: 5 }, () => 1);
-        const { traces, operationsPerBar } = buildOperationBarTraces([rows(longer), rows(shorter)], getCores, {
+        const { traces, operationsPerBar, barsEnd } = buildOperationBarTraces([rows(longer), rows(shorter)], getCores, {
             ...OPTIONS,
             comparisonReportList: ['Other'],
         });
 
         expect(operationsPerBar).toBe(3);
+        expect(barsEnd).toBe(4002.5);
         expect(traces[0].x).toHaveLength(Math.ceil(longer.length / 3));
         expect(traces[0].y?.slice(0, 3)).toEqual([2, 5, 6]);
         expect(traces[0].customdata?.slice(0, 2)).toEqual([
@@ -210,6 +235,14 @@ describe('buildOperationBarTraces', () => {
                 marker: { color: getPrimaryDataColours(dataIndex) },
             }),
         );
+    });
+});
+
+describe('buildOperationBarTraces with no reports', () => {
+    it('draws nothing and leaves the axis to the chart', () => {
+        expect(
+            buildOperationBarTraces([], (row) => row.cores, { valueHoverTemplate: 'Cores: %{y}', ...BASE_ONLY }),
+        ).toEqual({ traces: [], operationsPerBar: 1, barsEnd: 0 });
     });
 });
 

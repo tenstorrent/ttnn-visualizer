@@ -8,6 +8,7 @@ import {
     FILTERABLE_CHART_ENTRIES,
     MATMUL_CHART_ENTRIES,
     PerfChartGroup,
+    getOperationBarHints,
 } from '../src/definitions/PerformanceCharts';
 import {
     buildChartIndexEntries,
@@ -157,5 +158,21 @@ describe('buildChartIndexEntries', () => {
             ...MATMUL_IDS,
             ...CONV_IDS,
         ]);
+    });
+});
+
+describe('getOperationBarHints', () => {
+    it('has nothing to say when every operation has its own bar', () => {
+        expect(getOperationBarHints(1)).toEqual([]);
+    });
+
+    it('says how many operations each bar covers at most', () => {
+        expect(getOperationBarHints(51)).toEqual([
+            'Each bar shows the highest value of up to 51 consecutive operations',
+        ]);
+    });
+
+    it('groups the digits of a large run', () => {
+        expect(getOperationBarHints(1500)[0]).toMatch(/up to 1.500 consecutive/);
     });
 });

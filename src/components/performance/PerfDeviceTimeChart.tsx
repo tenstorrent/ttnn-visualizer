@@ -29,7 +29,11 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
     const reportName = useAtomValue(activePerformanceReportAtom)?.reportName ?? null;
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
 
-    const { traces: deviceTimes, operationsPerBar } = useMemo(
+    const {
+        traces: deviceTimes,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
             buildOperationBarTraces(datasets, getDeviceTimeNsOrZero, {
                 valueHoverTemplate: 'Device time: %{y} ns',
@@ -61,13 +65,13 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
             showLegend: true,
             xAxis: {
                 title: { text: 'Operation' },
-                range: [0, getAxisUpperRange(datasets)],
+                range: [0, Math.max(getAxisUpperRange(datasets), barsEnd)],
             },
             yAxis: getNsAxisConfig('Time (ns)', {
                 range: [0, Math.max(maxDeviceTime, maxIdealTime)],
             }),
         };
-    }, [datasets, maxIdealTime]);
+    }, [datasets, barsEnd, maxIdealTime]);
 
     return (
         <PerfChart

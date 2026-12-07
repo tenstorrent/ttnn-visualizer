@@ -6,7 +6,7 @@ import type { PlotData } from 'plotly.js';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
 import { PERF_CHART_MAX_BAR_COLUMNS, PERF_CHART_WEBGL_POINT_THRESHOLD } from '../definitions/PerformanceCharts';
-import { binOperationSeries, getOperationBucketSize } from './binOperationSeries';
+import { binOperationSeries, getBinnedBarsEnd, getOperationBucketSize } from './binOperationSeries';
 import getCoreUtilization from './getCoreUtilization';
 import getPlotLabel from './getPlotLabel';
 import isValidNumber from './isValidNumber';
@@ -30,6 +30,8 @@ export interface OperationBarTraces {
     traces: Partial<PlotData>[];
     /** 1 when every operation has its own bar. */
     operationsPerBar: number;
+    /** The x the axis must reach to show the last binned bar whole; see `getBinnedBarsEnd`. */
+    barsEnd: number;
 }
 
 interface SecondaryLineTraces {
@@ -48,6 +50,8 @@ export const getBinnedOperationHoverTemplate = (valueHoverTemplate: string): str
 const getMaxDatasetLength = (datasets: unknown[][]): number =>
     datasets.reduce((max, data) => Math.max(max, data.length), 0);
 
+export const getRowCores = (row: TypedPerfTableRow): number | null => row.cores;
+
 /** Above the threshold an SVG scatter costs a DOM node per point, so it draws through WebGL instead. */
 export const getMarkerScatterType = (datasets: unknown[][]): 'scatter' | 'scattergl' =>
     datasets.reduce((count, data) => count + data.length, 0) > PERF_CHART_WEBGL_POINT_THRESHOLD
@@ -55,18 +59,27 @@ export const getMarkerScatterType = (datasets: unknown[][]): 'scatter' | 'scatte
         : 'scatter';
 
 // What every trace of a report shares, so a chart's bars and line for that report stay paired.
-export const getReportTraceFields = (
-    data: TypedPerfTableRow[],
+export const getReportLabelFields = (
     dataIndex: number,
     { reportName, comparisonReportList }: ReportLabels,
-): { x: number[]; name: string | undefined; legendgroup: string } => ({
-    x: data.map((_row, index) => index + 1),
+): { name: string | undefined; legendgroup: string } => ({
     name: getPlotLabel(dataIndex, reportName, comparisonReportList),
     legendgroup: `group${dataIndex}`,
 });
 
+// The report's shared fields, plotted at one x per operation.
+export const getReportTraceFields = (
+    data: TypedPerfTableRow[],
+    dataIndex: number,
+    reportLabels: ReportLabels,
+): { x: number[]; name: string | undefined; legendgroup: string } => ({
+    x: data.map((_row, index) => index + 1),
+    ...getReportLabelFields(dataIndex, reportLabels),
+});
+
 // Plotly's lines mode draws nothing for a value with no neighbour on either side, so those values get a
-// markers-only trace; it skips hover, since the line trace already hovers on them.
+// markers-only trace; it skips hover, since the line trace already hovers on them. Sparse data can isolate
+// thousands of values, and an SVG marker is a DOM node each, so past the threshold they draw through WebGL.
 export const buildLineTracesWithIsolatedMarkers = (
     line: Partial<PlotData> & { x: number[]; y: (number | null)[] },
 ): Partial<PlotData>[] => {
@@ -84,6 +97,7 @@ export const buildLineTracesWithIsolatedMarkers = (
         {
             x: isolated.map((index) => x[index]),
             y: isolated.map((index) => y[index]),
+            ...(getMarkerScatterType([isolated]) === 'scattergl' ? { type: 'scattergl' as const } : {}),
             mode: 'markers',
             yaxis: line.yaxis,
             legendgroup: line.legendgroup,
@@ -135,13 +149,15 @@ export const buildUtilisationTraces = (
  */
 export const buildOperationBarTraces = (
     datasets: TypedPerfTableRow[][],
-    getValue: (row: TypedPerfTableRow) => number | null | undefined,
+    getValue: (row: TypedPerfTableRow) => number | null,
     { valueHoverTemplate, ...reportLabels }: OperationBarTraceOptions,
 ): OperationBarTraces => {
-    const operationsPerBar = getOperationBucketSize(getMaxDatasetLength(datasets), PERF_CHART_MAX_BAR_COLUMNS);
+    const maxOperationCount = getMaxDatasetLength(datasets);
+    const operationsPerBar = getOperationBucketSize(maxOperationCount, PERF_CHART_MAX_BAR_COLUMNS);
 
     return {
         operationsPerBar,
+        barsEnd: getBinnedBarsEnd(maxOperationCount, operationsPerBar),
         traces: datasets.map((data, dataIndex) => {
             const marker = { color: getPrimaryDataColours(dataIndex) };
 
@@ -161,8 +177,7 @@ export const buildOperationBarTraces = (
                 x: binned.x,
                 y: binned.y,
                 customdata: binned.operationRanges,
-                name: getPlotLabel(dataIndex, reportLabels.reportName, reportLabels.comparisonReportList),
-                legendgroup: `group${dataIndex}`,
+                ...getReportLabelFields(dataIndex, reportLabels),
                 type: 'bar',
                 hovertemplate: getBinnedOperationHoverTemplate(valueHoverTemplate),
                 marker,

@@ -34,7 +34,11 @@ function PerfOperationKernelUtilizationChart({
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
     const mergeDevices = useAtomValue(mergeDevicesAtom);
 
-    const { traces: chartDataDuration, operationsPerBar } = useMemo(
+    const {
+        traces: chartDataDuration,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
             buildOperationBarTraces(datasets, getDeviceTimeNs, {
                 valueHoverTemplate: 'Duration: %{y} ns',
@@ -66,7 +70,7 @@ function PerfOperationKernelUtilizationChart({
             },
             showLegend: true,
             xAxis: {
-                range: [0, getAxisUpperRange(datasets)],
+                range: [0, Math.max(getAxisUpperRange(datasets), barsEnd)],
                 title: {
                     text: 'Operation',
                 },
@@ -76,7 +80,7 @@ function PerfOperationKernelUtilizationChart({
             }),
             yAxis2: getDeviceUtilizationAxisConfig(maxY2Value),
         }),
-        [datasets, maxYValue, maxY2Value],
+        [datasets, barsEnd, maxYValue, maxY2Value],
     );
 
     const chartData = useMemo(

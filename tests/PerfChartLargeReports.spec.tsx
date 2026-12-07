@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import type { PlotData } from 'plotly.js';
+import type { Layout, PlotData } from 'plotly.js';
 import { ReactElement } from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,13 +40,30 @@ const LARGE_REPORT = [makeRows(PERF_CHART_MAX_BAR_COLUMNS + 1)];
 const SMALL_REPORT = [makeRows(3)];
 const [BINNED_HINT] = getOperationBarHints(2);
 
-const BAR_CHARTS: { name: string; renderChart: (datasets: TypedPerfTableRow[][]) => ReactElement }[] = [
+// One tall operation in the second bar, raising both its core count and its device time.
+const TALL_ROW_INDEX = 2;
+const TALL_ROW = makeTypedPerfRow({ cores: 63, device_time: 9_000 });
+const TALL_CORES = 63;
+const TALL_DEVICE_TIME_NS = 9_000_000;
+
+const withTallRow = (rows: TypedPerfTableRow[]): TypedPerfTableRow[] =>
+    rows.map((row, index) => (index === TALL_ROW_INDEX ? TALL_ROW : row));
+
+interface BarChartCase {
+    name: string;
+    tallBarValue: number;
+    renderChart: (datasets: TypedPerfTableRow[][]) => ReactElement;
+}
+
+const BAR_CHARTS: BarChartCase[] = [
     {
         name: 'Core Count + Device Kernel Runtime',
+        tallBarValue: TALL_CORES,
         renderChart: (datasets) => <PerfDeviceKernelRuntimeChart datasets={datasets} />,
     },
     {
         name: 'Core Count + Utilization',
+        tallBarValue: TALL_CORES,
         renderChart: (datasets) => (
             <PerfCoreCountUtilizationChart
                 datasets={datasets}
@@ -57,6 +74,7 @@ const BAR_CHARTS: { name: string; renderChart: (datasets: TypedPerfTableRow[][])
     },
     {
         name: 'Device Time + Ideal Time',
+        tallBarValue: TALL_DEVICE_TIME_NS,
         renderChart: (datasets) => (
             <PerfDeviceTimeChart
                 datasets={datasets}
@@ -66,6 +84,7 @@ const BAR_CHARTS: { name: string; renderChart: (datasets: TypedPerfTableRow[][])
     },
     {
         name: 'Device Kernel Duration + Utilization',
+        tallBarValue: TALL_DEVICE_TIME_NS,
         renderChart: (datasets) => (
             <PerfOperationKernelUtilizationChart
                 datasets={datasets}
@@ -101,6 +120,50 @@ describe('Operation bar charts on a large report', () => {
         expect(bars.x!.length).toBeLessThanOrEqual(PERF_CHART_MAX_BAR_COLUMNS);
         expect(bars.customdata?.[0]).toEqual([1, 2]);
         expect(screen.getByText(BINNED_HINT)).toBeInTheDocument();
+    });
+});
+
+describe('Operation bar charts on a large report, in detail', () => {
+    it.each(BAR_CHARTS)('$name shows the last bar whole', ({ renderChart }) => {
+        render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
+
+        const [bars] = getBarTraces();
+        const operationsPerBar = 2;
+        const layout = getPlotInstances().at(-1)?.layout as Partial<Layout>;
+
+        expect((bars.x as number[]).at(-1)! + operationsPerBar / 2).toBeLessThanOrEqual(
+            (layout.xaxis?.range as number[])[1],
+        );
+    });
+
+    it.each(BAR_CHARTS)('$name keeps the highest value in each bar', ({ renderChart, tallBarValue }) => {
+        render(<TestProviders>{renderChart([withTallRow(LARGE_REPORT[0])])}</TestProviders>);
+
+        expect(getBarTraces()[0].y?.[1]).toBe(tallBarValue);
+    });
+
+    it.each(BAR_CHARTS)('$name keeps its lines at one point per operation', ({ renderChart }) => {
+        render(<TestProviders>{renderChart(LARGE_REPORT)}</TestProviders>);
+
+        const lines = getLatestTraces().filter((trace) => trace.type !== 'bar' && trace.mode !== 'markers');
+
+        expect(lines.length).toBeGreaterThan(0);
+        lines.forEach((line) => {
+            expect(line.x).toHaveLength(LARGE_REPORT[0].length);
+            expect(line.x?.[0]).toBe(1);
+        });
+    });
+
+    it.each(BAR_CHARTS)("$name bins a short comparison report onto the long report's grid", ({ renderChart }) => {
+        render(<TestProviders>{renderChart([LARGE_REPORT[0], makeRows(3)])}</TestProviders>);
+
+        const [, comparisonBars] = getBarTraces();
+
+        expect(comparisonBars.x).toEqual([1.5, 3.5]);
+        expect(comparisonBars.customdata).toEqual([
+            [1, 2],
+            [3, 3],
+        ]);
     });
 });
 

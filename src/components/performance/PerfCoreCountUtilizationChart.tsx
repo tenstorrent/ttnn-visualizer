@@ -15,10 +15,8 @@ import { PERF_CHART_LABELS, PerfChartId, getOperationBarHints } from '../../defi
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
-import { buildOperationBarTraces, buildUtilisationTraces } from '../../functions/perfChartTraces';
+import { buildOperationBarTraces, buildUtilisationTraces, getRowCores } from '../../functions/perfChartTraces';
 import PerfMultiDeviceNotice from './PerfMultiDeviceNotice';
-
-const getCoreCount = (row: TypedPerfTableRow): number | null => row.cores;
 
 interface PerfCoreCountUtilizationChartProps {
     datasets?: TypedPerfTableRow[][];
@@ -31,9 +29,13 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
     const comparisonReportList = useAtomValue(comparisonPerformanceReportListAtom);
     const mergeDevices = useAtomValue(mergeDevicesAtom);
 
-    const { traces: chartDataDuration, operationsPerBar } = useMemo(
+    const {
+        traces: chartDataDuration,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
-            buildOperationBarTraces(datasets, getCoreCount, {
+            buildOperationBarTraces(datasets, getRowCores, {
                 valueHoverTemplate: 'Cores: %{y}',
                 reportName,
                 comparisonReportList,
@@ -59,12 +61,12 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
             showLegend: true,
             xAxis: {
                 title: { text: 'Operation' },
-                range: [0, getAxisUpperRange(datasets)],
+                range: [0, Math.max(getAxisUpperRange(datasets), barsEnd)],
             },
             yAxis: getCoreCountAxisConfig(maxCores),
             yAxis2: getDeviceUtilizationAxisConfig(maxY2Value),
         }),
-        [datasets, maxCores, maxY2Value],
+        [datasets, barsEnd, maxCores, maxY2Value],
     );
 
     return (

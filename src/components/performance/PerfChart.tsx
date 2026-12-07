@@ -24,7 +24,7 @@ interface PerfChartSharedProps {
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
-    /** Guidance for in-plot controls this chart draws itself, one line each below the click hint. */
+    /** Lines below the click hint: guidance for in-plot controls, or how the plotted data is summarised. */
     hints?: string[];
 }
 

@@ -18,11 +18,9 @@ import getPlotLabel from '../../functions/getPlotLabel';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 import { getSecondaryDataColours } from '../../definitions/PerformancePlotColours';
-import { buildOperationBarTraces } from '../../functions/perfChartTraces';
+import { buildOperationBarTraces, getRowCores } from '../../functions/perfChartTraces';
 import { usePerfMeta } from '../../hooks/useAPI';
 import { resolveMaxCores } from '../../functions/getCoreCount';
-
-const getCoreCount = (row: TypedPerfTableRow): number | null => row.cores;
 
 interface PerfDeviceKernelRuntimeChartProps {
     datasets?: TypedPerfTableRow[][];
@@ -35,9 +33,13 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
     const maxDataSize = datasets.reduce((max, data) => Math.max(max, data?.length || 0), 0);
     const maxCores = resolveMaxCores(deviceMeta, datasets[0] ?? []);
 
-    const { traces: chartDataCoreCount, operationsPerBar } = useMemo(
+    const {
+        traces: chartDataCoreCount,
+        operationsPerBar,
+        barsEnd,
+    } = useMemo(
         () =>
-            buildOperationBarTraces(datasets, getCoreCount, {
+            buildOperationBarTraces(datasets, getRowCores, {
                 valueHoverTemplate: 'Cores: %{y}',
                 reportName: perfReport?.reportName ?? null,
                 comparisonReportList,
@@ -70,12 +72,12 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
             showLegend: true,
             xAxis: {
                 title: { text: 'Operation' },
-                range: [0, maxDataSize],
+                range: [0, Math.max(maxDataSize, barsEnd)],
             },
             yAxis: getCoreCountAxisConfig(maxCores),
             yAxis2: getNsAxisConfig('Device Kernel Duration (ns)'),
         }),
-        [maxDataSize, maxCores],
+        [maxDataSize, barsEnd, maxCores],
     );
 
     const chartData = useMemo(

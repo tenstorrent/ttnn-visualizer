@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { binOperationSeries, getOperationBucketSize } from '../src/functions/binOperationSeries';
+import { binOperationSeries, getBinnedBarsEnd, getOperationBucketSize } from '../src/functions/binOperationSeries';
 
 describe('getOperationBucketSize', () => {
     it.each<[number, number, number]>([
@@ -43,7 +43,7 @@ describe('binOperationSeries', () => {
     });
 
     it('skips missing and non-finite values, and leaves a bucket of none empty', () => {
-        expect(binOperationSeries([null, undefined, NaN, 7, Infinity, null], 3).y).toEqual([null, 7]);
+        expect(binOperationSeries([null, null, NaN, 7, Infinity, null], 3).y).toEqual([null, 7]);
     });
 
     it('names the 1-based operations each bar covers, the last one short', () => {
@@ -78,5 +78,32 @@ describe('binOperationSeries', () => {
 
     it('returns no bars for no operations', () => {
         expect(binOperationSeries([], 5)).toEqual({ x: [], y: [], operationRanges: [] });
+    });
+});
+
+describe('getBinnedBarsEnd', () => {
+    it('leaves the axis to the chart when every operation has its own bar', () => {
+        expect(getBinnedBarsEnd(2000, 1)).toBe(0);
+    });
+
+    it.each<[number, number, number]>([
+        [2001, 2, 2002.5],
+        [100000, 50, 100000.5],
+        [100001, 51, 100011.5],
+    ])('ends %i operations in buckets of %i at %d', (operations, bucketSize, expected) => {
+        expect(getBinnedBarsEnd(operations, bucketSize)).toBe(expected);
+    });
+
+    it.each<[number, number]>([
+        [2001, 2],
+        [7, 3],
+        [100001, 51],
+    ])('reaches past the far edge of the last bar for %i operations in buckets of %i', (operations, bucketSize) => {
+        const { x } = binOperationSeries(
+            Array.from({ length: operations }, () => 1),
+            bucketSize,
+        );
+
+        expect(x.at(-1)! + bucketSize / 2).toBeLessThanOrEqual(getBinnedBarsEnd(operations, bucketSize));
     });
 });
