@@ -18,6 +18,7 @@ const chart = () => (
     <PerfChart
         id='lazy-chart'
         title='Lazy chart'
+        source='Lazy figure from op metadata'
         chartData={chartData}
         configuration={configuration}
     />

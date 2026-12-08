@@ -2,6 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { FIGURE_SOURCE_LABELS, FigureSource } from './FigureSources';
+
 export enum PerfHeuristicFlag {
     DRAM_BOUND = 'dram_bound',
     LOW_UTILISATION = 'low_utilisation',
@@ -46,6 +48,9 @@ export const PERF_HEURISTIC_THRESHOLDS = {
     MIN_TOTAL_PERCENT,
 } as const;
 
+// The Low utilisation flag and the Util unknown note read one ratio, so both name the model it rests on.
+const CORE_UTILISATION_BASIS = `the op's time against the ideal time from ${FIGURE_SOURCE_LABELS[FigureSource.PERFORMANCE_MODEL]}`;
+
 export const PERF_HEURISTIC_FLAG_DEFINITIONS: Record<PerfHeuristicFlag, PerfHeuristicFlagDefinition> = {
     [PerfHeuristicFlag.DRAM_BOUND]: {
         label: 'DRAM bound',
@@ -57,7 +62,7 @@ export const PERF_HEURISTIC_FLAG_DEFINITIONS: Record<PerfHeuristicFlag, PerfHeur
     [PerfHeuristicFlag.LOW_UTILISATION]: {
         label: 'Low utilisation',
         shortLabel: 'Low util',
-        description: 'Core utilisation is below ideal for the assigned core count.',
+        description: `Core utilisation is below ideal for the assigned core count. It measures ${CORE_UTILISATION_BASIS}.`,
         intent: PerfHeuristicFlagIntent.WARNING,
         source: PerfHeuristicFlagSource.PERF_REPORT,
     },
@@ -96,6 +101,6 @@ export const PERF_HEURISTIC_FLAG_DEFINITIONS: Record<PerfHeuristicFlag, PerfHeur
 export const UTILISATION_UNKNOWN_NOTE = {
     label: 'Utilisation unknown',
     shortLabel: 'Util unknown',
-    description: "Core utilisation measures the op's time against the ideal time from tt-metal's performance model.",
+    description: `Core utilisation measures ${CORE_UTILISATION_BASIS}.`,
     detail: "Not modelled: the performance model reports its 1 ns placeholder as this op's ideal time, so its utilisation is unknown rather than low.",
 } as const;

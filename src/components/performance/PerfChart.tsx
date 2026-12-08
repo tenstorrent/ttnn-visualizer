@@ -24,6 +24,8 @@ interface PerfChartSharedProps {
     id?: string;
     title: string;
     subtitle?: ReactNode;
+    /** Where each figure the chart plots comes from, from `PERF_CHART_SOURCES`. */
+    source: string;
     className?: string;
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
@@ -101,7 +103,7 @@ function getCartesianLayout(configuration: PlotConfiguration): Partial<Layout> {
 }
 
 function PerfChart(props: PerfChartProps) {
-    const { chartData, id, title, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
+    const { chartData, id, title, subtitle, source, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
     const plotSlotRef = useRef<HTMLDivElement>(null);
@@ -135,6 +137,7 @@ function PerfChart(props: PerfChartProps) {
             })}
             title={title}
             subtitle={subtitle}
+            source={source}
             isClickable={isClickable}
             hints={hints}
         >

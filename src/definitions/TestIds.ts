@@ -69,6 +69,7 @@ export const TEST_IDS = Object.freeze({
     PERF_COMPARISON_ERROR: 'perf-comparison-error',
     PERF_SIGNPOST_RANGE_IGNORED: 'perf-signpost-range-ignored',
     PERF_CHART_HINT: 'perf-chart-hint',
+    PERF_CHART_SOURCE: 'perf-chart-source',
     PERF_NPE_LINK: 'perf-npe-link',
     PERF_HARDWARE_COUNTERS_SWITCH: 'perf-hardware-counters-switch',
     HARDWARE_COUNTER_TRIGGER: 'hardware-counter-trigger',

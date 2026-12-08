@@ -219,7 +219,8 @@ describe('buildUtilisationTraces', () => {
                 {
                     y: [1, 1],
                     yaxis: 'y2',
-                    hovertemplate: '<b>%{data.name}</b><br />Operation: %{x}<br />Utilization: %{y}<extra></extra>',
+                    hovertemplate:
+                        '<b>%{data.name}</b><br />Operation: %{x}<br />Performance-model utilization: %{y}<extra></extra>',
                 },
             ],
             maxValue: 1,

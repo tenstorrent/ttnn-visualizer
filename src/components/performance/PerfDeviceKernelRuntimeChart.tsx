@@ -15,6 +15,7 @@ import {
 import {
     OperationBinSummary,
     PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
     PerfChartId,
     getOperationBarHints,
 } from '../../definitions/PerformanceCharts';
@@ -86,6 +87,7 @@ function PerfDeviceKernelRuntimeChart({ datasets = [] }: PerfDeviceKernelRuntime
         <PerfChart
             id={PerfChartId.CoreCountKernelRuntime}
             title={PERF_CHART_LABELS[PerfChartId.CoreCountKernelRuntime]}
+            source={PERF_CHART_SOURCES[PerfChartId.CoreCountKernelRuntime]}
             chartData={chartData}
             configuration={configuration}
             hints={getOperationBarHints(operationsPerBar, OperationBinSummary.LOWEST)}

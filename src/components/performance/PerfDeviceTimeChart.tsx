@@ -9,6 +9,7 @@ import { PERF_CHART_WIDE_LEFT_MARGIN, PlotConfiguration, getNsAxisConfig } from 
 import {
     OperationBinSummary,
     PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
     PerfChartId,
     getOperationBarHints,
 } from '../../definitions/PerformanceCharts';
@@ -83,6 +84,7 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
         <PerfChart
             id={chartId}
             title={PERF_CHART_LABELS[chartId]}
+            source={PERF_CHART_SOURCES[chartId]}
             chartData={chartData}
             configuration={configuration}
             hints={getOperationBarHints(operationsPerBar, OperationBinSummary.HIGHEST)}

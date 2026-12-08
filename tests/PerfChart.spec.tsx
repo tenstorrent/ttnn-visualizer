@@ -26,6 +26,7 @@ afterEach(() => {
 
 const barData = [{ type: 'bar', x: ['a'], y: [1] } as Partial<PlotData>];
 const baseLayout = getPerfChartLayout();
+const TEST_SOURCE = 'Test figure from op metadata';
 /** Module scope so re-render tests can vary one input at a time; an inline literal is never stable. */
 const stableConfiguration: PlotConfiguration = { yAxis: { title: { text: 'Time (ns)' } } };
 
@@ -36,6 +37,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{}}
                 onPlotClick={onPlotClick}
@@ -54,6 +56,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{}}
             />,
@@ -66,6 +69,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 subtitle={<p>active-report</p>}
                 chartData={barData}
                 configuration={{}}
@@ -75,10 +79,32 @@ describe('PerfChart', () => {
         expect(screen.getByText('active-report')).toBeInTheDocument();
     });
 
+    it('shows its source line after the title and subtitle, ahead of the hints', () => {
+        render(
+            <PerfChart
+                title='Test chart'
+                source={TEST_SOURCE}
+                subtitle={<p>active-report</p>}
+                chartData={barData}
+                configuration={{}}
+                onPlotClick={vi.fn()}
+            />,
+        );
+
+        const sourceLine = screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE);
+        const frameLines = [...(sourceLine.parentElement?.children ?? [])];
+        const sourceIndex = frameLines.indexOf(sourceLine);
+
+        expect(sourceLine).toHaveTextContent(TEST_SOURCE);
+        expect(frameLines.indexOf(screen.getByText('active-report'))).toBe(sourceIndex - 1);
+        expect(frameLines.indexOf(screen.getByTestId(TEST_IDS.PERF_CHART_HINT))).toBe(sourceIndex + 1);
+    });
+
     it('forwards className onto the chart frame', () => {
         const { container } = render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{}}
                 className='flex-chart'
@@ -92,6 +118,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Pie chart'
+                source={TEST_SOURCE}
                 chartData={[{ type: 'pie', values: [1], labels: ['a'] } as Partial<PlotData>]}
                 layout={PerfPieChartLayout}
             />,
@@ -109,6 +136,7 @@ describe('PerfChart', () => {
         const { container } = render(
             <PerfChart
                 title='Pie chart'
+                source={TEST_SOURCE}
                 chartData={[{ type: 'pie', values: [1], labels: ['a'] } as Partial<PlotData>]}
                 layout={PerfPieChartLayout}
                 className='flex-chart'
@@ -123,6 +151,7 @@ describe('PerfChart', () => {
         const { container } = render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{ showLegend: true }}
             />,
@@ -140,6 +169,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{
                     margin: { l: 100, r: 0, b: 50, t: 0 },
@@ -180,6 +210,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{
                     xAxis: { title: { text: 'Device time', standoff: CALLER_STANDOFF }, showticklabels: false },
@@ -211,6 +242,7 @@ describe('PerfChart', () => {
         const { rerender } = render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -219,6 +251,7 @@ describe('PerfChart', () => {
         rerender(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -235,6 +268,7 @@ describe('PerfChart', () => {
         const { rerender } = render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -243,6 +277,7 @@ describe('PerfChart', () => {
         rerender(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={[{ type: 'bar', x: ['a'], y: [2] } as Partial<PlotData>]}
                 configuration={stableConfiguration}
             />,
@@ -257,6 +292,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{
                     margin: { l: 0, r: 0, b: 0, t: 0 },
@@ -276,6 +312,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{ annotations }}
             />,
@@ -292,6 +329,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{}}
             />,
@@ -305,6 +343,7 @@ describe('PerfChart', () => {
         render(
             <PerfChart
                 title='Test chart'
+                source={TEST_SOURCE}
                 chartData={barData}
                 configuration={{}}
             />,

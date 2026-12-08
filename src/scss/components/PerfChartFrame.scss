@@ -7,3 +7,7 @@
 .perf-chart-clickable {
     @include perf-chart-clickable.perf-chart-clickable-cursor;
 }
+
+.perf-chart-source {
+    @include perf-chart-clickable.perf-chart-hint-typography;
+}

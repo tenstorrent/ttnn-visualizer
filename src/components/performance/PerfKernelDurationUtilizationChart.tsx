@@ -13,7 +13,12 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import {
+    MODEL_UTILIZATION_LABEL,
+    PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
+    PerfChartId,
+} from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
@@ -46,7 +51,7 @@ function PerfKernelDurationUtilizationChart({ datasets, maxCores, chartId }: Per
                 size: 10,
                 color: getPrimaryDataColours(dataIndex),
             },
-            hovertemplate: `Duration: %{x} ns<br />Utilization: %{y}`,
+            hovertemplate: `Duration: %{x} ns<br />${MODEL_UTILIZATION_LABEL}: %{y}`,
         })) as Partial<PlotData>[];
     }, [datasets, maxCores, reportName, comparisonReportList]);
 
@@ -72,6 +77,7 @@ function PerfKernelDurationUtilizationChart({ datasets, maxCores, chartId }: Per
             <PerfChart
                 id={chartId}
                 title={PERF_CHART_LABELS[chartId]}
+                source={PERF_CHART_SOURCES[chartId]}
                 chartData={chartData}
                 configuration={configuration}
             />

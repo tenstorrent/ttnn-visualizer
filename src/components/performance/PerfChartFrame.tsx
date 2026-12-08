@@ -6,6 +6,7 @@ import classNames from 'classnames';
 import { ReactNode } from 'react';
 import PerfChartHint from './PerfChartHint';
 import { PERF_CHART_TABLE_FILTER_HINT } from '../../definitions/PerformanceCharts';
+import { TEST_IDS } from '../../definitions/TestIds';
 import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
@@ -15,6 +16,8 @@ interface PerfChartFrameProps {
     className?: string;
     title: string;
     subtitle?: ReactNode;
+    /** Where each figure the chart plots comes from, from `PERF_CHART_SOURCES`. */
+    source: string;
     isClickable: boolean;
     /**
      * One line each below the title: guidance for in-plot controls the chart draws itself, e.g. the
@@ -31,6 +34,7 @@ function PerfChartFrame({
     className,
     title,
     subtitle,
+    source,
     isClickable,
     hints = NO_HINTS,
     children,
@@ -46,6 +50,12 @@ function PerfChartFrame({
         >
             <h3>{title}</h3>
             {subtitle}
+            <p
+                className='perf-chart-source'
+                data-testid={TEST_IDS.PERF_CHART_SOURCE}
+            >
+                {source}
+            </p>
             {allHints.map((hint) => (
                 <PerfChartHint
                     key={hint}

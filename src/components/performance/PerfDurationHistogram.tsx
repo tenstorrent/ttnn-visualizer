@@ -21,7 +21,7 @@ import {
     PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE,
     SAMPLE_OPS_PER_BUCKET,
 } from '../../definitions/PerfDurationHistogram';
-import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PERF_CHART_LABELS, PERF_CHART_SOURCES, PerfChartId } from '../../definitions/PerformanceCharts';
 import {
     PERF_CHART_TRANSPARENT,
     PerfChartChrome,
@@ -269,6 +269,7 @@ function PerfDurationHistogram({
     );
 
     const title = PERF_CHART_LABELS[PerfChartId.OpDurationHistogram];
+    const source = PERF_CHART_SOURCES[PerfChartId.OpDurationHistogram];
     const subtitle = hasComparisonReports ? PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE : undefined;
 
     return (
@@ -282,6 +283,7 @@ function PerfDurationHistogram({
                     id={PerfChartId.OpDurationHistogram}
                     title={title}
                     subtitle={subtitle}
+                    source={source}
                     isClickable={false}
                 >
                     <p className='perf-duration-histogram-empty'>{PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE}</p>
@@ -292,6 +294,7 @@ function PerfDurationHistogram({
                         id={PerfChartId.OpDurationHistogram}
                         title={title}
                         subtitle={subtitle}
+                        source={source}
                         chartData={chartData}
                         configuration={configuration}
                         onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
