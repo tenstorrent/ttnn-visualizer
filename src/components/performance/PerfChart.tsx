@@ -17,7 +17,7 @@ import PerfChartFrame from './PerfChartFrame';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import 'styles/components/PerfChart.scss';
 
-/** About one chart frame plus its 60px margin: the next chart plots before it scrolls in. */
+/** How far outside the viewport a chart starts plotting, so it has plotted by the time it scrolls in. */
 const PLOT_MOUNT_MARGIN_PX = 600;
 
 interface PerfChartSharedProps {
@@ -107,7 +107,9 @@ function PerfChart(props: PerfChartProps) {
     const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
-    const sourceId = useId();
+    const figureId = useId();
+    const titleId = `${figureId}-title`;
+    const sourceId = `${figureId}-source`;
     const plotSlotRef = useRef<HTMLDivElement>(null);
     const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
@@ -135,6 +137,7 @@ function PerfChart(props: PerfChartProps) {
         <PerfChartFrame
             chartId={chartId}
             id={id}
+            titleId={titleId}
             sourceId={sourceId}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
@@ -148,6 +151,8 @@ function PerfChart(props: PerfChartProps) {
             <div
                 ref={plotSlotRef}
                 className='perf-chart-plot-slot'
+                role='figure'
+                aria-labelledby={titleId}
                 aria-describedby={sourceId}
             >
                 {isNearViewport && (

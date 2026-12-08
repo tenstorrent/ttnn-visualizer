@@ -219,6 +219,30 @@ describe('the Charts tab', () => {
             expect(within(getFrame(frameId)).getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(OP_TYPE),
         );
     });
+
+    it('links each plot to its own title and source line, even where two charts share a chart id', () => {
+        renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]);
+
+        const links = [...document.querySelectorAll<HTMLElement>('.chart-container')].map((frame) => {
+            const figure = within(frame).getByRole('figure');
+
+            return {
+                labelledBy: figure.getAttribute('aria-labelledby'),
+                describedBy: figure.getAttribute('aria-describedby'),
+                titleId: within(frame).getByRole('heading', { level: 3 }).id,
+                sourceId: within(frame).getByTestId(TEST_IDS.PERF_CHART_SOURCE).id,
+            };
+        });
+
+        // Every chart in CHARTS, plus the comparison report's Operation Types chart.
+        expect(links).toHaveLength(CHARTS.length + 1);
+        links.forEach(({ labelledBy, describedBy, titleId, sourceId }) => {
+            expect(labelledBy).toBe(titleId);
+            expect(describedBy).toBe(sourceId);
+        });
+        expect(new Set(links.map(({ labelledBy }) => labelledBy)).size).toBe(links.length);
+        expect(new Set(links.map(({ describedBy }) => describedBy)).size).toBe(links.length);
+    });
 });
 
 describe.each<{ title: string; renderChart: () => ReactElement; ratioAxis: 'yaxis' | 'yaxis2' }>([

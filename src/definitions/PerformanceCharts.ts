@@ -3,11 +3,12 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import {
-    FIGURE_SOURCE_LABELS,
-    FigureSource,
+    DEVICE_PROFILER_TIMING,
     MODEL_UTILIZATION_FORMULA,
     MODEL_UTILIZATION_LABEL,
     MODEL_UTILIZATION_TITLE,
+    OP_METADATA,
+    PERFORMANCE_MODEL,
 } from './FigureSources';
 
 export enum PerfChartId {
@@ -74,10 +75,6 @@ export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
     [PerfChartId.ConvUtilizationVsKernelDuration]: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
     [PerfChartId.OperationTypes]: 'Operation Types',
 };
-
-const DEVICE_PROFILER_TIMING = FIGURE_SOURCE_LABELS[FigureSource.DEVICE_PROFILER];
-const OP_METADATA = FIGURE_SOURCE_LABELS[FigureSource.OP_METADATA];
-const PERFORMANCE_MODEL = FIGURE_SOURCE_LABELS[FigureSource.PERFORMANCE_MODEL];
 
 const DEVICE_TIME_SOURCE = `Device time from ${DEVICE_PROFILER_TIMING}`;
 const KERNEL_DURATION_SOURCE = `Device kernel duration from ${DEVICE_PROFILER_TIMING}`;

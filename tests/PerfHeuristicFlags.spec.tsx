@@ -151,7 +151,7 @@ describe('PerfHeuristicFlags', () => {
     });
 
     it("says the Low utilisation figure rests on tt-metal's performance model, as the Util unknown note does", () => {
-        // 5 µs of a 100 µs op on every core: 5% core utilisation, low enough to flag.
+        // 5 µs of a 100 µs op on every core: 5% performance-model utilisation, low enough to flag.
         const [row] = annotatePerfHeuristicFlags(
             [makeRow({ total_percent: 5, bound: null, pm_ideal_ns: 5_000, device_time: 100, cores: 64 })],
             64,

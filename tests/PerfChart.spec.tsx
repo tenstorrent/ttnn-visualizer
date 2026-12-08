@@ -119,8 +119,8 @@ describe('PerfChart', () => {
         expect(container.firstElementChild).toHaveAttribute('id', frameId);
     });
 
-    it('describes its plot with the source line', () => {
-        const { container } = render(
+    it('presents its plot as a figure named by its title and described by its source line', () => {
+        render(
             <PerfChart
                 chartId={TEST_CHART_ID}
                 chartData={barData}
@@ -128,7 +128,7 @@ describe('PerfChart', () => {
             />,
         );
 
-        expect(container.querySelector('.perf-chart-plot-slot')).toHaveAccessibleDescription(
+        expect(screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] })).toHaveAccessibleDescription(
             PERF_CHART_SOURCES[TEST_CHART_ID],
         );
     });

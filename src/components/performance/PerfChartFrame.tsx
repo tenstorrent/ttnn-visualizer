@@ -21,6 +21,8 @@ interface PerfChartFrameProps {
     chartId: PerfChartId;
     /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
+    /** The title's id, for a plot to name it as its label. */
+    titleId?: string;
     /** The source line's id, for a plot to name it as its description. */
     sourceId?: string;
     className?: string;
@@ -39,6 +41,7 @@ interface PerfChartFrameProps {
 function PerfChartFrame({
     chartId,
     id = chartId,
+    titleId,
     sourceId,
     className,
     subtitle,
@@ -55,7 +58,7 @@ function PerfChartFrame({
                 'perf-chart-clickable': isClickable,
             })}
         >
-            <h3>{PERF_CHART_LABELS[chartId]}</h3>
+            <h3 id={titleId}>{PERF_CHART_LABELS[chartId]}</h3>
             {subtitle}
             <p
                 id={sourceId}
