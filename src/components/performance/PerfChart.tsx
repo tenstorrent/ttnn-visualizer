@@ -16,7 +16,7 @@ import PerfChartFrame from './PerfChartFrame';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import 'styles/components/PerfChart.scss';
 
-/** One chart frame (500px) plus its 60px margin, rounded: the next chart plots before it scrolls in. */
+/** About one chart frame plus its 60px margin: the next chart plots before it scrolls in. */
 const PLOT_MOUNT_MARGIN_PX = 600;
 
 interface PerfChartSharedProps {

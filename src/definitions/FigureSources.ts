@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-/** Where a figure the app shows comes from. Every view names a source through these, so the terms can't drift. */
+/** Where a figure comes from, in the terms views share; the Charts tab and the perf flags use them so far. */
 export enum FigureSource {
     DEVICE_PROFILER = 'device_profiler',
     OP_METADATA = 'op_metadata',
@@ -14,3 +14,7 @@ export const FIGURE_SOURCE_LABELS: Record<FigureSource, string> = {
     [FigureSource.OP_METADATA]: 'op metadata',
     [FigureSource.PERFORMANCE_MODEL]: "tt-metal's performance model",
 };
+
+// The ratio `getCoreUtilization` computes, named for the model behind it so it never reads as measured.
+export const MODEL_UTILIZATION_TITLE = 'Performance-Model Utilization';
+export const MODEL_UTILIZATION_LABEL = 'Performance-model utilization';

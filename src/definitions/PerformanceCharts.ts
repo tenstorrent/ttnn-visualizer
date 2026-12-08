@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { FIGURE_SOURCE_LABELS, FigureSource } from './FigureSources';
+import { FIGURE_SOURCE_LABELS, FigureSource, MODEL_UTILIZATION_LABEL, MODEL_UTILIZATION_TITLE } from './FigureSources';
 
 export enum PerfChartId {
     OpDurationHistogram = 'perf-chart-op-duration-histogram',
@@ -52,10 +52,6 @@ export interface PerfTablePrefilterOptions<T extends string | number = string | 
      */
     visibleValues?: readonly T[];
 }
-
-/** The ratio `getCoreUtilization` plots, named for the model behind it so it never reads as measured. */
-export const MODEL_UTILIZATION_TITLE = 'Performance-Model Utilization';
-export const MODEL_UTILIZATION_LABEL = 'Performance-model utilization';
 
 export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
     [PerfChartId.OpDurationHistogram]: 'Op Duration Distribution',

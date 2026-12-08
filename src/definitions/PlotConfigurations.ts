@@ -4,7 +4,7 @@
 
 import { Annotations, Config, Layout } from 'plotly.js';
 import { cssVar } from '../functions/colour';
-import { MODEL_UTILIZATION_TITLE } from './PerformanceCharts';
+import { MODEL_UTILIZATION_TITLE } from './FigureSources';
 
 export const L1RenderConfiguration: PlotConfiguration = {
     height: 110,

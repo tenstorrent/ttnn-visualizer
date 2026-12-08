@@ -24,7 +24,7 @@ import {
     PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE,
 } from '../src/definitions/PerfDurationHistogram';
 import { OpType, PerfTabIds } from '../src/definitions/Performance';
-import { PERF_CHART_TABLE_FILTER_HINT, PerfChartId } from '../src/definitions/PerformanceCharts';
+import { PERF_CHART_SOURCES, PERF_CHART_TABLE_FILTER_HINT, PerfChartId } from '../src/definitions/PerformanceCharts';
 import { PERF_CHART_TRANSPARENT } from '../src/definitions/PlotConfigurations';
 import { formatDurationBucketRange } from '../src/functions/formatDurationBucketRange';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -110,6 +110,9 @@ describe('PerfDurationHistogram', () => {
         expect(screen.getByTestId(TEST_IDS.PERF_DURATION_HISTOGRAM)).toBeInTheDocument();
         expect(document.getElementById(PerfChartId.OpDurationHistogram)).toBeInTheDocument();
         expect(screen.getByText(PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE)).toBeInTheDocument();
+        expect(screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(
+            PERF_CHART_SOURCES[PerfChartId.OpDurationHistogram],
+        );
     });
 
     it('documents single-report scope when comparison reports are present', () => {

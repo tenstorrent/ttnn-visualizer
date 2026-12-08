@@ -8,6 +8,7 @@ import { FIGURE_SOURCE_LABELS, FigureSource } from '../src/definitions/FigureSou
 describe('FIGURE_SOURCE_LABELS', () => {
     // Pinned literally: other views and the docs name sources in these same words.
     it('names each source in the shared terms', () => {
+        expect(Object.values(FigureSource)).toEqual(['device_profiler', 'op_metadata', 'performance_model']);
         expect(FIGURE_SOURCE_LABELS).toEqual({
             [FigureSource.DEVICE_PROFILER]: 'device-profiler timing',
             [FigureSource.OP_METADATA]: 'op metadata',

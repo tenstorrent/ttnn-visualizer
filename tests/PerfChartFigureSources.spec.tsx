@@ -12,12 +12,14 @@ import PerformanceChartsTab from '../src/components/performance/PerformanceChart
 import PerfCoreCountUtilizationChart from '../src/components/performance/PerfCoreCountUtilizationChart';
 import PerfOperationKernelUtilizationChart from '../src/components/performance/PerfOperationKernelUtilizationChart';
 import PerfKernelDurationUtilizationChart from '../src/components/performance/PerfKernelDurationUtilizationChart';
+import { PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE } from '../src/definitions/PerfDurationHistogram';
 import { Marker, MarkerColours } from '../src/definitions/PerfTable';
 import { PerfChartId } from '../src/definitions/PerformanceCharts';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { getOperationTypesChartId } from '../src/functions/buildChartIndexEntries';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
-import { activePerformanceReportAtom } from '../src/store/app';
+import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../src/store/app';
+import { AtomProviderInitialValues } from './helpers/atomProvider';
 import { TestProviders } from './helpers/TestProviders';
 import { makeTypedPerfRow } from './helpers/perfRowFixtures';
 
@@ -31,8 +33,8 @@ vi.mock('../src/hooks/useAPI', async (importOriginal) => ({
 }));
 
 // Utilization only ever appears as the performance model's, never as a figure a reader would take for measured.
-const MODEL_UTILIZATION_NAME = /performance-model utilization/gi;
-const hasBareUtilization = (text: string): boolean => /utilization/i.test(text.replace(MODEL_UTILIZATION_NAME, ''));
+const MODEL_UTILIZATION_NAME = /performance-model utili[sz]ation/gi;
+const hasBareUtilization = (text: string): boolean => /utili[sz]ation/i.test(text.replace(MODEL_UTILIZATION_NAME, ''));
 const MODEL_UTILIZATION_AXIS_TITLE = 'Performance-Model Utilization (%)';
 const MODEL_UTILIZATION_HOVER = 'Performance-model utilization: %{y}';
 
@@ -123,14 +125,22 @@ const OP_CODES: Marker[] = [...new Set(ROWS.map((row) => row.raw_op_code))].map(
     colour: MarkerColours[index],
 }));
 
-const renderChartsTab = () =>
+const ACTIVE_REPORT: AtomProviderInitialValues = [
+    [activePerformanceReportAtom, { path: 'report-a', reportName: 'report-a' }],
+];
+const WITH_COMPARISON_REPORT: AtomProviderInitialValues = [
+    ...ACTIVE_REPORT,
+    [comparisonPerformanceReportListAtom, ['report-b']],
+];
+
+const renderChartsTab = (initialAtomValues = ACTIVE_REPORT, comparisonData?: TypedPerfTableRow[][]) =>
     render(
-        <TestProviders
-            initialAtomValues={[[activePerformanceReportAtom, { path: 'report-a', reportName: 'report-a' }]]}
-        >
+        <TestProviders initialAtomValues={initialAtomValues}>
             <PerformanceChartsTab
                 filteredPerfData={ROWS}
+                filteredComparisonData={comparisonData}
                 enrichedData={ROWS}
+                enrichedComparisonData={comparisonData}
                 selectedOpCodes={OP_CODES}
                 opCodeOptions={OP_CODES}
                 updateOpCodes={vi.fn()}
@@ -191,6 +201,19 @@ describe('the Charts tab', () => {
         expect([...axisTitles, ...hoverTemplates].filter(hasBareUtilization)).toEqual([]);
         expect(axisTitles).toContain(MODEL_UTILIZATION_AXIS_TITLE);
         expect(hoverTemplates.some((template) => template.includes(MODEL_UTILIZATION_HOVER))).toBe(true);
+    });
+
+    it("names the sources on each report's charts in a comparison", () => {
+        renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]);
+
+        const histogramText = getFrame(PerfChartId.OpDurationHistogram).textContent ?? '';
+        const subtitleIndex = histogramText.indexOf(PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE);
+
+        expect(subtitleIndex).toBeGreaterThan(-1);
+        expect(histogramText.indexOf(`${DEVICE_TIME} · ${OP_TYPE}`)).toBeGreaterThan(subtitleIndex);
+        [getOperationTypesChartId('active'), getOperationTypesChartId('comparison-0')].forEach((frameId) =>
+            expect(within(getFrame(frameId)).getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(OP_TYPE),
+        );
     });
 });
 

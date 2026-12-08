@@ -13,12 +13,8 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import {
-    MODEL_UTILIZATION_LABEL,
-    PERF_CHART_LABELS,
-    PERF_CHART_SOURCES,
-    PerfChartId,
-} from '../../definitions/PerformanceCharts';
+import { PERF_CHART_LABELS, PERF_CHART_SOURCES, PerfChartId } from '../../definitions/PerformanceCharts';
+import { MODEL_UTILIZATION_LABEL } from '../../definitions/FigureSources';
 import PerfChart from './PerfChart';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';

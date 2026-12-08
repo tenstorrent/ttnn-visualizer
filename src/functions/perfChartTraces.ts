@@ -5,8 +5,8 @@
 import type { PlotData } from 'plotly.js';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
+import { MODEL_UTILIZATION_LABEL } from '../definitions/FigureSources';
 import {
-    MODEL_UTILIZATION_LABEL,
     OperationBinSummary,
     PERF_CHART_LINE_BIN_SUMMARY,
     PERF_CHART_MAX_BAR_COLUMNS,
