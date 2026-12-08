@@ -12,7 +12,7 @@ import { Tensor } from '../../model/APIData';
 import { getMemoryAddress } from '../../functions/math';
 import { toReadableLayout, toReadableShape, toReadableType } from '../../functions/formatting';
 import { BufferType, BufferTypeLabel } from '../../model/BufferType';
-import { useOperationsList } from '../../hooks/useAPI';
+import { useOperationRecords } from '../../hooks/useAPI';
 import getNextAllocationOperation from '../../functions/getNextAllocationOperation';
 import isValidNumber from '../../functions/isValidNumber';
 import TensorVisualisationComponent from '../tensor-sharding-visualization/TensorVisualisationComponent';
@@ -45,7 +45,7 @@ const TensorDetailsComponent = ({
     const useHex = useAtomValue(showHexAtom);
 
     const { address } = tensor;
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
     const nextAllocationOperationId = operations ? getNextAllocationOperation(tensor, operations)?.id : null;
     const { selectedTensorId } = useBufferFocus();
     const isTensorOutOfL1ZoomRange =

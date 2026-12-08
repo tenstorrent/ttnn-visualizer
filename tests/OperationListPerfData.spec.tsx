@@ -21,7 +21,6 @@ import { useGetDeviceOperationListPerfByOpId } from '../src/hooks/useAPI';
 import { useDeviceOperationPerf, useLinkedReportDeviceTimeTotalUs } from '../src/hooks/useDeviceOperationPerf';
 import { useReportLinkMatch } from '../src/hooks/useReportLinkMatch';
 import { DeviceOperationMapping } from '../src/model/DeviceOperationMapping';
-import { OperationDescription } from '../src/model/APIData';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { mockLinkedPerformanceReport } from './helpers/linkedReports';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
@@ -62,8 +61,7 @@ const mappingOf = (row: PerfTableRow, startNodeId: number): DeviceOperationMappi
     perfData: row,
 });
 
-const operation = (deviceOperationNameList: string[]): OperationDescription =>
-    ({ id: OP_ID, name: 'ttnn.matmul', deviceOperationNameList }) as OperationDescription;
+const OPERATION = { id: OP_ID };
 
 const mockMatch = (entries: [number, DeviceOperationMapping[]][]) =>
     vi.mocked(useGetDeviceOperationListPerfByOpId).mockReturnValue(new Map(entries));
@@ -89,7 +87,8 @@ const sharesIn = (element: HTMLElement): string[] =>
 const renderRow = (deviceOperationNames: string[], totalDeviceTimeUs = BGE_M3_DEVICE_TIME_US) =>
     render(
         <OperationListPerfData
-            operation={operation(deviceOperationNames)}
+            operation={OPERATION}
+            deviceOperationNames={deviceOperationNames}
             totalDeviceTimeUs={totalDeviceTimeUs}
         />,
     ).container;
@@ -97,7 +96,8 @@ const renderRow = (deviceOperationNames: string[], totalDeviceTimeUs = BGE_M3_DE
 // Each list row as OperationList renders it, with the total read once from the linked report.
 const LinkedListRow = () => (
     <OperationListPerfData
-        operation={operation(['Permute'])}
+        operation={OPERATION}
+        deviceOperationNames={['Permute']}
         totalDeviceTimeUs={useLinkedReportDeviceTimeTotalUs()}
     />
 );

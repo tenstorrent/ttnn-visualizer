@@ -37,15 +37,16 @@ const mockReport = (snapshots: number[][], deallocatedAt?: number) =>
     vi.mocked(axiosInstance.get).mockImplementation((url) => {
         const operationIds = snapshots.map((_, index) => index + 1);
 
-        if (String(url) === Endpoints.OPERATIONS_LIST) {
+        if (String(url) === Endpoints.OPERATION_RECORDS) {
             const tensor = buildTensor({ id: TENSOR_ID, address: ADDRESS, consumers: [1] });
+            const operations = operationIds.map((id) =>
+                id === deallocatedAt
+                    ? buildOperationDescription({ id, name: 'ttnn.deallocate', inputs: [tensor] })
+                    : buildOperationDescription({ id, name: 'ttnn.add', outputs: id === 1 ? [tensor] : [] }),
+            );
 
             return Promise.resolve({
-                data: operationIds.map((id) =>
-                    id === deallocatedAt
-                        ? buildOperationDescription({ id, name: 'ttnn.deallocate', inputs: [tensor] })
-                        : buildOperationDescription({ id, name: 'ttnn.add', outputs: id === 1 ? [tensor] : [] }),
-                ),
+                data: { operations, next_cursor: null, has_more: false, total_count: operations.length },
             });
         }
 

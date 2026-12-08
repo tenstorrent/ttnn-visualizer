@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+/**
+ * Operations, Operation Details, Tensors and Buffers show operations' tensors, arguments and
+ * errors but draw no operation's captured graph, so they read `GET /api/operation-records`, never
+ * the whole operations list with every graph and stack trace in it. #2460
+ *
+ * GraphTree and the Buffers Peak tab still draw from every graph, and still read the whole list.
+ */
+
+import '@testing-library/jest-dom/vitest';
+import { cleanup, render, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { Route, Routes } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import BufferSummary from '../src/routes/BufferSummary';
+import OperationDetails from '../src/routes/OperationDetails';
+import Operations from '../src/routes/Operations';
+import Tensors from '../src/routes/Tensors';
+import axiosInstance from '../src/libs/axiosInstance';
+import Endpoints from '../src/definitions/Endpoints';
+import ROUTES from '../src/definitions/Routes';
+import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
+import { ReportLocation } from '../src/definitions/Reports';
+import { OperationRecordsResponse } from '../src/model/APIData';
+import { activeProfilerReportAtom, profilerReportLocationAtom } from '../src/store/app';
+import { TestProviders } from './helpers/TestProviders';
+import { installCapturingResizeObserver } from './helpers/capturingResizeObserver';
+import { buildTensor } from './helpers/operationDetailsFixtures';
+
+vi.mock('../src/libs/axiosInstance', () => ({
+    default: { get: vi.fn(), post: vi.fn() },
+    getOrCreateInstanceId: () => 'test-instance',
+}));
+
+vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../src/hooks/useAPI.tsx')>();
+
+    return {
+        ...actual,
+        // Asks GitHub, not the report: nothing here is about it
+        useGetLatestAppVersion: () => ({ data: null, isPending: false, isError: false }),
+    };
+});
+
+vi.mock('../src/functions/getServerConfig.ts', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../src/functions/getServerConfig.ts')>()),
+    default: () => ({ SERVER_MODE: false, BASE_PATH: '/', REPORT_DATA_DIRECTORY: '/data/reports' }),
+}));
+
+vi.mock('../src/functions/createToastNotification', () => ({
+    default: vi.fn(),
+    createToast: vi.fn(),
+    dismissToast: vi.fn(),
+}));
+
+const MEMORY_REPORT = { path: 'memory-report', reportName: 'memory-report' };
+const PRODUCED = buildTensor({ id: 10, producers: [1], consumers: [2] });
+
+const RECORDS: OperationRecordsResponse = {
+    operations: [1, 2].map((id) => ({
+        id,
+        name: `ttnn.op${id}`,
+        rank: 0,
+        duration: 1,
+        inputs: id === 2 ? [PRODUCED] : [],
+        outputs: id === 1 ? [PRODUCED] : [],
+        arguments: [],
+        call_site: null,
+        stack_trace_source_file_id: null,
+        error: null,
+        operationFileIdentifier: '',
+    })),
+    next_cursor: null,
+    has_more: false,
+    total_count: 2,
+};
+
+const serveReport = () =>
+    vi.mocked(axiosInstance.get).mockImplementation((url: string) => {
+        const answer = (data: unknown) =>
+            Promise.resolve({ data, headers: { [ACTIVE_MEMORY_REPORT_HEADER]: MEMORY_REPORT.path } });
+
+        if (url === Endpoints.OPERATION_RECORDS) {
+            return answer(structuredClone(RECORDS));
+        }
+
+        if (url === Endpoints.OPERATION_SUMMARIES) {
+            return answer({ operations: [], next_cursor: null, has_more: false, total_count: 0 });
+        }
+
+        if (url === Endpoints.TENSOR_LIST) {
+            return answer([{ ...PRODUCED }]);
+        }
+
+        if (url === `${Endpoints.OPERATIONS_LIST}/1`) {
+            return answer({ ...RECORDS.operations[0], stack_trace: '', device_operations: [], buffers: [] });
+        }
+
+        if (url === Endpoints.DEVICES) {
+            return answer([{ device_id: 0 }]);
+        }
+
+        if (url === Endpoints.REPORT_METADATA) {
+            return answer({});
+        }
+
+        return answer([]);
+    });
+
+const requestedUrls = () => vi.mocked(axiosInstance.get).mock.calls.map(([url]) => url);
+
+const renderRoute = (path: string, pattern: string, element: ReactElement) =>
+    render(
+        <TestProviders
+            initialEntries={[path]}
+            initialAtomValues={[
+                [activeProfilerReportAtom, MEMORY_REPORT],
+                [profilerReportLocationAtom, ReportLocation.LOCAL],
+            ]}
+        >
+            <Routes>
+                <Route
+                    path={pattern}
+                    element={element}
+                />
+            </Routes>
+        </TestProviders>,
+    );
+
+beforeEach(() => {
+    vi.mocked(axiosInstance.get).mockReset();
+    serveReport();
+    installCapturingResizeObserver();
+});
+
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
+
+describe('routes that draw no graph', () => {
+    it.each([
+        ['Operations', ROUTES.OPERATIONS, ROUTES.OPERATIONS, <Operations key='operations' />],
+        [
+            'Operation Details',
+            `${ROUTES.OPERATIONS}/1`,
+            `${ROUTES.OPERATIONS}/:operationId`,
+            <OperationDetails key='details' />,
+        ],
+        ['Tensors', ROUTES.TENSORS, ROUTES.TENSORS, <Tensors key='tensors' />],
+        ['Buffers', ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary key='buffers' />],
+    ])('%s reads the operation records, never the whole operations list', async (_name, path, pattern, element) => {
+        renderRoute(path, pattern, element);
+
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS));
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+
+    it('Tensors reads the records once, for its list and its producer labels alike', async () => {
+        renderRoute(ROUTES.TENSORS, ROUTES.TENSORS, <Tensors />);
+
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.TENSOR_LIST));
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS));
+        expect(requestedUrls().filter((url) => url === Endpoints.OPERATION_RECORDS)).toHaveLength(1);
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+});

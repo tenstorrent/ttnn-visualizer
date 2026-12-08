@@ -114,6 +114,7 @@ from ttnn_visualizer.models import (
     HostKeyTrustRequest,
     Instance,
     MlirServerConnection,
+    Operation,
     RemoteConnection,
     RemoteReportFolder,
     ReportLocation,
@@ -155,6 +156,7 @@ from ttnn_visualizer.report_source_file import (
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
+    TraceSummary,
     UnreadableOperationGraphError,
     select_error_for_operation,
     serialize_buffer,
@@ -163,6 +165,7 @@ from ttnn_visualizer.serializers import (
     serialize_error_records,
     serialize_operation,
     serialize_operation_buffers,
+    serialize_operation_records,
     serialize_operation_summaries,
     serialize_operations,
     serialize_operations_buffers,
@@ -607,6 +610,34 @@ def operation_list(instance: Instance):
         )
 
 
+def _operation_row_keys(operations: List[Operation]) -> Set[Tuple[int, int]]:
+    """The `(operation_id, rank)` keys the operations can read a graph or trace at:
+    their own rank, or else rank 0. A row at no such key is never parsed."""
+    return {
+        key
+        for operation in operations
+        for key in (
+            (operation.operation_id, operation.rank),
+            (operation.operation_id, 0),
+        )
+    }
+
+
+def _trace_summaries_by_key(
+    db: DatabaseQueries, wanted_keys: Set[Tuple[int, int]], rank: int
+) -> Dict[Tuple[int, int], TraceSummary]:
+    """Each wanted trace's call site and source file id, streamed row by row so one
+    trace's text is held at a time. Keyed and overwritten in table order, so a repeated
+    key keeps its last row, as `serialize_operations`' dicts do."""
+    return {
+        key: (call_site(trace.stack_trace), trace.source_file_id)
+        for trace in db.iter_stack_traces(
+            db.merge_rank_filter("stack_traces", None, rank)
+        )
+        if (key := (trace.operation_id, trace.rank)) in wanted_keys
+    }
+
+
 @api.route("/operation-summaries", methods=["GET"])
 @with_instance
 @timer
@@ -627,17 +658,7 @@ def operation_summaries(instance: Instance):
         )
         operations.sort(key=lambda o: o.operation_id)
 
-        # Only the keys an operation can read, at its rank or else at rank 0: a row
-        # no operation reads is never parsed. Keyed and overwritten in table order,
-        # so a repeated key keeps its last row, as `serialize_operations`' dicts do.
-        wanted_keys = {
-            key
-            for operation in operations
-            for key in (
-                (operation.operation_id, operation.rank),
-                (operation.operation_id, 0),
-            )
-        }
+        wanted_keys = _operation_row_keys(operations)
         graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
             key: summarise_graph(device_operation.captured_graph)
             for device_operation in db.iter_device_operations(
@@ -646,13 +667,7 @@ def operation_summaries(instance: Instance):
             if (key := (device_operation.operation_id, device_operation.rank))
             in wanted_keys
         }
-        trace_summaries_by_key = {
-            key: (call_site(trace.stack_trace), trace.source_file_id)
-            for trace in db.iter_stack_traces(
-                db.merge_rank_filter("stack_traces", None, rank)
-            )
-            if (key := (trace.operation_id, trace.rank)) in wanted_keys
-        }
+        trace_summaries_by_key = _trace_summaries_by_key(db, wanted_keys, rank)
 
         error_records = _query_error_records(db, None, rank)
 
@@ -666,6 +681,58 @@ def operation_summaries(instance: Instance):
         except UnreadableOperationGraphError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(summaries), mimetype="application/json")
+
+
+@api.route("/operation-records", methods=["GET"])
+@with_instance
+@timer
+def operation_records(instance: Instance):
+    """Every operation as `GET /operations` sends it, without its captured graph and
+    stack trace text: the call site stands in for the trace. #2460
+
+    For the views that show an operation's tensors, arguments and error but draw no
+    graph. No captured graph is read, and traces are streamed and reduced row by row.
+    `GET /operations` is unchanged, for the views that draw graphs and for older
+    clients.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+        if rejected is not None:
+            return rejected
+        operations = list(
+            db.query_operations(db.merge_rank_filter("operations", None, rank))
+        )
+        operations.sort(key=lambda o: o.operation_id)
+        operation_arguments = list(
+            db.query_operation_arguments(
+                db.merge_rank_filter("operation_arguments", None, rank)
+            )
+        )
+        outputs = list(
+            db.query_output_tensors(db.merge_rank_filter("output_tensors", None, rank))
+        )
+        tensors = list(db.query_tensors(db.merge_rank_filter("tensors", None, rank)))
+        inputs = list(
+            db.query_input_tensors(db.merge_rank_filter("input_tensors", None, rank))
+        )
+        producers_consumers = list(db.query_producers_consumers(rank=rank))
+        trace_summaries_by_key = _trace_summaries_by_key(
+            db, _operation_row_keys(operations), rank
+        )
+        error_records = _query_error_records(db, None, rank)
+
+        records = serialize_operation_records(
+            inputs,
+            operation_arguments,
+            operations,
+            outputs,
+            tensors,
+            producers_consumers,
+            trace_summaries_by_key,
+            error_records,
+        )
+        return Response(orjson.dumps(records), mimetype="application/json")
 
 
 def _agent_rank_scope(

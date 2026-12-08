@@ -29,11 +29,19 @@ vi.mock('../src/libs/axiosInstance', () => ({
 const ACTIVE_REPORT = { path: 'testPath', reportName: 'test' };
 
 const mockBuffersResponse = (buffersResponse: () => Promise<unknown>) =>
-    vi
-        .mocked(axiosInstance.get)
-        .mockImplementation((url) =>
-            String(url) === Endpoints.OPERATION_BUFFERS ? buffersResponse() : Promise.resolve({ data: [] }),
-        );
+    vi.mocked(axiosInstance.get).mockImplementation((url) => {
+        if (String(url) === Endpoints.OPERATION_BUFFERS) {
+            return buffersResponse();
+        }
+
+        if (String(url) === Endpoints.OPERATION_RECORDS) {
+            return Promise.resolve({
+                data: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
+            });
+        }
+
+        return Promise.resolve({ data: [] });
+    });
 
 const renderReport = (store: ReturnType<typeof createStore>) =>
     renderHookWithStore(() => useGetTensorDeallocationReportByOperation(), store);
