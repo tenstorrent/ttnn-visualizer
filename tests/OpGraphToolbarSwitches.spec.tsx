@@ -639,6 +639,32 @@ describe('keyboard focus (#2466)', () => {
         expect(control()).toHaveFocus();
     });
 
+    it('keeps holding focus through a render mid-build', () => {
+        const options = { status: PerfOverlayStatus.READY };
+        const { rerender } = renderToolbar(options);
+        hideDeallocateSwitch().focus();
+        startSlowBuild(rerender, options);
+
+        // As a filter keystroke or a perf data change does while the build runs.
+        rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 }));
+        rerender(toolbarElement(options));
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('lets go once it has handed focus over, so a later render leaves the page alone', () => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
+        const { rerender } = renderToolbar(options);
+        pressEnterOnBlueprintButton(blockButton('Expand'));
+        rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
+        expect(blockButton('Collapse')).toHaveFocus();
+
+        blockButton('Collapse').blur();
+        rerender(toolbarElement({ ...options, ...BLOCKS_OPEN, selectedOperationId: 2 }));
+
+        expect(document.body).toHaveFocus();
+    });
+
     describe('where the browser drops focus as the control is disabled', () => {
         beforeEach(dropFocusAsDisabled);
 
@@ -705,6 +731,19 @@ describe('keyboard focus (#2466)', () => {
             fireEvent.pointerDown(document.body);
 
             endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page after a click on something that stops the event', () => {
+            const endBuild = focusSwitchThroughBuild();
+            const swallowsClicks = document.createElement('div');
+            swallowsClicks.addEventListener('pointerdown', (event) => event.stopPropagation());
+            document.body.append(swallowsClicks);
+
+            fireEvent.pointerDown(swallowsClicks);
+            endBuild();
+            swallowsClicks.remove();
 
             expect(document.body).toHaveFocus();
         });
