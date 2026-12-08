@@ -5,20 +5,26 @@
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { buildOpGraph } from '../src/components/operation-graph/opGraphBuilder';
 import {
-    type OpGraphSourceOperation,
     type OpGraphWorkerInboundMessage,
     OpGraphWorkerMessageType,
-    type OpGraphWorkerOutboundMessage,
 } from '../src/components/operation-graph/opGraphTypes';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
+import { FakeOpGraphWorker, fakeOpGraphWorkers, latestFakeOpGraphWorker } from './helpers/fakeOpGraphWorker';
 import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
-import { operation, pressEnterOnBlueprintButton, pressSpaceOn } from './helpers/opGraphFixtures';
+import {
+    blockButton,
+    hideDeallocateSwitch,
+    operation,
+    pressEnterOnBlueprintButton,
+    pressSpaceOn,
+} from './helpers/opGraphFixtures';
 
 // Matches `BUILD_SPINNER_DELAY_MS` in the layout worker hook, duplicated so changing the delay is a decision here too.
 const SPINNER_DELAY_MS = 200;
@@ -40,54 +46,27 @@ const REPEAT_OPERATIONS: OperationDescription[] = [
 ];
 
 type BuildRequest = Extract<OpGraphWorkerInboundMessage, { type: OpGraphWorkerMessageType.BUILD }>;
-
-const workers: FakeWorker[] = [];
+type SetGraphRequest = Extract<OpGraphWorkerInboundMessage, { type: OpGraphWorkerMessageType.SET_GRAPH }>;
 
 // Only the worker thread is stood in for: the hook, its spinner timer and the builder are the real ones.
-class FakeWorker {
-    onmessage: ((event: MessageEvent<OpGraphWorkerOutboundMessage>) => void) | null = null;
-
-    onerror: ((event: unknown) => void) | null = null;
-
-    operations: OpGraphSourceOperation[] = [];
-
-    pendingBuild: BuildRequest | null = null;
-
-    terminated = false;
-
-    constructor() {
-        workers.push(this);
-    }
-
-    postMessage(message: OpGraphWorkerInboundMessage): void {
-        if (message.type === OpGraphWorkerMessageType.SET_GRAPH) {
-            this.operations = message.operations;
-        } else {
-            this.pendingBuild = message;
-        }
-    }
-
-    terminate(): void {
-        this.terminated = true;
-    }
-}
-
 const landBuild = () => {
-    const worker = workers.at(-1);
-    const request = worker?.pendingBuild;
-    if (!worker || !request) {
+    const worker = latestFakeOpGraphWorker();
+    const newestFirst = [...worker.posted].reverse();
+    const build = newestFirst.find(
+        (message): message is BuildRequest => message.type === OpGraphWorkerMessageType.BUILD,
+    );
+    const source = newestFirst.find(
+        (message): message is SetGraphRequest => message.type === OpGraphWorkerMessageType.SET_GRAPH,
+    );
+    if (!build || !source) {
         throw new Error('no build requested');
     }
-    worker.pendingBuild = null;
-    const { type: _type, requestId, sourceVersion, ...options } = request;
-    const reply: OpGraphWorkerOutboundMessage = {
+    const { type: _type, requestId, sourceVersion, ...options } = build;
+    worker.emit({
         type: OpGraphWorkerMessageType.BUILT,
         requestId,
         sourceVersion,
-        graph: buildOpGraph(worker.operations, options),
-    };
-    act(() => {
-        worker.onmessage?.({ data: reply } as MessageEvent<OpGraphWorkerOutboundMessage>);
+        graph: buildOpGraph(source.operations, options),
     });
 };
 
@@ -109,13 +88,10 @@ const renderView = (operations: OperationDescription[]) => {
     landBuild();
 };
 
-const hideDeallocateSwitch = () => screen.getByRole('checkbox', { name: 'Hide deallocate ops' });
-const blockButton = (action: 'Expand' | 'Collapse') => screen.getByRole('button', { name: `${action} all repeats` });
-
 beforeEach(() => {
-    workers.length = 0;
+    fakeOpGraphWorkers.length = 0;
     vi.useFakeTimers();
-    vi.stubGlobal('Worker', FakeWorker);
+    vi.stubGlobal('Worker', FakeOpGraphWorker);
     // jsdom has neither, and React Flow measures its pane and nodes with both.
     vi.stubGlobal('ResizeObserver', ResizeObserverStub);
     vi.stubGlobal(
@@ -165,14 +141,14 @@ describe('operation graph toolbar focus through a layout build (#2466)', () => {
     it('keeps focus on the block buttons through a slow Collapse all', () => {
         renderView(REPEAT_OPERATIONS);
 
-        pressEnterOnBlueprintButton(blockButton('Collapse'));
-        expect(blockButton('Expand')).toHaveFocus();
+        pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.COLLAPSE));
+        expect(blockButton(OpGraphBlockAction.EXPAND)).toHaveFocus();
 
         advance(SPINNER_DELAY_MS);
-        expect(blockButton('Expand')).toBeDisabled();
+        expect(blockButton(OpGraphBlockAction.EXPAND)).toBeDisabled();
         dropFocusFromUnfocusable();
 
         landBuild();
-        expect(blockButton('Expand')).toHaveFocus();
+        expect(blockButton(OpGraphBlockAction.EXPAND)).toHaveFocus();
     });
 });

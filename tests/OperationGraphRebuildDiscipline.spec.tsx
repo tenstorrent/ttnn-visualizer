@@ -14,7 +14,9 @@ import type { NodeChange } from '@xyflow/react';
 
 import type { OperationDescription } from '../src/model/APIData';
 import {
+    blockButton,
     clickWithPointer,
+    hideDeallocateSwitch,
     operation,
     pressEnterOn,
     pressEnterOnBlueprintButton,
@@ -31,6 +33,7 @@ import type {
     OpGraphSourceOperation,
 } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphGrouping } from '../src/components/operation-graph/opGraphTypes';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 
 // A layout is the most expensive thing this view can do, and every cheap
 // interaction — typing, selecting, stepping matches — is one dependency array away
@@ -4494,25 +4497,20 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     describe('keyboard focus on the block buttons (#2466)', () => {
         beforeEach(ignoreFocusOnUnfocusable);
 
-        const blockButton = (action: 'Expand' | 'Collapse') =>
-            screen.getByRole('button', { name: `${action} all repeats` });
-
         it('hands focus from Expand all to Collapse all', () => {
             renderFolded();
 
-            pressEnterOnBlueprintButton(blockButton('Expand'));
+            pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
 
             expect(lastAskedExpandedIds()).toHaveLength(2);
-            expect(blockButton('Expand')).toBeDisabled();
-            expect(blockButton('Collapse')).toHaveFocus();
+            expect(blockButton(OpGraphBlockAction.EXPAND)).toBeDisabled();
+            expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
         });
     });
 });
 
 describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => {
     beforeEach(ignoreFocusOnUnfocusable);
-
-    const hideDeallocateSwitch = () => screen.getByRole('checkbox', { name: 'Hide deallocate ops' });
 
     // Space on the switch, and a build past the spinner delay that has taken focus off it.
     const toggleThroughSlowBuild = () => {

@@ -4,7 +4,7 @@
 
 import { Button, ButtonGroup, ButtonVariant, PopoverPosition, Switch, Tooltip } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
-import { type FormEvent, type Ref, memo, useRef } from 'react';
+import { type FormEvent, type Ref, memo, useMemo, useRef } from 'react';
 import classNames from 'classnames';
 import GraphOpFilter, { type GraphOpFilterHandle } from '../GraphOpFilter';
 import type { GraphFilterMode } from '../../definitions/GraphFilterMode';
@@ -17,7 +17,7 @@ import {
     PerfOverlayStatus,
 } from '../../definitions/PerfOverlayStatus';
 import { OpGraphGrouping } from './opGraphTypes';
-import { useOpGraphToolbarFocus } from './useOpGraphToolbarFocus';
+import { type OpGraphToolbarPartners, useOpGraphToolbarFocus } from './useOpGraphToolbarFocus';
 import 'styles/components/OpGraphToolbar.scss';
 
 /** Paired with each `swatchClass` below, so the colours are keyed off our own class. */
@@ -186,7 +186,8 @@ const OpGraphToolbar = ({
     const toolbarRef = useRef<HTMLDivElement>(null);
     const expandRef = useRef<HTMLButtonElement>(null);
     const collapseRef = useRef<HTMLButtonElement>(null);
-    useOpGraphToolbarFocus(toolbarRef, [[expandRef, collapseRef]], isDisabled);
+    const partners = useMemo<readonly OpGraphToolbarPartners[]>(() => [[expandRef, collapseRef]], []);
+    useOpGraphToolbarFocus(toolbarRef, partners, isDisabled);
 
     return (
         <div

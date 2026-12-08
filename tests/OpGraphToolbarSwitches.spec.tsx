@@ -15,8 +15,9 @@ import {
     PerfOverlayStatus,
 } from '../src/definitions/PerfOverlayStatus';
 import { GraphFilterMode } from '../src/definitions/GraphFilterMode';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 import { dropFocusAsDisabled, dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
-import { pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
+import { blockButton, hideDeallocateSwitch, pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
 
 interface RenderToolbarOptions {
     grouping?: OpGraphGrouping;
@@ -582,9 +583,6 @@ describe('keyboard focus (#2466)', () => {
     const BLOCKS_OPEN = { hasBlocks: true, areAllBlocksExpanded: true, areAllBlocksCollapsed: false };
     const BLOCKS_MIXED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: false };
 
-    const blockButton = (action: 'Expand' | 'Collapse') =>
-        screen.getByRole('button', { name: `${action} all repeats` });
-    const hideDeallocateSwitch = () => switchNamed(/^Hide deallocate ops/).input;
     const groupByLayers = () => screen.getByRole('button', { name: 'Group by layers' });
     const filterInput = () => screen.getByPlaceholderText('Filter ops (substring)');
 
@@ -621,7 +619,7 @@ describe('keyboard focus (#2466)', () => {
     it.each([
         ['Hide deallocate ops', hideDeallocateSwitch],
         ['Group by layers', groupByLayers],
-        ['Collapse all', () => blockButton('Collapse')],
+        ['Collapse all', () => blockButton(OpGraphBlockAction.COLLAPSE)],
         ['the filter', filterInput],
         // Its tooltip is switched off mid-build, unlike those on the buttons above.
         ['Center', () => screen.getByRole('button', { name: 'Center on operation 1' })],
@@ -655,11 +653,11 @@ describe('keyboard focus (#2466)', () => {
     it('lets go once it has handed focus over, so a later render leaves the page alone', () => {
         const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
         const { rerender } = renderToolbar(options);
-        pressEnterOnBlueprintButton(blockButton('Expand'));
+        pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
         rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
-        expect(blockButton('Collapse')).toHaveFocus();
+        expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
 
-        blockButton('Collapse').blur();
+        blockButton(OpGraphBlockAction.COLLAPSE).blur();
         rerender(toolbarElement({ ...options, ...BLOCKS_OPEN, selectedOperationId: 2 }));
 
         expect(document.body).toHaveFocus();
@@ -683,11 +681,15 @@ describe('keyboard focus (#2466)', () => {
         it('hands focus from Expand all to Collapse all', () => {
             const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
             const { rerender } = renderToolbar(options);
-            blockButton('Expand').focus();
+            const expand = blockButton(OpGraphBlockAction.EXPAND);
+            expand.focus();
+            const focusDuringBlur: (Element | null)[] = [];
+            expand.addEventListener('focusout', () => focusDuringBlur.push(document.activeElement));
 
             rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
 
-            expect(blockButton('Collapse')).toHaveFocus();
+            expect(focusDuringBlur).toEqual([document.body]);
+            expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
         });
     });
 
@@ -762,6 +764,31 @@ describe('keyboard focus (#2466)', () => {
         expect(document.body).toHaveFocus();
     });
 
+    it('leaves focus on the page when the build takes the block buttons away and they come back', () => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        blockButton(OpGraphBlockAction.COLLAPSE).focus();
+        startSlowBuild(rerender, options);
+
+        rerender(toolbarElement({ ...options, hasBlocks: false, isDisabled: true }));
+        rerender(toolbarElement({ ...options, hasBlocks: false }));
+        rerender(toolbarElement(options));
+
+        expect(document.body).toHaveFocus();
+    });
+
+    it('stops listening for focusout once the toolbar unmounts', () => {
+        const { container, unmount } = renderToolbar({ status: PerfOverlayStatus.READY });
+        const removeEventListener = vi.spyOn(
+            container.querySelector('.op-graph-toolbar') as HTMLElement,
+            'removeEventListener',
+        );
+
+        unmount();
+
+        expect(removeEventListener).toHaveBeenCalledWith('focusout', expect.any(Function));
+    });
+
     it('gives focus back to the same control after a second build', () => {
         const options = { status: PerfOverlayStatus.READY };
         const { rerender } = renderToolbar(options);
@@ -826,7 +853,7 @@ describe('keyboard focus (#2466)', () => {
         groupByLayers().focus();
         rerender(toolbarElement({ ...options, isDisabled: true }));
 
-        for (const button of [groupByLayers(), blockButton('Collapse')]) {
+        for (const button of [groupByLayers(), blockButton(OpGraphBlockAction.COLLAPSE)]) {
             pressEnterOnBlueprintButton(button);
             fireEvent.click(button);
         }
@@ -841,8 +868,8 @@ describe('keyboard focus (#2466)', () => {
         const onExpandAllBlocks = vi.fn();
         renderToolbar({ status: PerfOverlayStatus.READY, onExpandAllBlocks, ...BLOCKS_OPEN });
 
-        pressEnterOnBlueprintButton(blockButton('Expand'));
-        fireEvent.click(blockButton('Expand'));
+        pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
+        fireEvent.click(blockButton(OpGraphBlockAction.EXPAND));
 
         expect(onExpandAllBlocks).not.toHaveBeenCalled();
     });
