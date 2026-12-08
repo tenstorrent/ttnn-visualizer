@@ -144,6 +144,8 @@ class _Flight:
     building: bool = False
     cancelled: bool = False
     workspace: Optional[Path] = None
+    # The lock file it holds while building.
+    lock_path: Optional[Path] = None
     report: Optional[ReportFrame] = None
     error: Optional[BaseException] = None
 
@@ -183,30 +185,50 @@ def report_frame(
         frame = read_entry(directory, key)
         if frame is not None:
             return ReportFrame(frame, key)
-
-        with _flights_lock:
-            flight = _flights_by_key.get(key)
-            is_leader = flight is None
-            if flight is None:
-                flight = _flights_by_key[key] = _Flight(
-                    threading.Event(), background=background
-                )
-            elif not background:
-                # Someone now waits on it, so it builds as a request's would.
-                flight.background = False
-
+        flight, is_leader = _join_flight(key, background)
         if is_leader:
-            break
+            return _lead_flight(flight, source, options, directory, key, build_inline)
+        report = _follow_flight(flight)
+        if report is not None:
+            return report
+        # The prebuild it joined gave way to another request: build it here.
+
+
+def _join_flight(key: str, background: bool) -> Tuple[_Flight, bool]:
+    """The flight building `key`, and whether this caller leads it."""
+    with _flights_lock:
+        flight = _flights_by_key.get(key)
+        if flight is None:
+            flight = _flights_by_key[key] = _Flight(
+                threading.Event(), background=background
+            )
+            return flight, True
         if background:
             raise _PrebuildYielded("it is already building")
-        flight.done.wait()
-        if isinstance(flight.error, _PrebuildYielded):
-            continue  # The prebuild gave way before this request joined it.
-        if flight.error is not None:
-            raise flight.error
-        assert flight.report is not None
-        return flight.report
+        # Someone now waits on it, so it builds as a request's would.
+        flight.background = False
+        return flight, False
 
+
+def _follow_flight(flight: _Flight) -> Optional[ReportFrame]:
+    """The report its leader built, or None if that was a prebuild that gave way."""
+    flight.done.wait()
+    if isinstance(flight.error, _PrebuildYielded):
+        return None
+    if flight.error is not None:
+        raise flight.error
+    assert flight.report is not None
+    return flight.report
+
+
+def _lead_flight(
+    flight: _Flight,
+    source: FileSource,
+    options: Any,
+    directory: Path,
+    key: str,
+    build_inline: InlineBuild,
+) -> ReportFrame:
     try:
         flight.report = _build_once_across_workers(
             source, options, directory, key, build_inline
@@ -281,6 +303,7 @@ def _build_once_across_workers(
                 return ReportFrame(frame, key)
             if slots.acquire(blocking=False):
                 if flight is not None:
+                    flight.lock_path = build_lock_path(directory, key)
                     flight.building = True
                 try:
                     return _build_in_child(source, options, directory, key)
@@ -288,27 +311,35 @@ def _build_once_across_workers(
                     if flight is not None:
                         flight.building = False
                     slots.release()
-        # This worker's slots are busy. A prebuild doesn't queue for one; a request
-        # stops any prebuild holding one, then waits for one and tries again.
-        if flight is not None and flight.background:
+        # This worker's slots are busy. A request stops any prebuild holding one,
+        # then waits for one and tries again. So does a prebuild, as the report a
+        # session moved to is the one it will view next; but it doesn't queue
+        # behind a request.
+        stopped = _cancel_prebuilds()
+        if flight is not None and flight.background and not stopped:
             raise _PrebuildYielded("this worker's build slot is busy")
-        _cancel_prebuilds()
         with slots:
             pass
 
 
-def _cancel_prebuilds() -> None:
-    """Stop this worker's prebuilds that hold a build slot, for a request to take."""
+def _cancel_prebuilds(lock_path: Optional[Path] = None) -> bool:
+    """Stop this worker's prebuilds that hold a build slot, for a request or a newer
+    prebuild to take; only those holding `lock_path`, if given. Returns whether it
+    stopped any."""
     with _flights_lock:
         prebuilds = [
             flight
             for flight in _flights_by_key.values()
-            if flight.building and flight.background and not flight.cancelled
+            if flight.building
+            and flight.background
+            and not flight.cancelled
+            and (lock_path is None or flight.lock_path == lock_path)
         ]
     for flight in prebuilds:
         flight.cancelled = True
         if flight.workspace is not None:
             _write_cancel_file(flight.workspace)
+    return bool(prebuilds)
 
 
 def _write_cancel_file(workspace: Path) -> None:
@@ -348,21 +379,8 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
         return
 
     waiting_since_ns = time.time_ns()
-    holder = None
-    deadline = 0.0
     try:
-        while True:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                current = _lock_holder(descriptor)
-                if holder is None or current != holder:
-                    holder = current
-                    deadline = time.monotonic() + MAX_LOCK_WAIT_SECONDS
-                elif time.monotonic() > deadline:
-                    raise _held_too_long(key, holder)
-                time.sleep(CROSS_WORKER_POLL_SECONDS)
+        _wait_for_lock(descriptor, lock_path, key)
         _raise_shared_failure(key, _lock_holder(descriptor), waiting_since_ns)
         _write_lock_file(descriptor, holder_tag(key))
         try:
@@ -372,6 +390,34 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
             raise
     finally:
         os.close(descriptor)
+
+
+def _wait_for_lock(descriptor: int, lock_path: Path, key: str) -> None:
+    """Take the lock file, restarting the wait whenever its holder changes.
+
+    A request doesn't wait for this worker's own prebuild of a report sharing the
+    lock file, which may be minutes from its deadline: it stops it, as it would one
+    holding its build slot.
+    """
+    flight = _flights_by_key.get(key)
+    is_request = flight is None or not flight.background
+    assert fcntl is not None
+    holder = None
+    deadline = 0.0
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            current = _lock_holder(descriptor)
+            if holder is None or current != holder:
+                holder = current
+                deadline = time.monotonic() + MAX_LOCK_WAIT_SECONDS
+                if is_request:
+                    _cancel_prebuilds(lock_path)
+            elif time.monotonic() > deadline:
+                raise _held_too_long(key, holder)
+            time.sleep(CROSS_WORKER_POLL_SECONDS)
 
 
 def _write_lock_file(descriptor: int, contents: bytes) -> None:
@@ -399,7 +445,9 @@ def _raise_shared_failure(key: str, contents: str, waiting_since_ns: int) -> Non
     failed_key, marker, failed_ns, reason = (contents.split(" ", 3) + [""] * 4)[:4]
     if failed_key != key or marker != _FAILED or not failed_ns.isdigit():
         return
-    if int(failed_ns) >= waiting_since_ns:
+    # One dated later than now is from before the wall clock stepped back: it
+    # would otherwise fail every request for `key` until the clock caught up.
+    if waiting_since_ns <= int(failed_ns) <= time.time_ns():
         logger.error("Not building %s again: it failed while this worker waited", key)
         raise PerformanceReportBuildFailed(reason)
 
@@ -451,7 +499,7 @@ def _build_in_child(
         if flight is not None:
             flight.workspace = workspace
             if flight.cancelled:
-                raise _PrebuildYielded("a request needed its build slot")
+                raise _PrebuildYielded("another build needed its build slot")
         command = [
             sys.executable,
             "-m",
@@ -487,47 +535,54 @@ def _build_in_child(
                 )
         except subprocess.TimeoutExpired:
             _past_deadline(source, stderr_path)
-        if completed.returncode == _PAST_DEADLINE_EXIT_CODE:
-            _past_deadline(source, stderr_path)
-        if completed.returncode == _CANCELLED_EXIT_CODE:
-            raise _PrebuildYielded("a request needed its build slot")
-
-        stderr_tail = _tail(stderr_path)
-        if completed.returncode != 0:
-            logger.error(
-                "Performance report build of %s exited with %d: %s",
-                source.path,
-                completed.returncode,
-                stderr_tail,
-            )
-            raise PerformanceReportBuildFailed(f"exited with {completed.returncode}")
-        if stderr_tail:
-            # A build that succeeds can still warn: a cache entry it couldn't
-            # store, or a degraded report.
-            logger.warning(
-                "Performance report build of %s warned: %s", source.path, stderr_tail
-            )
-
-        result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
-        outcome = result["outcome"]
-        if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
-            raise InvalidSignpostRange(result["message"])
-        if outcome == _Outcome.OTHER_CODE:
-            logger.error(
-                "Performance report build of %s ran on code upgraded since this "
-                "server started; restart it",
-                source.path,
-            )
-            raise PerformanceReportBuildFailed(
-                "ran on code upgraded since the server started"
-            )
-        if outcome == _Outcome.DATA_FORMAT:
-            # The subclass stays in the child; every one is a 422 with its message.
-            raise DataFormatError(result["message"])
-        frame = (workspace / _FRAME_FILE_NAME).read_bytes()
-        return ReportFrame(frame, key if result["healthy"] else None)
+        return _child_report(source, key, workspace, completed.returncode)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
+
+
+def _child_report(
+    source: FileSource, key: str, workspace: Path, returncode: int
+) -> ReportFrame:
+    """The report a child that exited with `returncode` left in `workspace`."""
+    stderr_path = workspace / _STDERR_FILE_NAME
+    if returncode == _PAST_DEADLINE_EXIT_CODE:
+        _past_deadline(source, stderr_path)
+    if returncode == _CANCELLED_EXIT_CODE:
+        raise _PrebuildYielded("another build needed its build slot")
+    stderr_tail = _tail(stderr_path)
+    if returncode != 0:
+        logger.error(
+            "Performance report build of %s exited with %d: %s",
+            source.path,
+            returncode,
+            stderr_tail,
+        )
+        raise PerformanceReportBuildFailed(f"exited with {returncode}")
+    if stderr_tail:
+        # A build that succeeds can still warn: a cache entry it couldn't
+        # store, or a degraded report.
+        logger.warning(
+            "Performance report build of %s warned: %s", source.path, stderr_tail
+        )
+
+    result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
+    outcome = result["outcome"]
+    if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
+        raise InvalidSignpostRange(result["message"])
+    if outcome == _Outcome.OTHER_CODE:
+        logger.error(
+            "Performance report build of %s ran on code upgraded since this "
+            "server started; restart it",
+            source.path,
+        )
+        raise PerformanceReportBuildFailed(
+            "ran on code upgraded since the server started"
+        )
+    if outcome == _Outcome.DATA_FORMAT:
+        # The subclass stays in the child; every one is a 422 with its message.
+        raise DataFormatError(result["message"])
+    frame = (workspace / _FRAME_FILE_NAME).read_bytes()
+    return ReportFrame(frame, key if result["healthy"] else None)
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:
