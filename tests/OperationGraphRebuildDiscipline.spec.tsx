@@ -345,8 +345,7 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
-import { dropFocusFromDisabled, ignoreFocusOnDisabled } from './helpers/disabledFocus';
-import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
+import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
@@ -1820,7 +1819,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         });
 
         describe('keyboard focus (#2142)', () => {
-            beforeEach(ignoreFocusOnInert);
+            beforeEach(ignoreFocusOnUnfocusable);
 
             // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
             const focusRowThroughBuild = (title: string) => {
@@ -1828,7 +1827,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
                 fireEvent.click(hotOpsSwitch());
                 slowestRow(title).focus();
                 startBuild();
-                dropFocusFromInert();
+                dropFocusFromUnfocusable();
             };
 
             it('puts focus back on the focused row once the build lands', () => {
@@ -4493,7 +4492,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     });
 
     describe('keyboard focus on the block buttons (#2466)', () => {
-        beforeEach(ignoreFocusOnDisabled);
+        beforeEach(ignoreFocusOnUnfocusable);
 
         const blockButton = (action: 'Expand' | 'Collapse') =>
             screen.getByRole('button', { name: `${action} all repeats` });
@@ -4516,7 +4515,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(blockButton('Expand')).toHaveFocus();
 
             startBuild();
-            dropFocusFromDisabled();
+            dropFocusFromUnfocusable();
             expect(document.body).toHaveFocus();
 
             act(() => {
@@ -4535,7 +4534,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 });
 
 describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => {
-    beforeEach(ignoreFocusOnDisabled);
+    beforeEach(ignoreFocusOnUnfocusable);
 
     const hideDeallocateSwitch = () => screen.getByRole('checkbox', { name: 'Hide deallocate ops' });
 
@@ -4547,7 +4546,7 @@ describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => 
         expect(runBuild).toHaveBeenLastCalledWith(expect.objectContaining({ hideDeallocate: false }));
         startBuild();
         expect(hideDeallocateSwitch()).toBeDisabled();
-        dropFocusFromDisabled();
+        dropFocusFromUnfocusable();
         expect(document.body).toHaveFocus();
     };
 

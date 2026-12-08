@@ -31,6 +31,21 @@ export function useOpGraphToolbarFocus(
 ): void {
     const heldFocusRef = useRef<HTMLElement | null>(null);
 
+    // An engine that blurs a control as it is disabled does so mid-commit, where React dispatches no events.
+    useEffect(() => {
+        const toolbar = toolbarRef.current;
+        if (toolbar === null) {
+            return undefined;
+        }
+        const holdDroppedFocus = ({ target, relatedTarget }: FocusEvent) => {
+            if (relatedTarget === null && target instanceof HTMLElement && target.matches(':disabled')) {
+                heldFocusRef.current = target;
+            }
+        };
+        toolbar.addEventListener('focusout', holdDroppedFocus);
+        return () => toolbar.removeEventListener('focusout', holdDroppedFocus);
+    }, [toolbarRef]);
+
     // No dependencies: any prop can disable the focused control.
     useLayoutEffect(() => {
         const toolbar = toolbarRef.current;
@@ -38,7 +53,7 @@ export function useOpGraphToolbarFocus(
             return;
         }
         const focused = document.activeElement;
-        // Browsers take focus off a control they disable a task later, so the one this render disabled still has it.
+        // Chromium takes focus off a disabled control after this commit, and Firefox may not at all.
         if (focused instanceof HTMLElement && toolbar.contains(focused) && focused.matches(':disabled')) {
             heldFocusRef.current = focused;
         }

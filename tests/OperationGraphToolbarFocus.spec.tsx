@@ -17,7 +17,7 @@ import {
 } from '../src/components/operation-graph/opGraphTypes';
 import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
-import { dropFocusFromDisabled, ignoreFocusOnDisabled } from './helpers/disabledFocus';
+import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 import { operation, pressEnterOnBlueprintButton, pressSpaceOn } from './helpers/opGraphFixtures';
 
 // Matches `BUILD_SPINNER_DELAY_MS` in the layout worker hook, duplicated so changing the delay is a decision here too.
@@ -124,7 +124,7 @@ beforeEach(() => {
             m22 = 1;
         },
     );
-    return ignoreFocusOnDisabled();
+    return ignoreFocusOnUnfocusable();
 });
 
 afterEach(() => {
@@ -142,7 +142,7 @@ describe('operation graph toolbar focus through a layout build (#2466)', () => {
         expect(hideDeallocateSwitch()).toBeEnabled();
         advance(1);
         expect(hideDeallocateSwitch()).toBeDisabled();
-        dropFocusFromDisabled();
+        dropFocusFromUnfocusable();
         expect(document.body).toHaveFocus();
 
         landBuild();
@@ -170,7 +170,7 @@ describe('operation graph toolbar focus through a layout build (#2466)', () => {
 
         advance(SPINNER_DELAY_MS);
         expect(blockButton('Expand')).toBeDisabled();
-        dropFocusFromDisabled();
+        dropFocusFromUnfocusable();
 
         landBuild();
         expect(blockButton('Expand')).toHaveFocus();

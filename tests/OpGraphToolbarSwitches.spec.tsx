@@ -15,7 +15,7 @@ import {
     PerfOverlayStatus,
 } from '../src/definitions/PerfOverlayStatus';
 import { GraphFilterMode } from '../src/definitions/GraphFilterMode';
-import { dropFocusFromDisabled, ignoreFocusOnDisabled } from './helpers/disabledFocus';
+import { dropFocusAsDisabled, dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 import { pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
 
 interface RenderToolbarOptions {
@@ -576,7 +576,7 @@ describe('repeats controls', () => {
 });
 
 describe('keyboard focus (#2466)', () => {
-    beforeEach(ignoreFocusOnDisabled);
+    beforeEach(ignoreFocusOnUnfocusable);
 
     const BLOCKS_FOLDED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: true };
     const BLOCKS_OPEN = { hasBlocks: true, areAllBlocksExpanded: true, areAllBlocksCollapsed: false };
@@ -594,7 +594,7 @@ describe('keyboard focus (#2466)', () => {
         options: RenderToolbarOptions,
     ) => {
         rerender(toolbarElement({ ...options, isDisabled: true }));
-        dropFocusFromDisabled();
+        dropFocusFromUnfocusable();
     };
 
     it.each([
@@ -634,6 +634,32 @@ describe('keyboard focus (#2466)', () => {
 
         rerender(toolbarElement(options));
         expect(control()).toHaveFocus();
+    });
+
+    describe('where the browser drops focus as the control is disabled', () => {
+        beforeEach(dropFocusAsDisabled);
+
+        it('gives focus back to the control once the build is over', () => {
+            const options = { status: PerfOverlayStatus.READY };
+            const { rerender } = renderToolbar(options);
+            hideDeallocateSwitch().focus();
+
+            rerender(toolbarElement({ ...options, isDisabled: true }));
+            expect(document.body).toHaveFocus();
+            rerender(toolbarElement(options));
+
+            expect(hideDeallocateSwitch()).toHaveFocus();
+        });
+
+        it('hands focus from Expand all to Collapse all', () => {
+            const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
+            const { rerender } = renderToolbar(options);
+            blockButton('Expand').focus();
+
+            rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
+
+            expect(blockButton('Collapse')).toHaveFocus();
+        });
     });
 
     describe('when the reader moves on during the build', () => {
