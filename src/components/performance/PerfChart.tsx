@@ -4,7 +4,7 @@
 
 import type { Annotations, ClickAnnotationEvent, Layout, LayoutAxis, PlotData, PlotMouseEvent } from 'plotly.js';
 import classNames from 'classnames';
-import { type ReactNode, useMemo, useRef } from 'react';
+import { type ReactNode, useId, useMemo, useRef } from 'react';
 import Plot from '../../libs/PlotComponent';
 import {
     AxisConfig,
@@ -12,6 +12,7 @@ import {
     PlotConfiguration,
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
+import { PerfChartId } from '../../definitions/PerformanceCharts';
 import PerfChartFrame from './PerfChartFrame';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import 'styles/components/PerfChart.scss';
@@ -21,11 +22,11 @@ const PLOT_MOUNT_MARGIN_PX = 600;
 
 interface PerfChartSharedProps {
     chartData: Partial<PlotData>[];
+    /** Looks up the title and source line, so the two can't come from different charts. */
+    chartId: PerfChartId;
+    /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
-    title: string;
     subtitle?: ReactNode;
-    /** Where each figure the chart plots comes from, from `PERF_CHART_SOURCES`. */
-    source: string;
     className?: string;
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
@@ -103,9 +104,10 @@ function getCartesianLayout(configuration: PlotConfiguration): Partial<Layout> {
 }
 
 function PerfChart(props: PerfChartProps) {
-    const { chartData, id, title, subtitle, source, className, onPlotClick, onAnnotationClick, hints } = props;
+    const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
+    const sourceId = useId();
     const plotSlotRef = useRef<HTMLDivElement>(null);
     const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
@@ -131,13 +133,13 @@ function PerfChart(props: PerfChartProps) {
 
     return (
         <PerfChartFrame
+            chartId={chartId}
             id={id}
+            sourceId={sourceId}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
             })}
-            title={title}
             subtitle={subtitle}
-            source={source}
             isClickable={isClickable}
             hints={hints}
         >
@@ -146,6 +148,7 @@ function PerfChart(props: PerfChartProps) {
             <div
                 ref={plotSlotRef}
                 className='perf-chart-plot-slot'
+                aria-describedby={sourceId}
             >
                 {isNearViewport && (
                     <Plot

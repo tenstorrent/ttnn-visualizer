@@ -5,19 +5,26 @@
 import classNames from 'classnames';
 import { ReactNode } from 'react';
 import PerfChartHint from './PerfChartHint';
-import { PERF_CHART_TABLE_FILTER_HINT } from '../../definitions/PerformanceCharts';
+import {
+    PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
+    PERF_CHART_TABLE_FILTER_HINT,
+    PerfChartId,
+} from '../../definitions/PerformanceCharts';
 import { TEST_IDS } from '../../definitions/TestIds';
 import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
 
 interface PerfChartFrameProps {
+    /** Looks up the title and source line, so the two can't come from different charts. */
+    chartId: PerfChartId;
+    /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
+    /** The source line's id, for a plot to name it as its description. */
+    sourceId?: string;
     className?: string;
-    title: string;
     subtitle?: ReactNode;
-    /** Where each figure the chart plots comes from, from `PERF_CHART_SOURCES`. */
-    source: string;
     isClickable: boolean;
     /**
      * One line each below the title: guidance for in-plot controls the chart draws itself, e.g. the
@@ -30,11 +37,11 @@ interface PerfChartFrameProps {
 }
 
 function PerfChartFrame({
-    id,
+    chartId,
+    id = chartId,
+    sourceId,
     className,
-    title,
     subtitle,
-    source,
     isClickable,
     hints = NO_HINTS,
     children,
@@ -48,13 +55,14 @@ function PerfChartFrame({
                 'perf-chart-clickable': isClickable,
             })}
         >
-            <h3>{title}</h3>
+            <h3>{PERF_CHART_LABELS[chartId]}</h3>
             {subtitle}
             <p
+                id={sourceId}
                 className='perf-chart-source'
                 data-testid={TEST_IDS.PERF_CHART_SOURCE}
             >
-                {source}
+                {PERF_CHART_SOURCES[chartId]}
             </p>
             {allHints.map((hint) => (
                 <PerfChartHint

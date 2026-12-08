@@ -8,7 +8,7 @@ import { useAtomValue } from 'jotai';
 import { Marker } from '../../definitions/PerfTable';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PlotConfiguration } from '../../definitions/PlotConfigurations';
-import { OnOpCodeClick, PERF_CHART_LABELS, PERF_CHART_SOURCES, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PerfChartId } from '../../definitions/PerformanceCharts';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
@@ -119,9 +119,7 @@ function PerfOpCountVsRuntimeChart({
 
     return (
         <PerfChart
-            id={PerfChartId.OpCountVsRuntime}
-            title={PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]}
-            source={PERF_CHART_SOURCES[PerfChartId.OpCountVsRuntime]}
+            chartId={PerfChartId.OpCountVsRuntime}
             chartData={chartData}
             configuration={configuration}
             onPlotClick={onOpCodeClick ? handlePlotClick : undefined}

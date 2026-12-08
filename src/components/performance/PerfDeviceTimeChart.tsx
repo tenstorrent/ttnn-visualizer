@@ -6,13 +6,7 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PERF_CHART_WIDE_LEFT_MARGIN, PlotConfiguration, getNsAxisConfig } from '../../definitions/PlotConfigurations';
-import {
-    OperationBinSummary,
-    PERF_CHART_LABELS,
-    PERF_CHART_SOURCES,
-    PerfChartId,
-    getOperationBarHints,
-} from '../../definitions/PerformanceCharts';
+import { OperationBinSummary, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
@@ -82,9 +76,7 @@ function PerfDeviceTimeChart({ datasets = [], chartId }: PerfDeviceTimeChartProp
 
     return (
         <PerfChart
-            id={chartId}
-            title={PERF_CHART_LABELS[chartId]}
-            source={PERF_CHART_SOURCES[chartId]}
+            chartId={chartId}
             chartData={chartData}
             configuration={configuration}
             hints={getOperationBarHints(operationsPerBar, OperationBinSummary.HIGHEST)}

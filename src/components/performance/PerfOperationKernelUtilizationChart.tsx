@@ -11,13 +11,7 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import {
-    OperationBinSummary,
-    PERF_CHART_LABELS,
-    PERF_CHART_SOURCES,
-    PerfChartId,
-    getOperationBarHints,
-} from '../../definitions/PerformanceCharts';
+import { OperationBinSummary, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
 import getDeviceTimeNs from '../../functions/getDeviceTimeNs';
 import { buildOperationBarTraces, buildUtilisationTraces } from '../../functions/perfChartTraces';
@@ -99,9 +93,7 @@ function PerfOperationKernelUtilizationChart({
         <>
             {maxY2Value > 0 && mergeDevices && <PerfMultiDeviceNotice />}
             <PerfChart
-                id={chartId}
-                title={PERF_CHART_LABELS[chartId]}
-                source={PERF_CHART_SOURCES[chartId]}
+                chartId={chartId}
                 chartData={chartData}
                 configuration={configuration}
                 hints={getOperationBarHints(operationsPerBar, OperationBinSummary.HIGHEST)}

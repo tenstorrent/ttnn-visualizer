@@ -13,7 +13,7 @@ import {
     getDeviceUtilizationAxisConfig,
     getNsAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import { PERF_CHART_LABELS, PERF_CHART_SOURCES, PerfChartId } from '../../definitions/PerformanceCharts';
+import { PerfChartId } from '../../definitions/PerformanceCharts';
 import { MODEL_UTILIZATION_LABEL } from '../../definitions/FigureSources';
 import PerfChart from './PerfChart';
 import getPlotLabel from '../../functions/getPlotLabel';
@@ -71,9 +71,7 @@ function PerfKernelDurationUtilizationChart({ datasets, maxCores, chartId }: Per
         <>
             {maxYValue > 0 && mergeDevices && <PerfMultiDeviceNotice />}
             <PerfChart
-                id={chartId}
-                title={PERF_CHART_LABELS[chartId]}
-                source={PERF_CHART_SOURCES[chartId]}
+                chartId={chartId}
                 chartData={chartData}
                 configuration={configuration}
             />

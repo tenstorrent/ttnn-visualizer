@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import { IntersectionObserverStub, stubIntersectionObserver } from './helpers/intersectionObserverStub';
 import PerfChart from '../src/components/performance/PerfChart';
+import { PERF_CHART_LABELS, PerfChartId } from '../src/definitions/PerformanceCharts';
 import { PlotConfiguration } from '../src/definitions/PlotConfigurations';
 
 const chartData = [{ type: 'bar', x: ['a'], y: [1] } as Partial<PlotData>];
@@ -16,9 +17,8 @@ const configuration: PlotConfiguration = {};
 
 const chart = () => (
     <PerfChart
+        chartId={PerfChartId.OpCountVsRuntime}
         id='lazy-chart'
-        title='Lazy chart'
-        source='Lazy figure from op metadata'
         chartData={chartData}
         configuration={configuration}
     />
@@ -38,7 +38,9 @@ describe('PerfChart below the fold', () => {
     it('renders its frame but no plot until it nears the viewport', () => {
         const { container } = render(chart());
 
-        expect(screen.getByRole('heading', { name: 'Lazy chart' })).toBeInTheDocument();
+        expect(
+            screen.getByRole('heading', { name: PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime] }),
+        ).toBeInTheDocument();
         expect(container.querySelector('#lazy-chart')).toBeInTheDocument();
         expect(container.querySelector('.perf-chart-plot-slot')).toBeInTheDocument();
         expect(screen.queryByTestId('mock-plot')).not.toBeInTheDocument();
