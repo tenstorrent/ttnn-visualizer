@@ -608,6 +608,7 @@ describe('keyboard focus (#2466)', () => {
         if (dropFocus) {
             startSlowBuild(rerender, options);
         } else {
+            // `dropFocusAsDisabled` or `moveFocusAsDisabled` takes focus off mid-render; with neither it stays put.
             rerender(toolbarElement({ ...options, isDisabled: true }));
         }
         return {
