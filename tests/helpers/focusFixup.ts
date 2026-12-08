@@ -37,18 +37,23 @@ export function dropFocusFromUnfocusable() {
     }
 }
 
-/** Drops focus the moment `disabled` is set, as an engine that blurs synchronously does; register with `beforeEach`. */
-export function dropFocusAsDisabled() {
+const onDisabledWhileFocused = (moveFocus: () => void) => {
     const { setAttribute } = Element.prototype;
-    const spy = vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function setThenDrop(
+    const spy = vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function setThenMoveFocus(
         this: Element,
         name: string,
         value: string,
     ) {
         setAttribute.call(this, name, value);
         if (name === 'disabled' && this === document.activeElement) {
-            dropFocusFromUnfocusable();
+            moveFocus();
         }
     });
     return () => spy.mockRestore();
-}
+};
+
+/** Drops focus the moment `disabled` is set, as an engine that blurs synchronously does; register with `beforeEach`. */
+export const dropFocusAsDisabled = () => onDisabledWhileFocused(dropFocusFromUnfocusable);
+
+/** Moves focus to `to` the moment `disabled` is set, mid-commit; returns the restore. */
+export const moveFocusAsDisabled = (to: HTMLElement) => onDisabledWhileFocused(() => to.focus());

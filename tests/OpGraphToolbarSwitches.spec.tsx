@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import OpGraphToolbar from '../src/components/operation-graph/OpGraphToolbar';
@@ -16,7 +16,12 @@ import {
 } from '../src/definitions/PerfOverlayStatus';
 import { GraphFilterMode } from '../src/definitions/GraphFilterMode';
 import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
-import { dropFocusAsDisabled, dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
+import {
+    dropFocusAsDisabled,
+    dropFocusFromUnfocusable,
+    ignoreFocusOnUnfocusable,
+    moveFocusAsDisabled,
+} from './helpers/focusFixup';
 import { blockButton, hideDeallocateSwitch, pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
 
 interface RenderToolbarOptions {
@@ -595,6 +600,19 @@ describe('keyboard focus (#2466)', () => {
         dropFocusFromUnfocusable();
     };
 
+    // The switch focused and then disabled by a build, with focus still on it, as jsdom and Firefox leave it.
+    const holdSwitchMidBuild = () => {
+        const options = { status: PerfOverlayStatus.READY };
+        const { rerender } = renderToolbar(options);
+        hideDeallocateSwitch().focus();
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+        return {
+            // As a filter keystroke or a perf data change does while the build runs.
+            renderMidBuild: () => rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 })),
+            endBuild: () => rerender(toolbarElement(options)),
+        };
+    };
+
     it.each([
         [OpGraphBlockAction.EXPAND, OpGraphBlockAction.COLLAPSE, BLOCKS_FOLDED, BLOCKS_OPEN],
         [OpGraphBlockAction.COLLAPSE, OpGraphBlockAction.EXPAND, BLOCKS_OPEN, BLOCKS_FOLDED],
@@ -638,14 +656,11 @@ describe('keyboard focus (#2466)', () => {
     });
 
     it('keeps holding focus through a render mid-build', () => {
-        const options = { status: PerfOverlayStatus.READY };
-        const { rerender } = renderToolbar(options);
-        hideDeallocateSwitch().focus();
-        startSlowBuild(rerender, options);
+        const { renderMidBuild, endBuild } = holdSwitchMidBuild();
+        dropFocusFromUnfocusable();
 
-        // As a filter keystroke or a perf data change does while the build runs.
-        rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 }));
-        rerender(toolbarElement(options));
+        renderMidBuild();
+        endBuild();
 
         expect(hideDeallocateSwitch()).toHaveFocus();
     });
@@ -667,13 +682,10 @@ describe('keyboard focus (#2466)', () => {
         beforeEach(dropFocusAsDisabled);
 
         it('gives focus back to the control once the build is over', () => {
-            const options = { status: PerfOverlayStatus.READY };
-            const { rerender } = renderToolbar(options);
-            hideDeallocateSwitch().focus();
-
-            rerender(toolbarElement({ ...options, isDisabled: true }));
+            const { endBuild } = holdSwitchMidBuild();
             expect(document.body).toHaveFocus();
-            rerender(toolbarElement(options));
+
+            endBuild();
 
             expect(hideDeallocateSwitch()).toHaveFocus();
         });
@@ -702,11 +714,9 @@ describe('keyboard focus (#2466)', () => {
         });
 
         const focusSwitchThroughBuild = () => {
-            const options = { status: PerfOverlayStatus.READY };
-            const view = renderToolbar(options);
-            hideDeallocateSwitch().focus();
-            startSlowBuild(view.rerender, options);
-            return () => view.rerender(toolbarElement(options));
+            const { endBuild } = holdSwitchMidBuild();
+            dropFocusFromUnfocusable();
+            return endBuild;
         };
 
         it('leaves focus where the reader moved it', () => {
@@ -737,17 +747,16 @@ describe('keyboard focus (#2466)', () => {
             expect(document.body).toHaveFocus();
         });
 
-        it('leaves focus where the reader moved it when the control blurs towards it', () => {
-            const options = { status: PerfOverlayStatus.READY };
-            const { rerender } = renderToolbar(options);
-            hideDeallocateSwitch().focus();
-            rerender(toolbarElement({ ...options, isDisabled: true }));
-
-            fireEvent.focusOut(hideDeallocateSwitch(), { relatedTarget: outside });
-            outside.focus();
-            rerender(toolbarElement(options));
-
+        it('does not hold a control that loses focus to another element as it is disabled', () => {
+            // Mid-commit, so only the focusout listener sees the switch go.
+            onTestFinished(moveFocusAsDisabled(outside));
+            const { endBuild } = holdSwitchMidBuild();
             expect(outside).toHaveFocus();
+
+            outside.blur();
+            endBuild();
+
+            expect(document.body).toHaveFocus();
         });
 
         it('leaves focus on the page after a click on something that stops the event', () => {
@@ -832,28 +841,22 @@ describe('keyboard focus (#2466)', () => {
         });
 
         it('leaves focus on the page when a click mid-build cancelled the hold', () => {
-            const options = { status: PerfOverlayStatus.READY };
-            const { rerender } = renderToolbar(options);
-            hideDeallocateSwitch().focus();
-            rerender(toolbarElement({ ...options, isDisabled: true }));
+            const { endBuild } = holdSwitchMidBuild();
 
             fireEvent.pointerDown(document.body);
             dropFocusFromUnfocusable();
-            rerender(toolbarElement(options));
+            endBuild();
 
             expect(document.body).toHaveFocus();
         });
 
         it('leaves focus on the page when the toolbar renders between the click and the blur', () => {
-            const options = { status: PerfOverlayStatus.READY };
-            const { rerender } = renderToolbar(options);
-            hideDeallocateSwitch().focus();
-            rerender(toolbarElement({ ...options, isDisabled: true }));
+            const { renderMidBuild, endBuild } = holdSwitchMidBuild();
 
             fireEvent.pointerDown(document.body);
-            rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 }));
+            renderMidBuild();
             dropFocusFromUnfocusable();
-            rerender(toolbarElement(options));
+            endBuild();
 
             expect(document.body).toHaveFocus();
         });
