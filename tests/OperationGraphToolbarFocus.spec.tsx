@@ -9,15 +9,17 @@ import { act, cleanup, render } from '@testing-library/react';
 
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { buildOpGraph } from '../src/components/operation-graph/opGraphBuilder';
-import {
-    type OpGraphWorkerInboundMessage,
-    OpGraphWorkerMessageType,
-} from '../src/components/operation-graph/opGraphTypes';
+import { OpGraphWorkerMessageType } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
-import { FakeOpGraphWorker, fakeOpGraphWorkers, latestFakeOpGraphWorker } from './helpers/fakeOpGraphWorker';
-import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
+import {
+    FakeOpGraphWorker,
+    SPINNER_DELAY_MS,
+    fakeOpGraphWorkers,
+    latestFakeOpGraphWorker,
+} from './helpers/fakeOpGraphWorker';
+import { dropFocusAsDisabled, dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 import {
     blockButton,
     hideDeallocateSwitch,
@@ -25,9 +27,6 @@ import {
     pressEnterOnBlueprintButton,
     pressSpaceOn,
 } from './helpers/opGraphFixtures';
-
-// Matches `BUILD_SPINNER_DELAY_MS` in the layout worker hook, duplicated so changing the delay is a decision here too.
-const SPINNER_DELAY_MS = 200;
 
 const CHAIN_OPERATIONS: OperationDescription[] = [
     operation(1, 'matmul_a', [2]),
@@ -45,28 +44,15 @@ const REPEAT_OPERATIONS: OperationDescription[] = [
     operation(6, 'suffix', []),
 ];
 
-type BuildRequest = Extract<OpGraphWorkerInboundMessage, { type: OpGraphWorkerMessageType.BUILD }>;
-type SetGraphRequest = Extract<OpGraphWorkerInboundMessage, { type: OpGraphWorkerMessageType.SET_GRAPH }>;
-
 // Only the worker thread is stood in for: the hook, its spinner timer and the builder are the real ones.
 const landBuild = () => {
     const worker = latestFakeOpGraphWorker();
-    const newestFirst = [...worker.posted].reverse();
-    const build = newestFirst.find(
-        (message): message is BuildRequest => message.type === OpGraphWorkerMessageType.BUILD,
-    );
-    const source = newestFirst.find(
-        (message): message is SetGraphRequest => message.type === OpGraphWorkerMessageType.SET_GRAPH,
-    );
-    if (!build || !source) {
-        throw new Error('no build requested');
-    }
-    const { type: _type, requestId, sourceVersion, ...options } = build;
+    const { type: _type, requestId, sourceVersion, ...options } = worker.latestPosted(OpGraphWorkerMessageType.BUILD);
     worker.emit({
         type: OpGraphWorkerMessageType.BUILT,
         requestId,
         sourceVersion,
-        graph: buildOpGraph(source.operations, options),
+        graph: buildOpGraph(worker.latestPosted(OpGraphWorkerMessageType.SET_GRAPH).operations, options),
     });
 };
 
@@ -147,8 +133,25 @@ describe('operation graph toolbar focus through a layout build (#2466)', () => {
         advance(SPINNER_DELAY_MS);
         expect(blockButton(OpGraphBlockAction.EXPAND)).toBeDisabled();
         dropFocusFromUnfocusable();
+        expect(document.body).toHaveFocus();
 
         landBuild();
         expect(blockButton(OpGraphBlockAction.EXPAND)).toHaveFocus();
+    });
+
+    describe('where the browser drops focus as the control is disabled', () => {
+        beforeEach(dropFocusAsDisabled);
+
+        it('gives focus back to the switch once the build lands', () => {
+            renderView(CHAIN_OPERATIONS);
+            pressSpaceOn(hideDeallocateSwitch());
+
+            advance(SPINNER_DELAY_MS);
+            expect(hideDeallocateSwitch()).toBeDisabled();
+            expect(document.body).toHaveFocus();
+
+            landBuild();
+            expect(hideDeallocateSwitch()).toHaveFocus();
+        });
     });
 });

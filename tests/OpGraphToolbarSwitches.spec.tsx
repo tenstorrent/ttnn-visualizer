@@ -596,23 +596,23 @@ describe('keyboard focus (#2466)', () => {
     };
 
     it.each([
-        ['Expand all', 'Collapse all', BLOCKS_FOLDED, BLOCKS_OPEN],
-        ['Collapse all', 'Expand all', BLOCKS_OPEN, BLOCKS_FOLDED],
+        [OpGraphBlockAction.EXPAND, OpGraphBlockAction.COLLAPSE, BLOCKS_FOLDED, BLOCKS_OPEN],
+        [OpGraphBlockAction.COLLAPSE, OpGraphBlockAction.EXPAND, BLOCKS_OPEN, BLOCKS_FOLDED],
     ])(
-        'hands focus from %s to %s once there is nothing left for it to do',
-        (pressedName, partnerName, before, after) => {
+        'hands focus from %s all to %s all once there is nothing left for it to do',
+        (pressedAction, partnerAction, before, after) => {
             const onExpandAllBlocks = vi.fn();
             const onCollapseAllBlocks = vi.fn();
             const options = { status: PerfOverlayStatus.READY, onExpandAllBlocks, onCollapseAllBlocks, ...before };
             const { rerender } = renderToolbar(options);
-            const pressed = screen.getByRole('button', { name: `${pressedName} repeats` });
+            const pressed = blockButton(pressedAction);
 
             pressEnterOnBlueprintButton(pressed);
             expect(onExpandAllBlocks.mock.calls.length + onCollapseAllBlocks.mock.calls.length).toBe(1);
             rerender(toolbarElement({ ...options, ...after }));
 
             expect(pressed).toBeDisabled();
-            expect(screen.getByRole('button', { name: `${partnerName} repeats` })).toHaveFocus();
+            expect(blockButton(partnerAction)).toHaveFocus();
         },
     );
 
@@ -737,6 +737,19 @@ describe('keyboard focus (#2466)', () => {
             expect(document.body).toHaveFocus();
         });
 
+        it('leaves focus where the reader moved it when the control blurs towards it', () => {
+            const options = { status: PerfOverlayStatus.READY };
+            const { rerender } = renderToolbar(options);
+            hideDeallocateSwitch().focus();
+            rerender(toolbarElement({ ...options, isDisabled: true }));
+
+            fireEvent.focusOut(hideDeallocateSwitch(), { relatedTarget: outside });
+            outside.focus();
+            rerender(toolbarElement(options));
+
+            expect(outside).toHaveFocus();
+        });
+
         it('leaves focus on the page after a click on something that stops the event', () => {
             const endBuild = focusSwitchThroughBuild();
             const swallowsClicks = document.createElement('div');
@@ -764,14 +777,15 @@ describe('keyboard focus (#2466)', () => {
         expect(document.body).toHaveFocus();
     });
 
-    it('leaves focus on the page when the build takes the block buttons away and they come back', () => {
+    // Pins node identity, not the let-go: the Center test above does that.
+    it('does not move focus onto block buttons that come back as new nodes mid-build', () => {
         const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
         const { rerender } = renderToolbar(options);
         blockButton(OpGraphBlockAction.COLLAPSE).focus();
         startSlowBuild(rerender, options);
 
         rerender(toolbarElement({ ...options, hasBlocks: false, isDisabled: true }));
-        rerender(toolbarElement({ ...options, hasBlocks: false }));
+        rerender(toolbarElement({ ...options, isDisabled: true }));
         rerender(toolbarElement(options));
 
         expect(document.body).toHaveFocus();

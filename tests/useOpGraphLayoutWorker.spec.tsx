@@ -11,7 +11,12 @@ import {
     type OpGraphWorkerInboundMessage,
     OpGraphWorkerMessageType,
 } from '../src/components/operation-graph/opGraphTypes';
-import { FakeOpGraphWorker, fakeOpGraphWorkers, latestFakeOpGraphWorker } from './helpers/fakeOpGraphWorker';
+import {
+    FakeOpGraphWorker,
+    SPINNER_DELAY_MS,
+    fakeOpGraphWorkers,
+    latestFakeOpGraphWorker,
+} from './helpers/fakeOpGraphWorker';
 
 const OPERATIONS: OpGraphSourceOperation[] = [
     {
@@ -26,19 +31,9 @@ const OPERATIONS: OpGraphSourceOperation[] = [
 
 const BUILD_OPTIONS: OpGraphBuildOptions = { hideDeallocate: true, deviceSubgraphs: [] };
 
-// Matches `BUILD_SPINNER_DELAY_MS` in the hook. Duplicated rather than exported,
-// so a change to the delay has to be a deliberate change to this expectation.
-const SPINNER_DELAY_MS = 200;
-
 const worker = latestFakeOpGraphWorker;
 
-const lastBuildRequestId = (): number => {
-    const build = [...worker().posted].reverse().find((message) => message.type === OpGraphWorkerMessageType.BUILD);
-    if (!build || build.type !== OpGraphWorkerMessageType.BUILD) {
-        throw new Error('no build message posted');
-    }
-    return build.requestId;
-};
+const lastBuildRequestId = (): number => worker().latestPosted(OpGraphWorkerMessageType.BUILD).requestId;
 
 const setup = () => {
     const onBuilt = vi.fn();

@@ -5,8 +5,14 @@
 import { act } from '@testing-library/react';
 import type {
     OpGraphWorkerInboundMessage,
+    OpGraphWorkerMessageType,
     OpGraphWorkerOutboundMessage,
 } from '../../src/components/operation-graph/opGraphTypes';
+
+// `BUILD_SPINNER_DELAY_MS` in the layout worker hook, copied so changing the delay is a decision in the tests too.
+export const SPINNER_DELAY_MS = 200;
+
+type PostedMessage<Type extends OpGraphWorkerMessageType> = Extract<OpGraphWorkerInboundMessage, { type: Type }>;
 
 /** Every layout worker constructed, newest last; empty it before each test. */
 export const fakeOpGraphWorkers: FakeOpGraphWorker[] = [];
@@ -31,6 +37,16 @@ export class FakeOpGraphWorker {
 
     terminate(): void {
         this.terminated = true;
+    }
+
+    latestPosted<Type extends OpGraphWorkerMessageType>(type: Type): PostedMessage<Type> {
+        const message = [...this.posted]
+            .reverse()
+            .find((posted): posted is PostedMessage<Type> => posted.type === type);
+        if (message === undefined) {
+            throw new Error(`no ${type} message posted`);
+        }
+        return message;
     }
 
     crash(): void {
