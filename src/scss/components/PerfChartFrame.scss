@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+@use '../mixins/perfChartCaption' as perf-chart-caption;
 @use '../mixins/perfChartClickable' as perf-chart-clickable;
 
 .perf-chart-clickable {
@@ -9,5 +10,5 @@
 }
 
 .perf-chart-source {
-    @include perf-chart-clickable.perf-chart-hint-typography;
+    @include perf-chart-caption.perf-chart-caption-typography;
 }
