@@ -487,3 +487,30 @@ def test_a_damaged_stored_file_is_never_sent(
     if accept_encoding == "gzip" or which != "gzip":
         body = _only(cache_directory, perf_report_cache.GZIP_SUFFIX).read_bytes()
         assert gzip.decompress(body) == plain
+
+
+@pytest.mark.parametrize("group_by", ["group-0", "", "Operation"])
+def test_an_unknown_group_by_is_refused_without_a_build(
+    client, instance_id, cache_directory, builds, group_by
+):
+    response = client.get(
+        REPORT_ENDPOINT,
+        query_string={"instanceId": instance_id, "group_by": group_by},
+    )
+
+    assert response.status_code == 400
+    assert builds == []
+    assert not cache_directory.exists() or not any(cache_directory.iterdir())
+
+
+@pytest.mark.parametrize("group_by", ["operation", "memory", "category"])
+def test_every_grouping_the_spa_sends_is_accepted(
+    client, instance_id, builds, group_by
+):
+    response = client.get(
+        REPORT_ENDPOINT,
+        query_string={"instanceId": instance_id, "group_by": group_by},
+    )
+
+    assert response.status_code == 200
+    assert [options.group_by for options in builds] == [group_by]

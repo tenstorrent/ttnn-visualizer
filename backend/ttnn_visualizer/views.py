@@ -48,6 +48,7 @@ from ttnn_visualizer.enums import (
     ConnectionTestStates,
     HostKeyIssue,
     RemoteConnectionFailureReason,
+    StackedGroupBy,
     StackSourceOrigin,
 )
 from ttnn_visualizer.event_logging import (
@@ -1698,6 +1699,12 @@ def get_performance_results_report(instance: Instance):
     merge_devices = str_to_bool(request.args.get("merge_devices", "true"))
     tracing_mode = str_to_bool(request.args.get("tracing_mode", "false"))
     group_by = request.args.get("group_by", None)
+    # Each value is its own cache key, so an unchecked one costs a build and an
+    # entry in the shared cache per request (#2333).
+    if group_by is not None and group_by not in {g.value for g in StackedGroupBy}:
+        return response_bad_request(
+            "group_by must be one of: " + ", ".join(g.value for g in StackedGroupBy)
+        )
 
     if not instance.performance_path:
         raise PerformanceReportNotLoadedException()
