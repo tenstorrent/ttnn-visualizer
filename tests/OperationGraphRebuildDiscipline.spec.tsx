@@ -17,6 +17,8 @@ import {
     clickWithPointer,
     operation,
     pressEnterOn,
+    pressEnterOnBlueprintButton,
+    pressSpaceOn,
     renderedNode,
     withDeviceOperations,
 } from './helpers/opGraphFixtures';
@@ -343,6 +345,7 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
+import { dropFocusFromDisabled, ignoreFocusOnDisabled } from './helpers/disabledFocus';
 import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
 /* eslint-enable import/first */
 
@@ -4487,5 +4490,94 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(withoutBars).toBe(drawnColor('6'));
             expect(listSwatch('6 suffix')?.style.backgroundColor).toBe(withoutBars);
         });
+    });
+
+    describe('keyboard focus on the block buttons (#2466)', () => {
+        beforeEach(ignoreFocusOnDisabled);
+
+        const blockButton = (action: 'Expand' | 'Collapse') =>
+            screen.getByRole('button', { name: `${action} all repeats` });
+
+        it('hands focus from Expand all to Collapse all', () => {
+            renderFolded();
+
+            pressEnterOnBlueprintButton(blockButton('Expand'));
+
+            expect(lastAskedExpandedIds()).toHaveLength(2);
+            expect(blockButton('Expand')).toBeDisabled();
+            expect(blockButton('Collapse')).toHaveFocus();
+        });
+
+        it('hands focus from Collapse all to Expand all, and gives it back there after a slow build', () => {
+            renderGraph(REPEAT_OPERATION_LIST);
+
+            pressEnterOnBlueprintButton(blockButton('Collapse'));
+            expect(lastAskedExpandedIds()).toEqual([]);
+            expect(blockButton('Expand')).toHaveFocus();
+
+            startBuild();
+            dropFocusFromDisabled();
+            expect(document.body).toHaveFocus();
+
+            act(() => {
+                harness.setIsBuilding?.(false);
+                harness.onBuilt?.(
+                    buildOpGraph(harness.sourceOperations ?? sourceFor(REPEAT_OPERATION_LIST), {
+                        hideDeallocate: true,
+                        deviceSubgraphs: [],
+                        expandedBlockIds: [],
+                    }),
+                );
+            });
+            expect(blockButton('Expand')).toHaveFocus();
+        });
+    });
+});
+
+describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => {
+    beforeEach(ignoreFocusOnDisabled);
+
+    const hideDeallocateSwitch = () => screen.getByRole('checkbox', { name: 'Hide deallocate ops' });
+
+    // Space on the switch, and a build past the spinner delay that has taken focus off it.
+    const toggleThroughSlowBuild = () => {
+        renderGraph();
+        runBuild.mockClear();
+        pressSpaceOn(hideDeallocateSwitch());
+        expect(runBuild).toHaveBeenLastCalledWith(expect.objectContaining({ hideDeallocate: false }));
+        startBuild();
+        expect(hideDeallocateSwitch()).toBeDisabled();
+        dropFocusFromDisabled();
+        expect(document.body).toHaveFocus();
+    };
+
+    it('gives focus back to the switch that started the build once it lands', () => {
+        toggleThroughSlowBuild();
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('gives focus back when the build ends without a graph', () => {
+        toggleThroughSlowBuild();
+
+        act(() => {
+            harness.setIsBuilding?.(false);
+        });
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('leaves focus on a node the reader moved to during the build', () => {
+        toggleThroughSlowBuild();
+        const node = renderedNode('3') as HTMLElement;
+        act(() => {
+            node.focus();
+        });
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(node).toHaveFocus();
     });
 });

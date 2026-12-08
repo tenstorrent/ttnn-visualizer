@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import OpGraphToolbar from '../src/components/operation-graph/OpGraphToolbar';
@@ -15,6 +15,8 @@ import {
     PerfOverlayStatus,
 } from '../src/definitions/PerfOverlayStatus';
 import { GraphFilterMode } from '../src/definitions/GraphFilterMode';
+import { dropFocusFromDisabled, ignoreFocusOnDisabled } from './helpers/disabledFocus';
+import { pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
 
 interface RenderToolbarOptions {
     grouping?: OpGraphGrouping;
@@ -41,7 +43,7 @@ interface RenderToolbarOptions {
     onCenterOperation?: (operationId: number) => void;
 }
 
-const renderToolbar = ({
+const toolbarElement = ({
     status,
     onPerfOverlayChange = vi.fn(),
     onCriticalPathChange = vi.fn(),
@@ -65,7 +67,7 @@ const renderToolbar = ({
     onGoToOperation = vi.fn(),
     onCenterOperation = vi.fn(),
 }: RenderToolbarOptions) => {
-    return render(
+    return (
         <OpGraphToolbar
             filterRef={null}
             query=''
@@ -106,9 +108,11 @@ const renderToolbar = ({
             areAllBlocksCollapsed={areAllBlocksCollapsed}
             onExpandAllBlocks={onExpandAllBlocks}
             onCollapseAllBlocks={onCollapseAllBlocks}
-        />,
+        />
     );
 };
+
+const renderToolbar = (options: RenderToolbarOptions) => render(toolbarElement(options));
 
 // Blueprint's own wrapper and the tooltip's hover target, so this queries the
 // element a user reaches for rather than a test-only container.
@@ -568,5 +572,154 @@ describe('repeats controls', () => {
         const { expand, collapse } = repeatsButtons();
         expect(collapse).toBeDisabled();
         expect(expand).toBeEnabled();
+    });
+});
+
+describe('keyboard focus (#2466)', () => {
+    beforeEach(ignoreFocusOnDisabled);
+
+    const BLOCKS_FOLDED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: true };
+    const BLOCKS_OPEN = { hasBlocks: true, areAllBlocksExpanded: true, areAllBlocksCollapsed: false };
+    const BLOCKS_MIXED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: false };
+
+    const blockButton = (action: 'Expand' | 'Collapse') =>
+        screen.getByRole('button', { name: `${action} all repeats` });
+    const hideDeallocateSwitch = () => switchNamed(/^Hide deallocate ops/).input;
+    const groupByLayers = () => screen.getByRole('button', { name: 'Group by layers' });
+    const filterInput = () => screen.getByPlaceholderText('Filter ops (substring)');
+
+    // The parent's half of a build past the spinner delay, and Chromium dropping focus off the disabled control.
+    const startSlowBuild = (
+        rerender: (ui: ReturnType<typeof toolbarElement>) => void,
+        options: RenderToolbarOptions,
+    ) => {
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+        dropFocusFromDisabled();
+    };
+
+    it.each([
+        ['Expand all', 'Collapse all', BLOCKS_FOLDED, BLOCKS_OPEN],
+        ['Collapse all', 'Expand all', BLOCKS_OPEN, BLOCKS_FOLDED],
+    ])(
+        'hands focus from %s to %s once there is nothing left for it to do',
+        (pressedName, partnerName, before, after) => {
+            const onExpandAllBlocks = vi.fn();
+            const onCollapseAllBlocks = vi.fn();
+            const options = { status: PerfOverlayStatus.READY, onExpandAllBlocks, onCollapseAllBlocks, ...before };
+            const { rerender } = renderToolbar(options);
+            const pressed = screen.getByRole('button', { name: `${pressedName} repeats` });
+
+            pressEnterOnBlueprintButton(pressed);
+            expect(onExpandAllBlocks.mock.calls.length + onCollapseAllBlocks.mock.calls.length).toBe(1);
+            rerender(toolbarElement({ ...options, ...after }));
+
+            expect(pressed).toBeDisabled();
+            expect(screen.getByRole('button', { name: `${partnerName} repeats` })).toHaveFocus();
+        },
+    );
+
+    it.each([
+        ['Hide deallocate ops', hideDeallocateSwitch],
+        ['Group by layers', groupByLayers],
+        ['Collapse all', () => blockButton('Collapse')],
+        ['the filter', filterInput],
+    ])('gives focus back to %s once the build that disabled it is over', (_name, control) => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        control().focus();
+
+        startSlowBuild(rerender, options);
+        expect(control()).toBeDisabled();
+        expect(document.body).toHaveFocus();
+
+        rerender(toolbarElement(options));
+        expect(control()).toHaveFocus();
+    });
+
+    describe('when the reader moves on during the build', () => {
+        const outside = document.createElement('button');
+
+        beforeEach(() => {
+            document.body.append(outside);
+            return () => outside.remove();
+        });
+
+        const focusSwitchThroughBuild = () => {
+            const options = { status: PerfOverlayStatus.READY };
+            const view = renderToolbar(options);
+            hideDeallocateSwitch().focus();
+            startSlowBuild(view.rerender, options);
+            return () => view.rerender(toolbarElement(options));
+        };
+
+        it('leaves focus where the reader moved it', () => {
+            const endBuild = focusSwitchThroughBuild();
+            outside.focus();
+
+            endBuild();
+
+            expect(outside).toHaveFocus();
+        });
+
+        it('leaves focus on the page once the reader has moved it and let it go again', () => {
+            const endBuild = focusSwitchThroughBuild();
+            outside.focus();
+            outside.blur();
+
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page after a click', () => {
+            const endBuild = focusSwitchThroughBuild();
+            fireEvent.pointerDown(document.body);
+
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+    });
+
+    it('does not pull focus back later to a control the build left unavailable', () => {
+        const options = { status: PerfOverlayStatus.READY, selectedOperationId: 2, previousOperationId: 1 };
+        const { rerender } = renderToolbar(options);
+        screen.getByRole('button', { name: 'Center on operation 2' }).focus();
+        startSlowBuild(rerender, options);
+
+        // The build dropped the selected op, so Center has nothing to centre on.
+        rerender(toolbarElement({ ...options, selectedOperationId: null, previousOperationId: null }));
+        rerender(toolbarElement(options));
+
+        expect(document.body).toHaveFocus();
+    });
+
+    it('keeps every control from acting mid-build, the one holding focus included', () => {
+        const onGroupingChange = vi.fn();
+        const onCollapseAllBlocks = vi.fn();
+        const options = { status: PerfOverlayStatus.READY, onGroupingChange, onCollapseAllBlocks, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        groupByLayers().focus();
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+
+        for (const button of [groupByLayers(), blockButton('Collapse')]) {
+            pressEnterOnBlueprintButton(button);
+            fireEvent.click(button);
+        }
+
+        expect(onGroupingChange).not.toHaveBeenCalled();
+        expect(onCollapseAllBlocks).not.toHaveBeenCalled();
+        // jsdom toggles a disabled checkbox for a synthetic click, so the switch is held to what stops a real one.
+        expect(hideDeallocateSwitch()).toBeDisabled();
+    });
+
+    it('keeps Expand all from acting once every block is open', () => {
+        const onExpandAllBlocks = vi.fn();
+        renderToolbar({ status: PerfOverlayStatus.READY, onExpandAllBlocks, ...BLOCKS_OPEN });
+
+        pressEnterOnBlueprintButton(blockButton('Expand'));
+        fireEvent.click(blockButton('Expand'));
+
+        expect(onExpandAllBlocks).not.toHaveBeenCalled();
     });
 });

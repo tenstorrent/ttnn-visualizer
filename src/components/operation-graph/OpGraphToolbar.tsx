@@ -4,7 +4,7 @@
 
 import { Button, ButtonGroup, ButtonVariant, PopoverPosition, Switch, Tooltip } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
-import { type FormEvent, type Ref, memo } from 'react';
+import { type FormEvent, type Ref, memo, useRef } from 'react';
 import classNames from 'classnames';
 import GraphOpFilter, { type GraphOpFilterHandle } from '../GraphOpFilter';
 import type { GraphFilterMode } from '../../definitions/GraphFilterMode';
@@ -17,6 +17,7 @@ import {
     PerfOverlayStatus,
 } from '../../definitions/PerfOverlayStatus';
 import { OpGraphGrouping } from './opGraphTypes';
+import { useOpGraphToolbarFocus } from './useOpGraphToolbarFocus';
 import 'styles/components/OpGraphToolbar.scss';
 
 /** Paired with each `swatchClass` below, so the colours are keyed off our own class. */
@@ -140,50 +141,58 @@ interface OpGraphToolbarProps {
     onCollapseAllBlocks: () => void;
 }
 
-const OpGraphToolbar = memo(
-    ({
-        filterRef,
-        query,
-        onQueryChange,
-        mode,
-        onModeChange,
-        isRegexInvalid,
-        matchCount,
-        currentMatchIndex,
-        onPrevMatch,
-        onNextMatch,
-        selectedOperationId,
-        previousOperationId,
-        nextOperationId,
-        onGoToOperation,
-        onCenterOperation,
-        hideDeallocate,
-        onHideDeallocateChange,
-        isDimUnrelatedEdges,
-        onDimUnrelatedEdgesChange,
-        isPerfOverlayActive,
-        onPerfOverlayChange,
-        isCriticalPathActive,
-        onCriticalPathChange,
-        isHotOpsActive,
-        onHotOpsChange,
-        perfOverlayStatus,
-        linkedOpCount,
-        totalOpCount,
-        isDisabled,
-        hiddenMatchCount = 0,
-        hasBlocks,
-        grouping,
-        onGroupingChange,
-        groupingBlockCount,
-        collapseWeightLoads,
-        onCollapseWeightLoadsChange,
-        areAllBlocksExpanded,
-        areAllBlocksCollapsed,
-        onExpandAllBlocks,
-        onCollapseAllBlocks,
-    }: OpGraphToolbarProps) => (
-        <div className='op-graph-toolbar'>
+const OpGraphToolbar = ({
+    filterRef,
+    query,
+    onQueryChange,
+    mode,
+    onModeChange,
+    isRegexInvalid,
+    matchCount,
+    currentMatchIndex,
+    onPrevMatch,
+    onNextMatch,
+    selectedOperationId,
+    previousOperationId,
+    nextOperationId,
+    onGoToOperation,
+    onCenterOperation,
+    hideDeallocate,
+    onHideDeallocateChange,
+    isDimUnrelatedEdges,
+    onDimUnrelatedEdgesChange,
+    isPerfOverlayActive,
+    onPerfOverlayChange,
+    isCriticalPathActive,
+    onCriticalPathChange,
+    isHotOpsActive,
+    onHotOpsChange,
+    perfOverlayStatus,
+    linkedOpCount,
+    totalOpCount,
+    isDisabled,
+    hiddenMatchCount = 0,
+    hasBlocks,
+    grouping,
+    onGroupingChange,
+    groupingBlockCount,
+    collapseWeightLoads,
+    onCollapseWeightLoadsChange,
+    areAllBlocksExpanded,
+    areAllBlocksCollapsed,
+    onExpandAllBlocks,
+    onCollapseAllBlocks,
+}: OpGraphToolbarProps) => {
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const expandRef = useRef<HTMLButtonElement>(null);
+    const collapseRef = useRef<HTMLButtonElement>(null);
+    useOpGraphToolbarFocus(toolbarRef, [[expandRef, collapseRef]], isDisabled);
+
+    return (
+        <div
+            className='op-graph-toolbar'
+            ref={toolbarRef}
+        >
             <GraphOpFilter
                 ref={filterRef}
                 query={query}
@@ -332,6 +341,7 @@ const OpGraphToolbar = memo(
                 {hasBlocks ? (
                     <>
                         <Button
+                            ref={expandRef}
                             variant={ButtonVariant.OUTLINED}
                             disabled={isDisabled || areAllBlocksExpanded}
                             onClick={onExpandAllBlocks}
@@ -340,6 +350,7 @@ const OpGraphToolbar = memo(
                             {OpGraphBlockAction.EXPAND}
                         </Button>
                         <Button
+                            ref={collapseRef}
                             variant={ButtonVariant.OUTLINED}
                             disabled={isDisabled || areAllBlocksCollapsed}
                             onClick={onCollapseAllBlocks}
@@ -389,9 +400,7 @@ const OpGraphToolbar = memo(
                 />
             </div>
         </div>
-    ),
-);
+    );
+};
 
-OpGraphToolbar.displayName = 'OpGraphToolbar';
-
-export default OpGraphToolbar;
+export default memo(OpGraphToolbar);

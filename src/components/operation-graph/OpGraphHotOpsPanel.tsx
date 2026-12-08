@@ -16,6 +16,7 @@ import {
 import { NO_PERF_DATA_LABEL } from '../../definitions/PerfOverlayStatus';
 import { formatDuration, formatShareOfTotal } from '../../functions/formatting';
 import { isHotOpsSort } from '../../functions/hotOpsSettings';
+import isFocusOnPage from '../../functions/isFocusOnPage';
 import { hotOpsSettingsAtom } from '../../store/app';
 import { type HotOpRow, getVisibleHotOpRows } from './opGraphHotOps';
 import { getPerfColorForNs } from './opGraphPerfOverlay';
@@ -69,8 +70,6 @@ const getFocusTarget = ({ element, rowIndex }: HeldFocus, section: HTMLElement, 
     }
     return rows[Math.min(rowIndex, rows.length - 1)];
 };
-
-const isFocusOnPage = () => document.activeElement === null || document.activeElement === document.body;
 
 interface OpGraphHotOpsPanelProps {
     rows: readonly HotOpRow[];

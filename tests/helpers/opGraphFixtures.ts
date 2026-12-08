@@ -73,6 +73,13 @@ export const pressSpaceOn = (chip: HTMLElement) => {
     fireEvent.click(chip, { detail: 0 });
 };
 
+// A Blueprint button clicks itself on keyup, so unlike `pressEnterOn` this sends no click of its own.
+export const pressEnterOnBlueprintButton = (button: HTMLElement) => {
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    fireEvent.keyUp(button, { key: 'Enter' });
+};
+
 export const clickWithPointer = (chip: HTMLElement) => {
     fireEvent.mouseDown(chip);
     fireEvent.click(chip, { detail: 1 });
