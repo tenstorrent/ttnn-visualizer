@@ -32,7 +32,7 @@ vi.mock('../src/hooks/useAPI', async (importOriginal) => ({
     usePerfMeta: () => ({ data: undefined }),
 }));
 
-// Utilization only ever appears as the performance model's, never as a figure a reader would take for measured.
+// The tab draws no measured utilization (hardware counters live in Operation details), so every mention is the model's.
 const MODEL_UTILIZATION_NAME = /performance-model utili[sz]ation/gi;
 const hasBareUtilization = (text: string): boolean => /utili[sz]ation/i.test(text.replace(MODEL_UTILIZATION_NAME, ''));
 const MODEL_UTILIZATION_AXIS_TITLE = 'Performance-Model Utilization (%)';
@@ -56,12 +56,12 @@ const opGroupCharts = ([coreCount, deviceTime, kernelDuration, vsKernelDuration]
     {
         frameId: kernelDuration,
         title: 'Device Kernel Duration + Performance-Model Utilization',
-        source: MODEL_UTILIZATION,
+        source: `${KERNEL_DURATION} · ${MODEL_UTILIZATION}`,
     },
     {
         frameId: vsKernelDuration,
         title: 'Performance-Model Utilization vs Device Kernel Duration',
-        source: MODEL_UTILIZATION,
+        source: `${MODEL_UTILIZATION} · ${KERNEL_DURATION}`,
     },
 ];
 
@@ -169,13 +169,17 @@ afterEach(() => {
 });
 
 describe('the Charts tab', () => {
-    it.each(CHARTS)('says where each figure on chart $frameId comes from', ({ frameId, title, source }) => {
+    it('titles every chart and says where each figure it plots comes from', () => {
         renderChartsTab();
 
-        const frame = getFrame(frameId);
-
-        expect(within(frame).getByRole('heading', { level: 3 })).toHaveTextContent(title);
-        expect(within(frame).getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(source);
+        // One render for the whole table; a mismatch still shows as a diff on that chart's row.
+        expect(
+            CHARTS.map(({ frameId }) => ({
+                frameId,
+                title: within(getFrame(frameId)).getByRole('heading', { level: 3 }).textContent,
+                source: within(getFrame(frameId)).getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent,
+            })),
+        ).toEqual(CHARTS);
     });
 
     it('lists each chart in the menu under the title the page gives it', () => {

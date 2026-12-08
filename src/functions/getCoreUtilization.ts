@@ -7,7 +7,7 @@ import getDeviceTimeNs from './getDeviceTimeNs';
 import isUnmodelledIdealTime from './isUnmodelledIdealTime';
 import isValidNumber from './isValidNumber';
 
-// Mirrored as `core_utilisation` in `backend/ttnn_visualizer/agent/perf_flags.py` and spelled out in `PERF_CHART_SOURCES`.
+// Mirrored as `core_utilisation` in `backend/ttnn_visualizer/agent/perf_flags.py`; described in `FigureSources.ts`.
 function getCoreUtilization(row: TypedPerfTableRow, maxCores: number): number | null {
     const ideal = row.pm_ideal_ns ?? null;
     const kernelDurationNs = getDeviceTimeNs(row);

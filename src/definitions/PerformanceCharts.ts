@@ -2,7 +2,13 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { FIGURE_SOURCE_LABELS, FigureSource, MODEL_UTILIZATION_LABEL, MODEL_UTILIZATION_TITLE } from './FigureSources';
+import {
+    FIGURE_SOURCE_LABELS,
+    FigureSource,
+    MODEL_UTILIZATION_FORMULA,
+    MODEL_UTILIZATION_LABEL,
+    MODEL_UTILIZATION_TITLE,
+} from './FigureSources';
 
 export enum PerfChartId {
     OpDurationHistogram = 'perf-chart-op-duration-histogram',
@@ -78,7 +84,7 @@ const KERNEL_DURATION_SOURCE = `Device kernel duration from ${DEVICE_PROFILER_TI
 const CORE_COUNT_SOURCE = `Core count from ${OP_METADATA}`;
 const OP_TYPE_SOURCE = `Op type from ${OP_METADATA}`;
 const IDEAL_TIME_SOURCE = `Ideal time from ${PERFORMANCE_MODEL}`;
-const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ideal time (${PERFORMANCE_MODEL}) ÷ device kernel duration (${DEVICE_PROFILER_TIMING}) × available cores ÷ used cores`;
+const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ${MODEL_UTILIZATION_FORMULA}`;
 
 const joinSources = (...sources: string[]): string => sources.join(' · ');
 
@@ -90,12 +96,12 @@ export const PERF_CHART_SOURCES: Record<PerfChartId, string> = {
     [PerfChartId.KernelDurationVsCoreCount]: joinSources(KERNEL_DURATION_SOURCE, CORE_COUNT_SOURCE),
     [PerfChartId.MatmulCoreCountUtilization]: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
     [PerfChartId.MatmulDeviceTime]: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
-    [PerfChartId.MatmulKernelDurationUtilization]: MODEL_UTILIZATION_SOURCE,
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: MODEL_UTILIZATION_SOURCE,
+    [PerfChartId.MatmulKernelDurationUtilization]: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
+    [PerfChartId.MatmulUtilizationVsKernelDuration]: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
     [PerfChartId.ConvCoreCountUtilization]: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
     [PerfChartId.ConvDeviceTime]: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
-    [PerfChartId.ConvKernelDurationUtilization]: MODEL_UTILIZATION_SOURCE,
-    [PerfChartId.ConvUtilizationVsKernelDuration]: MODEL_UTILIZATION_SOURCE,
+    [PerfChartId.ConvKernelDurationUtilization]: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
+    [PerfChartId.ConvUtilizationVsKernelDuration]: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
     [PerfChartId.OperationTypes]: OP_TYPE_SOURCE,
 };
 

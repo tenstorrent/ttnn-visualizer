@@ -15,6 +15,15 @@ export const FIGURE_SOURCE_LABELS: Record<FigureSource, string> = {
     [FigureSource.PERFORMANCE_MODEL]: "tt-metal's performance model",
 };
 
+const DEVICE_PROFILER_TIMING = FIGURE_SOURCE_LABELS[FigureSource.DEVICE_PROFILER];
+const PERFORMANCE_MODEL = FIGURE_SOURCE_LABELS[FigureSource.PERFORMANCE_MODEL];
+
 // The ratio `getCoreUtilization` computes, named for the model behind it so it never reads as measured.
 export const MODEL_UTILIZATION_TITLE = 'Performance-Model Utilization';
 export const MODEL_UTILIZATION_LABEL = 'Performance-model utilization';
+// The same name as the perf flags spell it, to match their own "utilisation" labels.
+export const MODEL_UTILISATION_FLAG_LABEL = 'Performance-model utilisation';
+
+// The ratio described in prose and exactly, side by side so a change to its formula reaches both.
+export const MODEL_UTILIZATION_BASIS = `compares the op's time with the ideal time from ${PERFORMANCE_MODEL}`;
+export const MODEL_UTILIZATION_FORMULA = `ideal time (${PERFORMANCE_MODEL}) ÷ device kernel duration (${DEVICE_PROFILER_TIMING}) × available cores ÷ used cores`;

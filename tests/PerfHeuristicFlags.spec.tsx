@@ -166,11 +166,11 @@ describe('PerfHeuristicFlags', () => {
 
         const tooltipContent = screen.getByTestId('tooltip-content');
         expect(tooltipContent).toHaveTextContent(
-            "Core utilisation is below ideal for the assigned core count. It measures the op's time against the ideal time from tt-metal's performance model.",
+            "Performance-model utilisation is below ideal for the assigned core count. It compares the op's time with the ideal time from tt-metal's performance model.",
         );
-        expect(tooltipContent).toHaveTextContent('Core utilisation: 5');
+        expect(tooltipContent).toHaveTextContent('Performance-model utilisation: 5');
         expect(UTILISATION_UNKNOWN_NOTE.description).toBe(
-            "Core utilisation measures the op's time against the ideal time from tt-metal's performance model.",
+            "Performance-model utilisation compares the op's time with the ideal time from tt-metal's performance model.",
         );
     });
 
