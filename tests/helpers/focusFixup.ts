@@ -53,7 +53,11 @@ const onDisabledWhileFocused = (moveFocus: () => void) => {
 };
 
 /** Drops focus the moment `disabled` is set, as an engine that blurs synchronously does; register with `beforeEach`. */
-export const dropFocusAsDisabled = () => onDisabledWhileFocused(dropFocusFromUnfocusable);
+export function dropFocusAsDisabled() {
+    return onDisabledWhileFocused(dropFocusFromUnfocusable);
+}
 
 /** Moves focus to `to` the moment `disabled` is set, mid-commit; returns the restore. */
-export const moveFocusAsDisabled = (to: HTMLElement) => onDisabledWhileFocused(() => to.focus());
+export function moveFocusAsDisabled(to: HTMLElement) {
+    return onDisabledWhileFocused(() => to.focus());
+}

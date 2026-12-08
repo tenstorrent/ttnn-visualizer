@@ -600,12 +600,15 @@ describe('keyboard focus (#2466)', () => {
         dropFocusFromUnfocusable();
     };
 
-    // The switch focused and then disabled by a build, with focus still on it, as jsdom and Firefox leave it.
-    const holdSwitchMidBuild = () => {
+    // Focuses the switch, then disables it as a build does; `dropFocus` then drops focus to the page as Chromium does.
+    const holdSwitchMidBuild = ({ dropFocus = false } = {}) => {
         const options = { status: PerfOverlayStatus.READY };
         const { rerender } = renderToolbar(options);
         hideDeallocateSwitch().focus();
         rerender(toolbarElement({ ...options, isDisabled: true }));
+        if (dropFocus) {
+            dropFocusFromUnfocusable();
+        }
         return {
             // As a filter keystroke or a perf data change does while the build runs.
             renderMidBuild: () => rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 })),
@@ -656,8 +659,7 @@ describe('keyboard focus (#2466)', () => {
     });
 
     it('keeps holding focus through a render mid-build', () => {
-        const { renderMidBuild, endBuild } = holdSwitchMidBuild();
-        dropFocusFromUnfocusable();
+        const { renderMidBuild, endBuild } = holdSwitchMidBuild({ dropFocus: true });
 
         renderMidBuild();
         endBuild();
@@ -713,14 +715,8 @@ describe('keyboard focus (#2466)', () => {
             return () => outside.remove();
         });
 
-        const focusSwitchThroughBuild = () => {
-            const { endBuild } = holdSwitchMidBuild();
-            dropFocusFromUnfocusable();
-            return endBuild;
-        };
-
         it('leaves focus where the reader moved it', () => {
-            const endBuild = focusSwitchThroughBuild();
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
             outside.focus();
 
             endBuild();
@@ -729,7 +725,7 @@ describe('keyboard focus (#2466)', () => {
         });
 
         it('leaves focus on the page once the reader has moved it and let it go again', () => {
-            const endBuild = focusSwitchThroughBuild();
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
             outside.focus();
             outside.blur();
 
@@ -739,7 +735,7 @@ describe('keyboard focus (#2466)', () => {
         });
 
         it('leaves focus on the page after a click', () => {
-            const endBuild = focusSwitchThroughBuild();
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
             fireEvent.pointerDown(document.body);
 
             endBuild();
@@ -760,7 +756,7 @@ describe('keyboard focus (#2466)', () => {
         });
 
         it('leaves focus on the page after a click on something that stops the event', () => {
-            const endBuild = focusSwitchThroughBuild();
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
             const swallowsClicks = document.createElement('div');
             swallowsClicks.addEventListener('pointerdown', (event) => event.stopPropagation());
             document.body.append(swallowsClicks);
