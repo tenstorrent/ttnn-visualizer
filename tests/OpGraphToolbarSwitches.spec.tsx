@@ -605,9 +605,10 @@ describe('keyboard focus (#2466)', () => {
         const options = { status: PerfOverlayStatus.READY };
         const { rerender } = renderToolbar(options);
         hideDeallocateSwitch().focus();
-        rerender(toolbarElement({ ...options, isDisabled: true }));
         if (dropFocus) {
-            dropFocusFromUnfocusable();
+            startSlowBuild(rerender, options);
+        } else {
+            rerender(toolbarElement({ ...options, isDisabled: true }));
         }
         return {
             // As a filter keystroke or a perf data change does while the build runs.
