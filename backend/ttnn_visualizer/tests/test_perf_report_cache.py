@@ -645,8 +645,8 @@ def test_a_failed_swap_leaves_no_entry_and_no_temporary_file(
     report = _report_json(cache_directory, instance)
 
     assert orjson.loads(report)["report"] == [{"op_code": "default"}]
-    # Only the build's lock, which stays for the next build.
-    assert [path.suffix for path in cache_directory.iterdir()] == [".lock"]
+    # At most the build's lock, which stays for the next build (none without fcntl).
+    assert {path.suffix for path in cache_directory.iterdir()} <= {".lock"}
 
 
 def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
