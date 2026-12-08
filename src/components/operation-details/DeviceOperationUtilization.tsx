@@ -26,6 +26,7 @@ import {
     HARDWARE_COUNTER_TRIGGER_TITLE,
     HARDWARE_COUNTER_UNIT_LABELS,
     HardwareCounterAbsence,
+    HardwareCounterDeviceScope,
     HardwareCounterMeasure,
     HardwareCounterTab,
     getHardwareCounterCaptureAdvice,
@@ -103,10 +104,12 @@ const describeCores = (deviceId: number | null): string =>
 
 const getDeviceSuffix = (deviceId: number): string => ` · Device ${deviceId}`;
 
-const getPanelCaption = (deviceId: number | null, isMergedRow: boolean): string => {
+const getPanelCaption = (deviceId: number | null, deviceScope: HardwareCounterDeviceScope): string => {
     const caption = `Each bar is the unit's average utilization across ${describeCores(deviceId)}, with the Min–Max range across those cores, ${READ_OVER_KERNEL}.`;
 
-    return deviceId !== null && isMergedRow ? `${caption} ${MERGED_DEVICES_CAPTION}` : caption;
+    return deviceId !== null && deviceScope === HardwareCounterDeviceScope.MERGED_DEVICES
+        ? `${caption} ${MERGED_DEVICES_CAPTION}`
+        : caption;
 };
 
 const getAllCountersCaption = (deviceId: number | null): string =>
@@ -298,10 +301,10 @@ const PerformanceModel = ({ fpuUtil }: PerformanceModelProps) => (
 interface OperationCountersProps {
     counters: OperationHardwareCounters;
     deviceId: number | null;
-    isMergedRow: boolean;
+    deviceScope: HardwareCounterDeviceScope;
 }
 
-const OperationCounters = ({ counters, deviceId, isMergedRow }: OperationCountersProps) => {
+const OperationCounters = ({ counters, deviceId, deviceScope }: OperationCountersProps) => {
     if (!counters.op_has_counters) {
         return (
             <p
@@ -315,7 +318,7 @@ const OperationCounters = ({ counters, deviceId, isMergedRow }: OperationCounter
 
     return (
         <>
-            <p className='hardware-counter-caption'>{getPanelCaption(deviceId, isMergedRow)}</p>
+            <p className='hardware-counter-caption'>{getPanelCaption(deviceId, deviceScope)}</p>
             <div className='hardware-counter-units'>
                 {counters.units.map((reading) => (
                     <UnitRow
@@ -347,10 +350,10 @@ const OperationCounters = ({ counters, deviceId, isMergedRow }: OperationCounter
 interface UtilizationTabProps {
     counters: OperationHardwareCounters;
     deviceId: number | null;
-    isMergedRow: boolean;
+    deviceScope: HardwareCounterDeviceScope;
 }
 
-const UtilizationTab = ({ counters, deviceId, isMergedRow }: UtilizationTabProps) => {
+const UtilizationTab = ({ counters, deviceId, deviceScope }: UtilizationTabProps) => {
     const [isAllCountersOpen, setIsAllCountersOpen] = useState(false);
 
     return (
@@ -359,7 +362,7 @@ const UtilizationTab = ({ counters, deviceId, isMergedRow }: UtilizationTabProps
                 <OperationCounters
                     counters={counters}
                     deviceId={deviceId}
-                    isMergedRow={isMergedRow}
+                    deviceScope={deviceScope}
                 />
             ) : (
                 <div
@@ -402,19 +405,16 @@ const UtilizationTab = ({ counters, deviceId, isMergedRow }: UtilizationTabProps
 
 interface HardwareCounterPanelProps {
     counters: OperationHardwareCounters;
-    // On a report of several devices the merged row is one device's, which the panel names.
-    isMultiDevice?: boolean;
-    // False for a row the table shows unmerged: that device's own, not the one a merge kept.
-    isMergedRow?: boolean;
+    // On a report of several devices a row is one device's, which the panel names.
+    deviceScope?: HardwareCounterDeviceScope;
 }
 
 export const HardwareCounterPanel = ({
     counters,
-    isMultiDevice = false,
-    isMergedRow = true,
+    deviceScope = HardwareCounterDeviceScope.SINGLE_DEVICE,
 }: HardwareCounterPanelProps) => {
     const [selectedTab, setSelectedTab] = useState(HardwareCounterTab.UTILIZATION);
-    const deviceId = isMultiDevice ? counters.device_id : null;
+    const deviceId = deviceScope === HardwareCounterDeviceScope.SINGLE_DEVICE ? null : counters.device_id;
 
     return (
         <div
@@ -445,7 +445,7 @@ export const HardwareCounterPanel = ({
                         <UtilizationTab
                             counters={counters}
                             deviceId={deviceId}
-                            isMergedRow={isMergedRow}
+                            deviceScope={deviceScope}
                         />
                     }
                 />
@@ -461,11 +461,10 @@ export const HardwareCounterPanel = ({
 
 interface HardwareCounterPanelLoaderProps {
     perfId: number;
-    isMultiDevice: boolean;
-    isMergedRow: boolean;
+    deviceScope: HardwareCounterDeviceScope;
 }
 
-const HardwareCounterPanelLoader = ({ perfId, isMultiDevice, isMergedRow }: HardwareCounterPanelLoaderProps) => {
+const HardwareCounterPanelLoader = ({ perfId, deviceScope }: HardwareCounterPanelLoaderProps) => {
     const { data, error, isLoading } = useOperationHardwareCounters(perfId);
 
     if (isLoading) {
@@ -483,16 +482,15 @@ const HardwareCounterPanelLoader = ({ perfId, isMultiDevice, isMergedRow }: Hard
     return (
         <HardwareCounterPanel
             counters={data}
-            isMultiDevice={isMultiDevice}
-            isMergedRow={isMergedRow}
+            deviceScope={deviceScope}
         />
     );
 };
 
 interface HardwareCounterPopoverProps {
     perfId: number;
-    isMultiDevice: boolean;
-    isMergedRow?: boolean;
+    deviceScope: HardwareCounterDeviceScope;
+    onOpenChange?: (isOpen: boolean) => void;
     /** The trigger, which opens the panel on a click. */
     children: ReactNode;
 }
@@ -500,8 +498,8 @@ interface HardwareCounterPopoverProps {
 /** Opens one performance row's hardware counter panel from its trigger, fetched on first open. */
 export const HardwareCounterPopover = ({
     perfId,
-    isMultiDevice,
-    isMergedRow = true,
+    deviceScope,
+    onOpenChange,
     children,
 }: HardwareCounterPopoverProps) => {
     const [isOpen, setIsOpen] = useState(false);
@@ -509,6 +507,10 @@ export const HardwareCounterPopover = ({
     const handleInteraction = (nextIsOpen: boolean) => {
         if (nextIsOpen && !isOpen) {
             recordDrilldownOpened(DrilldownTarget.HARDWARE_COUNTERS);
+        }
+
+        if (nextIsOpen !== isOpen) {
+            onOpenChange?.(nextIsOpen);
         }
 
         setIsOpen(nextIsOpen);
@@ -519,8 +521,7 @@ export const HardwareCounterPopover = ({
             content={
                 <HardwareCounterPanelLoader
                     perfId={perfId}
-                    isMultiDevice={isMultiDevice}
-                    isMergedRow={isMergedRow}
+                    deviceScope={deviceScope}
                 />
             }
             interactionKind={PopoverInteractionKind.CLICK}
@@ -550,7 +551,10 @@ const DeviceOperationUtilization = ({ perfId, isMultiDevice = false }: DeviceOpe
     return (
         <HardwareCounterPopover
             perfId={perfId}
-            isMultiDevice={isMultiDevice}
+            // Operation details reads the linked report, whose rows always merge devices.
+            deviceScope={
+                isMultiDevice ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.SINGLE_DEVICE
+            }
         >
             <Button
                 icon={

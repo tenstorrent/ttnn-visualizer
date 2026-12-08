@@ -98,6 +98,7 @@ interface PerformanceReportProps {
     hasHardwareCounters?: boolean;
     /** The active report's own flag, which its rows' Counters triggers read: a comparison's rows get none. */
     hasActiveReportCounters?: boolean;
+    /** Whether the active report has several devices, whose rows the counters then name. */
     isActiveReportMultiDevice?: boolean;
     /**
      * Whether any row of the whole report links to a memory-report operation. `data` holds only

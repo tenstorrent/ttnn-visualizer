@@ -152,7 +152,7 @@ function alignByOpCode(
 
 const getMissingOpPrefix = (opCode: string): string => `${MISSING_OP_STRING} - ${opCode}`;
 
-/** Whether a row is a placeholder for an op a report lacks, whose id, if any, is another report's row. */
+/** Whether a row is a placeholder normalisation adds where a comparison report lacks the reference's op. */
 export const isMissingPerfRow = (row: TypedPerfTableRow): boolean => row.raw_op_code.includes(MISSING_OP_STRING);
 
 const generatePlaceholder = (opCode: string, rawOpCode: string, id?: number | null): TypedPerfTableRow => {

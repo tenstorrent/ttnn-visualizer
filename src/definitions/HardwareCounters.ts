@@ -43,6 +43,13 @@ export enum HardwareCounterTab {
     STALLS = 'stalls',
 }
 
+// A report of one device, a row a merge kept of several, or a device's own row while the table leaves them unmerged.
+export enum HardwareCounterDeviceScope {
+    SINGLE_DEVICE = 'single_device',
+    MERGED_DEVICES = 'merged_devices',
+    OWN_DEVICE = 'own_device',
+}
+
 export const HARDWARE_COUNTER_CAPTURE_FLAG = '--profiler-capture-perf-counters';
 // tt-metal's one-pass example: at most one L1 group fits a pass.
 export const HARDWARE_COUNTER_EXAMPLE_GROUPS = 'fpu,pack,unpack,instrn,l1_0';

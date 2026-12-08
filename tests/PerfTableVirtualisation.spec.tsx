@@ -5,7 +5,8 @@
 // Runs the real virtualiser, unlike the other perf table specs, so it says how many rows mount.
 
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Classes } from '@blueprintjs/core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -13,15 +14,24 @@ import { OpType, PERF_TABLE_OVERSCAN } from '../src/definitions/Performance';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { formatCell } from '../src/functions/perfFunctions';
 import SortableHeaderLabel from '../src/components/performance/SortableHeaderLabel';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
+import {
+    useGetNPEManifest,
+    useOpToPerfIdFiltered,
+    useOperationHardwareCounters,
+    useOperationSummaries,
+    usePerfMeta,
+} from '../src/hooks/useAPI';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
 import { TestProviders } from './helpers/TestProviders';
+import { MATMUL } from './helpers/hardwareCounterFixtures';
+import { openPopover } from './helpers/testForPortal';
 
 vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
+    useOperationHardwareCounters: vi.fn(),
     useOperationSummaries: vi.fn(),
     useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
@@ -89,9 +99,10 @@ beforeEach(() => {
     (useOpToPerfIdFiltered as Mock).mockReturnValue(ROWS.map((row) => ({ opId: row.op, perfId: String(row.id) })));
     (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
+    (useOperationHardwareCounters as Mock).mockReturnValue({ data: MATMUL, error: null, isLoading: false });
 });
 
-const renderTable = (rows: TypedPerfTableRow[] = ROWS) =>
+const renderTable = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false) =>
     render(
         <TestProviders>
             <PerfTable
@@ -102,6 +113,7 @@ const renderTable = (rows: TypedPerfTableRow[] = ROWS) =>
                 hiliteHighDispatch={false}
                 reportFolderName='unit-test'
                 maxCores={DEFAULT_MAX_CORES}
+                hasActiveReportCounters={hasActiveReportCounters}
             />
         </TestProviders>,
     );
@@ -282,6 +294,38 @@ describe('PerfTable virtualisation', () => {
         scrollTo(ROW_HEIGHT * 500);
         act(() => trigger.blur());
         scrollTo(ROW_HEIGHT * 520);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
+
+    // Its panel takes focus into a portal, outside the row, so the focused-row pin alone would let the row go.
+    it('keeps the row whose Counters popover is open mounted, panel and focus with it, while scrolled away', async () => {
+        renderTable(ROWS, true);
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
+
+        await openPopover(trigger);
+        const panel = await screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL);
+        await waitFor(() =>
+            expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement),
+        );
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', '2');
+        expect(trigger).toBeInTheDocument();
+        expect(trigger).toHaveAttribute('aria-expanded', 'true');
+        expect(panel).toBeInTheDocument();
+        expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement);
+    });
+
+    it('lets the row go once its Counters popover closes', async () => {
+        renderTable(ROWS, true);
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
+
+        await openPopover(trigger);
+        fireEvent.mouseDown(document.body);
+        await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+        scrollTo(ROW_HEIGHT * 500);
 
         expect(getRowIds()).not.toContain(ROWS[0].id);
     });

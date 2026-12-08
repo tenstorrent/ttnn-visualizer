@@ -7,16 +7,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeviceOperationUtilization from '../src/components/operation-details/DeviceOperationUtilization';
 import PerfTable from '../src/components/performance/PerfTable';
-import { DeviceArchitecture } from '../src/definitions/DeviceArchitecture';
 import Endpoints from '../src/definitions/Endpoints';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
-import {
-    HARDWARE_COUNTER_UNIT_LABELS,
-    HardwareCounterAbsence,
-    HardwareCounterFamily,
-    HardwareCounterMeasure,
-    HardwareCounterUnit,
-} from '../src/definitions/HardwareCounters';
+import { HARDWARE_COUNTER_UNIT_LABELS, HardwareCounterUnit } from '../src/definitions/HardwareCounters';
 import { BoundType } from '../src/definitions/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { ReportFolder } from '../src/definitions/Reports';
@@ -24,15 +17,12 @@ import { TEST_IDS } from '../src/definitions/TestIds';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
 import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import axiosInstance from '../src/libs/axiosInstance';
-import {
-    HardwareCounterReading,
-    HardwareCounterUnitReading,
-    OperationHardwareCounters,
-} from '../src/model/HardwareCounters';
+import { OperationHardwareCounters } from '../src/model/HardwareCounters';
 import { TypedPerfTableRow, signpostRowDefaults } from '../src/model/PerfTable';
 import { activePerformanceReportAtom, mergeDevicesAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
-import { INPUT_STARVED_STALLS, NO_COMPUTE_KERNEL_STALLS, UNRECORDED_STALLS } from './helpers/pipelineStallFixtures';
+import { CONCAT, MATMUL, UNRECORDED } from './helpers/hardwareCounterFixtures';
+import { makeTypedPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
@@ -59,92 +49,21 @@ vi.mock('../src/hooks/useAPI.tsx', async (importOriginal) => ({
 
 const ACTIVE_REPORT: ReportFolder = { path: '/reports/report-a', reportName: 'report-a' };
 
-const perfRow = (id: number | null, rawOpCode: string, overrides: Partial<TypedPerfTableRow> = {}): TypedPerfTableRow =>
-    ({
-        id,
-        op_type: OpType.DEVICE_OP,
-        op_code: rawOpCode,
-        raw_op_code: rawOpCode,
-        advice: [],
-        bound: null,
-        isFirstHashOccurrence: true,
-        ...overrides,
-    }) as unknown as TypedPerfTableRow;
+const opRow = (id: number | null, rawOpCode: string, overrides: Partial<TypedPerfTableRow> = {}): TypedPerfTableRow =>
+    makeTypedPerfRow({ id, op_code: rawOpCode, raw_op_code: rawOpCode, ...overrides });
 
-const matmul = perfRow(1, 'Matmul');
-const concat = perfRow(2, 'Concat');
-const hostOp = perfRow(3, 'ttnn.from_torch', { op_type: OpType.CPU_OP, bound: BoundType.HOST });
+// Each row's id is the one its counters payload answers for.
+const matmul = opRow(MATMUL.perf_id, 'Matmul');
+const concat = opRow(CONCAT.perf_id, 'Concat');
+// tt-perf-report bounds a "(torch)" op HOST; a CPU op without the marker gets no bound.
+const torchOp = opRow(3, '(torch) torch.Tensor.__getitem__', { op_type: OpType.PYTHON_OP, bound: BoundType.HOST });
+const cpuOp = opRow(5, 'CpuOperation', { op_type: OpType.CPU_OP });
 const signpost = {
     ...signpostRowDefaults,
     id: 4,
     op_code: '---SIGNPOST---',
     raw_op_code: '---SIGNPOST---',
 } as unknown as TypedPerfTableRow;
-
-const unit = (
-    unitKey: HardwareCounterUnit,
-    family: HardwareCounterFamily,
-    label: string,
-    [min, avg, max]: [number, number, number],
-): HardwareCounterUnitReading => ({
-    unit: unitKey,
-    family,
-    label,
-    measure: HardwareCounterMeasure.PERCENT,
-    min,
-    median: avg,
-    max,
-    avg,
-    absence: null,
-    fill_hint: null,
-});
-
-const FPU_FILL_HINT = 'filled when the capture ran with --profiler-capture-perf-counters=fpu';
-const FPU = unit(HardwareCounterUnit.FPU, HardwareCounterFamily.COMPUTE, 'FPU Util', [8.879, 9.396, 9.887]);
-
-// A matmul's row on device 1, as the route answers a capture of fpu and pack.
-const MATMUL_COUNTERS: OperationHardwareCounters = {
-    perf_id: 1,
-    has_counters: true,
-    op_has_counters: true,
-    architecture: DeviceArchitecture.BLACKHOLE,
-    device_id: 1,
-    has_compute_kernel: true,
-    units: [FPU, unit(HardwareCounterUnit.PACKER, HardwareCounterFamily.PACK, 'Packer Utilization', [7.5, 8, 8.5])],
-    full_grid: [{ unit: HardwareCounterUnit.FPU, column: 'Avg FPU util on full grid (%)', value: 5.994 }],
-    families: [{ family: HardwareCounterFamily.COMPUTE, captured: true, fill_hint: FPU_FILL_HINT, metrics: [FPU] }],
-    performance_model: { fpu_util: 6.251 },
-    stalls: INPUT_STARVED_STALLS,
-};
-
-const withoutValues = <T extends HardwareCounterReading>(reading: T): T => ({
-    ...reading,
-    min: null,
-    median: null,
-    max: null,
-    avg: null,
-    absence: HardwareCounterAbsence.NO_VALUE,
-});
-
-// A concat's row: no compute kernel, so the capture's every counter reads no value.
-const CONCAT_COUNTERS: OperationHardwareCounters = {
-    ...MATMUL_COUNTERS,
-    perf_id: 2,
-    op_has_counters: false,
-    has_compute_kernel: false,
-    units: MATMUL_COUNTERS.units.map(withoutValues),
-    full_grid: MATMUL_COUNTERS.full_grid.map((grid) => ({ ...grid, value: null })),
-    families: MATMUL_COUNTERS.families.map((family) => ({ ...family, metrics: family.metrics.map(withoutValues) })),
-    performance_model: { fpu_util: null },
-    stalls: NO_COMPUTE_KERNEL_STALLS,
-};
-
-// A compute op whose counters were never recorded, as when the profiler's buffer filled.
-const UNRECORDED_COUNTERS: OperationHardwareCounters = {
-    ...CONCAT_COUNTERS,
-    has_compute_kernel: true,
-    stalls: UNRECORDED_STALLS,
-};
 
 // Answers the counters route for these rows, and refuses any other.
 const answerCounters = (countersByPerfId: Record<number, OperationHardwareCounters>) => {
@@ -204,6 +123,9 @@ const countersTriggers = () => screen.queryAllByTestId(TEST_IDS.PERF_HARDWARE_CO
 
 const triggerRows = () => countersTriggers().map((trigger) => trigger.closest('tr')!);
 
+const bodyRowOf = (opCode: string) =>
+    Array.from(document.querySelectorAll('tbody tr')).find((row) => row.textContent?.includes(opCode));
+
 const findPanel = () => screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL);
 
 const showStalls = async () => {
@@ -225,6 +147,7 @@ const readPanel = async () => {
 
 // A figure that reads as a measured zero, which a row without counters must never show.
 const ZERO_FIGURE = /(^|[^\d.])0(\.0+)?%/;
+const MERGE_CAPTION = 'the device with the longest kernel duration';
 
 afterEach(cleanup);
 
@@ -240,7 +163,7 @@ beforeEach(() => {
 
 describe("Performance table rows' hardware counters", () => {
     it("opens an op's counters from its row with only a performance report loaded, fetching them on opening", async () => {
-        answerCounters({ [matmul.id!]: MATMUL_COUNTERS });
+        answerCounters({ [MATMUL.perf_id]: MATMUL });
         renderTable([matmul]);
 
         expect(screen.getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)).toBeDisabled();
@@ -255,16 +178,19 @@ describe("Performance table rows' hardware counters", () => {
             `${HARDWARE_COUNTER_UNIT_LABELS[HardwareCounterUnit.FPU]}: 9.4% average, 8.9%–9.9% across cores`,
         );
         expect(within(panel).queryByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toBeNull();
-        expect(axiosInstance.get).toHaveBeenCalledExactlyOnceWith(`${Endpoints.PERFORMANCE_COUNTERS}/${matmul.id}`, {
-            params: { name: ACTIVE_REPORT.reportName },
-        });
+        expect(axiosInstance.get).toHaveBeenCalledExactlyOnceWith(
+            `${Endpoints.PERFORMANCE_COUNTERS}/${MATMUL.perf_id}`,
+            {
+                params: { name: ACTIVE_REPORT.reportName },
+            },
+        );
     });
 
     it('shows the panel the Counters popover in operation details shows for the same op', async () => {
-        answerCounters({ [matmul.id!]: MATMUL_COUNTERS });
+        answerCounters({ [MATMUL.perf_id]: MATMUL });
         const { unmount } = render(
             <TestProviders initialAtomValues={[[activePerformanceReportAtom, ACTIVE_REPORT]]}>
-                <DeviceOperationUtilization perfId={matmul.id} />
+                <DeviceOperationUtilization perfId={MATMUL.perf_id} />
             </TestProviders>,
         );
 
@@ -282,12 +208,12 @@ describe("Performance table rows' hardware counters", () => {
     });
 
     it.each([
-        { view: 'merged', mergeDevices: true, mergeCaption: true },
-        { view: 'unmerged', mergeDevices: false, mergeCaption: false },
+        { view: 'merged', mergeDevices: true, hasMergeCaption: true },
+        { view: 'unmerged', mergeDevices: false, hasMergeCaption: false },
     ])(
         'names the device on a report of several devices, saying how a merge picks it only when $view',
-        async ({ mergeDevices, mergeCaption }) => {
-            answerCounters({ [matmul.id!]: MATMUL_COUNTERS });
+        async ({ mergeDevices, hasMergeCaption }) => {
+            answerCounters({ [MATMUL.perf_id]: { ...MATMUL, device_id: 1 } });
             renderTable([matmul], { isActiveReportMultiDevice: true, mergeDevices });
 
             await openPopover(countersTrigger('Matmul'));
@@ -296,7 +222,7 @@ describe("Performance table rows' hardware counters", () => {
 
             expect(within(panel).getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
             expect(caption).toHaveTextContent('across the cores of device 1');
-            expect(caption.textContent?.includes('the device with the longest kernel duration')).toBe(mergeCaption);
+            expect(caption.textContent?.includes(MERGE_CAPTION)).toBe(hasMergeCaption);
 
             await showStalls();
 
@@ -307,14 +233,14 @@ describe("Performance table rows' hardware counters", () => {
     it.each([
         {
             reason: 'no compute kernel',
-            counters: CONCAT_COUNTERS,
+            counters: CONCAT,
             note: 'No counters for this operation: it has no compute kernel',
             stallsNoteId: TEST_IDS.PIPELINE_STALL_NOTE,
             stallsNote: 'No stall figures: this operation has no compute kernel',
         },
         {
             reason: 'nothing recorded',
-            counters: UNRECORDED_COUNTERS,
+            counters: UNRECORDED,
             note: 'No counters were recorded for this operation.',
             stallsNoteId: TEST_IDS.PIPELINE_STALL_COUNTERS_EMPTY,
             stallsNote: 'No counters were recorded for this operation.',
@@ -322,7 +248,7 @@ describe("Performance table rows' hardware counters", () => {
     ])(
         'says why a row has no counters when it has $reason, and shows no figure for them',
         async ({ counters, note, stallsNoteId, stallsNote }) => {
-            answerCounters({ [concat.id!]: counters });
+            answerCounters({ [CONCAT.perf_id]: counters });
             renderTable([concat]);
 
             await openPopover(countersTrigger('Concat'));
@@ -341,20 +267,20 @@ describe("Performance table rows' hardware counters", () => {
         },
     );
 
-    it("puts no trigger on a placeholder for a missing op, even one carrying another report's id", () => {
-        const placeholderWithoutId = perfRow(null, 'MISSING - Conv2d');
-        const placeholderWithOtherId = perfRow(7, 'MISSING - Softmax');
-
-        renderTable([matmul, placeholderWithoutId, placeholderWithOtherId, concat]);
+    it('puts no trigger on a placeholder for a missing op, with or without an id, and marks its row missing', () => {
+        renderTable([matmul, opRow(null, 'MISSING - Conv2d'), opRow(7, 'MISSING - Softmax'), concat]);
 
         expect(countersTriggers().map((trigger) => trigger.getAttribute('aria-label'))).toEqual([
             'Hardware counters for Matmul',
             'Hardware counters for Concat',
         ]);
+        expect(bodyRowOf('MISSING - Conv2d')).toHaveClass('missing-data');
+        expect(bodyRowOf('MISSING - Softmax')).toHaveClass('missing-data');
+        expect(bodyRowOf('Matmul')).not.toHaveClass('missing-data');
     });
 
-    it('puts no trigger on a signpost or a host op, which run no kernel to count', () => {
-        renderTable([signpost, hostOp, matmul]);
+    it('puts no trigger on a signpost or an op that runs on the host, which have no kernel to count', () => {
+        renderTable([signpost, torchOp, cpuOp, matmul]);
 
         expect(triggerRows()).toEqual([countersTrigger('Matmul').closest('tr')]);
     });
@@ -373,7 +299,7 @@ describe("Performance table rows' hardware counters", () => {
     });
 
     it('records each opening as a hardware counters drilldown, and a close as nothing', async () => {
-        answerCounters({ [matmul.id!]: MATMUL_COUNTERS });
+        answerCounters({ [MATMUL.perf_id]: MATMUL });
         renderTable([matmul]);
         const trigger = countersTrigger('Matmul');
 
@@ -396,20 +322,22 @@ describe("Performance table rows' hardware counters", () => {
     });
 
     describe('beside comparison reports', () => {
-        const comparisonMatmul = perfRow(11, 'Matmul');
-        const comparisonConcat = perfRow(12, 'Concat');
-        const thirdReportMatmul = perfRow(21, 'Matmul');
-        const thirdReportConcat = perfRow(22, 'Concat');
+        const comparisonMatmul = opRow(11, 'Matmul');
+        const comparisonPlaceholder = opRow(null, 'MISSING - Concat');
+        const comparisonConcat = opRow(12, 'Concat');
+        const thirdReportMatmul = opRow(21, 'Matmul');
+        const thirdReportConcat = opRow(22, 'Concat');
 
-        it("offers no trigger on a comparison report's rows", () => {
-            renderTable([matmul, concat], { comparisonData: [[comparisonMatmul, comparisonConcat]] });
+        it("offers no trigger on a comparison report's rows, and marks its placeholders missing", () => {
+            renderTable([matmul, concat], { comparisonData: [[comparisonMatmul, comparisonPlaceholder]] });
 
             expect(triggerRows()).toHaveLength(2);
             triggerRows().forEach((row) => expect(row).not.toHaveClass('comparison-row'));
+            expect(bodyRowOf('MISSING - Concat')).toHaveClass('comparison-row', 'missing-data');
         });
 
         it("on a comparison report's tab, offers it only on the active report's rows, read from the active report", async () => {
-            answerCounters({ [matmul.id!]: MATMUL_COUNTERS });
+            answerCounters({ [MATMUL.perf_id]: MATMUL });
             renderTable([comparisonMatmul, comparisonConcat], {
                 comparisonData: [
                     [matmul, concat],
@@ -425,11 +353,27 @@ describe("Performance table rows' hardware counters", () => {
             await findPanel();
 
             expect(axiosInstance.get).toHaveBeenCalledExactlyOnceWith(
-                `${Endpoints.PERFORMANCE_COUNTERS}/${matmul.id}`,
+                `${Endpoints.PERFORMANCE_COUNTERS}/${MATMUL.perf_id}`,
                 {
                     params: { name: ACTIVE_REPORT.reportName },
                 },
             );
+        });
+
+        it("names the device without a merge on a comparison report's tab when devices are unmerged", async () => {
+            answerCounters({ [MATMUL.perf_id]: { ...MATMUL, device_id: 1 } });
+            renderTable([comparisonMatmul, comparisonConcat], {
+                comparisonData: [[matmul, concat]],
+                activeReportComparisonIndex: 0,
+                isActiveReportMultiDevice: true,
+                mergeDevices: false,
+            });
+
+            await openPopover(countersTriggers()[0]);
+            const panel = await findPanel();
+
+            expect(within(panel).getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
+            expect(within(panel).getByText(/Each bar/).textContent).not.toContain(MERGE_CAPTION);
         });
     });
 });

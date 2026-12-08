@@ -30,7 +30,7 @@ import { formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
 import { isMissingPerfRow } from '../../functions/normalisePerformanceData';
-import { HARDWARE_COUNTER_TRIGGER_TITLE } from '../../definitions/HardwareCounters';
+import { HARDWARE_COUNTER_TRIGGER_TITLE, HardwareCounterDeviceScope } from '../../definitions/HardwareCounters';
 import { useGetNPEManifest, useOpToPerfIdFiltered } from '../../hooks/useAPI';
 import useOperationLabels from '../../hooks/useOperationLabels';
 import { OperationLabelSource } from '../../functions/stackTraceSource';
@@ -63,20 +63,28 @@ interface PerformanceTableProps {
     showHardwareCounters?: boolean;
     isLoading?: boolean;
     // Identifies which comparison dataset holds the active profiler report's rows. The
-    // tensor-drawer trigger only renders on those rows, since op-id sync from
-    // `useOpToPerfIdFiltered()` and the drawer's operation read are both keyed to the
-    // active report. When `null` (default), `data` is the active report
+    // tensor-drawer and Counters triggers only render on those rows, since op-id sync from
+    // `useOpToPerfIdFiltered()`, the drawer's operation read and the counters read are all keyed
+    // to the active report. When `null` (default), `data` is the active report
     // and triggers render on the primary rows.
     activeReportComparisonIndex?: number | null;
     /** Whether the active report has hardware counters, which its rows' Counters triggers open. */
     hasActiveReportCounters?: boolean;
-    // A merged row on a report of several devices is one device's, which the counters name.
+    /** Whether the active report has several devices, whose rows the counters then name. */
     isActiveReportMultiDevice?: boolean;
 }
 
 const NO_HARDWARE_COUNTER_KEYS: ReadonlySet<ColumnKeys> = new Set();
 const TRIGGERS_HEADER = 'Tensor details';
 const TRIGGERS_HEADER_WITH_COUNTERS = 'Tensor details and hardware counters';
+
+const getDeviceScope = (isMultiDevice: boolean, mergeDevices: boolean): HardwareCounterDeviceScope => {
+    if (!isMultiDevice) {
+        return HardwareCounterDeviceScope.SINGLE_DEVICE;
+    }
+
+    return mergeDevices ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.OWN_DEVICE;
+};
 
 const PerformanceTable = ({
     data,
@@ -212,6 +220,8 @@ const PerformanceTable = ({
         [isPrimaryActiveReport, tableFields, comparisonData, activeReportComparisonIndex],
     );
     const canShowTensorDrawer = isReportsSynced && activeReportRows.length > 0;
+    // Null gives the active report's rows no Counters trigger.
+    const countersScope = hasActiveReportCounters ? getDeviceScope(isActiveReportMultiDevice, mergeDevices) : null;
 
     useEffect(() => {
         if (!canShowTensorDrawer) {
@@ -349,9 +359,7 @@ const PerformanceTable = ({
                     selectedPerfRowId={selectedPerfRowId}
                     activeReportComparisonIndex={activeReportComparisonIndex}
                     isReportsSynced={isReportsSynced}
-                    hasActiveReportCounters={hasActiveReportCounters}
-                    isActiveReportMultiDevice={isActiveReportMultiDevice}
-                    mergeDevices={mergeDevices}
+                    countersScope={countersScope}
                     operationLabels={operationLabels}
                     filters={filters}
                     npeFileByCallCount={npeFileByCallCount}
@@ -499,9 +507,7 @@ interface PerfVirtualTableBodyProps {
     selectedPerfRowId: number | null;
     activeReportComparisonIndex: number | null;
     isReportsSynced: boolean;
-    hasActiveReportCounters: boolean;
-    isActiveReportMultiDevice: boolean;
-    mergeDevices: boolean;
+    countersScope: HardwareCounterDeviceScope | null;
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
     npeFileByCallCount: ReadonlyMap<number, string> | null;
@@ -519,9 +525,7 @@ function PerfVirtualTableBodyInner({
     selectedPerfRowId,
     activeReportComparisonIndex,
     isReportsSynced,
-    hasActiveReportCounters,
-    isActiveReportMultiDevice,
-    mergeDevices,
+    countersScope,
     operationLabels,
     filters,
     npeFileByCallCount,
@@ -529,7 +533,7 @@ function PerfVirtualTableBodyInner({
     onOpenNpe,
 }: PerfVirtualTableBodyProps) {
     const isPrimaryActiveReport = activeReportComparisonIndex === null;
-    // One more than the visible columns, for the tensor-drawer trigger's column.
+    // One more than the visible columns, for the column of row triggers.
     const columnCount = visibleColumns.length + 1;
 
     // The row holding keyboard focus, by key so it follows its row through a sort or filter.
@@ -537,19 +541,35 @@ function PerfVirtualTableBodyInner({
     const indexByItemKey = useMemo(() => new Map(displayItems.map((item, index) => [item.key, index])), [displayItems]);
     const focusedItemIndex = focusedItemKey === null ? undefined : indexByItemKey.get(focusedItemKey);
 
-    // Keeps the focused row mounted when it scrolls out of the window, so focus is not dropped
-    // to the page: unmounting the element that holds focus moves it to `body`.
+    // The row whose Counters popover is open: its panel takes focus into a portal, outside the row.
+    const [openCountersItemKey, setOpenCountersItemKey] = useState<string | null>(null);
+    const openCountersItemIndex = openCountersItemKey === null ? undefined : indexByItemKey.get(openCountersItemKey);
+
+    const handleCountersOpenChange = useCallback((itemKey: string, isOpen: boolean) => {
+        setOpenCountersItemKey((current) => {
+            if (isOpen) {
+                return itemKey;
+            }
+
+            return current === itemKey ? null : current;
+        });
+    }, []);
+
+    // Keeps the focused row and the open popover's row mounted out of view: unmounting drops focus to `body`.
     const rangeExtractor = useCallback(
         (range: Range) => {
             const indexes = defaultRangeExtractor(range);
+            const pinnedIndexes = [focusedItemIndex, openCountersItemIndex].filter(
+                (index): index is number => index !== undefined && !indexes.includes(index),
+            );
 
-            if (focusedItemIndex === undefined || indexes.includes(focusedItemIndex)) {
+            if (pinnedIndexes.length === 0) {
                 return indexes;
             }
 
-            return focusedItemIndex < indexes[0] ? [focusedItemIndex, ...indexes] : [...indexes, focusedItemIndex];
+            return [...new Set([...indexes, ...pinnedIndexes])].sort((a, b) => a - b);
         },
-        [focusedItemIndex],
+        [focusedItemIndex, openCountersItemIndex],
     );
 
     const handleFocus = useCallback((event: FocusEvent<HTMLTableSectionElement>) => {
@@ -587,7 +607,7 @@ function PerfVirtualTableBodyInner({
         layoutKey,
         // Before the virtualiser has a measured viewport it mounts almost no rows.
         isReady: (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
-        contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters, hasActiveReportCounters],
+        contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters, countersScope],
     });
 
     const renderDisplayItem = (virtualItem: VirtualItem) => {
@@ -605,9 +625,8 @@ function PerfVirtualTableBodyInner({
                     isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
                     hasTensorDrawerTrigger={isPrimaryActiveReport}
                     isReportsSynced={isReportsSynced}
-                    hasCountersTrigger={isPrimaryActiveReport && hasActiveReportCounters}
-                    isMultiDevice={isActiveReportMultiDevice}
-                    isMergedRow={mergeDevices}
+                    countersScope={isPrimaryActiveReport ? countersScope : null}
+                    onCountersOpenChange={handleCountersOpenChange}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
@@ -632,9 +651,8 @@ function PerfVirtualTableBodyInner({
                     isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
                     hasTensorDrawerTrigger={isActiveReportRow}
                     isReportsSynced={isReportsSynced}
-                    hasCountersTrigger={isActiveReportRow && hasActiveReportCounters}
-                    isMultiDevice={isActiveReportMultiDevice}
-                    isMergedRow={mergeDevices}
+                    countersScope={isActiveReportRow ? countersScope : null}
+                    onCountersOpenChange={handleCountersOpenChange}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
@@ -753,22 +771,23 @@ const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTens
 
 interface PerfCountersTriggerProps {
     row: TypedPerfTableRow;
-    isMultiDevice: boolean;
-    isMergedRow: boolean;
+    itemKey: string;
+    deviceScope: HardwareCounterDeviceScope;
+    onOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
 // Unlike the tensor drawer it needs no memory report, since the counters are read from the performance report alone.
-const PerfCountersTrigger = ({ row, isMultiDevice, isMergedRow }: PerfCountersTriggerProps) => {
-    // A host op runs no kernel to count, and a placeholder's id, if it has one, is another report's row.
-    if (row.id === null || row.op_type === OpType.SIGNPOST || isHostOp(row.bound) || isMissingPerfRow(row)) {
+const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCountersTriggerProps) => {
+    // tt-metal reads counters only while a device op's kernel runs, and a placeholder stands for no row at all.
+    if (row.id === null || row.op_type !== OpType.DEVICE_OP || isMissingPerfRow(row)) {
         return null;
     }
 
     return (
         <HardwareCounterPopover
             perfId={row.id}
-            isMultiDevice={isMultiDevice}
-            isMergedRow={isMergedRow}
+            deviceScope={deviceScope}
+            onOpenChange={(isOpen) => onOpenChange(itemKey, isOpen)}
         >
             <Button
                 className='perf-counters-trigger'
@@ -832,15 +851,15 @@ interface PerfPrimaryRowProps extends PerfVirtualRowProps {
     isSelected: boolean;
     hasTensorDrawerTrigger: boolean;
     isReportsSynced: boolean;
-    hasCountersTrigger: boolean;
-    isMultiDevice: boolean;
-    isMergedRow: boolean;
+    // Null for a row that gets no Counters trigger.
+    countersScope: HardwareCounterDeviceScope | null;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
     npeFileByCallCount: ReadonlyMap<number, string> | null;
     onSelectRow: (row: TypedPerfTableRow) => void;
     onOpenNpe: (file: string) => void;
+    onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
 function PerfPrimaryRowInner({
@@ -852,15 +871,14 @@ function PerfPrimaryRowInner({
     isSelected,
     hasTensorDrawerTrigger,
     isReportsSynced,
-    hasCountersTrigger,
-    isMultiDevice,
-    isMergedRow,
+    countersScope,
     visibleColumns,
     operationLabels,
     filters,
     npeFileByCallCount,
     onSelectRow,
     onOpenNpe,
+    onCountersOpenChange,
 }: PerfPrimaryRowProps) {
     return (
         <tr
@@ -882,11 +900,12 @@ function PerfPrimaryRowInner({
                         onSelectRow={onSelectRow}
                     />
                 )}
-                {hasCountersTrigger && (
+                {countersScope !== null && (
                     <PerfCountersTrigger
                         row={row}
-                        isMultiDevice={isMultiDevice}
-                        isMergedRow={isMergedRow}
+                        itemKey={itemKey}
+                        deviceScope={countersScope}
+                        onOpenChange={onCountersOpenChange}
                     />
                 )}
             </td>
@@ -920,13 +939,13 @@ interface PerfComparisonRowProps extends PerfVirtualRowProps {
     isSelected: boolean;
     hasTensorDrawerTrigger: boolean;
     isReportsSynced: boolean;
-    hasCountersTrigger: boolean;
-    isMultiDevice: boolean;
-    isMergedRow: boolean;
+    // Null for a row that gets no Counters trigger.
+    countersScope: HardwareCounterDeviceScope | null;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
     onSelectRow: (row: TypedPerfTableRow) => void;
+    onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
 function PerfComparisonRowInner({
@@ -938,13 +957,12 @@ function PerfComparisonRowInner({
     isSelected,
     hasTensorDrawerTrigger,
     isReportsSynced,
-    hasCountersTrigger,
-    isMultiDevice,
-    isMergedRow,
+    countersScope,
     visibleColumns,
     operationLabels,
     filters,
     onSelectRow,
+    onCountersOpenChange,
 }: PerfComparisonRowProps) {
     return (
         <tr
@@ -970,11 +988,12 @@ function PerfComparisonRowInner({
                         onSelectRow={onSelectRow}
                     />
                 ) : null}
-                {hasCountersTrigger && subRow ? (
+                {countersScope !== null && subRow ? (
                     <PerfCountersTrigger
                         row={subRow}
-                        isMultiDevice={isMultiDevice}
-                        isMergedRow={isMergedRow}
+                        itemKey={itemKey}
+                        deviceScope={countersScope}
+                        onOpenChange={onCountersOpenChange}
                     />
                 ) : null}
             </td>
