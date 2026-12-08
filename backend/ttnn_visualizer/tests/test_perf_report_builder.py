@@ -228,7 +228,7 @@ class TestFailedChild:
         def _run(command, **kwargs):
             workspace = Path(command[command.index("--workspace") + 1])
             (workspace / "report.json.zst").write_bytes(zstd.compress(b"{}"))
-            (workspace / "result.json").write_bytes(b'{"outcome":"ok"}')
+            (workspace / "result.json").write_bytes(b'{"outcome":"ok","healthy":true}')
             kwargs["stderr"].write(b"WARNING Could not store performance report")
             return subprocess.CompletedProcess(command, 0)
 
@@ -386,7 +386,7 @@ def _in_thread(target):
 
     def _run():
         try:
-            results["frame"] = target()
+            results["report"] = target()
         except BaseException as error:
             results["error"] = error
 
@@ -417,8 +417,9 @@ class TestOneBuildPerKey:
         second.join()
 
         assert len(calls) == 1
-        assert first_results["frame"] == second_results["frame"]
-        assert zstd.uncompress(first_results["frame"]) == b'{"report":[]}'
+        assert first_results["report"] == second_results["report"]
+        assert first_results["report"].key == "key"
+        assert zstd.uncompress(first_results["report"].frame) == b'{"report":[]}'
 
     def test_a_failed_build_fails_every_request_waiting_on_it(self, tmp_path):
         source = _source(tmp_path)
@@ -485,7 +486,7 @@ class TestOneBuildPerKey:
         waiter.join(BACKGROUND_DEADLINE_SECONDS)
 
         assert calls == []
-        assert zstd.uncompress(results["frame"]) == b'{"built":"elsewhere"}'
+        assert zstd.uncompress(results["report"].frame) == b'{"built":"elsewhere"}'
 
     @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
     def test_a_lock_held_past_any_build_fails_the_request_without_a_build(
@@ -562,7 +563,9 @@ class TestOneBuildPerKey:
 
         def _build_in_child(source, options, directory, key):
             built.append(key)
-            return perf_report_cache.write_entry(directory, key, b"{}")
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.write_entry(directory, key, b"{}"), key
+            )
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
         source = _source(tmp_path)
@@ -593,7 +596,7 @@ class TestOneBuildPerKey:
             perf_report_builder._build_slots.cache_clear()
 
         assert built == ["key"]
-        assert zstd.uncompress(results["frame"]) == b"{}"
+        assert zstd.uncompress(results["report"].frame) == b"{}"
 
 
 class TestPrebuild:
@@ -679,7 +682,8 @@ class TestPrebuild:
         self, tmp_path, in_child, monkeypatch
     ):
         def _build_in_child(source, options, directory, key):
-            return perf_report_cache.write_entry(directory, key, b'{"prebuilt":true}')
+            frame = perf_report_cache.write_entry(directory, key, b'{"prebuilt":true}')
+            return perf_report_cache.ReportFrame(frame, key)
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
         directory = tmp_path / "cache"
@@ -747,7 +751,9 @@ def child_builds(monkeypatch):
         events.append(("start", key))
         releases.setdefault(key, threading.Event()).wait(BACKGROUND_DEADLINE_SECONDS)
         events.append(("end", key))
-        return perf_report_cache.write_entry(directory, key, b"{}")
+        return perf_report_cache.ReportFrame(
+            perf_report_cache.write_entry(directory, key, b"{}"), key
+        )
 
     monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
 
@@ -833,7 +839,7 @@ class TestSharedLockFile:
             other, results = _request(source, directory, elsewhere)
             other.join(BACKGROUND_DEADLINE_SECONDS)
 
-            assert zstd.uncompress(results["frame"]) == b"{}"
+            assert zstd.uncompress(results["report"].frame) == b"{}"
         finally:
             release(waiting)
             os.close(descriptor)
@@ -864,7 +870,7 @@ class TestSharedLockFile:
 
         # Waited 3 settles in all, past the 2 a single build may hold it.
         assert "error" not in results
-        assert zstd.uncompress(results["frame"]) == b"{}"
+        assert zstd.uncompress(results["report"].frame) == b"{}"
 
     def test_the_wait_restarts_when_another_build_of_the_same_report_takes_it(
         self, tmp_path, monkeypatch, one_slot, child_builds
@@ -890,7 +896,7 @@ class TestSharedLockFile:
             waiter.join(BACKGROUND_DEADLINE_SECONDS)
 
         assert "error" not in results
-        assert zstd.uncompress(results["frame"]) == b"{}"
+        assert zstd.uncompress(results["report"].frame) == b"{}"
 
     def test_a_wait_on_another_report_says_so(self, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(
@@ -917,18 +923,9 @@ class TestSharedLockFile:
 
 
 def test_the_linked_view_is_what_the_route_parses_from_the_spa(
-    client, app, tmp_path, monkeypatch
+    client, app, tmp_path, captured_report_kwargs
 ):
     """The query the SPA sends with no filter touched, as axios serialises it."""
-    captured = {}
-
-    def _capture(instance, cache_directory=None, **kwargs):
-        captured.update(kwargs)
-        return b"{}"
-
-    monkeypatch.setattr(
-        OpsPerformanceReportQueries, "generate_report_json", staticmethod(_capture)
-    )
     instance_id = _mounted(app, tmp_path)
 
     client.get(
@@ -942,7 +939,7 @@ def test_the_linked_view_is_what_the_route_parses_from_the_spa(
         },
     )
 
-    assert OpsPerformanceReportQueries._report_options(**captured) == (
+    assert OpsPerformanceReportQueries._report_options(**captured_report_kwargs) == (
         LINKED_VIEW_OPTIONS
     )
 

@@ -13,7 +13,6 @@ notices; these tests are what a scripted caller has instead.
 
 import orjson
 import pytest
-from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 
@@ -46,28 +45,6 @@ def performance_instance(app, tmp_path):
         db.session.commit()
 
     return instance_id
-
-
-@pytest.fixture
-def captured_report_kwargs(monkeypatch):
-    """Capture what the view passes on, rather than generating a report from fixtures.
-
-    The parsing is the contract under test; whether tt-perf-report then produces the
-    right rows is ``test_perf_report.py``'s job.
-    """
-    captured = {}
-
-    def _fake_generate_report_json(instance, **kwargs):
-        captured.update(kwargs)
-        return orjson.dumps({"report": []})
-
-    monkeypatch.setattr(
-        OpsPerformanceReportQueries,
-        "generate_report_json",
-        staticmethod(_fake_generate_report_json),
-    )
-
-    return captured
 
 
 @pytest.mark.parametrize("param", sorted(BOOLEAN_PARAMS))

@@ -41,6 +41,7 @@ from ttnn_visualizer.exceptions import (
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
+    ReportFrame,
     compress_report,
     entry_key,
     read_entry,
@@ -121,7 +122,7 @@ class _Flight:
     """One build of a key, which every request for that key waits on."""
 
     done: threading.Event
-    frame: Optional[bytes] = None
+    report: Optional[ReportFrame] = None
     error: Optional[BaseException] = None
 
 
@@ -142,17 +143,17 @@ def report_frame(
     directory: Path,
     key: str,
     build_inline: InlineBuild,
-) -> bytes:
+) -> ReportFrame:
     """The report as a zstd frame: the stored entry, or one built once for `key`.
 
     `options` is the report's options dataclass. `build_inline` builds it in this
     process, for a CSV too small to be worth a child. A degraded report is returned
-    but never stored; a failed build raises the same exception to every request
-    waiting on it.
+    with no key and never stored; a failed build raises the same exception to every
+    request waiting on it.
     """
     frame = read_entry(directory, key)
     if frame is not None:
-        return frame
+        return ReportFrame(frame, key)
 
     with _flights_lock:
         flight = _flights_by_key.get(key)
@@ -164,14 +165,14 @@ def report_frame(
         flight.done.wait()
         if flight.error is not None:
             raise flight.error
-        assert flight.frame is not None
-        return flight.frame
+        assert flight.report is not None
+        return flight.report
 
     try:
-        flight.frame = _build_once_across_workers(
+        flight.report = _build_once_across_workers(
             source, options, directory, key, build_inline
         )
-        return flight.frame
+        return flight.report
     except BaseException as error:
         flight.error = error
         raise
@@ -215,17 +216,17 @@ def _build_once_across_workers(
     directory: Path,
     key: str,
     build_inline: InlineBuild,
-) -> bytes:
+) -> ReportFrame:
     if source.size < MAX_INLINE_REPORT_CSV_BYTES:
         with _cross_worker_lock(directory, key):
             # Another worker may have stored it while this one waited for the lock.
             frame = read_entry(directory, key)
             if frame is not None:
-                return frame
+                return ReportFrame(frame, key)
             report_json, healthy = build_inline()
             if healthy:
-                return write_entry(directory, key, report_json)
-            return compress_report(report_json)
+                return ReportFrame(write_entry(directory, key, report_json), key)
+            return ReportFrame(compress_report(report_json), None)
 
     # A worker holds a slot only with the lock, and the lock only while it builds:
     # it waits for each holding neither, so waiting on another key's build in the
@@ -235,7 +236,7 @@ def _build_once_across_workers(
         with _cross_worker_lock(directory, key):
             frame = read_entry(directory, key)
             if frame is not None:
-                return frame
+                return ReportFrame(frame, key)
             if slots.acquire(blocking=False):
                 try:
                     return _build_in_child(source, options, directory, key)
@@ -335,7 +336,7 @@ def build_lock_path(directory: Path, key: str) -> Path:
 
 def _build_in_child(
     source: FileSource, options: Any, directory: Path, key: str
-) -> bytes:
+) -> ReportFrame:
     workspace = _new_workspace(directory)
     try:
         command = [
@@ -408,7 +409,8 @@ def _build_in_child(
         if outcome == _Outcome.DATA_FORMAT:
             # The subclass stays in the child; every one is a 422 with its message.
             raise DataFormatError(result["message"])
-        return (workspace / _FRAME_FILE_NAME).read_bytes()
+        frame = (workspace / _FRAME_FILE_NAME).read_bytes()
+        return ReportFrame(frame, key if result["healthy"] else None)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -496,7 +498,7 @@ def _build(args: argparse.Namespace) -> int:
 
     source = FileSource(**orjson.loads(args.source))
     options = report_options(orjson.loads(args.options))
-    result: Dict[str, str]
+    result: Dict[str, Any]
     if entry_key(source, options) != args.key:
         # An in-place upgrade since the parent started: this interpreter loaded
         # other code, whose report must not be stored under the parent's key.
@@ -515,7 +517,7 @@ def _build(args: argparse.Namespace) -> int:
         else:
             frame = compress_report(report_json)
         (args.workspace / _FRAME_FILE_NAME).write_bytes(frame)
-        result = {"outcome": _Outcome.OK}
+        result = {"outcome": _Outcome.OK, "healthy": healthy}
 
     (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
     return 0

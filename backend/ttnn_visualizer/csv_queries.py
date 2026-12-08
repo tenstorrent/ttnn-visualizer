@@ -63,7 +63,7 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import is_zstd_trace
 from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
-from ttnn_visualizer.perf_report_cache import discard_entry, entry_key
+from ttnn_visualizer.perf_report_cache import ReportFrame, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
 
 logger = logging.getLogger(__name__)
@@ -2426,39 +2426,41 @@ class OpsPerformanceReportQueries:
         return _generate_performance_report(source, cls._report_options(**kwargs))
 
     @classmethod
-    def generate_report_json(
-        cls, instance, cache_directory: Optional[Path] = None, **kwargs
-    ) -> bytes:
-        """The performance report as JSON, reusing one stored in `cache_directory`.
+    def generate_report_json(cls, instance, **kwargs) -> bytes:
+        """The performance report as JSON, built afresh in this process.
 
-        Without a directory every call builds afresh, in this process. With one, a
-        large CSV builds in a child process, once however many requests want it.
-        A degraded report is served but never stored, and a build that raises
-        stores nothing. #2333
+        Uncached: the route serves reports through `generate_report_frame`.
+        """
+        return build_report_json(
+            cls.report_source(instance), cls._report_options(**kwargs)
+        )[0]
+
+    @classmethod
+    def generate_report_frame(
+        cls, instance, cache_directory: Path, **kwargs
+    ) -> ReportFrame:
+        """The performance report as a zstd frame, stored in `cache_directory`.
+
+        A large CSV builds in a child process, once however many requests want it.
+        A degraded report is served with no key and never stored, and a build that
+        raises stores nothing. The frame is not decoded here, so a damaged entry
+        surfaces in `decoded_report`. #2333
         """
         source = cls.report_source(instance)
         options = cls._report_options(**kwargs)
-        if cache_directory is None:
-            return build_report_json(source, options)[0]
+        return report_frame(
+            source,
+            options,
+            cache_directory,
+            entry_key(source, options),
+            lambda: build_report_json(source, options),
+        )
 
-        directory = cache_directory
-        key = entry_key(source, options)
-
-        def _frame() -> bytes:
-            return report_frame(
-                source,
-                options,
-                directory,
-                key,
-                lambda: build_report_json(source, options),
-            )
-
-        try:
-            return zstd.uncompress(_frame())
-        except zstd.Error:
-            # Only disk damage breaks a stored frame; build it once more.
-            discard_entry(directory, key)
-        return zstd.uncompress(_frame())
+    @classmethod
+    def report_entry_key(cls, instance, **kwargs) -> str:
+        """The key a healthy report of `instance` built with `kwargs` is stored
+        under, without building it: what a client's cached copy is validated by."""
+        return entry_key(cls.report_source(instance), cls._report_options(**kwargs))
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
