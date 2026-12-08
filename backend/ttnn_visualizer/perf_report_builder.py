@@ -65,7 +65,8 @@ MAX_INLINE_REPORT_CSV_BYTES = 2 << 20
 # Builds running in children at once, per worker. Measured peaks are 13-49x the CSV
 # above the child's own ~130 MB of imports: 384-449 MB for 20 MB captures and up to
 # 811 MB for an 18.8 MB one. One at a time keeps a worker's peak where it was when
-# every build ran in the worker; a prebuild takes the same slot.
+# every build ran in the worker. A prebuild takes the slot only while it is free,
+# and a request that needs it stops the prebuild's child.
 MAX_CONCURRENT_REPORT_BUILDS = 1
 
 # A child still running past this is killed. The worker's loop never waits on it
@@ -82,6 +83,21 @@ CHILD_EXIT_GRACE_SECONDS = 10
 
 # What the child exits with when it stops itself at its deadline.
 _PAST_DEADLINE_EXIT_CODE = 124
+
+# What a prebuild's child exits with when a request stopped it for its slot: the
+# parent writes this file into its workspace, which the child checks this often.
+_CANCELLED_EXIT_CODE = 125
+_CANCEL_FILE_NAME = "cancel"
+CANCEL_POLL_SECONDS = 0.1
+
+# Marks a lock file's contents as a failed build's error rather than a holder's tag.
+_FAILED = "failed"
+
+# A child's workspace goes on the cache's disk only with this much free per CSV
+# byte, plus the margin, for tt-perf-report's temporary CSVs and the frame; with
+# less, the system's temporary directory serves.
+WORKSPACE_FREE_BYTES_PER_CSV_BYTE = 4
+WORKSPACE_FREE_MARGIN_BYTES = 64 << 20
 
 # A holder builds for at most MAX_REPORT_BUILD_SECONDS, plus reading and storing.
 # Restarted whenever another build takes the lock file, so it measures one build.
@@ -122,8 +138,18 @@ class _Flight:
     """One build of a key, which every request for that key waits on."""
 
     done: threading.Event
+    # Only a prebuild wants it so far, so it gives way to requests.
+    background: bool = False
+    # Holding a build slot, and so stoppable while `background`.
+    building: bool = False
+    cancelled: bool = False
+    workspace: Optional[Path] = None
     report: Optional[ReportFrame] = None
     error: Optional[BaseException] = None
+
+
+class _PrebuildYielded(Exception):
+    """A prebuild that left the build slot to requests: never shown to anyone."""
 
 
 _flights_by_key: Dict[str, _Flight] = {}
@@ -143,26 +169,39 @@ def report_frame(
     directory: Path,
     key: str,
     build_inline: InlineBuild,
+    background: bool = False,
 ) -> ReportFrame:
     """The report as a zstd frame: the stored entry, or one built once for `key`.
 
     `options` is the report's options dataclass. `build_inline` builds it in this
     process, for a CSV too small to be worth a child. A degraded report is returned
     with no key and never stored; a failed build raises the same exception to every
-    request waiting on it.
+    request waiting on it. `background` is for a prebuild, which never waits on
+    another build and gives way to requests (`_PrebuildYielded`).
     """
-    frame = read_entry(directory, key)
-    if frame is not None:
-        return ReportFrame(frame, key)
+    while True:
+        frame = read_entry(directory, key)
+        if frame is not None:
+            return ReportFrame(frame, key)
 
-    with _flights_lock:
-        flight = _flights_by_key.get(key)
-        is_leader = flight is None
-        if flight is None:
-            flight = _flights_by_key[key] = _Flight(threading.Event())
+        with _flights_lock:
+            flight = _flights_by_key.get(key)
+            is_leader = flight is None
+            if flight is None:
+                flight = _flights_by_key[key] = _Flight(
+                    threading.Event(), background=background
+                )
+            elif not background:
+                # Someone now waits on it, so it builds as a request's would.
+                flight.background = False
 
-    if not is_leader:
+        if is_leader:
+            break
+        if background:
+            raise _PrebuildYielded("it is already building")
         flight.done.wait()
+        if isinstance(flight.error, _PrebuildYielded):
+            continue  # The prebuild gave way before this request joined it.
         if flight.error is not None:
             raise flight.error
         assert flight.report is not None
@@ -201,7 +240,9 @@ def start_prebuild(
 
     def _prebuild() -> None:
         try:
-            report_frame(source, options, directory, key, build_inline)
+            report_frame(source, options, directory, key, build_inline, background=True)
+        except _PrebuildYielded as reason:
+            logger.info("Not prebuilding the report of %s: %s", source.path, reason)
         except Exception:
             logger.exception("Prebuilding the performance report of %s", source.path)
 
@@ -231,6 +272,7 @@ def _build_once_across_workers(
     # A worker holds a slot only with the lock, and the lock only while it builds:
     # it waits for each holding neither, so waiting on another key's build in the
     # same stripe never takes a slot from this worker's other reports.
+    flight = _flights_by_key.get(key)
     slots = _build_slots()
     while True:
         with _cross_worker_lock(directory, key):
@@ -238,13 +280,42 @@ def _build_once_across_workers(
             if frame is not None:
                 return ReportFrame(frame, key)
             if slots.acquire(blocking=False):
+                if flight is not None:
+                    flight.building = True
                 try:
                     return _build_in_child(source, options, directory, key)
                 finally:
+                    if flight is not None:
+                        flight.building = False
                     slots.release()
-        # This worker's slots are busy: wait for one, then try again.
+        # This worker's slots are busy. A prebuild doesn't queue for one; a request
+        # stops any prebuild holding one, then waits for one and tries again.
+        if flight is not None and flight.background:
+            raise _PrebuildYielded("this worker's build slot is busy")
+        _cancel_prebuilds()
         with slots:
             pass
+
+
+def _cancel_prebuilds() -> None:
+    """Stop this worker's prebuilds that hold a build slot, for a request to take."""
+    with _flights_lock:
+        prebuilds = [
+            flight
+            for flight in _flights_by_key.values()
+            if flight.building and flight.background and not flight.cancelled
+        ]
+    for flight in prebuilds:
+        flight.cancelled = True
+        if flight.workspace is not None:
+            _write_cancel_file(flight.workspace)
+
+
+def _write_cancel_file(workspace: Path) -> None:
+    try:
+        (workspace / _CANCEL_FILE_NAME).touch()
+    except OSError:
+        pass  # Its workspace has gone: the child has ended.
 
 
 @contextlib.contextmanager
@@ -257,8 +328,10 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     well past that is a stuck worker: this request fails rather than build beside
     it. The holder writes its `holder_tag` into the file, and the wait restarts
     whenever that changes, so builds one after another, of other keys in the same
-    stripe or retries of this one, never fail it. Where the directory can't be written or there is no `fcntl`, it
-    builds unlocked.
+    stripe or retries of this one, never fail it. A build that fails leaves its
+    error there instead, which a worker that was already waiting for `key` raises
+    without building (see `_raise_shared_failure`). Where the directory can't be
+    written or there is no `fcntl`, it builds unlocked.
 
     The lock is one of `BUILD_LOCK_STRIPES` files, never removed.
     """
@@ -274,6 +347,7 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
         yield
         return
 
+    waiting_since_ns = time.time_ns()
     holder = None
     deadline = 0.0
     try:
@@ -289,11 +363,45 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
                 elif time.monotonic() > deadline:
                     raise _held_too_long(key, holder)
                 time.sleep(CROSS_WORKER_POLL_SECONDS)
-        os.ftruncate(descriptor, 0)
-        os.pwrite(descriptor, holder_tag(key), 0)
-        yield
+        _raise_shared_failure(key, _lock_holder(descriptor), waiting_since_ns)
+        _write_lock_file(descriptor, holder_tag(key))
+        try:
+            yield
+        except PerformanceReportBuildFailed as error:
+            _write_lock_file(descriptor, _failure_record(key, error.reason))
+            raise
     finally:
         os.close(descriptor)
+
+
+def _write_lock_file(descriptor: int, contents: bytes) -> None:
+    # Only waiters read it, for their deadline and messages; a full disk mustn't
+    # fail the build that holds the lock.
+    try:
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, contents, 0)
+    except OSError:
+        pass
+
+
+def _failure_record(key: str, reason: str) -> bytes:
+    return f"{key} {_FAILED} {time.time_ns()} {reason}".encode()
+
+
+def _raise_shared_failure(key: str, contents: str, waiting_since_ns: int) -> None:
+    """Raise the error a build of `key` failed with while this worker waited for it.
+
+    Workers waiting on that build would each build it again, each waiting through
+    the others' retries: with N workers a hung report took N times its deadline to
+    fail. They fail with its error at once instead. A request that arrives after
+    the failure builds afresh, so a transient one isn't repeated.
+    """
+    failed_key, marker, failed_ns, reason = (contents.split(" ", 3) + [""] * 4)[:4]
+    if failed_key != key or marker != _FAILED or not failed_ns.isdigit():
+        return
+    if int(failed_ns) >= waiting_since_ns:
+        logger.error("Not building %s again: it failed while this worker waited", key)
+        raise PerformanceReportBuildFailed(reason)
 
 
 def holder_tag(key: str) -> bytes:
@@ -308,7 +416,7 @@ def holder_tag(key: str) -> bytes:
 def _lock_holder(descriptor: int) -> str:
     """The tag of the build holding a lock file, as it wrote it; "" if none."""
     try:
-        return os.pread(descriptor, 256, 0).decode(errors="replace")
+        return os.pread(descriptor, 1024, 0).decode(errors="replace")
     except OSError:
         return ""
 
@@ -337,8 +445,13 @@ def build_lock_path(directory: Path, key: str) -> Path:
 def _build_in_child(
     source: FileSource, options: Any, directory: Path, key: str
 ) -> ReportFrame:
-    workspace = _new_workspace(directory)
+    workspace = _new_workspace(directory, source.size)
+    flight = _flights_by_key.get(key)
     try:
+        if flight is not None:
+            flight.workspace = workspace
+            if flight.cancelled:
+                raise _PrebuildYielded("a request needed its build slot")
         command = [
             sys.executable,
             "-m",
@@ -376,6 +489,8 @@ def _build_in_child(
             _past_deadline(source, stderr_path)
         if completed.returncode == _PAST_DEADLINE_EXIT_CODE:
             _past_deadline(source, stderr_path)
+        if completed.returncode == _CANCELLED_EXIT_CODE:
+            raise _PrebuildYielded("a request needed its build slot")
 
         stderr_tail = _tail(stderr_path)
         if completed.returncode != 0:
@@ -436,20 +551,26 @@ def _tail(path: Path) -> str:
         return ""
 
 
-def _new_workspace(directory: Path) -> Path:
-    """A fresh workspace for one child, after removing any a dead worker left.
+def _new_workspace(directory: Path, csv_bytes: int) -> Path:
+    """A fresh workspace for a child building a `csv_bytes` CSV, after removing any
+    a dead worker left.
 
     Under the cache directory, where a worker that died mid-build left its child's
-    frame; in the system's temporary directory if that can't be written, including
-    a `builds` directory made while it could and since made read-only.
+    frame. In the system's temporary directory if that can't be written, including
+    a `builds` directory made while it could and since made read-only, or if its
+    disk is nearly full: a directory can be made there with no room for the child's
+    files, which would fail the build rather than only its entry.
     """
     parent = directory / WORKSPACE_DIRECTORY_NAME
+    needed = WORKSPACE_FREE_BYTES_PER_CSV_BYTE * csv_bytes + WORKSPACE_FREE_MARGIN_BYTES
     try:
         parent.mkdir(parents=True, exist_ok=True)
         _remove_abandoned_workspaces(parent)
-        return Path(tempfile.mkdtemp(prefix="perf-report-build-", dir=parent))
+        if shutil.disk_usage(parent).free >= needed:
+            return Path(tempfile.mkdtemp(prefix="perf-report-build-", dir=parent))
     except OSError:
-        return Path(tempfile.mkdtemp(prefix="perf-report-build-"))
+        pass
+    return Path(tempfile.mkdtemp(prefix="perf-report-build-"))
 
 
 def _remove_abandoned_workspaces(parent: Path) -> None:
@@ -485,11 +606,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         deadline.daemon = True
         deadline.start()
+    finished = threading.Event()
+    watcher = threading.Thread(
+        target=_exit_when_cancelled, args=(args.workspace, finished), daemon=True
+    )
+    watcher.start()
     try:
         return _build(args)
     finally:
+        finished.set()
         if deadline is not None:
             deadline.cancel()
+
+
+def _exit_when_cancelled(workspace: Path, finished: threading.Event) -> None:
+    """Exit as soon as the parent cancels this build, until it has finished."""
+    while not finished.wait(CANCEL_POLL_SECONDS):
+        if (workspace / _CANCEL_FILE_NAME).exists():
+            os._exit(_CANCELLED_EXIT_CODE)
 
 
 def _build(args: argparse.Namespace) -> int:

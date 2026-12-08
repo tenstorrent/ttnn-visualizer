@@ -7,11 +7,13 @@
 import dataclasses
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
 
 import orjson
@@ -336,7 +338,7 @@ def test_an_abandoned_workspace_is_removed_and_a_live_one_kept(tmp_path):
     recent = time.time() - limit - 1
     os.utime(live, (recent, recent))
 
-    fresh = perf_report_builder._new_workspace(directory)
+    fresh = perf_report_builder._new_workspace(directory, csv_bytes=0)
 
     assert sorted(path.name for path in workspaces.iterdir()) == sorted(
         [live.name, fresh.name]
@@ -361,9 +363,48 @@ def test_a_workspace_is_made_elsewhere_when_builds_cannot_take_one(
 
     monkeypatch.setattr(perf_report_builder.tempfile, "mkdtemp", _mkdtemp)
 
-    workspace = perf_report_builder._new_workspace(directory)
+    workspace = perf_report_builder._new_workspace(directory, csv_bytes=0)
 
     assert workspace.parent == elsewhere
+
+
+def test_a_workspace_is_made_elsewhere_on_a_nearly_full_disk(tmp_path, monkeypatch):
+    """A directory can still be made on a full disk, with no room for the child's
+    files, which would then fail the build rather than only its entry."""
+    directory = tmp_path / "cache"
+    workspaces = directory / perf_report_builder.WORKSPACE_DIRECTORY_NAME
+    csv_bytes = 10 << 20
+    needed = (
+        perf_report_builder.WORKSPACE_FREE_BYTES_PER_CSV_BYTE * csv_bytes
+        + perf_report_builder.WORKSPACE_FREE_MARGIN_BYTES
+    )
+    free = {"bytes": needed - 1}
+    monkeypatch.setattr(
+        perf_report_builder.shutil,
+        "disk_usage",
+        lambda path: types.SimpleNamespace(free=free["bytes"]),
+    )
+
+    elsewhere = perf_report_builder._new_workspace(directory, csv_bytes)
+    free["bytes"] = needed
+    beside_the_cache = perf_report_builder._new_workspace(directory, csv_bytes)
+
+    try:
+        assert elsewhere.parent != workspaces
+        assert beside_the_cache.parent == workspaces
+    finally:
+        shutil.rmtree(elsewhere, ignore_errors=True)
+
+
+def test_only_the_tail_of_a_childs_stderr_is_read(tmp_path):
+    limit = perf_report_builder.MAX_LOGGED_CHILD_STDERR_BYTES
+    stderr = tmp_path / "stderr.log"
+    stderr.write_bytes(b"a" * (10 * limit) + b"the end")
+
+    tail = perf_report_builder._tail(stderr)
+
+    assert len(tail) == limit
+    assert tail.endswith("the end")
 
 
 def _source(tmp_path):
@@ -734,8 +775,8 @@ def _write_holder(descriptor, holder):
 
 
 @pytest.fixture
-def one_slot(monkeypatch, in_child):
-    monkeypatch.setattr(perf_report_builder, "MAX_CONCURRENT_REPORT_BUILDS", 1)
+def one_slot(in_child):
+    """The default: one child build per worker, which these tests rely on."""
     perf_report_builder._build_slots.cache_clear()
     yield
     perf_report_builder._build_slots.cache_clear()
@@ -921,6 +962,275 @@ class TestSharedLockFile:
             os.close(descriptor)
         assert f"A build of {holder}" in caplog.text
 
+    def test_a_wait_on_another_build_of_the_same_report_says_so(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_LOCK_WAIT_SECONDS", SETTLE_SECONDS
+        )
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        descriptor = _hold_lock(directory, "key")
+        try:
+            with pytest.raises(
+                PerformanceReportBuildFailed, match="another build of it"
+            ):
+                perf_report_builder.report_frame(
+                    _source(tmp_path),
+                    LINKED_VIEW_OPTIONS,
+                    directory,
+                    "key",
+                    lambda: (b"{}", True),
+                )
+        finally:
+            os.close(descriptor)
+        assert "Another build of key held its lock too long" in caplog.text
+
+    def test_holders_one_after_another_restart_the_wait_by_their_own_tags(
+        self, tmp_path, monkeypatch
+    ):
+        """Real holders, not a test's tag: each build writes its own."""
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_LOCK_WAIT_SECONDS", 2 * SETTLE_SECONDS
+        )
+        # Often enough to see the second tag in time, seldom enough that the waiter
+        # rarely lands in the moment between the two holders.
+        monkeypatch.setattr(perf_report_builder, "CROSS_WORKER_POLL_SECONDS", 0.05)
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        (first, second, waiting), _ = _keys_by_stripe(directory, 3)
+        held = threading.Event()
+
+        def _one_build_after_another():
+            with perf_report_builder._cross_worker_lock(directory, first):
+                held.set()
+                time.sleep(1.5 * SETTLE_SECONDS)
+            with perf_report_builder._cross_worker_lock(directory, second):
+                time.sleep(1.5 * SETTLE_SECONDS)
+
+        holders = threading.Thread(target=_one_build_after_another)
+        holders.start()
+        held.wait(BACKGROUND_DEADLINE_SECONDS)
+
+        def _wait():
+            with perf_report_builder._cross_worker_lock(directory, waiting):
+                return "held"
+
+        waiter, results = _in_thread(_wait)
+        holders.join(BACKGROUND_DEADLINE_SECONDS)
+        waiter.join(BACKGROUND_DEADLINE_SECONDS)
+
+        # 3 settles of builds in all, past the 2 one build may hold it.
+        assert results == {"report": "held"}
+
+    def test_a_lock_file_that_cannot_be_written_still_builds(
+        self, tmp_path, monkeypatch
+    ):
+        """A full disk costs a waiter its holder's tag, never the build."""
+
+        def _full(*args):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(perf_report_builder.os, "pwrite", _full)
+
+        report = perf_report_builder.report_frame(
+            _source(tmp_path),
+            LINKED_VIEW_OPTIONS,
+            tmp_path / "cache",
+            "key",
+            lambda: (b"{}", False),
+        )
+
+        assert zstd.uncompress(report.frame) == b"{}"
+
+
+@pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+class TestSharedFailure:
+    @pytest.fixture
+    def failing_builds(self, monkeypatch, in_child):
+        calls = []
+
+        def _build_in_child(source, options, directory, key):
+            calls.append(key)
+            time.sleep(2 * SETTLE_SECONDS)
+            raise PerformanceReportBuildFailed("exited with 1")
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+        return calls
+
+    @staticmethod
+    def _worker(tmp_path):
+        """One worker's build of "key": each its own, past this process's flight."""
+        return lambda: perf_report_builder._build_once_across_workers(
+            _source(tmp_path),
+            LINKED_VIEW_OPTIONS,
+            tmp_path / "cache",
+            "key",
+            lambda: (b"", True),
+        )
+
+    def test_a_worker_waiting_on_a_failed_build_fails_with_it(
+        self, tmp_path, failing_builds
+    ):
+        first, first_results = _in_thread(self._worker(tmp_path))
+        time.sleep(SETTLE_SECONDS)
+        second, second_results = _in_thread(self._worker(tmp_path))
+        first.join(BACKGROUND_DEADLINE_SECONDS)
+        second.join(BACKGROUND_DEADLINE_SECONDS)
+
+        assert failing_builds == ["key"]
+        assert isinstance(second_results["error"], PerformanceReportBuildFailed)
+        assert str(second_results["error"]) == str(first_results["error"])
+
+    def test_a_request_after_a_failure_builds_again(self, tmp_path, failing_builds):
+        """A transient failure isn't repeated to someone who asks again."""
+        for _ in range(2):
+            with pytest.raises(PerformanceReportBuildFailed):
+                self._worker(tmp_path)()
+
+        assert failing_builds == ["key", "key"]
+
+
+def _fake_children(monkeypatch, behaviours):
+    """Children faked by key: each behaviour gets the workspace and returns the exit
+    code; a key with none, or 0, builds a healthy report."""
+    runs = []
+
+    def _run(command, **kwargs):
+        key = command[command.index("--key") + 1]
+        workspace = Path(command[command.index("--workspace") + 1])
+        runs.append(key)
+        code = behaviours.get(key, lambda workspace: 0)(workspace)
+        if code == 0:
+            (workspace / "report.json.zst").write_bytes(zstd.compress(b"{}"))
+            (workspace / "result.json").write_bytes(b'{"outcome":"ok","healthy":true}')
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(perf_report_builder.subprocess, "run", _run)
+    return runs
+
+
+def _until(condition):
+    deadline = time.monotonic() + BACKGROUND_DEADLINE_SECONDS
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def _until_cancelled(workspace):
+    """A child that builds until its parent cancels it."""
+    deadline = time.monotonic() + BACKGROUND_DEADLINE_SECONDS
+    while time.monotonic() < deadline:
+        if (workspace / "cancel").exists():
+            return 125
+        time.sleep(0.01)
+    return 0
+
+
+class TestPrebuildsGiveWay:
+    def _prebuild(self, source, directory, key):
+        return perf_report_builder.start_prebuild(
+            source, LINKED_VIEW_OPTIONS, directory, key, lambda: (b"", True)
+        )
+
+    def test_a_request_stops_a_prebuild_holding_the_slot(
+        self, tmp_path, monkeypatch, one_slot, caplog
+    ):
+        directory = tmp_path / "cache"
+        source = _source(tmp_path)
+        (prebuilt, *_), requested = _keys_by_stripe(directory, 1)
+        runs = _fake_children(monkeypatch, {prebuilt: _until_cancelled})
+
+        with caplog.at_level(logging.INFO):
+            assert self._prebuild(source, directory, prebuilt)
+            _until(lambda: runs == [prebuilt])
+            report = perf_report_builder.report_frame(
+                source, LINKED_VIEW_OPTIONS, directory, requested, lambda: (b"", True)
+            )
+            _until(lambda: "Not prebuilding" in caplog.text)
+
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert runs == [prebuilt, requested]
+        assert "a request needed its build slot" in caplog.text
+
+    def test_a_prebuild_does_not_queue_for_a_busy_slot(
+        self, tmp_path, monkeypatch, one_slot, caplog
+    ):
+        runs = _fake_children(monkeypatch, {})
+        slots = perf_report_builder._build_slots()
+        slots.acquire()
+        try:
+            with caplog.at_level(logging.INFO):
+                assert self._prebuild(_source(tmp_path), tmp_path / "cache", "key")
+                _until(lambda: "slot is busy" in caplog.text)
+        finally:
+            slots.release()
+        time.sleep(SETTLE_SECONDS)
+
+        assert runs == []
+        assert perf_report_builder._flights_by_key == {}
+
+    def test_a_prebuild_someone_waits_on_is_not_stopped(
+        self, tmp_path, monkeypatch, one_slot
+    ):
+        directory = tmp_path / "cache"
+        source = _source(tmp_path)
+        (opened, *_), other = _keys_by_stripe(directory, 1)
+        release = threading.Event()
+
+        def _until_released(workspace):
+            release.wait(BACKGROUND_DEADLINE_SECONDS)
+            return 125 if (workspace / "cancel").exists() else 0
+
+        runs = _fake_children(monkeypatch, {opened: _until_released})
+        assert self._prebuild(source, directory, opened)
+        _until(lambda: runs == [opened])
+        waiting, waiting_results = _request(source, directory, opened)
+        time.sleep(SETTLE_SECONDS)
+        queued, queued_results = _request(source, directory, other)
+        time.sleep(SETTLE_SECONDS)
+
+        assert runs == [opened]
+        release.set()
+        waiting.join(BACKGROUND_DEADLINE_SECONDS)
+        queued.join(BACKGROUND_DEADLINE_SECONDS)
+        assert zstd.uncompress(waiting_results["report"].frame) == b"{}"
+        assert zstd.uncompress(queued_results["report"].frame) == b"{}"
+        assert runs == [opened, other]
+
+
+def test_a_child_exits_once_its_parent_cancels_it(tmp_path):
+    source = _source(tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "cancel").touch()
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            perf_report_builder.__name__,
+            "--source",
+            orjson.dumps(dataclasses.asdict(source)).decode(),
+            "--options",
+            orjson.dumps(dataclasses.asdict(LINKED_VIEW_OPTIONS)).decode(),
+            "--cache-directory",
+            str(tmp_path / "cache"),
+            "--key",
+            perf_report_cache.entry_key(source, LINKED_VIEW_OPTIONS),
+            "--workspace",
+            str(workspace),
+            "--deadline-seconds",
+            "60",
+        ],
+        capture_output=True,
+        timeout=BACKGROUND_DEADLINE_SECONDS,
+        check=False,
+    )
+
+    assert completed.returncode == 125, completed.stderr.decode()[-4000:]
+    assert not (workspace / "result.json").exists()
+
 
 def test_the_linked_view_is_what_the_route_parses_from_the_spa(
     client, app, tmp_path, captured_report_kwargs
@@ -954,7 +1264,6 @@ monkey.patch_all()
 
 import json
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -967,7 +1276,6 @@ from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
 
 root = Path(sys.argv[1])
 perf_report_builder.MAX_INLINE_REPORT_CSV_BYTES = 0
-perf_report_builder.MAX_CONCURRENT_REPORT_BUILDS = 1
 first = FileSource.at(write_ops_perf(root / "first", smoke_rows()))
 second = FileSource.at(write_ops_perf(root / "second", smoke_rows()[:-1]))
 

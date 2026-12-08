@@ -297,6 +297,8 @@ class PerformanceReportBuildFailed(Exception):
 
     def __init__(self, reason: str):
         super().__init__(f"The performance report could not be built: it {reason}")
+        # What another worker's waiter repeats, through the lock file. #2600
+        self.reason = reason
 
 
 class InvalidSignpostRange(ValueError):
