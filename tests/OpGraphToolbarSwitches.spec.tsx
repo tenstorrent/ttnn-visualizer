@@ -762,6 +762,62 @@ describe('keyboard focus (#2466)', () => {
         expect(document.body).toHaveFocus();
     });
 
+    it('gives focus back to the same control after a second build', () => {
+        const options = { status: PerfOverlayStatus.READY };
+        const { rerender } = renderToolbar(options);
+        hideDeallocateSwitch().focus();
+
+        startSlowBuild(rerender, options);
+        rerender(toolbarElement(options));
+        startSlowBuild(rerender, options);
+        rerender(toolbarElement(options));
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    // Where the browser takes focus off the disabled control only after the toolbar has let it go.
+    describe('when the disabled control blurs after its hold has ended', () => {
+        it('leaves focus on the page when a control let go of with no build running is enabled again', () => {
+            const options = { status: PerfOverlayStatus.READY, selectedOperationId: 2, previousOperationId: 1 };
+            const { rerender } = renderToolbar(options);
+            pressEnterOnBlueprintButton(screen.getByRole('button', { name: 'Go to previous operation 1' }));
+
+            // Previous disables itself on the first operation and has no partner, so the hold ends at once.
+            rerender(toolbarElement({ ...options, selectedOperationId: 1, previousOperationId: null }));
+            dropFocusFromUnfocusable();
+            rerender(toolbarElement(options));
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page when a click mid-build cancelled the hold', () => {
+            const options = { status: PerfOverlayStatus.READY };
+            const { rerender } = renderToolbar(options);
+            hideDeallocateSwitch().focus();
+            rerender(toolbarElement({ ...options, isDisabled: true }));
+
+            fireEvent.pointerDown(document.body);
+            dropFocusFromUnfocusable();
+            rerender(toolbarElement(options));
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page when the toolbar renders between the click and the blur', () => {
+            const options = { status: PerfOverlayStatus.READY };
+            const { rerender } = renderToolbar(options);
+            hideDeallocateSwitch().focus();
+            rerender(toolbarElement({ ...options, isDisabled: true }));
+
+            fireEvent.pointerDown(document.body);
+            rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 }));
+            dropFocusFromUnfocusable();
+            rerender(toolbarElement(options));
+
+            expect(document.body).toHaveFocus();
+        });
+    });
+
     it('keeps every control from acting mid-build, the one holding focus included', () => {
         const onGroupingChange = vi.fn();
         const onCollapseAllBlocks = vi.fn();
