@@ -88,6 +88,8 @@ export const HARDWARE_COUNTER_ABSENCE_LABELS: Record<HardwareCounterAbsence, str
 export const HARDWARE_COUNTERS_SWITCH_LABEL = 'Hardware counters';
 export const HARDWARE_COUNTERS_SWITCH_HINT =
     "Each unit's average utilization across an operation's cores, from tt-metal's hardware counters";
+export const HARDWARE_COUNTER_TRIGGER_TITLE =
+    'How busy each unit was and where each thread stalled, from hardware counters';
 export const NO_HARDWARE_COUNTERS_HINT = `This report has no hardware counter columns. ${getHardwareCounterCaptureAdvice((fragment) => fragment).join('')}`;
 
 const UNIT_NAMES = Object.values(HARDWARE_COUNTER_UNIT_LABELS);

@@ -30,11 +30,20 @@ import {
 } from '../src/functions/hardwareCounters';
 import { getEligiblePerfColumns } from '../src/functions/perfTableColumns';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
+import {
+    useGetNPEManifest,
+    useOpToPerfIdFiltered,
+    useOperationHardwareCounters,
+    useOperationSummaries,
+    usePerfMeta,
+} from '../src/hooks/useAPI';
+import { OperationHardwareCounters } from '../src/model/HardwareCounters';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { comparisonPerformanceReportListAtom, isStackedViewAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
+import { NO_COMPUTE_KERNEL_STALLS } from './helpers/pipelineStallFixtures';
+import { openPopover } from './helpers/testForPortal';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 
@@ -46,6 +55,7 @@ vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
+    useOperationHardwareCounters: vi.fn(),
     useOperationSummaries: vi.fn(),
     useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
@@ -228,12 +238,20 @@ describe('PerformanceReport hardware counters switch', () => {
         comparisonData?: TypedPerfTableRow[][];
         comparisonReports?: string[];
         isStackedView?: boolean;
+        hasActiveReportCounters?: boolean;
+        isActiveReportMultiDevice?: boolean;
     }
 
     const renderReport = (
         data: TypedPerfTableRow[],
         hasHardwareCounters = true,
-        { comparisonData = [], comparisonReports, isStackedView = false }: ReportOptions = {},
+        {
+            comparisonData = [],
+            comparisonReports,
+            isStackedView = false,
+            hasActiveReportCounters = false,
+            isActiveReportMultiDevice = false,
+        }: ReportOptions = {},
     ) => {
         const initialAtomValues: AtomProviderInitialValues = [[isStackedViewAtom, isStackedView]];
 
@@ -250,6 +268,8 @@ describe('PerformanceReport hardware counters switch', () => {
                     comparisonStackedData={[]}
                     maxCores={DEFAULT_MAX_CORES}
                     hasHardwareCounters={hasHardwareCounters}
+                    hasActiveReportCounters={hasActiveReportCounters}
+                    isActiveReportMultiDevice={isActiveReportMultiDevice}
                     hasLinkedOperations={false}
                 />
             </TestProviders>,
@@ -340,5 +360,74 @@ describe('PerformanceReport hardware counters switch', () => {
         expect(screen.getByRole('tab', { name: COMPARISON_REPORT })).toHaveAttribute('aria-selected', 'true');
         expect(hardwareCounterHeaders()).toEqual(['HW FPU', 'HW SFPU', 'HW MATH', 'HW FPU Full Grid']);
         expect(columnCells('HW FPU')).toEqual(['50%', '9.4%']);
+    });
+
+    const countersTriggers = () => screen.queryAllByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
+
+    // Only the panel's heading is read here: the device it names.
+    const DEVICE_1_COUNTERS = {
+        perf_id: 1,
+        has_counters: true,
+        op_has_counters: false,
+        architecture: null,
+        device_id: 1,
+        has_compute_kernel: false,
+        units: [],
+        full_grid: [],
+        families: [],
+        performance_model: { fpu_util: null },
+        stalls: NO_COMPUTE_KERNEL_STALLS,
+    } satisfies OperationHardwareCounters;
+
+    it("offers each row's counters from the active report's own flag, whether or not the switch is on", () => {
+        renderReport([counted, uncounted], true, { hasActiveReportCounters: true });
+
+        expect(screen.getByLabelText(SWITCH_LABEL)).toHaveProperty('checked', false);
+        expect(countersTriggers()).toHaveLength(2);
+    });
+
+    it('offers no row its counters when only a comparison report has them', () => {
+        renderReport([plain], true, { comparisonData: [[counted]] });
+
+        expect(countersTriggers()).toEqual([]);
+    });
+
+    it("offers them on a comparison report's tab only on the active report's rows", () => {
+        renderReport([counted], true, {
+            comparisonData: [[busier]],
+            comparisonReports: [COMPARISON_REPORT],
+            hasActiveReportCounters: true,
+        });
+
+        fireEvent.click(screen.getByRole('tab', { name: COMPARISON_REPORT }));
+
+        expect(countersTriggers()).toHaveLength(1);
+        expect(countersTriggers()[0].closest('tr')).toHaveClass('comparison-row');
+    });
+
+    it.each([
+        { tab: "the active report's tab", isComparisonTab: false },
+        { tab: "a comparison report's tab", isComparisonTab: true },
+    ])("names the device of a row's counters on a report of several devices, on $tab", async ({ isComparisonTab }) => {
+        (useOperationHardwareCounters as Mock).mockReturnValue({
+            data: DEVICE_1_COUNTERS,
+            error: null,
+            isLoading: false,
+        });
+        renderReport([counted], true, {
+            comparisonData: [[busier]],
+            comparisonReports: [COMPARISON_REPORT],
+            hasActiveReportCounters: true,
+            isActiveReportMultiDevice: true,
+        });
+
+        if (isComparisonTab) {
+            fireEvent.click(screen.getByRole('tab', { name: COMPARISON_REPORT }));
+        }
+
+        await openPopover(screen.getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER));
+
+        expect(await screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
+        expect(useOperationHardwareCounters).toHaveBeenLastCalledWith(counted.id);
     });
 });

@@ -148,6 +148,8 @@ export default function Performance() {
         () => !!data?.has_hardware_counters || !!comparisonData?.some((report) => report?.has_hardware_counters),
         [data, comparisonData],
     );
+    const hasActiveReportCounters = data?.has_hardware_counters === true;
+    const isActiveReportMultiDevice = (data?.device_count ?? 0) > 1;
     // Reports asked for a signpost range they hold no signposts for come back whole,
     // so their figures are not the window's: name each one rather than let them pass
     // for it. A comparison report captured without signposts is the usual case.
@@ -497,6 +499,8 @@ export default function Performance() {
                             comparisonMaxCores={comparisonMaxCores}
                             allocationFailureListings={allocationFailureListings}
                             hasHardwareCounters={hasHardwareCounters}
+                            hasActiveReportCounters={hasActiveReportCounters}
+                            isActiveReportMultiDevice={isActiveReportMultiDevice}
                             hasLinkedOperations={perfTableOpIdsMap.length > 0}
                         />
                     }

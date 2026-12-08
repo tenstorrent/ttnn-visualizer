@@ -617,6 +617,20 @@ describe('HardwareCounterPanel', () => {
         expect(screen.getByText(/Each bar/)).toHaveTextContent('lowest-numbered device for an all-gather');
     });
 
+    it("names the device but no merge on a row the table shows unmerged, which is that device's own", () => {
+        render(
+            <HardwareCounterPanel
+                counters={{ ...MATMUL, device_id: 1 }}
+                isMultiDevice
+                isMergedRow={false}
+            />,
+        );
+
+        expect(screen.getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
+        expect(screen.getByText(/Each bar/)).toHaveTextContent('across the cores of device 1');
+        expect(screen.getByText(/Each bar/)).not.toHaveTextContent('merges');
+    });
+
     it('names no device on a single-device report', () => {
         renderPanel(MATMUL);
 

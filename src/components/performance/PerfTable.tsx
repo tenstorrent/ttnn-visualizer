@@ -29,6 +29,8 @@ import { formatPercentage, formatSize } from '../../functions/math';
 import { formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
+import { isMissingPerfRow } from '../../functions/normalisePerformanceData';
+import { HARDWARE_COUNTER_TRIGGER_TITLE } from '../../definitions/HardwareCounters';
 import { useGetNPEManifest, useOpToPerfIdFiltered } from '../../hooks/useAPI';
 import useOperationLabels from '../../hooks/useOperationLabels';
 import { OperationLabelSource } from '../../functions/stackTraceSource';
@@ -44,6 +46,7 @@ import PerfTableSkeleton from './PerfTableSkeleton';
 import SortableHeaderLabel from './SortableHeaderLabel';
 import PerfTensorDrawer from './PerfTensorDrawer';
 import PerfTableToolbar from './PerfTableToolbar';
+import { HardwareCounterPopover } from '../operation-details/DeviceOperationUtilization';
 import { recordDrilldownOpened } from '../../functions/surfaceEvents';
 import { DrilldownTarget } from '../../definitions/EventLogEvent';
 
@@ -65,9 +68,15 @@ interface PerformanceTableProps {
     // active report. When `null` (default), `data` is the active report
     // and triggers render on the primary rows.
     activeReportComparisonIndex?: number | null;
+    /** Whether the active report has hardware counters, which its rows' Counters triggers open. */
+    hasActiveReportCounters?: boolean;
+    // A merged row on a report of several devices is one device's, which the counters name.
+    isActiveReportMultiDevice?: boolean;
 }
 
 const NO_HARDWARE_COUNTER_KEYS: ReadonlySet<ColumnKeys> = new Set();
+const TRIGGERS_HEADER = 'Tensor details';
+const TRIGGERS_HEADER_WITH_COUNTERS = 'Tensor details and hardware counters';
 
 const PerformanceTable = ({
     data,
@@ -81,6 +90,8 @@ const PerformanceTable = ({
     showHardwareCounters = false,
     isLoading = false,
     activeReportComparisonIndex = null,
+    hasActiveReportCounters = false,
+    isActiveReportMultiDevice = false,
 }: PerformanceTableProps) => {
     const hideHostOps = useAtomValue(hideHostOpsAtom);
     const hiddenColumns = useAtomValue(hiddenPerfTableColumnsAtom);
@@ -295,7 +306,7 @@ const PerformanceTable = ({
                     <tr aria-rowindex={1}>
                         <th
                             className='cell-header'
-                            aria-label='Tensor details'
+                            aria-label={hasActiveReportCounters ? TRIGGERS_HEADER_WITH_COUNTERS : TRIGGERS_HEADER}
                         />
                         {visibleColumns.map((h) => {
                             return (
@@ -338,6 +349,9 @@ const PerformanceTable = ({
                     selectedPerfRowId={selectedPerfRowId}
                     activeReportComparisonIndex={activeReportComparisonIndex}
                     isReportsSynced={isReportsSynced}
+                    hasActiveReportCounters={hasActiveReportCounters}
+                    isActiveReportMultiDevice={isActiveReportMultiDevice}
+                    mergeDevices={mergeDevices}
                     operationLabels={operationLabels}
                     filters={filters}
                     npeFileByCallCount={npeFileByCallCount}
@@ -485,6 +499,9 @@ interface PerfVirtualTableBodyProps {
     selectedPerfRowId: number | null;
     activeReportComparisonIndex: number | null;
     isReportsSynced: boolean;
+    hasActiveReportCounters: boolean;
+    isActiveReportMultiDevice: boolean;
+    mergeDevices: boolean;
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
     npeFileByCallCount: ReadonlyMap<number, string> | null;
@@ -502,6 +519,9 @@ function PerfVirtualTableBodyInner({
     selectedPerfRowId,
     activeReportComparisonIndex,
     isReportsSynced,
+    hasActiveReportCounters,
+    isActiveReportMultiDevice,
+    mergeDevices,
     operationLabels,
     filters,
     npeFileByCallCount,
@@ -567,7 +587,7 @@ function PerfVirtualTableBodyInner({
         layoutKey,
         // Before the virtualiser has a measured viewport it mounts almost no rows.
         isReady: (virtualizer.scrollRect?.height ?? 0) > 0 && renderedItems.length > 0,
-        contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters],
+        contentDeps: [displayItems, operationLabels, npeFileByCallCount, filters, hasActiveReportCounters],
     });
 
     const renderDisplayItem = (virtualItem: VirtualItem) => {
@@ -585,6 +605,9 @@ function PerfVirtualTableBodyInner({
                     isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
                     hasTensorDrawerTrigger={isPrimaryActiveReport}
                     isReportsSynced={isReportsSynced}
+                    hasCountersTrigger={isPrimaryActiveReport && hasActiveReportCounters}
+                    isMultiDevice={isActiveReportMultiDevice}
+                    isMergedRow={mergeDevices}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
@@ -609,6 +632,9 @@ function PerfVirtualTableBodyInner({
                     isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
                     hasTensorDrawerTrigger={isActiveReportRow}
                     isReportsSynced={isReportsSynced}
+                    hasCountersTrigger={isActiveReportRow && hasActiveReportCounters}
+                    isMultiDevice={isActiveReportMultiDevice}
+                    isMergedRow={mergeDevices}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
@@ -681,7 +707,7 @@ const getTensorDrawerStatus = (
         return { canOpen: false, reason: 'Load a synced memory report to see tensor details' };
     }
 
-    if (row.raw_op_code.includes('MISSING')) {
+    if (isMissingPerfRow(row)) {
         return { canOpen: false, reason: 'No tensor data for missing operations' };
     }
 
@@ -722,6 +748,39 @@ const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTens
                 />
             </span>
         </Tooltip>
+    );
+};
+
+interface PerfCountersTriggerProps {
+    row: TypedPerfTableRow;
+    isMultiDevice: boolean;
+    isMergedRow: boolean;
+}
+
+// Unlike the tensor drawer it needs no memory report, since the counters are read from the performance report alone.
+const PerfCountersTrigger = ({ row, isMultiDevice, isMergedRow }: PerfCountersTriggerProps) => {
+    // A host op runs no kernel to count, and a placeholder's id, if it has one, is another report's row.
+    if (row.id === null || row.op_type === OpType.SIGNPOST || isHostOp(row.bound) || isMissingPerfRow(row)) {
+        return null;
+    }
+
+    return (
+        <HardwareCounterPopover
+            perfId={row.id}
+            isMultiDevice={isMultiDevice}
+            isMergedRow={isMergedRow}
+        >
+            <Button
+                className='perf-counters-trigger'
+                icon={IconNames.DASHBOARD}
+                intent={Intent.PRIMARY}
+                variant={ButtonVariant.MINIMAL}
+                size={Size.SMALL}
+                title={HARDWARE_COUNTER_TRIGGER_TITLE}
+                aria-label={`Hardware counters for ${row.raw_op_code}`}
+                data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
+            />
+        </HardwareCounterPopover>
     );
 };
 
@@ -773,6 +832,9 @@ interface PerfPrimaryRowProps extends PerfVirtualRowProps {
     isSelected: boolean;
     hasTensorDrawerTrigger: boolean;
     isReportsSynced: boolean;
+    hasCountersTrigger: boolean;
+    isMultiDevice: boolean;
+    isMergedRow: boolean;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
@@ -790,6 +852,9 @@ function PerfPrimaryRowInner({
     isSelected,
     hasTensorDrawerTrigger,
     isReportsSynced,
+    hasCountersTrigger,
+    isMultiDevice,
+    isMergedRow,
     visibleColumns,
     operationLabels,
     filters,
@@ -804,17 +869,24 @@ function PerfPrimaryRowInner({
             data-item-key={itemKey}
             aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames({
-                'missing-data': row.raw_op_code.includes('MISSING'),
+                'missing-data': isMissingPerfRow(row),
                 'signpost-op': row.op_type === OpType.SIGNPOST,
                 'is-selected': isSelected,
             })}
         >
-            <td className='cell'>
+            <td className='cell row-triggers'>
                 {hasTensorDrawerTrigger && (
                     <PerfTensorDrawerTrigger
                         row={row}
                         isReportsSynced={isReportsSynced}
                         onSelectRow={onSelectRow}
+                    />
+                )}
+                {hasCountersTrigger && (
+                    <PerfCountersTrigger
+                        row={row}
+                        isMultiDevice={isMultiDevice}
+                        isMergedRow={isMergedRow}
                     />
                 )}
             </td>
@@ -848,6 +920,9 @@ interface PerfComparisonRowProps extends PerfVirtualRowProps {
     isSelected: boolean;
     hasTensorDrawerTrigger: boolean;
     isReportsSynced: boolean;
+    hasCountersTrigger: boolean;
+    isMultiDevice: boolean;
+    isMergedRow: boolean;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
@@ -863,6 +938,9 @@ function PerfComparisonRowInner({
     isSelected,
     hasTensorDrawerTrigger,
     isReportsSynced,
+    hasCountersTrigger,
+    isMultiDevice,
+    isMergedRow,
     visibleColumns,
     operationLabels,
     filters,
@@ -876,7 +954,7 @@ function PerfComparisonRowInner({
             aria-rowindex={index + FIRST_ITEM_ROW_INDEX}
             className={classNames(
                 {
-                    'missing-data': subRow?.raw_op_code?.includes('MISSING'),
+                    'missing-data': subRow !== undefined && isMissingPerfRow(subRow),
                     'signpost-op': subRow?.op_type === OpType.SIGNPOST,
                     'is-selected': isSelected,
                 },
@@ -884,12 +962,19 @@ function PerfComparisonRowInner({
                 `pattern-${datasetIndex >= PATTERN_COUNT ? datasetIndex - PATTERN_COUNT : datasetIndex}`,
             )}
         >
-            <td className='cell'>
+            <td className='cell row-triggers'>
                 {hasTensorDrawerTrigger && subRow ? (
                     <PerfTensorDrawerTrigger
                         row={subRow}
                         isReportsSynced={isReportsSynced}
                         onSelectRow={onSelectRow}
+                    />
+                ) : null}
+                {hasCountersTrigger && subRow ? (
+                    <PerfCountersTrigger
+                        row={subRow}
+                        isMultiDevice={isMultiDevice}
+                        isMergedRow={isMergedRow}
                     />
                 ) : null}
             </td>

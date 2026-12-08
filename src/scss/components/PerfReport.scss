@@ -249,6 +249,10 @@ $perf-table-max-height: calc(
         }
     }
 
+    .perf-counters-trigger {
+        background-color: transparent;
+    }
+
     .missing-data {
         background-color: colours.$tt-red-shade;
 
@@ -271,6 +275,11 @@ $perf-table-max-height: calc(
 
         &.advice {
             border-bottom: none;
+        }
+
+        // On one line, so a second trigger widens the locked column rather than the row.
+        &.row-triggers {
+            white-space: nowrap;
         }
 
         .l1-fullness-attributes {

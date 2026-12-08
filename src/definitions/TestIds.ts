@@ -72,6 +72,7 @@ export const TEST_IDS = Object.freeze({
     PERF_NPE_LINK: 'perf-npe-link',
     PERF_HARDWARE_COUNTERS_SWITCH: 'perf-hardware-counters-switch',
     HARDWARE_COUNTER_TRIGGER: 'hardware-counter-trigger',
+    PERF_HARDWARE_COUNTER_TRIGGER: 'perf-hardware-counter-trigger',
     HARDWARE_COUNTER_PANEL: 'hardware-counter-panel',
     HARDWARE_COUNTER_UNIT: 'hardware-counter-unit',
     HARDWARE_COUNTER_EMPTY: 'hardware-counter-empty',
