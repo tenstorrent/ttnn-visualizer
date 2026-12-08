@@ -4506,30 +4506,6 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(blockButton('Expand')).toBeDisabled();
             expect(blockButton('Collapse')).toHaveFocus();
         });
-
-        it('hands focus from Collapse all to Expand all, and gives it back there after a slow build', () => {
-            renderGraph(REPEAT_OPERATION_LIST);
-
-            pressEnterOnBlueprintButton(blockButton('Collapse'));
-            expect(lastAskedExpandedIds()).toEqual([]);
-            expect(blockButton('Expand')).toHaveFocus();
-
-            startBuild();
-            dropFocusFromUnfocusable();
-            expect(document.body).toHaveFocus();
-
-            act(() => {
-                harness.setIsBuilding?.(false);
-                harness.onBuilt?.(
-                    buildOpGraph(harness.sourceOperations ?? sourceFor(REPEAT_OPERATION_LIST), {
-                        hideDeallocate: true,
-                        deviceSubgraphs: [],
-                        expandedBlockIds: [],
-                    }),
-                );
-            });
-            expect(blockButton('Expand')).toHaveFocus();
-        });
     });
 });
 
@@ -4549,14 +4525,6 @@ describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => 
         dropFocusFromUnfocusable();
         expect(document.body).toHaveFocus();
     };
-
-    it('gives focus back to the switch that started the build once it lands', () => {
-        toggleThroughSlowBuild();
-
-        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
-
-        expect(hideDeallocateSwitch()).toHaveFocus();
-    });
 
     it('gives focus back when the build ends without a graph', () => {
         toggleThroughSlowBuild();

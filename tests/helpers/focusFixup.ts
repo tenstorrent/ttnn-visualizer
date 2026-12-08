@@ -6,7 +6,7 @@ import { vi } from 'vitest';
 
 const isUnfocusable = (element: Element) => element.matches(':disabled') || element.closest('[inert]') !== null;
 
-/** Makes `focus()` skip a disabled or inert element, as browsers do and jsdom doesn't; register with `beforeEach`. */
+/** `focus()` skips inert elements and disabled ones jsdom would focus for a `tabindex`; register with `beforeEach`. */
 export function ignoreFocusOnUnfocusable() {
     const { focus } = HTMLElement.prototype;
     const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function focusUnlessUnfocusable(

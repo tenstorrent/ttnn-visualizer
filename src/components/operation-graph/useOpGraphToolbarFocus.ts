@@ -4,6 +4,7 @@
 
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 import isFocusOnPage from '../../functions/isFocusOnPage';
+import useForgetOnReaderMove from '../../hooks/useForgetOnReaderMove';
 
 /** Two controls that each disable themselves once their job is done, which is when the other one has work. */
 export type OpGraphToolbarPartners = readonly [RefObject<HTMLElement>, RefObject<HTMLElement>];
@@ -81,19 +82,5 @@ export function useOpGraphToolbarFocus(
         }
     });
 
-    // A click or a focus move during the build means the reader moved on, even if focus is on the page when it lands.
-    useEffect(() => {
-        if (!isDisabled) {
-            return undefined;
-        }
-        const forgetHeldFocus = () => {
-            heldFocusRef.current = null;
-        };
-        document.addEventListener('pointerdown', forgetHeldFocus, true);
-        document.addEventListener('focusin', forgetHeldFocus, true);
-        return () => {
-            document.removeEventListener('pointerdown', forgetHeldFocus, true);
-            document.removeEventListener('focusin', forgetHeldFocus, true);
-        };
-    }, [isDisabled]);
+    useForgetOnReaderMove(heldFocusRef, isDisabled);
 }

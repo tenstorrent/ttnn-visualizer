@@ -623,6 +623,9 @@ describe('keyboard focus (#2466)', () => {
         ['Group by layers', groupByLayers],
         ['Collapse all', () => blockButton('Collapse')],
         ['the filter', filterInput],
+        // Its tooltip is switched off mid-build, unlike those on the buttons above.
+        ['Center', () => screen.getByRole('button', { name: 'Center on operation 1' })],
+        ['Perf overlay', () => perfOverlaySwitch().input],
     ])('gives focus back to %s once the build that disabled it is over', (_name, control) => {
         const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
         const { rerender } = renderToolbar(options);
