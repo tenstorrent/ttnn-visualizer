@@ -753,6 +753,15 @@ def test_the_header_check_rejects_a_cut_short_frame(size):
         assert perf_report_cache.frame_content_size(damaged) is None
 
 
+def test_the_header_check_rejects_a_frame_with_its_reserved_bit_set():
+    frame = bytearray(perf_report_cache.compress_report(b'{"op_code":"matmul"}'))
+    assert perf_report_cache.frame_content_size(bytes(frame)) is not None
+
+    frame[4] |= 0x08
+
+    assert perf_report_cache.frame_content_size(bytes(frame)) is None
+
+
 def test_the_header_check_rejects_a_frame_with_its_tail_zeroed():
     # Blocks hold at most 128 KiB, so zeros over the second half reach a block
     # header. Zeros inside one block's data aren't caught: no checksum is written.

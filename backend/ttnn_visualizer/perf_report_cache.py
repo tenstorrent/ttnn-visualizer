@@ -200,6 +200,8 @@ _GZIP_MAGIC = b"\x1f\x8b"
 # Frame_Content_Size's width by its flag, the top two bits of the frame header
 # descriptor (RFC 8878 3.1.1.1.1); flag 0 means 1 byte if single-segment, else none.
 _FCS_BYTES = (0, 2, 4, 8)
+# Set only in a damaged header: a decoder must reject the frame (RFC 8878 3.1.1.1.1.4).
+_RESERVED_BIT = 0x08
 
 
 def frame_content_size(frame: bytes) -> Optional[int]:
@@ -214,6 +216,8 @@ def frame_content_size(frame: bytes) -> Optional[int]:
     if len(frame) < 6 or frame[:4] != _ZSTD_MAGIC:
         return None
     descriptor = frame[4]
+    if descriptor & _RESERVED_BIT:
+        return None
     single_segment = bool(descriptor & 0x20)
     offset = 5 + (0 if single_segment else 1) + (0, 1, 2, 4)[descriptor & 0x03]
     width = _FCS_BYTES[descriptor >> 6] or (1 if single_segment else 0)
@@ -353,14 +357,23 @@ def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
     try:
         directory.mkdir(parents=True, exist_ok=True)
         # Room is made first, so a disk filled by stale temporary files or old
-        # entries frees space before this write needs it.
-        _evict_to_budget(directory, incoming_bytes=incoming_bytes, keep=key)
+        # entries frees space before this write needs it. A file this write
+        # replaces is already counted, so only what it adds needs room.
+        added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
+        _evict_to_budget(directory, incoming_bytes=added_bytes, keep=key)
         for path, data in files:
             _swap_in(directory, path, data)
     except OSError:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
         )
+
+
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def _swap_in(directory: Path, path: Path, data: bytes) -> None:
