@@ -113,6 +113,7 @@ describe('PerfDurationHistogram', () => {
         expect(screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(
             PERF_CHART_SOURCES[PerfChartId.OpDurationHistogram],
         );
+        expect(screen.queryByRole('figure')).toBeNull();
     });
 
     it('documents single-report scope when comparison reports are present', () => {

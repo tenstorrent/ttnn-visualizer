@@ -158,6 +158,22 @@ const getFrame = (frameId: string): HTMLElement => {
     return frame;
 };
 
+// The charts in CHARTS, plus the comparison report's own Operation Types chart.
+const COMPARISON_CHARTS = [
+    ...CHARTS,
+    { frameId: getOperationTypesChartId('comparison-0'), title: 'Operation Types', source: OP_TYPE },
+];
+
+const getExpectedChart = (frameId: string) => {
+    const chart = COMPARISON_CHARTS.find((candidate) => candidate.frameId === frameId);
+
+    if (chart === undefined) {
+        throw new Error(`no expected chart for frame ${frameId}`);
+    }
+
+    return chart;
+};
+
 const getAxisTitle = (axis: Partial<LayoutAxis> | undefined): string =>
     (typeof axis?.title === 'string' ? axis.title : axis?.title?.text) ?? '';
 
@@ -220,11 +236,15 @@ describe('the Charts tab', () => {
         );
     });
 
-    it('links each plot to its own title and source line, even where two charts share a chart id', () => {
+    it('names and describes each plot by its own title and source line, even where two charts share a chart id', () => {
         renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]);
 
         const links = [...document.querySelectorAll<HTMLElement>('.chart-container')].map((frame) => {
             const figure = within(frame).getByRole('figure');
+            const { title, source } = getExpectedChart(frame.id);
+
+            expect(figure).toHaveAccessibleName(title);
+            expect(figure).toHaveAccessibleDescription(source);
 
             return {
                 labelledBy: figure.getAttribute('aria-labelledby'),
@@ -234,8 +254,7 @@ describe('the Charts tab', () => {
             };
         });
 
-        // Every chart in CHARTS, plus the comparison report's Operation Types chart.
-        expect(links).toHaveLength(CHARTS.length + 1);
+        expect(links).toHaveLength(COMPARISON_CHARTS.length);
         links.forEach(({ labelledBy, describedBy, titleId, sourceId }) => {
             expect(labelledBy).toBe(titleId);
             expect(describedBy).toBe(sourceId);
