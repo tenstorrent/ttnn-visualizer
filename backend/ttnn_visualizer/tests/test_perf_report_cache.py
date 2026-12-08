@@ -771,3 +771,18 @@ def test_the_header_check_rejects_a_frame_with_its_tail_zeroed():
     zeroed = frame[:half] + bytes(len(frame) - half)
 
     assert perf_report_cache.frame_content_size(zeroed) is None
+
+
+def test_the_header_check_rejects_an_all_zero_block_header_at_once():
+    """Zeros read as empty raw blocks that aren't the last, so a frame zero-filled
+    after its header would be walked 3 bytes at a time. Here one is followed by
+    the frame's own sound blocks, which a walk past it would accept."""
+    frame = perf_report_cache.compress_report(b'{"op_code":"matmul"}')
+    descriptor = frame[4]
+    # Single segment, a 1-byte content size and no dictionary: blocks start at 6.
+    assert descriptor & 0x20 and descriptor >> 6 == 0 and descriptor & 0x03 == 0
+    blocks = 6
+
+    padded = frame[:blocks] + bytes(3) + frame[blocks:]
+
+    assert perf_report_cache.frame_content_size(padded) is None
