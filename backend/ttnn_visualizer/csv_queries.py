@@ -63,7 +63,7 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import is_zstd_trace
 from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
-from ttnn_visualizer.perf_report_cache import ReportFrame, decoded_report, entry_key
+from ttnn_visualizer.perf_report_cache import ReportFrame, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
 
 logger = logging.getLogger(__name__)
@@ -2426,23 +2426,14 @@ class OpsPerformanceReportQueries:
         return _generate_performance_report(source, cls._report_options(**kwargs))
 
     @classmethod
-    def generate_report_json(
-        cls, instance, cache_directory: Optional[Path] = None, **kwargs
-    ) -> bytes:
-        """The performance report as JSON, reusing one stored in `cache_directory`.
+    def generate_report_json(cls, instance, **kwargs) -> bytes:
+        """The performance report as JSON, built afresh in this process.
 
-        Without a directory every call builds afresh, in this process. See
-        `generate_report_frame` for one.
+        Uncached: the route serves reports through `generate_report_frame`.
         """
-        if cache_directory is None:
-            return build_report_json(
-                cls.report_source(instance), cls._report_options(**kwargs)
-            )[0]
-
-        def _frame() -> ReportFrame:
-            return cls.generate_report_frame(instance, cache_directory, **kwargs)
-
-        return decoded_report(_frame(), cache_directory, _frame)[1]
+        return build_report_json(
+            cls.report_source(instance), cls._report_options(**kwargs)
+        )[0]
 
     @classmethod
     def generate_report_frame(

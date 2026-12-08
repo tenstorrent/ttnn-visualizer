@@ -42,9 +42,15 @@ def cache_directory(tmp_path):
 
 
 def _report_json(cache_directory, instance, **options):
-    return OpsPerformanceReportQueries.generate_report_json(
-        instance, cache_directory=cache_directory, **options
-    )
+    """The report as the route builds and stores it, decoded as it is for a client
+    that accepts neither zstd nor gzip (see `perf_report_response`)."""
+
+    def _frame():
+        return OpsPerformanceReportQueries.generate_report_frame(
+            instance, cache_directory, **options
+        )
+
+    return perf_report_cache.decoded_report(_frame(), cache_directory, _frame)[1]
 
 
 def _entries(cache_directory):
@@ -335,7 +341,14 @@ def _gzip_body_of(entry):
 
 
 def _stored_bytes(cache_directory):
-    return sum(path.stat().st_size for path in cache_directory.iterdir())
+    """What the cache budget counts: entries' frames and gzip bodies, not locks."""
+    return sum(
+        path.stat().st_size
+        for path in cache_directory.iterdir()
+        if path.name.endswith(
+            (perf_report_cache.ENTRY_SUFFIX, perf_report_cache.GZIP_SUFFIX)
+        )
+    )
 
 
 def test_failed_generation_is_retried(cache_directory, tmp_path, monkeypatch):
@@ -588,7 +601,7 @@ def test_an_unwritable_cache_directory_still_serves_the_report(
     assert "Could not store performance report cache entry" in caplog.text
 
 
-def test_without_a_cache_directory_every_call_builds(tmp_path, monkeypatch):
+def test_generate_report_json_never_caches(tmp_path, monkeypatch):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
@@ -665,8 +678,8 @@ def test_a_failed_swap_leaves_no_entry_and_no_temporary_file(
     report = _report_json(cache_directory, instance)
 
     assert orjson.loads(report)["report"] == [{"op_code": "default"}]
-    # Only the build's lock, which stays for the next build.
-    assert [path.suffix for path in cache_directory.iterdir()] == [".lock"]
+    # At most the build's lock, which stays for the next build (none without fcntl).
+    assert {path.suffix for path in cache_directory.iterdir()} <= {".lock"}
 
 
 def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
