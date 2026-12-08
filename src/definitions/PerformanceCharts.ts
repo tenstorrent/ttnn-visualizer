@@ -60,19 +60,27 @@ export interface PerfTablePrefilterOptions<T extends string | number = string | 
     visibleValues?: readonly T[];
 }
 
+// Matmul and conv each draw these four charts, so both groups read one set of titles and source lines.
+const OP_GROUP_LABELS = {
+    coreCount: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
+    deviceTime: 'Device Time + Ideal Time',
+    kernelDuration: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
+    vsKernelDuration: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
+};
+
 export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
     [PerfChartId.OpDurationHistogram]: 'Op Duration Distribution',
     [PerfChartId.OpCountVsRuntime]: 'Operation Count vs Device Time',
     [PerfChartId.CoreCountKernelRuntime]: 'Core Count + Device Kernel Runtime',
     [PerfChartId.KernelDurationVsCoreCount]: 'Device Kernel Duration vs Core Count',
-    [PerfChartId.MatmulCoreCountUtilization]: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
-    [PerfChartId.MatmulDeviceTime]: 'Device Time + Ideal Time',
-    [PerfChartId.MatmulKernelDurationUtilization]: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
-    [PerfChartId.ConvCoreCountUtilization]: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
-    [PerfChartId.ConvDeviceTime]: 'Device Time + Ideal Time',
-    [PerfChartId.ConvKernelDurationUtilization]: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
-    [PerfChartId.ConvUtilizationVsKernelDuration]: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
+    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_LABELS.coreCount,
+    [PerfChartId.MatmulDeviceTime]: OP_GROUP_LABELS.deviceTime,
+    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_LABELS.kernelDuration,
+    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_LABELS.vsKernelDuration,
+    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_LABELS.coreCount,
+    [PerfChartId.ConvDeviceTime]: OP_GROUP_LABELS.deviceTime,
+    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_LABELS.kernelDuration,
+    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_LABELS.vsKernelDuration,
     [PerfChartId.OperationTypes]: 'Operation Types',
 };
 
@@ -85,20 +93,27 @@ const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ${MODEL_UTILIZATIO
 
 const joinSources = (...sources: string[]): string => sources.join(' · ');
 
+const OP_GROUP_SOURCES: Record<keyof typeof OP_GROUP_LABELS, string> = {
+    coreCount: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
+    deviceTime: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
+    kernelDuration: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
+    vsKernelDuration: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
+};
+
 /** The line under each chart's title naming the source of every figure it plots. */
 export const PERF_CHART_SOURCES: Record<PerfChartId, string> = {
     [PerfChartId.OpDurationHistogram]: joinSources(DEVICE_TIME_SOURCE, OP_TYPE_SOURCE),
     [PerfChartId.OpCountVsRuntime]: joinSources(OP_TYPE_SOURCE, DEVICE_TIME_SOURCE),
     [PerfChartId.CoreCountKernelRuntime]: joinSources(CORE_COUNT_SOURCE, KERNEL_DURATION_SOURCE),
     [PerfChartId.KernelDurationVsCoreCount]: joinSources(KERNEL_DURATION_SOURCE, CORE_COUNT_SOURCE),
-    [PerfChartId.MatmulCoreCountUtilization]: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
-    [PerfChartId.MatmulDeviceTime]: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
-    [PerfChartId.MatmulKernelDurationUtilization]: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
-    [PerfChartId.ConvCoreCountUtilization]: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
-    [PerfChartId.ConvDeviceTime]: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
-    [PerfChartId.ConvKernelDurationUtilization]: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
-    [PerfChartId.ConvUtilizationVsKernelDuration]: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
+    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_SOURCES.coreCount,
+    [PerfChartId.MatmulDeviceTime]: OP_GROUP_SOURCES.deviceTime,
+    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_SOURCES.kernelDuration,
+    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_SOURCES.vsKernelDuration,
+    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_SOURCES.coreCount,
+    [PerfChartId.ConvDeviceTime]: OP_GROUP_SOURCES.deviceTime,
+    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_SOURCES.kernelDuration,
+    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_SOURCES.vsKernelDuration,
     [PerfChartId.OperationTypes]: OP_TYPE_SOURCE,
 };
 

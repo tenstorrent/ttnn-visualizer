@@ -42,6 +42,9 @@ describe('PerfChart below the fold', () => {
             screen.getByRole('heading', { name: PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime] }),
         ).toBeInTheDocument();
         expect(container.querySelector('#lazy-chart')).toBeInTheDocument();
+        expect(
+            screen.getByRole('figure', { name: PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime] }),
+        ).toBeInTheDocument();
         expect(container.querySelector('.perf-chart-plot-slot')).toBeInTheDocument();
         expect(screen.queryByTestId('mock-plot')).not.toBeInTheDocument();
         expect(getPlotInstances()).toHaveLength(0);

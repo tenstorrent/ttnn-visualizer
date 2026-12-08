@@ -97,7 +97,7 @@ describe('PerfDurationHistogram', () => {
         expect(document.getElementById(PerfChartId.OpDurationHistogram)).toBeInTheDocument();
     });
 
-    it('keeps the chart anchor id when there are no eligible ops', () => {
+    it('keeps the chart anchor id and source line when there are no eligible ops', () => {
         render(
             <TestProviders>
                 <PerfDurationHistogram
@@ -113,6 +113,19 @@ describe('PerfDurationHistogram', () => {
         expect(screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(
             PERF_CHART_SOURCES[PerfChartId.OpDurationHistogram],
         );
+    });
+
+    it('draws no figure when there are no eligible ops, so the plotless frame has none to label', () => {
+        render(
+            <TestProviders>
+                <PerfDurationHistogram
+                    rows={[row({ device_time: 0 })]}
+                    selectedOpCodes={[{ opCode: 'Matmul', colour: MarkerColours[0] }]}
+                />
+            </TestProviders>,
+        );
+
+        expect(screen.getByText(PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE)).toBeInTheDocument();
         expect(screen.queryByRole('figure')).toBeNull();
     });
 

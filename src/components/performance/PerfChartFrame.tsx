@@ -16,13 +16,15 @@ import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
 
-interface PerfChartFrameProps {
+export interface PerfChartFrameProps {
     /** Looks up the title and source line, so the two can't come from different charts. */
     chartId: PerfChartId;
     /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
     /** The title's id, for a plot to name it as its label. */
     titleId?: string;
+    /** The subtitle's id, for a plot to name it after the title, as a report name tells two charts apart. */
+    subtitleId?: string;
     /** The source line's id, for a plot to name it as its description. */
     sourceId?: string;
     className?: string;
@@ -42,6 +44,7 @@ function PerfChartFrame({
     chartId,
     id = chartId,
     titleId,
+    subtitleId,
     sourceId,
     className,
     subtitle,
@@ -59,7 +62,14 @@ function PerfChartFrame({
             })}
         >
             <h3 id={titleId}>{PERF_CHART_LABELS[chartId]}</h3>
-            {subtitle}
+            {subtitle != null && (
+                <div
+                    id={subtitleId}
+                    className='perf-chart-subtitle'
+                >
+                    {subtitle}
+                </div>
+            )}
             <p
                 id={sourceId}
                 className='perf-chart-source'

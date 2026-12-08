@@ -97,7 +97,7 @@ describe('PerfChart', () => {
         const sourceIndex = frameLines.indexOf(sourceLine);
 
         expect(sourceLine).toHaveTextContent(PERF_CHART_SOURCES[TEST_CHART_ID]);
-        expect(frameLines.indexOf(screen.getByText('active-report'))).toBe(sourceIndex - 1);
+        expect(frameLines.findIndex((line) => line.contains(screen.getByText('active-report')))).toBe(sourceIndex - 1);
         expect(frameLines.indexOf(screen.getByTestId(TEST_IDS.PERF_CHART_HINT))).toBe(sourceIndex + 1);
     });
 
@@ -119,7 +119,7 @@ describe('PerfChart', () => {
         expect(container.firstElementChild).toHaveAttribute('id', frameId);
     });
 
-    it('presents its plot as a figure named by its title and described by its source line', () => {
+    it('presents its plot as a figure named by its title alone and described by its source line', () => {
         render(
             <PerfChart
                 chartId={TEST_CHART_ID}
@@ -131,6 +131,21 @@ describe('PerfChart', () => {
         expect(screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] })).toHaveAccessibleDescription(
             PERF_CHART_SOURCES[TEST_CHART_ID],
         );
+    });
+
+    it('names its figure by its title and subtitle together, as a report name tells two charts apart', () => {
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                subtitle={<p>active-report</p>}
+                chartData={barData}
+                configuration={{}}
+            />,
+        );
+
+        expect(
+            screen.getByRole('figure', { name: `${PERF_CHART_LABELS[TEST_CHART_ID]} active-report` }),
+        ).toHaveAccessibleDescription(PERF_CHART_SOURCES[TEST_CHART_ID]);
     });
 
     it('forwards className onto the chart frame', () => {

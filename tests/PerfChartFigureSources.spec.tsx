@@ -65,6 +65,12 @@ const opGroupCharts = ([coreCount, deviceTime, kernelDuration, vsKernelDuration]
     },
 ];
 
+const OPERATION_TYPES_CHART = {
+    frameId: getOperationTypesChartId('active'),
+    title: 'Operation Types',
+    source: OP_TYPE,
+};
+
 // Every chart on the tab in page order: the title the page and the menu give it, and its source line.
 const CHARTS: { frameId: string; title: string; source: string }[] = [
     {
@@ -87,7 +93,7 @@ const CHARTS: { frameId: string; title: string; source: string }[] = [
         title: 'Device Kernel Duration vs Core Count',
         source: `${KERNEL_DURATION} · ${CORE_COUNT}`,
     },
-    { frameId: getOperationTypesChartId('active'), title: 'Operation Types', source: OP_TYPE },
+    OPERATION_TYPES_CHART,
     ...opGroupCharts([
         PerfChartId.MatmulCoreCountUtilization,
         PerfChartId.MatmulDeviceTime,
@@ -159,10 +165,14 @@ const getFrame = (frameId: string): HTMLElement => {
 };
 
 // The charts in CHARTS, plus the comparison report's own Operation Types chart.
-const COMPARISON_CHARTS = [
-    ...CHARTS,
-    { frameId: getOperationTypesChartId('comparison-0'), title: 'Operation Types', source: OP_TYPE },
-];
+const COMPARISON_CHARTS = [...CHARTS, { ...OPERATION_TYPES_CHART, frameId: getOperationTypesChartId('comparison-0') }];
+
+// In a comparison these charts say which report they plot, in a subtitle that names the figure with its title.
+const COMPARISON_SUBTITLES: Partial<Record<string, string>> = {
+    [PerfChartId.OpDurationHistogram]: PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE,
+    [getOperationTypesChartId('active')]: 'report-a',
+    [getOperationTypesChartId('comparison-0')]: 'report-b',
+};
 
 const getExpectedChart = (frameId: string) => {
     const chart = COMPARISON_CHARTS.find((candidate) => candidate.frameId === frameId);
@@ -236,27 +246,31 @@ describe('the Charts tab', () => {
         );
     });
 
-    it('names and describes each plot by its own title and source line, even where two charts share a chart id', () => {
+    it('names each plot by its title and report, and describes it by its source line, in a comparison', () => {
         renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]);
 
         const links = [...document.querySelectorAll<HTMLElement>('.chart-container')].map((frame) => {
             const figure = within(frame).getByRole('figure');
             const { title, source } = getExpectedChart(frame.id);
+            const subtitle = COMPARISON_SUBTITLES[frame.id];
 
-            expect(figure).toHaveAccessibleName(title);
+            expect(figure).toHaveAccessibleName(subtitle === undefined ? title : `${title} ${subtitle}`);
             expect(figure).toHaveAccessibleDescription(source);
+
+            const titleId = within(frame).getByRole('heading', { level: 3 }).id;
+            const subtitleId = frame.querySelector('.perf-chart-subtitle')?.id;
 
             return {
                 labelledBy: figure.getAttribute('aria-labelledby'),
                 describedBy: figure.getAttribute('aria-describedby'),
-                titleId: within(frame).getByRole('heading', { level: 3 }).id,
+                titleIds: subtitleId === undefined ? titleId : `${titleId} ${subtitleId}`,
                 sourceId: within(frame).getByTestId(TEST_IDS.PERF_CHART_SOURCE).id,
             };
         });
 
         expect(links).toHaveLength(COMPARISON_CHARTS.length);
-        links.forEach(({ labelledBy, describedBy, titleId, sourceId }) => {
-            expect(labelledBy).toBe(titleId);
+        links.forEach(({ labelledBy, describedBy, titleIds, sourceId }) => {
+            expect(labelledBy).toBe(titleIds);
             expect(describedBy).toBe(sourceId);
         });
         expect(new Set(links.map(({ labelledBy }) => labelledBy)).size).toBe(links.length);

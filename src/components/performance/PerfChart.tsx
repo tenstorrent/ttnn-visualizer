@@ -4,7 +4,7 @@
 
 import type { Annotations, ClickAnnotationEvent, Layout, LayoutAxis, PlotData, PlotMouseEvent } from 'plotly.js';
 import classNames from 'classnames';
-import { type ReactNode, useId, useMemo, useRef } from 'react';
+import { useId, useMemo, useRef } from 'react';
 import Plot from '../../libs/PlotComponent';
 import {
     AxisConfig,
@@ -12,22 +12,15 @@ import {
     PlotConfiguration,
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
-import { PerfChartId } from '../../definitions/PerformanceCharts';
-import PerfChartFrame from './PerfChartFrame';
+import PerfChartFrame, { type PerfChartFrameProps } from './PerfChartFrame';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import 'styles/components/PerfChart.scss';
 
 /** How far outside the viewport a chart starts plotting, so it has plotted by the time it scrolls in. */
 const PLOT_MOUNT_MARGIN_PX = 600;
 
-interface PerfChartSharedProps {
+interface PerfChartSharedProps extends Pick<PerfChartFrameProps, 'chartId' | 'id' | 'subtitle' | 'className'> {
     chartData: Partial<PlotData>[];
-    /** Looks up the title and source line, so the two can't come from different charts. */
-    chartId: PerfChartId;
-    /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
-    id?: string;
-    subtitle?: ReactNode;
-    className?: string;
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
@@ -109,6 +102,7 @@ function PerfChart(props: PerfChartProps) {
     const isCustomLayout = props.layout != null;
     const figureId = useId();
     const titleId = `${figureId}-title`;
+    const subtitleId = `${figureId}-subtitle`;
     const sourceId = `${figureId}-source`;
     const plotSlotRef = useRef<HTMLDivElement>(null);
     const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
@@ -138,6 +132,7 @@ function PerfChart(props: PerfChartProps) {
             chartId={chartId}
             id={id}
             titleId={titleId}
+            subtitleId={subtitleId}
             sourceId={sourceId}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
@@ -152,7 +147,7 @@ function PerfChart(props: PerfChartProps) {
                 ref={plotSlotRef}
                 className='perf-chart-plot-slot'
                 role='figure'
-                aria-labelledby={titleId}
+                aria-labelledby={subtitle != null ? `${titleId} ${subtitleId}` : titleId}
                 aria-describedby={sourceId}
             >
                 {isNearViewport && (
