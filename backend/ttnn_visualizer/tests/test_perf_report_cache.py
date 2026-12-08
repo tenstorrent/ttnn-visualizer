@@ -42,9 +42,15 @@ def cache_directory(tmp_path):
 
 
 def _report_json(cache_directory, instance, **options):
-    return OpsPerformanceReportQueries.generate_report_json(
-        instance, cache_directory=cache_directory, **options
-    )
+    """The report as the route builds and stores it, decoded as it is for a client
+    that accepts neither zstd nor gzip (see `perf_report_response`)."""
+
+    def _frame():
+        return OpsPerformanceReportQueries.generate_report_frame(
+            instance, cache_directory, **options
+        )
+
+    return perf_report_cache.decoded_report(_frame(), cache_directory, _frame)[1]
 
 
 def _entries(cache_directory):
@@ -286,22 +292,27 @@ def test_entries_are_evicted_by_bytes_least_recently_used_first(
     calls = _capture_uncached_generations(monkeypatch)
     _report_json(cache_directory, instance, group_by="group-0")
     (group_0_entry,) = _entries(cache_directory)
-    # Room for two entries, not three.
+    # Room for two entries, each its frame and gzip body, not three.
+    entry_bytes = _stored_bytes(cache_directory)
     monkeypatch.setattr(
         perf_report_cache,
         "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
-        group_0_entry.stat().st_size * 2 + group_0_entry.stat().st_size // 2,
+        entry_bytes * 2 + entry_bytes // 2,
     )
-    _age(group_0_entry, seconds=20)
+    _age_entry(group_0_entry, seconds=20)
     _report_json(cache_directory, instance, group_by="group-1")
     (group_1_entry,) = set(_entries(cache_directory)) - {group_0_entry}
-    _age(group_1_entry, seconds=10)
+    _age_entry(group_1_entry, seconds=10)
     # A hit makes group-0 the most recently used, so group-1 goes first.
     _report_json(cache_directory, instance, group_by="group-0")
     _report_json(cache_directory, instance, group_by="group-2")
 
     assert len(calls) == 3
     assert len(_entries(cache_directory)) == 2
+    # Each gzip body went with its frame.
+    assert {_gzip_body_of(entry) for entry in _entries(cache_directory)} == set(
+        cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}")
+    )
     _report_json(cache_directory, instance, group_by="group-0")
     _report_json(cache_directory, instance, group_by="group-1")
     assert [options.group_by for _, options in calls] == [
@@ -316,6 +327,28 @@ def _age(path, seconds):
     """Back-date `path`, since entries written within one clock tick would tie."""
     earlier = time.time() - seconds
     os.utime(path, (earlier, earlier))
+
+
+def _age_entry(entry, seconds):
+    """Back-date an entry's frame and the gzip body stored beside it."""
+    _age(entry, seconds)
+    _age(_gzip_body_of(entry), seconds)
+
+
+def _gzip_body_of(entry):
+    key = entry.name.removesuffix(perf_report_cache.ENTRY_SUFFIX)
+    return entry.with_name(f"{key}{perf_report_cache.GZIP_SUFFIX}")
+
+
+def _stored_bytes(cache_directory):
+    """What the cache budget counts: entries' frames and gzip bodies, not locks."""
+    return sum(
+        path.stat().st_size
+        for path in cache_directory.iterdir()
+        if path.name.endswith(
+            (perf_report_cache.ENTRY_SUFFIX, perf_report_cache.GZIP_SUFFIX)
+        )
+    )
 
 
 def test_failed_generation_is_retried(cache_directory, tmp_path, monkeypatch):
@@ -568,7 +601,7 @@ def test_an_unwritable_cache_directory_still_serves_the_report(
     assert "Could not store performance report cache entry" in caplog.text
 
 
-def test_without_a_cache_directory_every_call_builds(tmp_path, monkeypatch):
+def test_generate_report_json_never_caches(tmp_path, monkeypatch):
     instance, _ = _performance_source(tmp_path)
     calls = _capture_uncached_generations(monkeypatch)
 
@@ -594,6 +627,21 @@ def test_a_stale_temporary_file_is_swept_with_evictions(
 
     assert not stale.exists()
     assert fresh.exists()
+
+
+def test_a_build_lock_is_never_swept(cache_directory, tmp_path, monkeypatch):
+    """Removing one a worker is about to lock would let another lock a new inode
+    at the same path."""
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    cache_directory.mkdir()
+    idle = cache_directory / "build-00.lock"
+    idle.touch()
+    _age(idle, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    _report_json(cache_directory, instance)
+
+    assert idle.exists()
 
 
 def test_a_stale_temporary_file_is_swept_even_when_the_write_fails(
@@ -630,7 +678,8 @@ def test_a_failed_swap_leaves_no_entry_and_no_temporary_file(
     report = _report_json(cache_directory, instance)
 
     assert orjson.loads(report)["report"] == [{"op_code": "default"}]
-    assert list(cache_directory.iterdir()) == []
+    # At most the build's lock, which stays for the next build (none without fcntl).
+    assert {path.suffix for path in cache_directory.iterdir()} <= {".lock"}
 
 
 def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
@@ -680,3 +729,60 @@ def test_the_route_stores_reports_under_the_app_data_directory(
     )
     assert len(_entries(cache_directory)) == 1
     assert len(calls) == 1
+
+
+# Every Frame_Content_Size width with and without a window descriptor: 1 byte
+# single-segment, 2 bytes (stored less 256), 4 bytes, and from about 5 MiB of
+# compressible JSON, a window descriptor before the 4-byte field.
+@pytest.mark.parametrize("size", [0, 1, 255, 256, 65791, 65792, 70_000, (5 << 20) + 3])
+def test_the_header_check_passes_a_sound_pair_at_every_size(size):
+    report_json = (b'{"op_code":"matmul"},' * (size // 21 + 1))[:size]
+    frame = perf_report_cache.compress_report(report_json)
+    body = perf_report_cache.gzip_report(report_json)
+
+    assert perf_report_cache.frame_content_size(frame) == size
+    assert perf_report_cache.gzip_matches(body, size)
+    assert not perf_report_cache.gzip_matches(body, size + 1)
+
+
+@pytest.mark.parametrize("size", [300, 70_000, (5 << 20) + 3])
+def test_the_header_check_rejects_a_cut_short_frame(size):
+    frame = perf_report_cache.compress_report(os.urandom(size))
+
+    for damaged in (frame[: len(frame) // 2], frame[:-1], frame + b"\0"):
+        assert perf_report_cache.frame_content_size(damaged) is None
+
+
+def test_the_header_check_rejects_a_frame_with_its_reserved_bit_set():
+    frame = bytearray(perf_report_cache.compress_report(b'{"op_code":"matmul"}'))
+    assert perf_report_cache.frame_content_size(bytes(frame)) is not None
+
+    frame[4] |= 0x08
+
+    assert perf_report_cache.frame_content_size(bytes(frame)) is None
+
+
+def test_the_header_check_rejects_a_frame_with_its_tail_zeroed():
+    # Blocks hold at most 128 KiB, so zeros over the second half reach a block
+    # header. Zeros inside one block's data aren't caught: no checksum is written.
+    frame = perf_report_cache.compress_report(os.urandom(1 << 20))
+    half = len(frame) // 2
+
+    zeroed = frame[:half] + bytes(len(frame) - half)
+
+    assert perf_report_cache.frame_content_size(zeroed) is None
+
+
+def test_the_header_check_rejects_an_all_zero_block_header_at_once():
+    """Zeros read as empty raw blocks that aren't the last, so a frame zero-filled
+    after its header would be walked 3 bytes at a time. Here one is followed by
+    the frame's own sound blocks, which a walk past it would accept."""
+    frame = perf_report_cache.compress_report(b'{"op_code":"matmul"}')
+    descriptor = frame[4]
+    # Single segment, a 1-byte content size and no dictionary: blocks start at 6.
+    assert descriptor & 0x20 and descriptor >> 6 == 0 and descriptor & 0x03 == 0
+    blocks = 6
+
+    padded = frame[:blocks] + bytes(3) + frame[blocks:]
+
+    assert perf_report_cache.frame_content_size(padded) is None

@@ -50,6 +50,12 @@ def response_unprocessable_entity(
     return error_response(HTTPStatus.UNPROCESSABLE_ENTITY, message, detail)
 
 
+def response_not_acceptable(
+    message: Optional[str] = None, detail: Optional[str] = None
+):
+    return error_response(HTTPStatus.NOT_ACCEPTABLE, message, detail)
+
+
 def response_internal_server_error(
     message: Optional[str] = None, detail: Optional[str] = None
 ):
@@ -280,6 +286,19 @@ class PerformanceSourceChanged(DataFormatError):
 
     def __init__(self, subject: str = "performance report"):
         super().__init__(f"{subject} changed while it was read; load it again")
+
+
+class PerformanceReportBuildFailed(Exception):
+    """A performance report's build process failed or ran past its deadline. #2333
+
+    The message is safe to show: it names no path, since hosted error bodies reach
+    users.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(f"The performance report could not be built: it {reason}")
+        # What another worker's waiter repeats, through the lock file. #2600
+        self.reason = reason
 
 
 class InvalidSignpostRange(ValueError):
