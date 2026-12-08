@@ -46,6 +46,11 @@ interface OpenScope {
  * Unlike the perf linking, an end that a crossed pairing already closed counts for
  * nothing here, so the two can disagree on a graph whose ends cross. tt-metal names
  * each end after the innermost open scope, so that shape is not expected.
+ *
+ * `hasRecordedError` decides only each close's `outcome`, never which scopes close or
+ * where, so a walk that needs only the closes may pass `false`. Indices are positions in
+ * `nodes`: a walk must take its outcomes from the array it iterates. Mirrored, as the
+ * closes alone, by `scope_closes` in `backend/ttnn_visualizer/agent/scope_outcomes.py`.
  */
 export const getScopeOutcomes = (nodes: Node[], hasRecordedError: boolean): ScopeOutcomes => {
     const pairing = getScopePairing(nodes);

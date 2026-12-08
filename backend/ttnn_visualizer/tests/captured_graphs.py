@@ -46,6 +46,8 @@ class CapturedGraph:
         self.nodes: List[object] = [
             {"id": 0, "node_type": "capture_start", "params": {}}
         ]
+        # The names of the scopes `end` has not closed, innermost last.
+        self._open: List[str] = []
 
     def add(self, node: object) -> "CapturedGraph":
         """Append `node`, numbered next unless it is not a dict or has an id."""
@@ -54,13 +56,24 @@ class CapturedGraph:
         self.nodes.append(node)
         return self
 
-    def start(self, name: str) -> "CapturedGraph":
-        return self.add({"node_type": "function_start", "params": {"name": name}})
+    def start(self, name: str, stacking_level: Optional[int] = None) -> "CapturedGraph":
+        node: Dict = {"node_type": "function_start", "params": {"name": name}}
+        if stacking_level is not None:
+            node["stacking_level"] = stacking_level
+        self._open.append(name)
+        return self.add(node)
 
-    def end(self, name: Optional[str] = None) -> "CapturedGraph":
-        """A `function_end`, named as a capture names it when the link will read it."""
-        params: Dict = {} if name is None else {"name": name}
-        return self.add({"node_type": "function_end", "params": params})
+    def end(self, name: Optional[str] = None, **params: object) -> "CapturedGraph":
+        """A `function_end`, named after the innermost scope `end` has not closed, as a
+        capture names it, unless `name` says otherwise. Scopes pair ends to starts by
+        name, so an end without one would close nothing. #2099
+
+        `params` adds the rest, such as `aborted`.
+        """
+        innermost = self._open.pop() if self._open else None
+        name = innermost if name is None else name
+        named: Dict = {} if name is None else {"name": name}
+        return self.add({"node_type": "function_end", "params": {**named, **params}})
 
     def capture_end(self) -> "CapturedGraph":
         """The node every real graph ends with, which lets the modal's sort move the

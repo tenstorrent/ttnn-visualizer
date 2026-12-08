@@ -419,7 +419,6 @@ export interface BaseNode<T extends NodeType, P> {
     params: P;
     inputs: Node[]; // tree specific
     outputs: Node[]; // tree specific
-    operation?: DeviceOperationNode;
     buffer?: BufferNode[];
     allocation?: BufferAllocateNode;
     // How deeply the scope is nested. Absent from most captures, which predate it.

@@ -8,6 +8,7 @@ import { StringBufferType } from '../model/BufferType';
 import { AllocationDetails, CBAllocationSummary, CBDeviceFanout, CBPressureSnapshot } from '../model/MemoryAllocations';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getCoresInRangeList } from './math';
+import { ScopeClose, ScopeOutcomes, getScopeOutcomes } from './scopeOutcomes';
 
 // Re-exported for callers that already import it from here. The device and repeat
 // bookkeeping this shares with `collapseCbDeviceRows` now lives in `cbDeviceSlots`,
@@ -16,9 +17,13 @@ export { SINGLE_DEVICE_KEY } from './cbDeviceSlots';
 
 // The circular-buffer half is mirrored as `summarise` in
 // `backend/ttnn_visualizer/agent/circular_buffers.py`. #2185
+//
+// Scopes close where `getScopeOutcomes` closes them, so a stray end or a scope a failed
+// launch left open cannot unwind the wrong op. A caller that already holds the outcomes
+// for `graph` passes them, so both read the same closes. #2099
 export function processMemoryAllocations(
     graph: Node[],
-    // _inputs: { id: number; size: number | null }[],
+    scopeOutcomes: ScopeOutcomes = getScopeOutcomes(graph, false),
 ): {
     peakMemoryLoad: number;
     memoryAllocationList: AllocationDetails[];
@@ -98,11 +103,31 @@ export function processMemoryAllocations(
     // snapshotCBPressure() so cbPeak and snapshot.maxBytes agree.
     let cbPeakPerCore = 0;
 
+    // Safety net: well-behaved DeviceOps end with `circular_buffer_deallocate_all`,
+    // but a kernel can exit with CBs still live, so a close attributes the lingering
+    // pressure to the closing op before unwinding it. A scope a failed launch left
+    // open takes them only when it allocated one: what is live when something else
+    // closes it can be a later scope's, which that scope's free-all left alone. #2099
+    const closeScope = ({ endIndex }: ScopeClose) => {
+        const ending = curOpList[curOpList.length - 1];
+        if (
+            ending &&
+            liveCBs.length > 0 &&
+            !cbPressureByOpId.has(ending.id) &&
+            (endIndex !== null || liveCBs.some((cb) => cb.allocateOperationId === ending.id))
+        ) {
+            snapshotCBPressure(ending.id);
+        }
+        curOpList.pop();
+    };
+
     let i = 1;
     while (i < graph.length) {
+        const index = i;
         const node = graph[i];
         i += 1;
         if (node.node_type === NodeType.function_start) {
+            scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
             const { name } = node.params;
             curOpList.push({ name, id: node.id, deviceId: node.params.device_id });
         }
@@ -214,15 +239,10 @@ export function processMemoryAllocations(
         }
 
         if (node.node_type === NodeType.function_end) {
-            // Safety net: well-behaved DeviceOps end with
-            // `circular_buffer_deallocate_all`, but if a kernel exits with CBs
-            // still live, attribute the lingering pressure to the closing op
-            // before unwinding the stack.
-            const ending = curOpList[curOpList.length - 1];
-            if (ending && liveCBs.length > 0 && !cbPressureByOpId.has(ending.id)) {
-                snapshotCBPressure(ending.id);
-            }
-            curOpList.pop();
+            // Here rather than ahead of the node, as the tree closes them: the
+            // `device_id` above, copied from this end's own start, must land on
+            // the op it ends, not on its parent.
+            scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
         }
 
         if (node.node_type === NodeType.buffer_deallocate) {
@@ -250,6 +270,8 @@ export function processMemoryAllocations(
 
         peakMemoryLoad = Math.max(peakMemoryLoad, cbPeak + totalBuffer);
     }
+
+    scopeOutcomes.closesAtEnd.forEach(closeScope);
 
     return { peakMemoryLoad, memoryAllocationList, cbPressureByOpId, cbFanout };
 }

@@ -40,6 +40,7 @@ from ttnn_visualizer.agent.js_values import (
     js_template,
 )
 from ttnn_visualizer.agent.operations import BUFFER_SIZE_UNIT
+from ttnn_visualizer.agent.scope_outcomes import ScopeClose, scope_closes
 
 # `SINGLE_DEVICE_KEY`: a graph with no device dimension accumulates into one bucket.
 SINGLE_DEVICE_KEY = "single"
@@ -70,8 +71,9 @@ CIRCULAR_BUFFERS_NOTE = (
     "first launch: a relaunch from the program cache frees and allocates none, so a "
     "device operation that freed but recorded no buffers is counted under "
     "unrecorded_device_operations, not as one that used none. Buffers missing from "
-    "their device operation's snapshot, because the graph was cut off mid-launch or a "
-    "later run of that operation's buffers replaced it, are counted in "
+    "their device operation's snapshot, because a later launch freed them before the "
+    "failed scope holding them closed or a later run of that operation's buffers "
+    "replaced it, are counted in "
     "unlisted_circular_buffer_count, once per device section, not listed. At most "
     f"{MAX_LIMIT} rows are listed, {MAX_DETAILED_LIMIT} when include is set; the "
     "counts cover them all."
@@ -290,8 +292,31 @@ def summarise(nodes: Sequence[object]) -> Summary:
         )
         listed[scope.id] = {id(entry) for entry in live}
 
+    closes_by_index, closes_at_end, _ = scope_closes(nodes)
+
+    def close_scope(close: ScopeClose) -> None:
+        # A scope a failed launch left open takes what is live only when it allocated
+        # some of it: a later scope's free-all can have left that scope's own. #2099
+        _, end_index = close
+        ending = scopes[-1] if scopes else None
+        if (
+            ending is not None
+            and live
+            and ending.id not in snapshots
+            and (
+                end_index is not None
+                or any(
+                    entry.row.allocate_operation_id == _defined(ending.id)
+                    for entry in live
+                )
+            )
+        ):
+            snapshot(ending)
+        if scopes:
+            scopes.pop()
+
     # The app's loop starts past the first node, which a capture makes `capture_start`.
-    for node in nodes[1:]:
+    for index, node in enumerate(nodes[1:], start=1):
         if not isinstance(node, dict):
             continue
         node_type = node.get("node_type")
@@ -299,6 +324,8 @@ def summarise(nodes: Sequence[object]) -> Summary:
         params: Dict = raw_params if isinstance(raw_params, dict) else {}
 
         if node_type == _FUNCTION_START:
+            for close in closes_by_index.get(index, []):
+                close_scope(close)
             scopes.append(_Scope(_node_id(node), params.get("name", MISSING)))
         current = scopes[-1] if scopes else None
 
@@ -384,12 +411,13 @@ def summarise(nodes: Sequence[object]) -> Summary:
             slot_of = _slot_keys()
 
         if node_type == _FUNCTION_END:
-            # A scope that ends with buffers still live is attributed them, unless a
+            # A scope that closes with buffers still live is attributed them, unless a
             # `circular_buffer_deallocate_all` already snapshotted it.
-            if current is not None and live and current.id not in snapshots:
-                snapshot(current)
-            if scopes:
-                scopes.pop()
+            for close in closes_by_index.get(index, []):
+                close_scope(close)
+
+    for close in closes_at_end:
+        close_scope(close)
 
     # A missing owner id is None here, so `listed`'s raw keys match every owner that
     # is checked.
@@ -423,31 +451,35 @@ def sort_by_buffer_deallocation(nodes: Sequence[object]) -> List[object]:
     scope allocates that another node follows, so a launch's own free snapshots its
     buffers even when its scope never closes, as a failed launch's does in a capture
     written before tt-metal #53041. A scope that allocated none loses its free-all,
-    so launches are read from the raw order. The stack carries over from the first pass
-    to the second, as the app's does.
+    so launches are read from the raw order. Scopes close where `scope_closes` closes
+    them, each pass in its own nodes, as the app's do. #2099
     """
     free_all_by_scope: Dict[object, object] = {}
     kept: List[object] = []
     scopes: List[Dict] = []
-    for node in nodes:
+    raw_closes = scope_closes(nodes)
+    for index, node in enumerate(nodes):
         node_type = _node_type(node)
+        for _ in raw_closes.closes_by_index.get(index, []):
+            scopes.pop()
         if node_type == _FUNCTION_START and isinstance(node, dict):
             scopes.append(node)
-        if node_type == _FUNCTION_END and scopes:
-            scopes.pop()
         if node_type == _DEALLOCATE_ALL:
             free_all_by_scope[_scope_key(scopes)] = node
         else:
             kept.append(node)
+    for _ in raw_closes.closes_at_end:
+        scopes.pop()
 
+    kept_closes = scope_closes(kept)
     ordered: List[object] = []
     for index, node in enumerate(kept):
         ordered.append(node)
         node_type = _node_type(node)
+        for _ in kept_closes.closes_by_index.get(index, []):
+            scopes.pop()
         if node_type == _FUNCTION_START and isinstance(node, dict):
             scopes.append(node)
-        if node_type == _FUNCTION_END and scopes:
-            scopes.pop()
         if node_type == _ALLOCATE and index + 1 < len(kept):
             free_all = free_all_by_scope.get(_scope_key(scopes))
             if free_all is not None and _node_type(kept[index + 1]) != _ALLOCATE:

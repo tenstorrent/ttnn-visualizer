@@ -9,7 +9,7 @@ A port of `getScopePairing`, `getCompletedScopeIndices` and `getDeviceOperationN
 `getFailedDeviceOperationNames` (`src/functions/scopeOutcomes.ts`); mirror a change there.
 """
 
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 FUNCTION_START = "function_start"
 FUNCTION_END = "function_end"
@@ -76,25 +76,43 @@ def completed_scopes(nodes: List[Dict]) -> Dict[int, int]:
     }
 
 
-def _failed_starts(nodes: List[Dict]) -> Set[int]:
-    """The start index of every scope that failed, reading a scope left open as failed.
+# One scope closing: its start's index, and the end that closed it, or None when it
+# was left open and something else closed it.
+ScopeClose = Tuple[int, Optional[int]]
 
-    Called only for an operation with a recorded error, which is what makes an open
-    scope a failure rather than a capture cut short.
+
+class ScopeCloses(NamedTuple):
+    """`ScopeOutcomes` less each close's outcome, which the walks do not read."""
+
+    # The scopes that close at each node, innermost first, before that node is handled.
+    closes_by_index: Dict[int, List[ScopeClose]]
+    # The scopes still open when the graph ends, innermost first.
+    closes_at_end: List[ScopeClose]
+    aborted_ends: Set[int]
+
+
+def _stacking_level(node: Dict) -> Optional[int]:
+    level = node.get("stacking_level")
+    return level if isinstance(level, int) and not isinstance(level, bool) else None
+
+
+def scope_closes(nodes: Sequence[object]) -> ScopeCloses:
+    """Where every function scope in one captured graph closes. #2099
+
+    `getScopeOutcomes`, as its closes: anything nesting the graph replays them, so a
+    stray end or a scope a failed launch left open cannot unwind the wrong scope. A
+    node that is not a dict is read as no node.
     """
-    start_by_end, aborted_ends = scope_pairing(nodes)
+    graph = [node if isinstance(node, dict) else {} for node in nodes]
+    start_by_end, aborted_ends = scope_pairing(graph)
     open_scopes: List[Tuple[int, Optional[int]]] = []
-    failed: Set[int] = set()
+    closes_by_index: Dict[int, List[ScopeClose]] = {}
 
-    for index, node in enumerate(nodes):
+    for index, node in enumerate(graph):
         node_type = node.get("node_type")
+        closes: List[ScopeClose] = []
         if node_type == FUNCTION_START:
-            level = node.get("stacking_level")
-            level = (
-                level
-                if isinstance(level, int) and not isinstance(level, bool)
-                else None
-            )
+            level = _stacking_level(node)
             # A sibling no deeper than the innermost open scope closes it: older
             # tt-metal left it open when it failed.
             while (
@@ -103,20 +121,37 @@ def _failed_starts(nodes: List[Dict]) -> Set[int]:
                 and open_scopes[-1][1] is not None
                 and open_scopes[-1][1] >= level
             ):
-                failed.add(open_scopes.pop()[0])
+                closes.append((open_scopes.pop()[0], None))
             open_scopes.append((index, level))
         elif node_type == FUNCTION_END:
             start = start_by_end.get(index)
-            if start is None or all(scope[0] != start for scope in open_scopes):
-                continue
-            while open_scopes[-1][0] != start:
-                failed.add(open_scopes.pop()[0])
-            open_scopes.pop()
-            if index in aborted_ends:
-                failed.add(start)
+            if start is not None and any(scope[0] == start for scope in open_scopes):
+                while open_scopes[-1][0] != start:
+                    closes.append((open_scopes.pop()[0], None))
+                open_scopes.pop()
+                closes.append((start, index))
+        if closes:
+            closes_by_index[index] = closes
 
-    failed.update(scope[0] for scope in open_scopes)
-    return failed
+    closes_at_end: List[ScopeClose] = [
+        (scope[0], None) for scope in reversed(open_scopes)
+    ]
+    return ScopeCloses(closes_by_index, closes_at_end, aborted_ends)
+
+
+def _failed_starts(nodes: List[Dict]) -> Set[int]:
+    """The start index of every scope that failed, reading a scope left open as failed.
+
+    Called only for an operation with a recorded error, which is what makes an open
+    scope a failure rather than a capture cut short.
+    """
+    closes_by_index, closes_at_end, aborted_ends = scope_closes(nodes)
+    return {
+        start
+        for closes in [*closes_by_index.values(), closes_at_end]
+        for start, end in closes
+        if end is None or end in aborted_ends
+    }
 
 
 def _device_operation_starts(nodes: List[Dict]) -> Iterator[Tuple[int, str]]:
@@ -155,5 +190,8 @@ __all__ = [
     "failed_device_operation_names",
     "is_device_operation",
     "node_name",
+    "scope_closes",
     "scope_pairing",
+    "ScopeClose",
+    "ScopeCloses",
 ]
