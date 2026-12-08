@@ -255,9 +255,9 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     blocking `flock` would stall the whole worker while another one builds. The
     holder only builds, and a child stops at its deadline, so one build holding it
     well past that is a stuck worker: this request fails rather than build beside
-    it. The holder writes its key into the file, and the wait restarts whenever
-    that changes, so other keys' builds in the same stripe, one after another,
-    never fail it. Where the directory can't be written or there is no `fcntl`, it
+    it. The holder writes its `holder_tag` into the file, and the wait restarts
+    whenever that changes, so builds one after another, of other keys in the same
+    stripe or retries of this one, never fail it. Where the directory can't be written or there is no `fcntl`, it
     builds unlocked.
 
     The lock is one of `BUILD_LOCK_STRIPES` files, never removed.
@@ -290,14 +290,23 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
                     raise _held_too_long(key, holder)
                 time.sleep(CROSS_WORKER_POLL_SECONDS)
         os.ftruncate(descriptor, 0)
-        os.pwrite(descriptor, key.encode(), 0)
+        os.pwrite(descriptor, holder_tag(key), 0)
         yield
     finally:
         os.close(descriptor)
 
 
+def holder_tag(key: str) -> bytes:
+    """What a build writes into the lock file it holds: its key, then which build.
+
+    The process and time tell apart two builds of one key in a row, such as another
+    worker's retry after a failed build, so a waiter's deadline restarts for it.
+    """
+    return f"{key} {os.getpid()} {time.time_ns()}".encode()
+
+
 def _lock_holder(descriptor: int) -> str:
-    """The key whose build holds a lock file, as its holder wrote it; "" if none."""
+    """The tag of the build holding a lock file, as it wrote it; "" if none."""
     try:
         return os.pread(descriptor, 256, 0).decode(errors="replace")
     except OSError:
@@ -305,6 +314,7 @@ def _lock_holder(descriptor: int) -> str:
 
 
 def _held_too_long(key: str, holder: str) -> PerformanceReportBuildFailed:
+    holder = holder.partition(" ")[0]
     if holder == key:
         logger.error("Another build of %s held its lock too long", key)
         waited_for = "another build of it"
@@ -430,15 +440,16 @@ def _new_workspace(directory: Path) -> Path:
     """A fresh workspace for one child, after removing any a dead worker left.
 
     Under the cache directory, where a worker that died mid-build left its child's
-    frame; in the system's temporary directory if that can't be written.
+    frame; in the system's temporary directory if that can't be written, including
+    a `builds` directory made while it could and since made read-only.
     """
     parent = directory / WORKSPACE_DIRECTORY_NAME
     try:
         parent.mkdir(parents=True, exist_ok=True)
+        _remove_abandoned_workspaces(parent)
+        return Path(tempfile.mkdtemp(prefix="perf-report-build-", dir=parent))
     except OSError:
         return Path(tempfile.mkdtemp(prefix="perf-report-build-"))
-    _remove_abandoned_workspaces(parent)
-    return Path(tempfile.mkdtemp(prefix="perf-report-build-", dir=parent))
 
 
 def _remove_abandoned_workspaces(parent: Path) -> None:

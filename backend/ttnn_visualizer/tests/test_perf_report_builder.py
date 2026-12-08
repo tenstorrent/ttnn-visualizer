@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -340,6 +341,29 @@ def test_an_abandoned_workspace_is_removed_and_a_live_one_kept(tmp_path):
     assert sorted(path.name for path in workspaces.iterdir()) == sorted(
         [live.name, fresh.name]
     )
+
+
+def test_a_workspace_is_made_elsewhere_when_builds_cannot_take_one(
+    tmp_path, monkeypatch
+):
+    """A `builds` directory that exists but can't be written: read-only since, or on
+    a full disk."""
+    directory = tmp_path / "cache"
+    (directory / perf_report_builder.WORKSPACE_DIRECTORY_NAME).mkdir(parents=True)
+    make = tempfile.mkdtemp
+    elsewhere = tmp_path / "system-temporary"
+    elsewhere.mkdir()
+
+    def _mkdtemp(prefix=None, dir=None):
+        if dir is not None:
+            raise OSError(28, "No space left on device")
+        return make(prefix=prefix, dir=elsewhere)
+
+    monkeypatch.setattr(perf_report_builder.tempfile, "mkdtemp", _mkdtemp)
+
+    workspace = perf_report_builder._new_workspace(directory)
+
+    assert workspace.parent == elsewhere
 
 
 def _source(tmp_path):
@@ -706,7 +730,7 @@ def _hold_lock(directory, holder):
 
 def _write_holder(descriptor, holder):
     os.ftruncate(descriptor, 0)
-    os.pwrite(descriptor, holder.encode(), 0)
+    os.pwrite(descriptor, perf_report_builder.holder_tag(holder), 0)
 
 
 @pytest.fixture
@@ -848,6 +872,32 @@ class TestSharedLockFile:
         assert "error" not in results
         assert zstd.uncompress(results["report"].frame) == b"{}"
 
+    def test_the_wait_restarts_when_another_build_of_the_same_report_takes_it(
+        self, tmp_path, monkeypatch, one_slot, child_builds
+    ):
+        """Another worker's retry after a failed build is a new holder, though its
+        key is the one the waiter wants."""
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_LOCK_WAIT_SECONDS", 2 * SETTLE_SECONDS
+        )
+        _, release = child_builds
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        source = _source(tmp_path)
+        release("key")
+        descriptor = _hold_lock(directory, "key")
+        try:
+            waiter, results = _request(source, directory, "key")
+            time.sleep(1.5 * SETTLE_SECONDS)
+            _write_holder(descriptor, "key")
+            time.sleep(1.5 * SETTLE_SECONDS)
+        finally:
+            os.close(descriptor)
+            waiter.join(BACKGROUND_DEADLINE_SECONDS)
+
+        assert "error" not in results
+        assert zstd.uncompress(results["report"].frame) == b"{}"
+
     def test_a_wait_on_another_report_says_so(self, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(
             perf_report_builder, "MAX_LOCK_WAIT_SECONDS", SETTLE_SECONDS
@@ -904,6 +954,7 @@ monkey.patch_all()
 
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
