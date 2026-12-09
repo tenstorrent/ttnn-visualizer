@@ -43,6 +43,29 @@ export enum HardwareCounterTab {
     STALLS = 'stalls',
 }
 
+// A report of one device, a row a merge kept of several, or a device's own row while the table leaves them unmerged.
+export enum HardwareCounterDeviceScope {
+    SINGLE_DEVICE = 'single_device',
+    MERGED_DEVICES = 'merged_devices',
+    OWN_DEVICE = 'own_device',
+}
+
+interface HardwareCounterDeviceScopeOptions {
+    isMultiDevice: boolean;
+    mergeDevices: boolean;
+}
+
+export const getHardwareCounterDeviceScope = ({
+    isMultiDevice,
+    mergeDevices,
+}: HardwareCounterDeviceScopeOptions): HardwareCounterDeviceScope => {
+    if (!isMultiDevice) {
+        return HardwareCounterDeviceScope.SINGLE_DEVICE;
+    }
+
+    return mergeDevices ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.OWN_DEVICE;
+};
+
 export const HARDWARE_COUNTER_CAPTURE_FLAG = '--profiler-capture-perf-counters';
 // tt-metal's one-pass example: at most one L1 group fits a pass.
 export const HARDWARE_COUNTER_EXAMPLE_GROUPS = 'fpu,pack,unpack,instrn,l1_0';
@@ -88,6 +111,11 @@ export const HARDWARE_COUNTER_ABSENCE_LABELS: Record<HardwareCounterAbsence, str
 export const HARDWARE_COUNTERS_SWITCH_LABEL = 'Hardware counters';
 export const HARDWARE_COUNTERS_SWITCH_HINT =
     "Each unit's average utilization across an operation's cores, from tt-metal's hardware counters";
+export const HARDWARE_COUNTER_TRIGGER_TITLE =
+    'How busy each unit was and where each thread stalled, from hardware counters';
+// Why a host op's Counters trigger is disabled: tt-metal reads counters only while a device kernel runs.
+export const HARDWARE_COUNTER_HOST_OP_REASON =
+    'No hardware counters: this operation runs on the host, with no device kernel to count';
 export const NO_HARDWARE_COUNTERS_HINT = `This report has no hardware counter columns. ${getHardwareCounterCaptureAdvice((fragment) => fragment).join('')}`;
 
 const UNIT_NAMES = Object.values(HARDWARE_COUNTER_UNIT_LABELS);

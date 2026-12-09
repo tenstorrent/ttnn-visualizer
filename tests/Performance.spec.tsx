@@ -435,6 +435,55 @@ describe('Performance route', () => {
         expect(perfReportProps.mock.calls.at(-1)?.[0]?.hasHardwareCounters).toBe(expected);
     });
 
+    it.each([
+        { holder: 'the active report', primary: true, comparison: false, deviceCount: 2, multiDevice: true },
+        { holder: 'a comparison report alone', primary: false, comparison: true, deviceCount: 1, multiDevice: false },
+        { holder: 'neither report', primary: false, comparison: false, deviceCount: null, multiDevice: false },
+    ])(
+        "gives the rows' Counters triggers the active report's own counters when $holder has them",
+        ({ primary, comparison, deviceCount, multiDevice }) => {
+            (usePerformanceReport as Mock).mockReturnValue({
+                data: {
+                    report: [DRAM_PERF_ROW],
+                    stacked_report: [],
+                    signposts: [],
+                    has_hardware_counters: primary,
+                    device_count: deviceCount,
+                },
+                isLoading: false,
+                error: null,
+            });
+            (usePerformanceComparisonReport as Mock).mockReturnValue({
+                data: [
+                    {
+                        report: [{ ...DRAM_PERF_ROW, id: '2' }],
+                        stacked_report: [],
+                        has_hardware_counters: comparison,
+                        device_count: 8,
+                    },
+                ],
+            });
+            (usePerformanceRange as Mock).mockReturnValue([1, 2]);
+            (usePerfMetas as Mock).mockReturnValue([null]);
+
+            render(
+                <TestProviders
+                    initialAtomValues={[
+                        [activePerformanceReportAtom, REPORT_A],
+                        [selectedPerformanceRangeAtom, [1, 2]],
+                    ]}
+                >
+                    <Performance />
+                </TestProviders>,
+            );
+
+            const lastProps = perfReportProps.mock.calls.at(-1)?.[0];
+
+            expect(lastProps?.hasActiveReportCounters).toBe(primary);
+            expect(lastProps?.isActiveReportMultiDevice).toBe(multiDevice);
+        },
+    );
+
     it('announces each comparison report that could not be loaded, keeping the rest', () => {
         (usePerformanceReport as Mock).mockReturnValue({
             data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },

@@ -189,7 +189,7 @@ Recorded when a detail surface is opened. It answers how deep use goes (Q4).
   - `buffer_details`: a buffer or tensor focused by a click in a memory view, or a "Buffer details" link clicked. A click on the buffer already focused records nothing, and neither does the focus that link's navigation applies, so a reload does not count it again.
   - `stack_trace`: a stack trace expanded. Opening an operation's error records nothing until its trace is expanded, and expanding the error message never records. In the error overlay a trace opened after the message was expanded is shown expanded, so switching to it records, once, and only if the trace is long enough to expand. On the operation page, a trace that opens expanded because the previous operation's trace was left expanded records nothing: moving between operations carries the state over, and the expansion that set it was already counted.
   - `source_file`: a source file opened, from a stack trace, an operation-list row, the Performance tensor drawer or the operation graph's info panel.
-  - `hardware_counters`: a device operation's Counters popover opened in operation details, whichever of its Utilization and Stalls tabs is then viewed. Switching tabs or closing it records nothing.
+  - `hardware_counters`: a device operation's hardware counter popover opened, from its Counters button in operation details or its row in the Performance table, whichever of its Utilization and Stalls tabs is then viewed. Switching tabs or closing it records nothing.
 
 Operation details are not a target: `view_opened` already counts them with `view` set to `operation_details`.
 

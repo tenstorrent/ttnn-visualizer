@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import OpGraphToolbar from '../src/components/operation-graph/OpGraphToolbar';
@@ -15,6 +15,14 @@ import {
     PerfOverlayStatus,
 } from '../src/definitions/PerfOverlayStatus';
 import { GraphFilterMode } from '../src/definitions/GraphFilterMode';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
+import {
+    dropFocusAsDisabled,
+    dropFocusFromUnfocusable,
+    ignoreFocusOnUnfocusable,
+    moveFocusAsDisabled,
+} from './helpers/focusFixup';
+import { blockButton, hideDeallocateSwitch, pressEnterOnBlueprintButton } from './helpers/opGraphFixtures';
 
 interface RenderToolbarOptions {
     grouping?: OpGraphGrouping;
@@ -41,7 +49,7 @@ interface RenderToolbarOptions {
     onCenterOperation?: (operationId: number) => void;
 }
 
-const renderToolbar = ({
+const toolbarElement = ({
     status,
     onPerfOverlayChange = vi.fn(),
     onCriticalPathChange = vi.fn(),
@@ -65,7 +73,7 @@ const renderToolbar = ({
     onGoToOperation = vi.fn(),
     onCenterOperation = vi.fn(),
 }: RenderToolbarOptions) => {
-    return render(
+    return (
         <OpGraphToolbar
             filterRef={null}
             query=''
@@ -106,9 +114,11 @@ const renderToolbar = ({
             areAllBlocksCollapsed={areAllBlocksCollapsed}
             onExpandAllBlocks={onExpandAllBlocks}
             onCollapseAllBlocks={onCollapseAllBlocks}
-        />,
+        />
     );
 };
+
+const renderToolbar = (options: RenderToolbarOptions) => render(toolbarElement(options));
 
 // Blueprint's own wrapper and the tooltip's hover target, so this queries the
 // element a user reaches for rather than a test-only container.
@@ -568,5 +578,314 @@ describe('repeats controls', () => {
         const { expand, collapse } = repeatsButtons();
         expect(collapse).toBeDisabled();
         expect(expand).toBeEnabled();
+    });
+});
+
+describe('keyboard focus (#2466)', () => {
+    beforeEach(ignoreFocusOnUnfocusable);
+
+    const BLOCKS_FOLDED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: true };
+    const BLOCKS_OPEN = { hasBlocks: true, areAllBlocksExpanded: true, areAllBlocksCollapsed: false };
+    const BLOCKS_MIXED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: false };
+
+    const groupByLayers = () => screen.getByRole('button', { name: 'Group by layers' });
+    const filterInput = () => screen.getByPlaceholderText('Filter ops (substring)');
+
+    // The parent's half of a build past the spinner delay, and Chromium dropping focus off the disabled control.
+    const startSlowBuild = (
+        rerender: (ui: ReturnType<typeof toolbarElement>) => void,
+        options: RenderToolbarOptions,
+    ) => {
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+        dropFocusFromUnfocusable();
+    };
+
+    // Focuses the switch, then disables it as a build does; `dropFocus` then drops focus to the page as Chromium does.
+    const holdSwitchMidBuild = ({ dropFocus = false } = {}) => {
+        const options = { status: PerfOverlayStatus.READY };
+        const { rerender } = renderToolbar(options);
+        hideDeallocateSwitch().focus();
+        if (dropFocus) {
+            startSlowBuild(rerender, options);
+        } else {
+            // `dropFocusAsDisabled` or `moveFocusAsDisabled` takes focus off mid-render; with neither it stays put.
+            rerender(toolbarElement({ ...options, isDisabled: true }));
+        }
+        return {
+            // As a filter keystroke or a perf data change does while the build runs.
+            renderMidBuild: () => rerender(toolbarElement({ ...options, isDisabled: true, groupingBlockCount: 3 })),
+            endBuild: () => rerender(toolbarElement(options)),
+        };
+    };
+
+    it.each([
+        [OpGraphBlockAction.EXPAND, OpGraphBlockAction.COLLAPSE, BLOCKS_FOLDED, BLOCKS_OPEN],
+        [OpGraphBlockAction.COLLAPSE, OpGraphBlockAction.EXPAND, BLOCKS_OPEN, BLOCKS_FOLDED],
+    ])(
+        'hands focus from %s all to %s all once there is nothing left for it to do',
+        (pressedAction, partnerAction, before, after) => {
+            const onExpandAllBlocks = vi.fn();
+            const onCollapseAllBlocks = vi.fn();
+            const options = { status: PerfOverlayStatus.READY, onExpandAllBlocks, onCollapseAllBlocks, ...before };
+            const { rerender } = renderToolbar(options);
+            const pressed = blockButton(pressedAction);
+
+            pressEnterOnBlueprintButton(pressed);
+            expect(onExpandAllBlocks.mock.calls.length + onCollapseAllBlocks.mock.calls.length).toBe(1);
+            rerender(toolbarElement({ ...options, ...after }));
+
+            expect(pressed).toBeDisabled();
+            expect(blockButton(partnerAction)).toHaveFocus();
+        },
+    );
+
+    it.each([
+        ['Hide deallocate ops', hideDeallocateSwitch],
+        ['Group by layers', groupByLayers],
+        ['Collapse all', () => blockButton(OpGraphBlockAction.COLLAPSE)],
+        ['the filter', filterInput],
+        // Its tooltip is switched off mid-build, unlike those on the buttons above.
+        ['Center', () => screen.getByRole('button', { name: 'Center on operation 1' })],
+        ['Perf overlay', () => perfOverlaySwitch().input],
+    ])('gives focus back to %s once the build that disabled it is over', (_name, control) => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        control().focus();
+
+        startSlowBuild(rerender, options);
+        expect(control()).toBeDisabled();
+        expect(document.body).toHaveFocus();
+
+        rerender(toolbarElement(options));
+        expect(control()).toHaveFocus();
+    });
+
+    it('keeps holding focus through a render mid-build', () => {
+        const { renderMidBuild, endBuild } = holdSwitchMidBuild({ dropFocus: true });
+
+        renderMidBuild();
+        endBuild();
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('lets go once it has handed focus over, so a later render leaves the page alone', () => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
+        const { rerender } = renderToolbar(options);
+        pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
+        rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
+        expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
+
+        blockButton(OpGraphBlockAction.COLLAPSE).blur();
+        rerender(toolbarElement({ ...options, ...BLOCKS_OPEN, selectedOperationId: 2 }));
+
+        expect(document.body).toHaveFocus();
+    });
+
+    describe('where the browser drops focus as the control is disabled', () => {
+        beforeEach(dropFocusAsDisabled);
+
+        it('gives focus back to the control once the build is over', () => {
+            const { endBuild } = holdSwitchMidBuild();
+            expect(document.body).toHaveFocus();
+
+            endBuild();
+
+            expect(hideDeallocateSwitch()).toHaveFocus();
+        });
+
+        it('hands focus from Expand all to Collapse all', () => {
+            const options = { status: PerfOverlayStatus.READY, ...BLOCKS_FOLDED };
+            const { rerender } = renderToolbar(options);
+            const expand = blockButton(OpGraphBlockAction.EXPAND);
+            expand.focus();
+            const focusDuringBlur: (Element | null)[] = [];
+            expand.addEventListener('focusout', () => focusDuringBlur.push(document.activeElement));
+
+            rerender(toolbarElement({ ...options, ...BLOCKS_OPEN }));
+
+            expect(focusDuringBlur).toEqual([document.body]);
+            expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
+        });
+    });
+
+    describe('when the reader moves on during the build', () => {
+        const outside = document.createElement('button');
+
+        beforeEach(() => {
+            document.body.append(outside);
+            return () => outside.remove();
+        });
+
+        it('leaves focus where the reader moved it', () => {
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
+            outside.focus();
+
+            endBuild();
+
+            expect(outside).toHaveFocus();
+        });
+
+        it('leaves focus on the page once the reader has moved it and let it go again', () => {
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
+            outside.focus();
+            outside.blur();
+
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page after a click', () => {
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
+            fireEvent.pointerDown(document.body);
+
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('does not hold a control that loses focus to another element as it is disabled', () => {
+            // Mid-commit, so only the focusout listener sees the switch go.
+            onTestFinished(moveFocusAsDisabled(outside));
+            const { endBuild } = holdSwitchMidBuild();
+            expect(outside).toHaveFocus();
+
+            outside.blur();
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page after a click on something that stops the event', () => {
+            const { endBuild } = holdSwitchMidBuild({ dropFocus: true });
+            const swallowsClicks = document.createElement('div');
+            swallowsClicks.addEventListener('pointerdown', (event) => event.stopPropagation());
+            document.body.append(swallowsClicks);
+
+            fireEvent.pointerDown(swallowsClicks);
+            endBuild();
+            swallowsClicks.remove();
+
+            expect(document.body).toHaveFocus();
+        });
+    });
+
+    it('does not pull focus back later to a control the build left unavailable', () => {
+        const options = { status: PerfOverlayStatus.READY, selectedOperationId: 2, previousOperationId: 1 };
+        const { rerender } = renderToolbar(options);
+        screen.getByRole('button', { name: 'Center on operation 2' }).focus();
+        startSlowBuild(rerender, options);
+
+        // The build dropped the selected op, so Center has nothing to centre on.
+        rerender(toolbarElement({ ...options, selectedOperationId: null, previousOperationId: null }));
+        rerender(toolbarElement(options));
+
+        expect(document.body).toHaveFocus();
+    });
+
+    // Pins node identity, not the let-go: the Center test above does that.
+    it('does not move focus onto block buttons that come back as new nodes mid-build', () => {
+        const options = { status: PerfOverlayStatus.READY, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        blockButton(OpGraphBlockAction.COLLAPSE).focus();
+        startSlowBuild(rerender, options);
+
+        rerender(toolbarElement({ ...options, hasBlocks: false, isDisabled: true }));
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+        rerender(toolbarElement(options));
+
+        expect(document.body).toHaveFocus();
+    });
+
+    it('stops listening for focusout once the toolbar unmounts', () => {
+        const { container, unmount } = renderToolbar({ status: PerfOverlayStatus.READY });
+        const removeEventListener = vi.spyOn(
+            container.querySelector('.op-graph-toolbar') as HTMLElement,
+            'removeEventListener',
+        );
+
+        unmount();
+
+        expect(removeEventListener).toHaveBeenCalledWith('focusout', expect.any(Function));
+    });
+
+    it('gives focus back to the same control after a second build', () => {
+        const options = { status: PerfOverlayStatus.READY };
+        const { rerender } = renderToolbar(options);
+        hideDeallocateSwitch().focus();
+
+        startSlowBuild(rerender, options);
+        rerender(toolbarElement(options));
+        startSlowBuild(rerender, options);
+        rerender(toolbarElement(options));
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    // Where the browser takes focus off the disabled control only after the toolbar has let it go.
+    describe('when the disabled control blurs after its hold has ended', () => {
+        it('leaves focus on the page when a control let go of with no build running is enabled again', () => {
+            const options = { status: PerfOverlayStatus.READY, selectedOperationId: 2, previousOperationId: 1 };
+            const { rerender } = renderToolbar(options);
+            pressEnterOnBlueprintButton(screen.getByRole('button', { name: 'Go to previous operation 1' }));
+
+            // Previous disables itself on the first operation and has no partner, so the hold ends at once.
+            rerender(toolbarElement({ ...options, selectedOperationId: 1, previousOperationId: null }));
+            dropFocusFromUnfocusable();
+            rerender(toolbarElement(options));
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page when a click mid-build cancelled the hold', () => {
+            const { endBuild } = holdSwitchMidBuild();
+
+            fireEvent.pointerDown(document.body);
+            dropFocusFromUnfocusable();
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+
+        it('leaves focus on the page when the toolbar renders between the click and the blur', () => {
+            const { renderMidBuild, endBuild } = holdSwitchMidBuild();
+
+            fireEvent.pointerDown(document.body);
+            renderMidBuild();
+            dropFocusFromUnfocusable();
+            endBuild();
+
+            expect(document.body).toHaveFocus();
+        });
+    });
+
+    it('keeps every control from acting mid-build, the one holding focus included', () => {
+        const onGroupingChange = vi.fn();
+        const onCollapseAllBlocks = vi.fn();
+        const options = { status: PerfOverlayStatus.READY, onGroupingChange, onCollapseAllBlocks, ...BLOCKS_MIXED };
+        const { rerender } = renderToolbar(options);
+        groupByLayers().focus();
+        rerender(toolbarElement({ ...options, isDisabled: true }));
+
+        for (const button of [groupByLayers(), blockButton(OpGraphBlockAction.COLLAPSE)]) {
+            pressEnterOnBlueprintButton(button);
+            fireEvent.click(button);
+        }
+
+        expect(onGroupingChange).not.toHaveBeenCalled();
+        expect(onCollapseAllBlocks).not.toHaveBeenCalled();
+        // jsdom toggles a disabled checkbox for a synthetic click, so the switch is held to what stops a real one.
+        expect(hideDeallocateSwitch()).toBeDisabled();
+    });
+
+    it('keeps Expand all from acting once every block is open', () => {
+        const onExpandAllBlocks = vi.fn();
+        renderToolbar({ status: PerfOverlayStatus.READY, onExpandAllBlocks, ...BLOCKS_OPEN });
+
+        pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
+        fireEvent.click(blockButton(OpGraphBlockAction.EXPAND));
+
+        expect(onExpandAllBlocks).not.toHaveBeenCalled();
     });
 });

@@ -34,6 +34,7 @@ import { NodeRelation } from '../../definitions/NodeRelation';
 import { PerfOverlayStatus } from '../../definitions/PerfOverlayStatus';
 import { toReadableShape } from '../../functions/formatting';
 import { buildGraphFilterMatcher } from '../../functions/graphFilterMatcher';
+import isFocusOnPage from '../../functions/isFocusOnPage';
 import type { OperationDescription } from '../../model/APIData';
 import type { PerfOverlaySource } from '../../functions/perfOverlay';
 import { type ReportScope, isSameReportScope } from '../../definitions/ReportScope';
@@ -131,9 +132,8 @@ const nodeHoldingOperation = (nodes: readonly OpGraphFlowNode[], operationId: nu
     );
 
 const focusToggledNode = (container: HTMLElement | null, nodeId: string, toExpander: boolean) => {
-    const active = document.activeElement;
     // The reader moved focus on while the graph rebuilt.
-    if (active !== null && active !== document.body) {
+    if (!isFocusOnPage()) {
         return;
     }
     // Compared rather than interpolated into a selector, so no id can make the query throw.

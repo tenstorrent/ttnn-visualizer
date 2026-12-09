@@ -10,8 +10,13 @@ import {
     type OpGraphSourceOperation,
     type OpGraphWorkerInboundMessage,
     OpGraphWorkerMessageType,
-    type OpGraphWorkerOutboundMessage,
 } from '../src/components/operation-graph/opGraphTypes';
+import {
+    FakeOpGraphWorker,
+    SPINNER_DELAY_MS,
+    fakeOpGraphWorkers,
+    latestFakeOpGraphWorker,
+} from './helpers/fakeOpGraphWorker';
 
 const OPERATIONS: OpGraphSourceOperation[] = [
     {
@@ -26,63 +31,9 @@ const OPERATIONS: OpGraphSourceOperation[] = [
 
 const BUILD_OPTIONS: OpGraphBuildOptions = { hideDeallocate: true, deviceSubgraphs: [] };
 
-// Matches `BUILD_SPINNER_DELAY_MS` in the hook. Duplicated rather than exported,
-// so a change to the delay has to be a deliberate change to this expectation.
-const SPINNER_DELAY_MS = 200;
+const worker = latestFakeOpGraphWorker;
 
-const workers: FakeWorker[] = [];
-
-// jsdom has no Worker. This stands in for it and lets a test drive the
-// request/reply protocol, including the failures the fallback exists for.
-class FakeWorker {
-    onmessage: ((event: MessageEvent<OpGraphWorkerOutboundMessage>) => void) | null = null;
-
-    onerror: ((event: unknown) => void) | null = null;
-
-    readonly posted: OpGraphWorkerInboundMessage[] = [];
-
-    terminated = false;
-
-    constructor() {
-        workers.push(this);
-    }
-
-    postMessage(message: OpGraphWorkerInboundMessage): void {
-        this.posted.push(message);
-    }
-
-    terminate(): void {
-        this.terminated = true;
-    }
-
-    crash(): void {
-        act(() => {
-            this.onerror?.(new Event('error'));
-        });
-    }
-
-    emit(data: OpGraphWorkerOutboundMessage): void {
-        act(() => {
-            this.onmessage?.({ data } as unknown as MessageEvent<OpGraphWorkerOutboundMessage>);
-        });
-    }
-}
-
-const worker = (): FakeWorker => {
-    const instance = workers.at(-1);
-    if (!instance) {
-        throw new Error('worker not constructed');
-    }
-    return instance;
-};
-
-const lastBuildRequestId = (): number => {
-    const build = [...worker().posted].reverse().find((message) => message.type === OpGraphWorkerMessageType.BUILD);
-    if (!build || build.type !== OpGraphWorkerMessageType.BUILD) {
-        throw new Error('no build message posted');
-    }
-    return build.requestId;
-};
+const lastBuildRequestId = (): number => worker().latestPosted(OpGraphWorkerMessageType.BUILD).requestId;
 
 const setup = () => {
     const onBuilt = vi.fn();
@@ -91,8 +42,8 @@ const setup = () => {
 };
 
 beforeEach(() => {
-    workers.length = 0;
-    vi.stubGlobal('Worker', FakeWorker);
+    fakeOpGraphWorkers.length = 0;
+    vi.stubGlobal('Worker', FakeOpGraphWorker);
 });
 
 afterEach(() => {

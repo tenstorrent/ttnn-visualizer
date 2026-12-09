@@ -14,7 +14,7 @@ import { HOT_OPS_SETTINGS_STORAGE_KEY, HOT_OPS_TITLE } from '../src/definitions/
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 import type { PerfOverlaySource } from '../src/functions/perfOverlay';
-import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
+import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 
 // Twelve linked ops, so the default top 10 has something to leave out; op N takes N µs.
 const LINKED_IDS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -70,7 +70,7 @@ const renderPanel = ({
         // A build past the spinner delay, once the browser has taken focus off the inert list.
         goInert: () => {
             setInert(true);
-            dropFocusFromInert();
+            dropFocusFromUnfocusable();
         },
         // A build landing: the new graph's rows arrive in the same render that ends the build.
         land: (nextGraphOperationIds: number[]) => {
@@ -216,7 +216,7 @@ describe('OpGraphHotOpsPanel rows', () => {
 
 // The list goes inert for a build past the spinner delay, which takes focus off it. #2142
 describe('OpGraphHotOpsPanel focus through a build (#2142)', () => {
-    beforeEach(ignoreFocusOnInert);
+    beforeEach(ignoreFocusOnUnfocusable);
 
     const outsideButton = () => {
         const button = document.body.appendChild(document.createElement('button'));

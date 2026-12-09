@@ -225,6 +225,34 @@ def test_hosted_upload_keeps_every_part_in_one_folder_as_the_clock_ticks(
     ]
 
 
+def test_same_second_hosted_uploads_of_one_name_get_their_own_folders(
+    hosted_app, monkeypatch
+):
+    """The prefix used to be the second alone, so two sessions shared one folder.
+
+    Each session's instance then pointed at a folder the other could overwrite.
+    """
+    monkeypatch.setattr(
+        file_uploads, "time", SimpleNamespace(time=lambda: 1_700_000_000)
+    )
+    first, second = hosted_app.test_client(), hosted_app.test_client()
+
+    first_folder = _upload_profiler(
+        first, "first", [("report/db.sqlite", b"first")]
+    ).get_json()["path"]
+    second_folder = _upload_profiler(
+        second, "second", [("report/db.sqlite", b"second")]
+    ).get_json()["path"]
+
+    assert first_folder != second_folder
+    root = _profiler_root(hosted_app)
+    assert (root / first_folder / "db.sqlite").read_bytes() == b"first"
+    assert (root / second_folder / "db.sqlite").read_bytes() == b"second"
+    assert _stored_instance(hosted_app, "first").profiler_path == str(
+        root / first_folder / "db.sqlite"
+    )
+
+
 # ---- PUT /instance is confined to the session's own reports ----------------
 
 
@@ -299,6 +327,8 @@ def test_hosted_instance_update_refuses_a_name_that_extends_an_own_one(
     monkeypatch.setattr(
         file_uploads, "time", SimpleNamespace(time=lambda: 1_700_000_000)
     )
+    # Pinned so both uploads share a prefix, the case a prefix match would get wrong.
+    monkeypatch.setattr(file_uploads.secrets, "token_hex", lambda nbytes: "cafebabe")
     victim_folder = _upload_victim_report(hosted_app)
     attacker = hosted_app.test_client()
     own_folder = _upload_profiler(

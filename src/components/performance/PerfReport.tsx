@@ -96,6 +96,10 @@ interface PerformanceReportProps {
     allocationFailureListings?: AllocationFailureListing[];
     // From the reports' envelopes: a capture of other counter groups has none of the table's columns.
     hasHardwareCounters?: boolean;
+    /** The active report's own flag, which its rows' Counters triggers read: a comparison's rows get none. */
+    hasActiveReportCounters?: boolean;
+    /** Whether the active report has several devices, whose rows the counters then name. */
+    isActiveReportMultiDevice?: boolean;
     /**
      * Whether any row of the whole report links to a memory-report operation. `data` holds only
      * the range slider's rows, which can all be unlinked while the report is linked.
@@ -136,6 +140,8 @@ const PerformanceReport = ({
     comparisonMaxCores = [],
     allocationFailureListings = EMPTY_ALLOCATION_FAILURE_LISTINGS,
     hasHardwareCounters = false,
+    hasActiveReportCounters = false,
+    isActiveReportMultiDevice = false,
     hasLinkedOperations,
 }: PerformanceReportProps) => {
     const activePerformanceReport = useAtomValue(activePerformanceReportAtom);
@@ -479,6 +485,8 @@ const PerformanceReport = ({
                 showHardwareCounters={isShowingHardwareCounters}
                 maxCores={maxCores}
                 isLoading={isTableLoading}
+                hasActiveReportCounters={hasActiveReportCounters}
+                isActiveReportMultiDevice={isActiveReportMultiDevice}
             />
         );
     };
@@ -529,6 +537,8 @@ const PerformanceReport = ({
                 maxCores={comparisonMaxCores[index] ?? maxCores}
                 activeReportComparisonIndex={0}
                 isLoading={isTableLoading}
+                hasActiveReportCounters={hasActiveReportCounters}
+                isActiveReportMultiDevice={isActiveReportMultiDevice}
             />
         );
     };

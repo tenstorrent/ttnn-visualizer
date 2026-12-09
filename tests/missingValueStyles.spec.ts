@@ -22,6 +22,6 @@ describe('MissingValue styles', () => {
     });
 
     it("leaves the dash to that sheet rather than the counters panel's", () => {
-        expect(getDashRules('src/scss/components/DeviceOperationUtilization.scss')).toEqual([]);
+        expect(getDashRules('src/scss/components/HardwareCounterPanel.scss')).toEqual([]);
     });
 });
