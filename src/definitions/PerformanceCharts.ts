@@ -69,6 +69,12 @@ const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ${MODEL_UTILIZATIO
 
 const getSourceLine = (...sources: string[]): string => sources.join(' · ');
 
+/** A chart's title, and the line naming the source of every figure it plots. */
+interface PerfChartText {
+    label: string;
+    source: string;
+}
+
 // Matmul and conv each draw these four charts, so both groups read one title and source line per chart.
 const OP_GROUP_CHARTS = {
     coreCount: {
@@ -87,10 +93,10 @@ const OP_GROUP_CHARTS = {
         label: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
         source: getSourceLine(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
     },
-};
+} satisfies Record<string, PerfChartText>;
 
 /** The matmul and conv charts' titles or source lines, each chart mapped to its op-group chart once. */
-const getOpGroupChartText = (text: 'label' | 'source') => ({
+const getOpGroupChartText = (text: keyof PerfChartText) => ({
     [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_CHARTS.coreCount[text],
     [PerfChartId.MatmulDeviceTime]: OP_GROUP_CHARTS.deviceTime[text],
     [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_CHARTS.kernelDuration[text],

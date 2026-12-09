@@ -11,6 +11,7 @@ export const hasPerfChartSubtitle = (subtitle: ReactNode): boolean =>
 /** The ids a chart frame gives its title, subtitle and source line, and the label a plot takes from them. */
 export interface PerfChartFrameIds {
     titleId: string;
+    /** Undefined rather than null where no subtitle draws, as it goes straight into React's `id` prop, which takes no null. */
     subtitleId: string | undefined;
     sourceId: string;
     labelledBy: string;
