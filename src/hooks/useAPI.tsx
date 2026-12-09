@@ -1495,7 +1495,9 @@ export const fetchTensors = async (
         return tensorList;
     }
 
-    const operationById = new Map((await loadOperationRecords()).map((operation) => [operation.id, operation]));
+    const operationById = new Map<number, OperationRecord>(
+        (await loadOperationRecords()).map((operation) => [operation.id, operation]),
+    );
 
     for (const tensor of tensorList) {
         if (tensor.producers.length > 0) {
