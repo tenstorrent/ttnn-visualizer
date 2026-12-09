@@ -47,7 +47,7 @@ When both the frontend and backend are running you can access the app on [http:/
 * `--memory-report-path` - specify the local path to the folder containing the memory report (formerly `--profiler-path`, which still works but is deprecated)
 * `--performance-path` - specify the local path to the folder containing performance data
 * `--tt-metal-home` - specify the path to the TT Metal repo when running directly on the machine where reports are being generated
-* `--host` - set the host to bind the backend server to
+* `--host` - set the host to bind the backend server to. Without `--server`, a host other than `localhost` or a loopback address is replaced with `localhost`: local mode never listens beyond this machine
 * `--port` - set the port to bind the backend server to
 * `--server` - enable server mode and bind to all network interfaces (`0.0.0.0`)
 * `-d`, `--daemon` - run the backend server as a daemon process
@@ -62,7 +62,7 @@ Comma-separated list of browser origins allowed to call the API and open a socke
 
 By default the app trusts only its own origin, plus the Vite dev server (`http://localhost:5173`) outside production. This matters because there is no authentication: local-only endpoints hand out SSH hosts, usernames, and report paths, so anything you add here is another page that can read them.
 
-The app still accepts its own origin without configuration where it can recognise it: `localhost`, any IP address (so `--server` and containers reached by address work as they always have), and whatever you passed to `--host`.
+The app still accepts its own origin without configuration where it can recognise it: `localhost`, any IP address (so `--server` deployments reached by address work as they always have), and whatever you passed to `--host`.
 
 Set it when the app is reached under some *other* hostname, including:
 
