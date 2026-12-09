@@ -6,17 +6,15 @@ import '@testing-library/jest-dom/vitest';
 import { Classes } from '@blueprintjs/core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Mock, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import DeviceOperationUtilization, {
-    HardwareCounterPanel,
-} from '../src/components/operation-details/DeviceOperationUtilization';
-import { DeviceArchitecture } from '../src/definitions/DeviceArchitecture';
+import DeviceOperationCounters from '../src/components/operation-details/DeviceOperationCounters';
+import HardwareCounterPanel from '../src/components/operation-details/HardwareCounterPanel';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
 import {
     HARDWARE_COUNTER_CAPTURE_FLAG,
     HARDWARE_COUNTER_UNIT_LABELS,
     HardwareCounterAbsence,
+    HardwareCounterDeviceScope,
     HardwareCounterFamily,
-    HardwareCounterMeasure,
     HardwareCounterUnit,
     NO_HARDWARE_COUNTERS_HINT,
     getHardwareCounterCaptureAdvice,
@@ -24,19 +22,20 @@ import {
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { POPOVER_ROOM_PROPERTY, WINDOW_MARGIN } from '../src/functions/fitPopoverToWindow';
 import { useOperationHardwareCounters } from '../src/hooks/useAPI';
+import { OperationHardwareCounters } from '../src/model/HardwareCounters';
+import { NOT_CAPTURED_STALLS } from './helpers/pipelineStallFixtures';
 import {
-    HardwareCounterFamilyReading,
-    HardwareCounterGridReading,
-    HardwareCounterReading,
-    HardwareCounterUnitReading,
-    OperationHardwareCounters,
-} from '../src/model/HardwareCounters';
-import {
-    INPUT_STARVED_STALLS,
-    NOT_CAPTURED_STALLS,
-    NO_COMPUTE_KERNEL_STALLS,
-    UNRECORDED_STALLS,
-} from './helpers/pipelineStallFixtures';
+    CONCAT,
+    L1_1_HINT,
+    MATMUL,
+    NOC_RING1_HINT,
+    PACK_HINT,
+    UNRECORDED,
+    hint,
+    noValue,
+    reading,
+    withNoValues,
+} from './helpers/hardwareCounterFixtures';
 import { openPopover } from './helpers/testForPortal';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
@@ -47,190 +46,8 @@ vi.mock('../src/hooks/useAPI.tsx', () => ({
     useOperationHardwareCounters: vi.fn(),
 }));
 
-const hint = (groups: string) => `filled when the capture ran with ${HARDWARE_COUNTER_CAPTURE_FLAG}=${groups}`;
-const PACK_HINT = hint('pack');
-const L1_1_HINT = hint('l1_1');
-const NOC_RING1_HINT = hint('l1_1 or =l1_3');
 const NO_VALUE = 'no value for this operation';
 const NOT_CAPTURED = 'not captured';
-
-const reading = (label: string, overrides: Partial<HardwareCounterReading> = {}): HardwareCounterReading => ({
-    label,
-    measure: HardwareCounterMeasure.PERCENT,
-    min: null,
-    median: null,
-    max: null,
-    avg: null,
-    absence: null,
-    fill_hint: null,
-    ...overrides,
-});
-
-const measured = (min: number, avg: number, max: number) => ({ min, median: avg, max, avg });
-
-const unit = (
-    unitKey: HardwareCounterUnit,
-    family: HardwareCounterFamily,
-    label: string,
-    overrides: Partial<HardwareCounterReading> = {},
-): HardwareCounterUnitReading => ({
-    ...reading(label, overrides),
-    unit: unitKey,
-    family,
-});
-
-const family = (
-    familyKey: HardwareCounterFamily,
-    metrics: HardwareCounterReading[],
-    fillHint: string,
-): HardwareCounterFamilyReading => ({ family: familyKey, captured: true, fill_hint: fillHint, metrics });
-
-const grid = (unitKey: HardwareCounterUnit, value: number | null): HardwareCounterGridReading => ({
-    unit: unitKey,
-    column: `Avg ${unitKey === HardwareCounterUnit.MATH ? 'Math' : unitKey.toUpperCase()} util on full grid (%)`,
-    value,
-});
-
-// Shaped as the route answers a Blackhole capture of fpu, pack, unpack, instrn and l1_0: all nine units, NoC ring 1
-// not captured, the three full-grid figures, and every family captured with its per-label absences.
-const MATMUL: OperationHardwareCounters = {
-    perf_id: 2,
-    has_counters: true,
-    op_has_counters: true,
-    architecture: DeviceArchitecture.BLACKHOLE,
-    device_id: 0,
-    has_compute_kernel: true,
-    units: [
-        unit(HardwareCounterUnit.FPU, HardwareCounterFamily.COMPUTE, 'FPU Util', {
-            min: 8.879,
-            median: 9.4,
-            max: 9.887,
-            avg: 9.396,
-        }),
-        unit(HardwareCounterUnit.SFPU, HardwareCounterFamily.COMPUTE, 'SFPU Util', measured(0, 0, 0)),
-        unit(HardwareCounterUnit.MATH, HardwareCounterFamily.COMPUTE, 'MATH Util', {
-            min: 8.879,
-            median: 9.4,
-            max: 9.887,
-            avg: 9.396,
-        }),
-        unit(HardwareCounterUnit.PACKER, HardwareCounterFamily.PACK, 'Packer Utilization', measured(7.5, 8, 8.5)),
-        unit(
-            HardwareCounterUnit.UNPACKER0,
-            HardwareCounterFamily.UNPACK,
-            'Unpacker0 Busy T0 Util',
-            measured(7.5, 8, 9),
-        ),
-        unit(
-            HardwareCounterUnit.UNPACKER1,
-            HardwareCounterFamily.UNPACK,
-            'Unpacker1 Busy T0 Util',
-            measured(3, 3, 3.5),
-        ),
-        unit(
-            HardwareCounterUnit.L1_BANDWIDTH,
-            HardwareCounterFamily.L1_PORTS,
-            'L1 Total Bandwidth Util',
-            measured(4.5, 5.5, 7),
-        ),
-        unit(HardwareCounterUnit.NOC_RING0, HardwareCounterFamily.NOC_RING, 'NOC Ring 0 Util', measured(4.5, 5.5, 9.5)),
-        unit(HardwareCounterUnit.NOC_RING1, HardwareCounterFamily.NOC_RING, 'NOC Ring 1 Util', {
-            absence: HardwareCounterAbsence.NOT_CAPTURED,
-            fill_hint: NOC_RING1_HINT,
-        }),
-    ],
-    full_grid: [
-        grid(HardwareCounterUnit.FPU, 5.994),
-        grid(HardwareCounterUnit.SFPU, 0),
-        grid(HardwareCounterUnit.MATH, 5.994),
-    ],
-    families: [
-        family(
-            HardwareCounterFamily.COMPUTE,
-            [
-                reading('FPU Util', { min: 8.879, median: 9.4, max: 9.887, avg: 9.396 }),
-                reading('FPU Execution Efficiency', {
-                    measure: HardwareCounterMeasure.RATIO,
-                    min: 0.5,
-                    median: 0.6,
-                    max: 0.7,
-                    avg: 0.61234,
-                }),
-            ],
-            hint('fpu'),
-        ),
-        family(
-            HardwareCounterFamily.UNPACK,
-            [
-                reading('Unpacker0 Busy T0 Util', measured(7.5, 8, 9)),
-                reading('SrcB Write Actual Efficiency', measured(40, 50, 60)),
-            ],
-            hint('unpack'),
-        ),
-        family(
-            HardwareCounterFamily.PACK,
-            [
-                reading('Packer Utilization', measured(7.5, 8, 8.5)),
-                reading('Packer Engine 0 Util', { absence: HardwareCounterAbsence.NOT_ON_ARCHITECTURE }),
-            ],
-            PACK_HINT,
-        ),
-        family(
-            HardwareCounterFamily.L1_PORTS,
-            [
-                reading('L1 Total Bandwidth Util', measured(4.5, 5.5, 7)),
-                reading('L1 Packer Port 8 Util', {
-                    absence: HardwareCounterAbsence.NOT_CAPTURED,
-                    fill_hint: L1_1_HINT,
-                }),
-            ],
-            hint('l1_0,l1_1'),
-        ),
-        family(
-            HardwareCounterFamily.NOC_RING,
-            [
-                reading('NOC Ring 0 Util', measured(4.5, 5.5, 9.5)),
-                reading('NOC Ring 1 Util', { absence: HardwareCounterAbsence.NOT_CAPTURED, fill_hint: NOC_RING1_HINT }),
-            ],
-            hint('l1_0,l1_1'),
-        ),
-        family(
-            HardwareCounterFamily.INSTRUCTION_ISSUE,
-            [reading('T0 Instrn Issue Rate', measured(1, 2, 3))],
-            hint('instrn'),
-        ),
-        family(HardwareCounterFamily.STALLS, [reading('Thread 0 Stall Rate', measured(10, 20, 30))], hint('instrn')),
-    ],
-    performance_model: { fpu_util: 6.251 },
-    stalls: INPUT_STARVED_STALLS,
-};
-
-const noValue = (label: string): HardwareCounterReading => ({
-    ...reading(label),
-    absence: HardwareCounterAbsence.NO_VALUE,
-});
-
-const withNoValues = (readings: HardwareCounterReading[]) =>
-    readings.map((metric) => (metric.absence === null ? noValue(metric.label) : metric));
-
-// A concat: no compute kernel, so every label of the capture reads no value, and so does each full-grid figure.
-const CONCAT: OperationHardwareCounters = {
-    ...MATMUL,
-    perf_id: 10,
-    op_has_counters: false,
-    has_compute_kernel: false,
-    units: MATMUL.units.map((metric) => (metric.absence === null ? { ...metric, ...noValue(metric.label) } : metric)),
-    full_grid: MATMUL.full_grid.map((figure) => ({ ...figure, value: null })),
-    families: MATMUL.families.map((familyReading) => ({
-        ...familyReading,
-        metrics: withNoValues(familyReading.metrics),
-    })),
-    performance_model: { fpu_util: null },
-    stalls: NO_COMPUTE_KERNEL_STALLS,
-};
-
-// A compute op whose counters were never recorded, as when the profiler's buffer filled.
-const UNRECORDED: OperationHardwareCounters = { ...CONCAT, has_compute_kernel: true, stalls: UNRECORDED_STALLS };
 
 // What fills each unit on Blackhole, as the route names it for a capture without the unit's group.
 const UNIT_FILL_HINTS: Record<HardwareCounterUnit, string> = {
@@ -277,11 +94,14 @@ const NO_COUNTERS: OperationHardwareCounters = {
     stalls: NOT_CAPTURED_STALLS,
 };
 
-const renderPanel = (counters: OperationHardwareCounters, isMultiDevice = false) =>
+const renderPanel = (
+    counters: OperationHardwareCounters,
+    deviceScope: HardwareCounterDeviceScope = HardwareCounterDeviceScope.SINGLE_DEVICE,
+) =>
     render(
         <HardwareCounterPanel
             counters={counters}
-            isMultiDevice={isMultiDevice}
+            deviceScope={deviceScope}
         />,
     ).container;
 
@@ -598,7 +418,7 @@ describe('HardwareCounterPanel', () => {
     });
 
     it('names the device in the dialog of every counter on a report of several devices', () => {
-        renderPanel({ ...MATMUL, device_id: 1 }, true);
+        renderPanel({ ...MATMUL, device_id: 1 }, HardwareCounterDeviceScope.MERGED_DEVICES);
 
         const dialog = showAllCounters();
 
@@ -609,12 +429,20 @@ describe('HardwareCounterPanel', () => {
     });
 
     it('names the device whose row it reads on a report of several, and says how the report picks it', () => {
-        renderPanel({ ...MATMUL, device_id: 1 }, true);
+        renderPanel({ ...MATMUL, device_id: 1 }, HardwareCounterDeviceScope.MERGED_DEVICES);
 
         expect(screen.getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
         expect(screen.getByText(/Each bar/)).toHaveTextContent('across the cores of device 1');
         expect(screen.getByText(/Each bar/)).toHaveTextContent('the device with the longest kernel duration');
         expect(screen.getByText(/Each bar/)).toHaveTextContent('lowest-numbered device for an all-gather');
+    });
+
+    it("names the device but no merge on a row the table shows unmerged, which is that device's own", () => {
+        renderPanel({ ...MATMUL, device_id: 1 }, HardwareCounterDeviceScope.OWN_DEVICE);
+
+        expect(screen.getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
+        expect(screen.getByText(/Each bar/)).toHaveTextContent('across the cores of device 1');
+        expect(screen.getByText(/Each bar/)).not.toHaveTextContent('merges');
     });
 
     it('names no device on a single-device report', () => {
@@ -623,6 +451,16 @@ describe('HardwareCounterPanel', () => {
         expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toBeNull();
         expect(screen.getByText(/Each bar/)).not.toHaveTextContent('device');
     });
+
+    it.each([HardwareCounterDeviceScope.MERGED_DEVICES, HardwareCounterDeviceScope.OWN_DEVICE])(
+        'names no device, nor a merge, for a row of several devices that names none (%s)',
+        (deviceScope) => {
+            renderPanel({ ...MATMUL, device_id: null }, deviceScope);
+
+            expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toBeNull();
+            expect(screen.getByText(/Each bar/)).not.toHaveTextContent('device');
+        },
+    );
 
     it('opens on utilization, with the stalls a tab beside it', () => {
         renderPanel(MATMUL);
@@ -671,7 +509,7 @@ describe('HardwareCounterPanel', () => {
     });
 
     it('keeps the device heading above both tabs', () => {
-        renderPanel({ ...MATMUL, device_id: 1 }, true);
+        renderPanel({ ...MATMUL, device_id: 1 }, HardwareCounterDeviceScope.MERGED_DEVICES);
 
         fireEvent.click(screen.getByRole('tab', { name: 'Stalls' }));
 
@@ -679,7 +517,7 @@ describe('HardwareCounterPanel', () => {
     });
 });
 
-describe('DeviceOperationUtilization', () => {
+describe('DeviceOperationCounters', () => {
     beforeEach(() => {
         recordEvent.mockClear();
         (useOperationHardwareCounters as Mock).mockReset();
@@ -687,13 +525,13 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('renders nothing for a row without an id', () => {
-        const { container } = render(<DeviceOperationUtilization perfId={null} />);
+        const { container } = render(<DeviceOperationCounters perfId={null} />);
 
         expect(container).toBeEmptyDOMElement();
     });
 
     it('fetches the row only once the panel is opened', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         expect(useOperationHardwareCounters).not.toHaveBeenCalled();
 
@@ -705,7 +543,7 @@ describe('DeviceOperationUtilization', () => {
 
     it('shows a spinner rather than the panel while the counters load', async () => {
         (useOperationHardwareCounters as Mock).mockReturnValue({ data: undefined, error: null, isLoading: true });
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -720,7 +558,7 @@ describe('DeviceOperationUtilization', () => {
             isLoading: false,
         });
         render(
-            <DeviceOperationUtilization
+            <DeviceOperationCounters
                 perfId={2}
                 isMultiDevice
             />,
@@ -732,7 +570,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('records each opening of the panel as a drilldown, and a close as nothing', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -756,7 +594,7 @@ describe('DeviceOperationUtilization', () => {
     it('opens the panel below a button high in the window, sized to the room under it', async () => {
         const top = 100;
         placeTriggerAt(top);
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -769,7 +607,7 @@ describe('DeviceOperationUtilization', () => {
     it('opens the panel above a button low in the window, sized to the room over it', async () => {
         const top = window.innerHeight - 60;
         placeTriggerAt(top);
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -778,7 +616,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('closes the dialog of every counter back to the open panel, with focus on the button', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -791,7 +629,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('closes the dialog of every counter from its Close button, leaving the panel open', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -806,7 +644,7 @@ describe('DeviceOperationUtilization', () => {
     // jsdom runs no microtask between a press's listeners, so it cannot show the browser's race, where the dialog
     // leaves Blueprint's overlay stack before the popover's outside-click listener sees the press; this pins its cause.
     it("closes only the dialog on a press of its backdrop, which never reaches the popover's listener", async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
         const pressReachedDocument = vi.fn();
 
@@ -822,7 +660,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('reads both tabs from the one fetch it makes on opening', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(screen.getByTestId(TEST_IDS.HARDWARE_COUNTER_TRIGGER));
         fireEvent.click(await screen.findByRole('tab', { name: 'Stalls' }));
@@ -839,7 +677,7 @@ describe('DeviceOperationUtilization', () => {
             error: new Error('No performance row 2.'),
             isLoading: false,
         });
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 

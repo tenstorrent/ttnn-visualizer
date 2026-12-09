@@ -5,7 +5,9 @@
 // Runs the real virtualiser, unlike the other perf table specs, so it says how many rows mount.
 
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Classes } from '@blueprintjs/core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { type ComponentProps } from 'react';
 import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -13,15 +15,24 @@ import { OpType, PERF_TABLE_OVERSCAN } from '../src/definitions/Performance';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { formatCell } from '../src/functions/perfFunctions';
 import SortableHeaderLabel from '../src/components/performance/SortableHeaderLabel';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
+import {
+    useGetNPEManifest,
+    useOpToPerfIdFiltered,
+    useOperationHardwareCounters,
+    useOperationSummaries,
+    usePerfMeta,
+} from '../src/hooks/useAPI';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
 import { TestProviders } from './helpers/TestProviders';
+import { MATMUL } from './helpers/hardwareCounterFixtures';
+import { openPopover } from './helpers/testForPortal';
 
 vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
+    useOperationHardwareCounters: vi.fn(),
     useOperationSummaries: vi.fn(),
     useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
@@ -89,22 +100,31 @@ beforeEach(() => {
     (useOpToPerfIdFiltered as Mock).mockReturnValue(ROWS.map((row) => ({ opId: row.op, perfId: String(row.id) })));
     (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
+    (useOperationHardwareCounters as Mock).mockReturnValue({ data: MATMUL, error: null, isLoading: false });
 });
 
-const renderTable = (rows: TypedPerfTableRow[] = ROWS) =>
-    render(
-        <TestProviders>
-            <PerfTable
-                data={rows}
-                comparisonData={[]}
-                filters={null}
-                provideMatmulAdvice={false}
-                hiliteHighDispatch={false}
-                reportFolderName='unit-test'
-                maxCores={DEFAULT_MAX_CORES}
-            />
-        </TestProviders>,
-    );
+const table = (
+    rows: TypedPerfTableRow[] = ROWS,
+    hasActiveReportCounters = false,
+    tableProps: Partial<ComponentProps<typeof PerfTable>> = {},
+) => (
+    <TestProviders>
+        <PerfTable
+            data={rows}
+            comparisonData={[]}
+            filters={null}
+            provideMatmulAdvice={false}
+            hiliteHighDispatch={false}
+            reportFolderName='unit-test'
+            maxCores={DEFAULT_MAX_CORES}
+            hasActiveReportCounters={hasActiveReportCounters}
+            {...tableProps}
+        />
+    </TestProviders>
+);
+
+const renderTable = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false) =>
+    render(table(rows, hasActiveReportCounters));
 
 const getDataRows = () => Array.from(document.querySelectorAll('tbody tr:not(.perf-table-spacer)'));
 
@@ -125,6 +145,9 @@ const scrollTo = (scrollTop: number) => {
         fireEvent.scroll(region);
     });
 };
+
+const countersTriggerAt = (position: number) =>
+    within(getDataRows()[position] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
 
 const selectRow = (position: number) =>
     fireEvent.click(
@@ -282,6 +305,124 @@ describe('PerfTable virtualisation', () => {
         scrollTo(ROW_HEIGHT * 500);
         act(() => trigger.blur());
         scrollTo(ROW_HEIGHT * 520);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
+
+    // Its panel takes focus into a portal, outside the row, so the focused-row pin alone would let the row go.
+    it('keeps the row whose Counters popover is open mounted, panel and focus with it, while scrolled away', async () => {
+        renderTable(ROWS, true);
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
+
+        await openPopover(trigger);
+        const panel = await screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL);
+        await waitFor(() =>
+            expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement),
+        );
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', '2');
+        expect(trigger).toBeInTheDocument();
+        expect(trigger).toHaveAttribute('aria-expanded', 'true');
+        expect(panel).toBeInTheDocument();
+        expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement);
+    });
+
+    // A synthetic click has no mousedown, so the first panel's outside-click close arrives after the second opens.
+    it("keeps the second row's panel pinned when the first row's closes after it opens", async () => {
+        renderTable(ROWS, true);
+        const firstTrigger = countersTriggerAt(0);
+        const secondTrigger = countersTriggerAt(1);
+
+        await openPopover(firstTrigger);
+        await openPopover(secondTrigger);
+        fireEvent.mouseDown(secondTrigger);
+        await waitFor(() => expect(firstTrigger).toHaveAttribute('aria-expanded', 'false'));
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', '3');
+        expect(secondTrigger).toBeInTheDocument();
+        expect(secondTrigger).toHaveAttribute('aria-expanded', 'true');
+        expect(firstTrigger).not.toBeInTheDocument();
+    });
+
+    // The open panel takes focus back on the next frame: until then, focus and the panel pin different rows.
+    it("keeps a focused row above the window and an open panel's row below it, once each and in order", async () => {
+        renderTable(ROWS, true);
+        scrollTo(ROW_HEIGHT * 900);
+        const panelRowId = getRowIds()[10];
+        await openPopover(countersTriggerAt(10));
+        scrollTo(0);
+        act(() =>
+            within(getDataRows()[0] as HTMLElement)
+                .getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)
+                .focus(),
+        );
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        const rowIds = getRowIds();
+        const rowIndexes = getDataRows().map((row) => Number(row.getAttribute('aria-rowindex')));
+
+        expect(rowIds[0]).toBe(ROWS[0].id);
+        expect(rowIds.at(-1)).toBe(panelRowId);
+        expect(rowIds[1]).toBeGreaterThan(400);
+        expect(rowIds.at(-2)).toBeLessThan(panelRowId);
+        expect(rowIndexes).toEqual([...rowIndexes].sort((a, b) => a - b));
+        expect(new Set(rowIndexes).size).toBe(rowIndexes.length);
+    });
+
+    it("lets an open panel's row go once a filter has dropped it and brought it back", async () => {
+        const { rerender } = renderTable(ROWS, true);
+
+        await openPopover(countersTriggerAt(0));
+        rerender(table(ROWS.slice(1), true));
+        rerender(table(ROWS, true));
+        expect(getRowIds()[0]).toBe(ROWS[0].id);
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
+
+    // Sub-rows pair with primary rows by position, so a rebuilt active report can put another op beside the same row.
+    it("closes a comparison row's open panel once a rebuilt active report puts another op in its place", async () => {
+        const primaryRows = ROWS.slice(0, 100);
+        const activeReportRows = Array.from({ length: 100 }, (_, index) => makeRow(ROW_COUNT + index + 1));
+        const comparisonTab = (rows: TypedPerfTableRow[]) =>
+            table(primaryRows, true, { comparisonData: [rows], activeReportComparisonIndex: 0 });
+        const { rerender } = render(comparisonTab(activeReportRows));
+        // Position 1 is the first primary row's sub-row.
+        const trigger = countersTriggerAt(1);
+
+        await openPopover(trigger);
+        await screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL);
+
+        expect(useOperationHardwareCounters).toHaveBeenLastCalledWith(activeReportRows[0].id);
+
+        rerender(comparisonTab(activeReportRows.slice(1)));
+
+        expect(trigger).not.toBeInTheDocument();
+        expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL)).toBeNull();
+        expect(countersTriggerAt(1)).toHaveAttribute('aria-expanded', 'false');
+        expect(useOperationHardwareCounters).not.toHaveBeenCalledWith(activeReportRows[1].id);
+
+        // Nor does the closed panel's old key keep the first sub-row pinned.
+        scrollTo(ROW_HEIGHT * 150);
+
+        expect(Number(getDataRows()[0].getAttribute('aria-rowindex'))).toBeGreaterThan(100);
+    });
+
+    it('lets the row go once its Counters popover closes', async () => {
+        renderTable(ROWS, true);
+        const trigger = within(getDataRows()[0] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
+
+        await openPopover(trigger);
+        fireEvent.mouseDown(document.body);
+        await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+        scrollTo(ROW_HEIGHT * 500);
 
         expect(getRowIds()).not.toContain(ROWS[0].id);
     });
