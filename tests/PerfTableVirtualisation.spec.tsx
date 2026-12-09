@@ -389,8 +389,8 @@ describe('PerfTable virtualisation', () => {
 
     // Sub-rows pair with primary rows by position, so a rebuilt active report can put another op beside the same row.
     it("closes a comparison row's open panel once a rebuilt active report puts another op in its place", async () => {
-        const primaryRows = ROWS.slice(0, 20);
-        const activeReportRows = Array.from({ length: 20 }, (_, index) => makeRow(ROW_COUNT + index + 1));
+        const primaryRows = ROWS.slice(0, 100);
+        const activeReportRows = Array.from({ length: 100 }, (_, index) => makeRow(ROW_COUNT + index + 1));
         const comparisonTab = (rows: TypedPerfTableRow[]) =>
             table(primaryRows, true, { comparisonData: [rows], activeReportComparisonIndex: 0 });
         const { rerender } = render(comparisonTab(activeReportRows));
@@ -408,6 +408,11 @@ describe('PerfTable virtualisation', () => {
         expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL)).toBeNull();
         expect(countersTriggerAt(1)).toHaveAttribute('aria-expanded', 'false');
         expect(useOperationHardwareCounters).not.toHaveBeenCalledWith(activeReportRows[1].id);
+
+        // Nor does the closed panel's old key keep the first sub-row pinned.
+        scrollTo(ROW_HEIGHT * 150);
+
+        expect(Number(getDataRows()[0].getAttribute('aria-rowindex'))).toBeGreaterThan(100);
     });
 
     it('lets the row go once its Counters popover closes', async () => {

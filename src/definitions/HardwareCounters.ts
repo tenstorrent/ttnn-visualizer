@@ -113,6 +113,9 @@ export const HARDWARE_COUNTERS_SWITCH_HINT =
     "Each unit's average utilization across an operation's cores, from tt-metal's hardware counters";
 export const HARDWARE_COUNTER_TRIGGER_TITLE =
     'How busy each unit was and where each thread stalled, from hardware counters';
+// Why a host op's Counters trigger is disabled: tt-metal reads counters only while a device kernel runs.
+export const HARDWARE_COUNTER_HOST_OP_REASON =
+    'No hardware counters: this operation runs on the host, with no device kernel to count';
 export const NO_HARDWARE_COUNTERS_HINT = `This report has no hardware counter columns. ${getHardwareCounterCaptureAdvice((fragment) => fragment).join('')}`;
 
 const UNIT_NAMES = Object.values(HARDWARE_COUNTER_UNIT_LABELS);

@@ -2,8 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Button, ButtonVariant, Icon, Intent, Size, Tooltip } from '@blueprintjs/core';
-import { IconName, IconNames } from '@blueprintjs/icons';
+import { Button, type ButtonProps, ButtonVariant, Icon, Intent, Size, Tooltip } from '@blueprintjs/core';
+import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
@@ -31,6 +31,7 @@ import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from 
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
 import { isMissingPerfRow } from '../../functions/normalisePerformanceData';
 import {
+    HARDWARE_COUNTER_HOST_OP_REASON,
     HARDWARE_COUNTER_TRIGGER_TITLE,
     HardwareCounterDeviceScope,
     getHardwareCounterDeviceScope,
@@ -742,41 +743,28 @@ const getTensorDrawerStatus = (
     return { canOpen: true, reason: 'View input/output tensor details' };
 };
 
-interface PerfRowTriggerButtonProps {
-    className: string;
-    icon: IconName;
-    /** Shown on hover and read as the button's description: why it is disabled, when it is. */
+// The look of every row trigger, so a restyle reaches each of them.
+const ROW_TRIGGER_BUTTON_PROPS = { intent: Intent.PRIMARY, variant: ButtonVariant.MINIMAL, size: Size.SMALL } as const;
+
+// What sets one row trigger apart from another, as Blueprint's Button names it.
+type RowTriggerButtonProps = Pick<ButtonProps, 'className' | 'disabled' | 'icon' | 'onClick' | 'aria-label'> & {
+    'data-testid': string;
+};
+
+interface PerfRowTriggerButtonProps extends RowTriggerButtonProps {
+    /** Shown in the tooltip and read as the button's description: why it is disabled, when it is. */
     description: string;
-    isDisabled: boolean;
-    label: string;
-    testId: string;
-    onClick?: () => void;
 }
 
-// A row trigger and its tooltip, which hovers on a span since a disabled button takes no pointer events.
-const PerfRowTriggerButton = ({
-    className,
-    icon,
-    description,
-    isDisabled,
-    label,
-    testId,
-    onClick,
-}: PerfRowTriggerButtonProps) => (
+// A row trigger and its tooltip, on a span that takes the hover and focus a disabled button may not.
+const PerfRowTriggerButton = ({ description, ...buttonProps }: PerfRowTriggerButtonProps) => (
     <Tooltip content={description}>
         <span className='perf-row-trigger-wrapper'>
             <Button
-                className={className}
-                disabled={isDisabled}
-                icon={icon}
-                intent={Intent.PRIMARY}
-                variant={ButtonVariant.MINIMAL}
-                size={Size.SMALL}
-                aria-label={label}
-                // The tooltip is hover-only, so screen readers get the same text as a description.
+                {...ROW_TRIGGER_BUTTON_PROPS}
+                {...buttonProps}
+                // Screen readers don't read the tooltip, so they get the same text as a description.
                 aria-description={description}
-                data-testid={testId}
-                onClick={onClick}
             />
         </span>
     </Tooltip>
@@ -798,17 +786,15 @@ const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTens
     return (
         <PerfRowTriggerButton
             className='perf-tensor-trigger'
+            disabled={!status.canOpen}
             icon={IconNames.FLOW_LINEAR}
             description={status.reason}
-            isDisabled={!status.canOpen}
-            label={`View tensor details for ${row.raw_op_code}`}
-            testId={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
+            aria-label={`View tensor details for ${row.raw_op_code}`}
+            data-testid={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
             onClick={() => onSelectRow(row)}
         />
     );
 };
-
-const HOST_OP_COUNTERS_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
 
 // The op type is where tt-metal ran the op; the footer's host count uses tt-perf-report's HOST bound, given (torch) ops only.
 const isHostOpType = (row: TypedPerfTableRow): boolean =>
@@ -828,18 +814,20 @@ const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCo
         return null;
     }
 
-    const label = `Hardware counters for ${row.raw_op_code}`;
+    const buttonProps: RowTriggerButtonProps = {
+        className: 'perf-counters-trigger',
+        icon: IconNames.DASHBOARD,
+        'aria-label': `Hardware counters for ${row.raw_op_code}`,
+        'data-testid': TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER,
+    };
 
     // A host op runs no device kernel for tt-metal to count; any other op opens the panel, which says if it has none.
     if (isHostOpType(row)) {
         return (
             <PerfRowTriggerButton
-                className='perf-counters-trigger'
-                icon={IconNames.DASHBOARD}
-                description={HOST_OP_COUNTERS_REASON}
-                isDisabled
-                label={label}
-                testId={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
+                {...buttonProps}
+                disabled
+                description={HARDWARE_COUNTER_HOST_OP_REASON}
             />
         );
     }
@@ -852,14 +840,9 @@ const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCo
             onOpenChange={(isOpen) => onOpenChange(itemKey, isOpen)}
         >
             <Button
-                className='perf-counters-trigger'
-                icon={IconNames.DASHBOARD}
-                intent={Intent.PRIMARY}
-                variant={ButtonVariant.MINIMAL}
-                size={Size.SMALL}
+                {...ROW_TRIGGER_BUTTON_PROPS}
+                {...buttonProps}
                 title={HARDWARE_COUNTER_TRIGGER_TITLE}
-                aria-label={label}
-                data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
             />
         </HardwareCounterPopover>
     );

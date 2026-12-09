@@ -17,7 +17,7 @@ import {
     HARDWARE_COUNTER_UNIT_LABELS,
     HardwareCounterUnit,
 } from '../src/definitions/HardwareCounters';
-import { BoundType } from '../src/definitions/PerfTable';
+import { BoundType, NO_LINKED_OPERATION_TEXT } from '../src/definitions/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { ReportFolder } from '../src/definitions/Reports';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -178,6 +178,7 @@ const MERGE_CAPTION = 'the device with the longest kernel duration';
 const HOST_OP_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
 // No memory report is linked in these tests.
 const TENSOR_DRAWER_REASON = 'Load a synced memory report to see tensor details';
+const ROW_TRIGGER_WRAPPER_CLASS = 'perf-row-trigger-wrapper';
 
 afterEach(cleanup);
 
@@ -328,23 +329,50 @@ describe("Performance table rows' hardware counters", () => {
         expect(countersTrigger('Matmul')).toHaveAccessibleDescription(HARDWARE_COUNTER_TRIGGER_TITLE);
     });
 
-    // A disabled button takes no pointer events, so a native title on it may never show.
+    // A disabled button may get no pointer events, so a native title on it may never show: the hover lands on its span.
     it("shows a host op's reason in a tooltip on hover, as the tensor drawer shows its own beside it", async () => {
         renderTable([cpuOp]);
         const trigger = countersTrigger('CpuOperation');
-        const tensorDrawerTrigger = screen.getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+        const wrapper = trigger.parentElement as HTMLElement;
+        const tensorDrawerWrapper = screen.getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)
+            .parentElement as HTMLElement;
 
         expect(trigger).not.toHaveAttribute('title');
+        expect(wrapper).toHaveClass(ROW_TRIGGER_WRAPPER_CLASS);
+        expect(tensorDrawerWrapper).toHaveClass(ROW_TRIGGER_WRAPPER_CLASS);
 
-        fireEvent.mouseEnter(trigger);
+        fireEvent.mouseEnter(wrapper);
 
         expect((await screen.findByText(HOST_OP_REASON)).closest(`.${Classes.TOOLTIP}`)).not.toBeNull();
 
-        fireEvent.mouseLeave(trigger);
-        fireEvent.mouseEnter(tensorDrawerTrigger);
+        fireEvent.mouseLeave(wrapper);
+        fireEvent.mouseEnter(tensorDrawerWrapper);
 
         expect((await screen.findByText(TENSOR_DRAWER_REASON)).closest(`.${Classes.TOOLTIP}`)).not.toBeNull();
-        expect(tensorDrawerTrigger).toHaveAccessibleDescription(TENSOR_DRAWER_REASON);
+    });
+
+    // The disabled button can't take focus, but the span its tooltip hovers on can.
+    it("shows a host op's reason to the keyboard, from the stop beside its disabled trigger", async () => {
+        renderTable([cpuOp]);
+        const wrapper = countersTrigger('CpuOperation').parentElement as HTMLElement;
+
+        expect(wrapper).toHaveAttribute('tabindex', '0');
+
+        act(() => wrapper.focus());
+
+        expect((await screen.findByText(HOST_OP_REASON)).closest(`.${Classes.TOOLTIP}`)).not.toBeNull();
+    });
+
+    it("gives the tensor drawer's trigger its tooltip as a description, enabled or not", () => {
+        const linkedMatmul = opRow(MATMUL.perf_id, 'Matmul', { op: 7 });
+        (useOpToPerfIdFiltered as Mock).mockReturnValue([{ opId: 7, perfId: String(MATMUL.perf_id) }]);
+        renderTable([linkedMatmul, cpuOp]);
+        const [enabledTrigger, disabledTrigger] = screen.getAllByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        expect(enabledTrigger).toBeEnabled();
+        expect(enabledTrigger).toHaveAccessibleDescription('View input/output tensor details');
+        expect(disabledTrigger).toBeDisabled();
+        expect(disabledTrigger).toHaveAccessibleDescription(NO_LINKED_OPERATION_TEXT);
     });
 
     it('opens the counters of an op whose op type the table does not know, the panel saying when it has none', async () => {
