@@ -164,6 +164,17 @@ describe('useTensors', () => {
         expect(requestedUrls().filter((url) => url === Endpoints.OPERATION_RECORDS)).toHaveLength(1);
     });
 
+    it('labels from the first operation with the producer id when a capture repeats it', async () => {
+        // A capture that runs into the next file's id range repeats an id, both operations writing tensor 10.
+        const repeated = { ...RAW_RECORDS[0], name: 'ttnn.repeated', call_site: null } as OperationRecord;
+        answer(envelope([RAW_RECORDS[0], repeated]), [{ ...PRODUCED }]);
+        const { result } = renderWithReport(() => useTensors());
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+        expect(result.current.data![0].operationIdentifier).toBe('1 ttnn.to_device model.py:42');
+    });
+
     it('reads no operations when no tensor has a producer', async () => {
         answer(envelope(RAW_RECORDS), [buildTensor({ id: 20, buffer_type: BufferType.L1_SMALL })]);
         const { result } = renderWithReport(() => useTensors(BufferType.L1_SMALL));

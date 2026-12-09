@@ -1495,9 +1495,15 @@ export const fetchTensors = async (
         return tensorList;
     }
 
-    const operationById = new Map<number, OperationRecord>(
-        (await loadOperationRecords()).map((operation) => [operation.id, operation]),
-    );
+    // The first operation with each id, as a `find` over the list would pick: a capture that runs
+    // into the next file's id range can repeat an id.
+    const operationById = new Map<number, OperationRecord>();
+
+    for (const operation of await loadOperationRecords()) {
+        if (!operationById.has(operation.id)) {
+            operationById.set(operation.id, operation);
+        }
+    }
 
     for (const tensor of tensorList) {
         if (tensor.producers.length > 0) {
