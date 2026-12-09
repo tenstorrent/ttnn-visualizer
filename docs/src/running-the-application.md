@@ -73,12 +73,15 @@ of loading data into `ttnn-visualizer`.
 
 ### Running in a container
 
-A container runs in local mode and listens on its own loopback interface unless it is started
-with `--server`, so a published port (`docker run -p 8000:8000`) is not reachable without it.
-Either:
+A container runs in local mode and listens on its own loopback interface unless server mode is
+on (`--server`, or `SERVER_MODE=true`), so a published port (`docker run -p 8000:8000`) is not
+reachable without it. Either:
 
-- start it with `--server` and a `SECRET_KEY` to serve the network in server mode, the posture
-  of the hosted deployment: reports are uploaded, and local paths, remote sync and other
-  local-only features are off; or
+- run it in server mode, the posture of the hosted deployment: reports are uploaded, and local
+  paths, remote sync and other local-only features are off. Server mode needs a `SECRET_KEY`,
+  and it needs **HTTPS** in front of it, such as a reverse proxy terminating TLS: its session
+  cookies are marked Secure, so a browser reaching it over plain HTTP never sends them back,
+  loses its session, and is refused the reports it uploaded. Behind a proxy, also set `ALLOWED_ORIGINS` to the
+  origin the browser uses (see [running from source](running-from-source.md)); or
 - keep local mode and reach it from the same machine, for example with host networking
   (`docker run --network host`) and an SSH tunnel as above.

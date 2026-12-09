@@ -1582,7 +1582,7 @@ def test_a_container_without_server_mode_binds_loopback(host_env):
     # The regression ITSEC-595 asks for. Out of process because the ``HOST`` default is
     # decided by the class body, which this process imported before the first test.
     # ``container`` is one of the variables ``is_running_in_container`` reads, so the
-    # child believes it is in one; it used to default to ``0.0.0.0`` there.
+    # child believes it is in one, where ``HOST`` defaults to ``0.0.0.0``.
     result = _import_settings_with(
         "from ttnn_visualizer.settings import Config; print(Config().HOST)",
         absent_env=("HOST", "SERVER_MODE"),
@@ -1593,6 +1593,21 @@ def test_a_container_without_server_mode_binds_loopback(host_env):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "localhost"
+
+
+def test_a_container_in_server_mode_by_environment_still_binds_every_interface():
+    # Only ``--server`` writes ``HOST=0.0.0.0``; a container that enables server mode
+    # through its environment relies on the container default to reach a published port.
+    result = _import_settings_with(
+        "from ttnn_visualizer.settings import Config; print(Config().HOST)",
+        absent_env=("HOST",),
+        ignore_dotenv=True,
+        container="docker",
+        SERVER_MODE="true",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "0.0.0.0"
 
 
 def test_the_cli_refuses_to_run_after_the_config_singleton_exists(monkeypatch):

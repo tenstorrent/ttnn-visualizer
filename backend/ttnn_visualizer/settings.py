@@ -21,6 +21,7 @@ from ttnn_visualizer.utils import (
     get_app_data_directory,
     get_report_data_directory,
     is_loopback_host,
+    is_running_in_container,
     parse_bool,
     parse_tcp_port,
     require_tcp_port,
@@ -633,9 +634,12 @@ class DefaultConfig(object):
     GUNICORN_WORKERS = os.getenv("GUNICORN_WORKERS", "1")
     GUNICORN_TIMEOUT = os.getenv("GUNICORN_TIMEOUT", "60")
     PORT = os.getenv("PORT", "8000")
-    # Loopback in a container too: local mode must not listen beyond this machine, and
-    # ``_keep_local_mode_on_loopback`` holds every other route to a wider bind to that.
-    HOST = os.getenv("HOST", LOCAL_MODE_HOST)
+    # The wildcard in a container is for ``SERVER_MODE`` set by environment alone, which
+    # must still reach a published port; in local mode ``_keep_local_mode_on_loopback``
+    # replaces it with loopback, as it does any other wider bind.
+    HOST = os.getenv(
+        "HOST", "0.0.0.0" if is_running_in_container() else LOCAL_MODE_HOST
+    )
     # Read from the environment because ``.env.sample`` documents both, and an operator
     # running Vite on a non-default port needs the dev CORS allowlist and ``main()``'s
     # browser-open target to follow. Plain strings, like ``HOST`` / ``PORT``.
