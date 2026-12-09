@@ -762,8 +762,9 @@ def allocation_failures_list(instance: Instance):
     launch it stopped. #2460
 
     The answer is `report_allocation_failures`, the agent's port of the app's
-    `getAllocationFailureDetail`, uncapped. It lets the performance view show failures
-    without downloading every operation's captured graph from `GET /operations`.
+    `getAllocationFailureDetail`, uncapped. It lets the performance view and the
+    operations list show failures without downloading every operation's captured graph
+    from `GET /operations`.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:

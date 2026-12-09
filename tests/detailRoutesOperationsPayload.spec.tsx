@@ -142,22 +142,37 @@ afterEach(() => {
 });
 
 describe('routes that draw no graph', () => {
+    // Each case waits for what its last reader to mount requests: the Buffers L1 plot mounts only
+    // once the buffers and tensors settle, and asks for every buffer and the devices.
     it.each([
-        ['Operations', ROUTES.OPERATIONS, ROUTES.OPERATIONS, <Operations key='operations' />],
+        ['Operations', ROUTES.OPERATIONS, ROUTES.OPERATIONS, <Operations key='operations' />, []],
         [
             'Operation Details',
             `${ROUTES.OPERATIONS}/1`,
             `${ROUTES.OPERATIONS}/:operationId`,
             <OperationDetails key='details' />,
+            [],
         ],
-        ['Tensors', ROUTES.TENSORS, ROUTES.TENSORS, <Tensors key='tensors' />],
-        ['Buffers', ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary key='buffers' />],
-    ])('%s reads the operation records, never the whole operations list', async (_name, path, pattern, element) => {
-        renderRoute(path, pattern, element);
+        ['Tensors', ROUTES.TENSORS, ROUTES.TENSORS, <Tensors key='tensors' />, [Endpoints.TENSOR_LIST]],
+        [
+            'Buffers',
+            ROUTES.BUFFERS,
+            ROUTES.BUFFERS,
+            <BufferSummary key='buffers' />,
+            [Endpoints.BUFFERS_LIST, Endpoints.DEVICES],
+        ],
+    ])(
+        '%s reads the operation records, never the whole operations list',
+        async (_name, path, pattern, element, settledBy) => {
+            renderRoute(path, pattern, element);
 
-        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS));
-        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
-    });
+            await waitFor(() => {
+                expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS);
+                settledBy.forEach((endpoint) => expect(requestedUrls()).toContain(endpoint));
+            });
+            expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+        },
+    );
 
     it('Tensors reads the records once, for its list and its producer labels alike', async () => {
         renderRoute(ROUTES.TENSORS, ROUTES.TENSORS, <Tensors />);

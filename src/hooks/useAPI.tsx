@@ -315,26 +315,43 @@ const fetchOperations = async (reportId: string | null): Promise<OperationDescri
 };
 
 /**
- * Every operation's record. The server sends them as one page until #1574, and a paged answer is
- * refused as `fetchOperationSummaries` refuses one: its first page read as the whole report would
- * drop every later operation. The label is formatted from the call site, as
- * `getOperationFileIdentifier` formats it from the trace's frame 0. #2460
+ * The operations of a paged envelope the server sends as one page until #1574. A body that is not
+ * an envelope (a truncated or unparsed response) is refused with a clear error, as is a paged one:
+ * its first page read as the whole report would drop every later operation.
  */
-const fetchOperationRecords = async (reportId: string | null): Promise<OperationRecord[]> => {
-    const response = await fetchMemoryReportData<OperationRecordsResponse>(Endpoints.OPERATION_RECORDS, reportId);
+const readSinglePage = <T,>(endpoint: string, response: unknown): T[] => {
+    const envelope = response as Partial<{ operations: T[]; has_more: boolean; total_count: number }> | null;
 
-    if (response.has_more) {
+    if (!envelope || typeof envelope !== 'object' || !Array.isArray(envelope.operations)) {
+        throw new AxiosError(`${endpoint} sent ${typeof response} where a page of operations was expected`);
+    }
+
+    if (envelope.has_more) {
         throw new AxiosError(
-            `${Endpoints.OPERATION_RECORDS} sent ${response.operations.length} of ${response.total_count} operations ` +
+            `${endpoint} sent ${envelope.operations.length} of ${envelope.total_count} operations ` +
                 'as a page, which the app does not follow yet',
         );
     }
 
-    for (const operation of response.operations) {
+    return envelope.operations;
+};
+
+/**
+ * Every operation's record, read through `readSinglePage` as the summaries are. The label is
+ * formatted from the call site, as
+ * `getOperationFileIdentifier` formats it from the trace's frame 0. #2460
+ */
+const fetchOperationRecords = async (reportId: string | null): Promise<OperationRecord[]> => {
+    const operations = readSinglePage<OperationRecord>(
+        Endpoints.OPERATION_RECORDS,
+        await fetchMemoryReportData<OperationRecordsResponse>(Endpoints.OPERATION_RECORDS, reportId),
+    );
+
+    for (const operation of operations) {
         operation.operationFileIdentifier = operation.call_site ? formatFrameLabel(operation.call_site) : '';
     }
 
-    return normaliseOperationTensors(response.operations);
+    return normaliseOperationTensors(operations);
 };
 
 /** What `useOperationRecords` and `useTensors` both read the records through, so they share one request. */
@@ -780,16 +797,10 @@ export const useOperationRecords = () => {
  * range early, likely leave the reports unlinked, and still record the report as loaded.
  */
 const fetchOperationSummaries = async (reportId: string | null): Promise<OperationSummary[]> => {
-    const response = await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId);
-
-    if (response.has_more) {
-        throw new AxiosError(
-            `${Endpoints.OPERATION_SUMMARIES} sent ${response.operations.length} of ${response.total_count} operations ` +
-                'as a page, which the app does not follow yet',
-        );
-    }
-
-    return response.operations;
+    return readSinglePage<OperationSummary>(
+        Endpoints.OPERATION_SUMMARIES,
+        await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId),
+    );
 };
 
 /**
@@ -1253,6 +1264,7 @@ export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =
         ...[
             OPERATIONS_QUERY_KEY,
             OPERATION_SUMMARIES_QUERY_KEY,
+            OPERATION_RECORDS_QUERY_KEY,
             REPORT_METADATA_QUERY_KEY,
             REPORT_SOURCE_FILES_QUERY_KEY,
         ].map((key) => queryClient.resetQueries({ queryKey: [key, path], exact: true })),

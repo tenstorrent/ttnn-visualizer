@@ -14,7 +14,8 @@ import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useOperationRecords, useTensors } from '../src/hooks/useAPI';
+import { resetMemoryReportReads, useOperationRecords, useTensors } from '../src/hooks/useAPI';
+import { OPERATION_RECORDS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
 import { activeProfilerReportAtom } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
@@ -148,6 +149,27 @@ describe('useOperationRecords', () => {
         const { result } = renderWithReport(() => useOperationRecords());
 
         await waitFor(() => expect(result.current.isError).toBe(true));
+    });
+
+    it('refuses a body that is not a page of operations with an error naming the route', async () => {
+        // A truncated response reaches the fetcher as the unparsed text.
+        vi.mocked(axiosInstance.get).mockResolvedValue({ data: '{"operations": [{"id": 1' });
+        const { result } = renderWithReport(() => useOperationRecords());
+
+        await waitFor(() => expect(result.current.isError).toBe(true));
+
+        expect(result.current.error?.message).toBe(
+            `${Endpoints.OPERATION_RECORDS} sent string where a page of operations was expected`,
+        );
+    });
+
+    it('is read again when the report is chosen again', async () => {
+        const queryClient = new QueryClient();
+        queryClient.setQueryData([OPERATION_RECORDS_QUERY_KEY, ACTIVE_REPORT.path], RAW_RECORDS);
+
+        await resetMemoryReportReads(queryClient, ACTIVE_REPORT.path);
+
+        expect(queryClient.getQueryData([OPERATION_RECORDS_QUERY_KEY, ACTIVE_REPORT.path])).toBeUndefined();
     });
 });
 
