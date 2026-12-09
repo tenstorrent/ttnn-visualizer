@@ -49,10 +49,19 @@ the `ttnn-visualizer` command can be run directly on the remote machine and load
 directly from the directory specified by the `--tt-metal-home` CLI arg or the `TT_METAL_HOME`
 env var.
 
-When running this way, you must ensure that the HOST and PORT used by the Flask webserver
-on the remote machine or container are accessible to the browser on your local machine. When
-working directly with the TT-Metal home directory, the remote sync and upload features are
-disabled, and you can see the reports generated on that machine only.
+When running this way, reach it from your workstation through an SSH tunnel rather than
+over the network:
+
+```bash
+ssh -L 8000:localhost:8000 <remote-machine>
+```
+
+then open [http://localhost:8000](http://localhost:8000) locally. Without `--server` the
+visualizer runs in local mode, which serves that machine's files without authentication, so
+it only ever listens on the machine's loopback interface: a `--host` or `HOST` naming any
+other address is replaced with `localhost`, and a warning says so. When working directly
+with the TT-Metal home directory, the remote sync and upload features are disabled, and you
+can see the reports generated on that machine only.
 
 Report deletion is disabled in this mode too: the reports listed belong to the TT-Metal
 checkout, which `ttnn-visualizer` reads but does not manage. The delete control is hidden,
@@ -61,3 +70,15 @@ with a 403.
 
 This feature is intended for custom tools and integrations only, that bypass the default ways
 of loading data into `ttnn-visualizer`.
+
+### Running in a container
+
+A container runs in local mode and listens on its own loopback interface unless it is started
+with `--server`, so a published port (`docker run -p 8000:8000`) is not reachable without it.
+Either:
+
+- start it with `--server` and a `SECRET_KEY` to serve the network in server mode, the posture
+  of the hosted deployment: reports are uploaded, and local paths, remote sync and other
+  local-only features are off; or
+- keep local mode and reach it from the same machine, for example with host networking
+  (`docker run --network host`) and an SSH tunnel as above.

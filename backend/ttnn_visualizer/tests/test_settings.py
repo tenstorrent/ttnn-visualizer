@@ -1525,6 +1525,76 @@ def test_an_explicit_host_does_not_suppress_server_mode(monkeypatch):
     assert config.GUNICORN_BIND == "192.0.2.10:8000"
 
 
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.10", "example.test", ""])
+def test_local_mode_binds_loopback_whatever_host_asks_for(monkeypatch, caplog, host):
+    # ITSEC-595: local mode takes filesystem paths from unauthenticated callers, so a
+    # reachable interface lets the network read files as this user.
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", host)
+    monkeypatch.setenv("PORT", "8000")
+
+    config = DevelopmentConfig()
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
+        config.override_with_env_variables()
+
+    assert config.HOST == "localhost"
+    assert config.GUNICORN_BIND == "localhost:8000"
+    assert "--server" in caplog.text
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "127.0.0.2", "::1"])
+def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", host)
+
+    config = DevelopmentConfig()
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
+        config.override_with_env_variables()
+
+    assert config.HOST == host
+    assert "--server" not in caplog.text
+
+
+def test_an_explicit_host_without_server_still_binds_loopback(monkeypatch):
+    # ``--host`` alone leaves ``SERVER_MODE`` off, so it must not open local mode to
+    # the network the way ``--server --host`` legitimately does.
+    from argparse import Namespace
+
+    from ttnn_visualizer.app import _config_after_cli_env
+    from ttnn_visualizer.settings import Config
+
+    monkeypatch.setattr(Config, "_instance", None)
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", "localhost")
+    monkeypatch.setenv("PORT", "8000")
+
+    args = Namespace(host="0.0.0.0", server=False, port=None)
+    config = _config_after_cli_env(args)
+
+    assert config.SERVER_MODE is False
+    assert config.HOST == "localhost"
+    assert config.GUNICORN_BIND == "localhost:8000"
+
+
+@pytest.mark.parametrize("host_env", [{}, {"HOST": "0.0.0.0"}])
+def test_a_container_without_server_mode_binds_loopback(host_env):
+    # The regression ITSEC-595 asks for. Out of process because the ``HOST`` default is
+    # decided by the class body, which this process imported before the first test.
+    # ``container`` is one of the variables ``is_running_in_container`` reads, so the
+    # child believes it is in one; it used to default to ``0.0.0.0`` there.
+    result = _import_settings_with(
+        "from ttnn_visualizer.settings import Config; print(Config().HOST)",
+        absent_env=("HOST", "SERVER_MODE"),
+        ignore_dotenv=True,
+        container="docker",
+        **host_env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "localhost"
+
+
 def test_the_cli_refuses_to_run_after_the_config_singleton_exists(monkeypatch):
     # The CLI writes environment variables and relies on ``Config()`` reading them, so
     # an instance built during import would make ``--server`` a silent no-op. Fail

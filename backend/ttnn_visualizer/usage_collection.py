@@ -5,7 +5,6 @@
 """Opt-in configuration for exporting aggregate usage metrics."""
 
 import errno
-import ipaddress
 import json
 import logging
 import os
@@ -19,6 +18,7 @@ from typing import IO, Any, Dict, Iterator, Optional
 from urllib.parse import urlsplit
 
 from ttnn_visualizer.event_logging import get_event_log_root
+from ttnn_visualizer.utils import is_loopback_host
 
 logger = logging.getLogger(__name__)
 
@@ -71,17 +71,6 @@ def get_collection_config_path() -> Path:
     # Beside the recording opt-out marker rather than in the app data directory: this is
     # a usage-recording control, and that directory belongs to the report database.
     return get_event_log_root() / COLLECTION_CONFIG_FILENAME
-
-
-def is_loopback_host(hostname: Optional[str]) -> bool:
-    if hostname is None:
-        return False
-    if hostname.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        return False
 
 
 def _validate_remote_write_endpoint(value: Any) -> str:
