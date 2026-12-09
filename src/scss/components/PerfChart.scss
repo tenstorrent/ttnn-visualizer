@@ -9,7 +9,7 @@ $plot-height: 450px;
 
 .chart-container {
     margin-bottom: 60px;
-    height: 500px; // Stops charts from collapsing on occasion
+    min-height: 500px; // Stops charts from collapsing on occasion, and grows with the lines above the plot
 
     .perf-chart-plot-slot,
     .chart {

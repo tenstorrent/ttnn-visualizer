@@ -171,7 +171,7 @@ describe('device-time charts', () => {
         expect(layout()[chart.axis]?.title?.text).toBe(chart.axisTitle);
     });
 
-    it('size the Device Kernel Duration + Utilization duration axis to the longest op in ns', () => {
+    it('size the Device Kernel Duration + Performance-Model Utilization duration axis to the longest op in ns', () => {
         renderChart(KERNEL_DURATION_UTILIZATION_CHART, TWO_REPORTS);
 
         expect(layout().yaxis?.range).toEqual([0, 370_000]);
@@ -180,11 +180,14 @@ describe('device-time charts', () => {
     it.each<[string, (number | null)[], number]>([
         ['a missing device time', [370, Number.NaN, null], 370_000],
         ['no device time at all', [Number.NaN, null], 0],
-    ])('size the Device Kernel Duration + Utilization duration axis with %s', (_, deviceTimesUs, maxNs) => {
-        renderChart(KERNEL_DURATION_UTILIZATION_CHART, [deviceTimesUs.map((deviceTimeUs) => row(deviceTimeUs))]);
+    ])(
+        'size the Device Kernel Duration + Performance-Model Utilization duration axis with %s',
+        (_, deviceTimesUs, maxNs) => {
+            renderChart(KERNEL_DURATION_UTILIZATION_CHART, [deviceTimesUs.map((deviceTimeUs) => row(deviceTimeUs))]);
 
-        expect(layout().yaxis?.range).toEqual([0, maxNs]);
-    });
+            expect(layout().yaxis?.range).toEqual([0, maxNs]);
+        },
+    );
 
     it('read one op as the same duration, in ns, on every chart that plots device time', () => {
         const readings = readEachChart([[row(370)]], (chart, trace) => ({

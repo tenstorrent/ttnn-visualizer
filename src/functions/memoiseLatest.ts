@@ -48,6 +48,9 @@ const memoiseLatest = <TArgs extends unknown[], TResult>(compute: (...args: TArg
         cache = null;
     };
 
+    // The arguments of the cached result, or null; read-only, for whoever releases the cache with its sources.
+    memoised.cachedArgs = (): Readonly<TArgs> | null => cache?.args ?? null;
+
     return memoised;
 };
 

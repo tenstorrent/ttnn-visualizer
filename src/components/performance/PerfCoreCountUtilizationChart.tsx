@@ -11,12 +11,7 @@ import {
     getCoreCountAxisConfig,
     getDeviceUtilizationAxisConfig,
 } from '../../definitions/PlotConfigurations';
-import {
-    OperationBinSummary,
-    PERF_CHART_LABELS,
-    PerfChartId,
-    getOperationBarHints,
-} from '../../definitions/PerformanceCharts';
+import { OperationBinSummary, PerfChartId, getOperationBarHints } from '../../definitions/PerformanceCharts';
 import PerfChart from './PerfChart';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom, mergeDevicesAtom } from '../../store/app';
 import { getAxisUpperRange } from '../../functions/perfFunctions';
@@ -79,8 +74,7 @@ function PerfCoreCountUtilizationChart({ datasets = [], maxCores, chartId }: Per
         <>
             {maxY2Value > 0 && mergeDevices && <PerfMultiDeviceNotice />}
             <PerfChart
-                id={chartId}
-                title={PERF_CHART_LABELS[chartId]}
+                chartId={chartId}
                 chartData={chartData}
                 configuration={configuration}
                 hints={getOperationBarHints(operationsPerBar, OperationBinSummary.LOWEST)}

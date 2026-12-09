@@ -69,6 +69,8 @@ export const TEST_IDS = Object.freeze({
     PERF_COMPARISON_ERROR: 'perf-comparison-error',
     PERF_SIGNPOST_RANGE_IGNORED: 'perf-signpost-range-ignored',
     PERF_CHART_HINT: 'perf-chart-hint',
+    PERF_CHART_SOURCE: 'perf-chart-source',
+    PERF_CHART_SUBTITLE: 'perf-chart-subtitle',
     PERF_NPE_LINK: 'perf-npe-link',
     PERF_HARDWARE_COUNTERS_SWITCH: 'perf-hardware-counters-switch',
     HARDWARE_COUNTER_TRIGGER: 'hardware-counter-trigger',
@@ -114,6 +116,12 @@ export const TEST_IDS = Object.freeze({
     TOP_N_BADGE: 'top-n-badge',
     TOP_N_RAIL: 'top-n-rail',
     TOP_N_RAIL_DOT: 'top-n-rail-dot',
+
+    // Buffer summary allocation sizes
+    ALLOCATION_SIZES: 'allocation-sizes',
+    ALLOCATION_SIZE_HISTOGRAM: 'allocation-size-histogram',
+    ALLOCATION_SIZE_COUNT: 'allocation-size-count',
+    ALLOCATION_TABLE: 'allocation-table',
 
     // Operation list
     UNATTACHED_ERRORS: 'unattached-errors',

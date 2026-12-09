@@ -38,7 +38,7 @@ const groupedEntries: PerfChartIndexEntry[] = [
     },
     {
         id: PerfChartId.MatmulCoreCountUtilization,
-        label: 'Matmul · Core Count + Utilization',
+        label: 'Matmul · Core Count + Performance-Model Utilization',
         group: PerfChartGroup.MATMUL,
     },
     {
