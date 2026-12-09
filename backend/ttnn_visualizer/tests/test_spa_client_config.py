@@ -254,6 +254,14 @@ def test_every_key_the_page_shell_publishes_is_one_the_spa_declares():
         assert set(published) <= required | optional, server_mode
 
 
+def test_the_spa_config_cannot_leave_out_whether_tt_metal_home_is_set():
+    # Required, so tsc fails a getServerConfig branch that drops it: left optional, a
+    # dropped mapping reads as unset and quietly turns direct-report mode off.
+    required, _ = typescript_interface_keys(_SERVER_CONFIG_DEFINITIONS, "ServerConfig")
+
+    assert "TT_METAL_HOME_SET" in required
+
+
 def test_serialize_spa_js_config_escapes_script_breakout():
     js = _serialize_spa_js_config(
         {
