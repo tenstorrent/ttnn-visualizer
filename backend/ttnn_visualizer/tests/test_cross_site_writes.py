@@ -98,8 +98,15 @@ def test_a_foreign_referer_cannot_upload_when_origin_is_absent(
         # Sandboxed frames and file:// pages send a literal "null".
         {"Origin": "null"},
         {"Referer": "not a url"},
+        {"Referer": "http://["},
+        {"Referer": "http://[invalid]/page"},
     ],
-    ids=["null-origin", "unparseable-referer"],
+    ids=[
+        "null-origin",
+        "unparseable-referer",
+        "unclosed-bracket-referer",
+        "invalid-bracket-referer",
+    ],
 )
 def test_an_origin_that_names_no_site_is_refused(local_app, client, headers):
     response = _post_upload(client, "/api/local/upload/performance", headers=headers)

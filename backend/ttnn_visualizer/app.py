@@ -104,7 +104,12 @@ def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
     if not referer:
         return None
 
-    parts = urlsplit(referer)
+    try:
+        parts = urlsplit(referer)
+    except ValueError:
+        # A bracketed authority that is not an IPv6 address (``http://[``) raises.
+        return "null"
+
     return (
         f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else "null"
     )
