@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+import type { ReactNode } from 'react';
+
+/** Whether a chart's subtitle draws anything: React draws nothing for null, undefined, a boolean or ''. */
+export const hasPerfChartSubtitle = (subtitle: ReactNode): boolean =>
+    subtitle != null && typeof subtitle !== 'boolean' && subtitle !== '';
+
+/** The ids a chart frame gives its title, subtitle and source line, and the label a plot takes from them. */
+export const getPerfChartFrameIds = (idPrefix: string, subtitle: ReactNode) => {
+    const titleId = `${idPrefix}-title`;
+    // A subtitle names the plot after the title, as a report name tells two charts apart.
+    const subtitleId = hasPerfChartSubtitle(subtitle) ? `${idPrefix}-subtitle` : undefined;
+
+    return {
+        titleId,
+        subtitleId,
+        sourceId: `${idPrefix}-source`,
+        labelledBy: subtitleId === undefined ? titleId : `${titleId} ${subtitleId}`,
+    };
+};

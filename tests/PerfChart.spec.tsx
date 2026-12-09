@@ -4,6 +4,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import type { Layout, PlotData } from 'plotly.js';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
@@ -119,18 +120,26 @@ describe('PerfChart', () => {
         expect(container.firstElementChild).toHaveAttribute('id', frameId);
     });
 
-    it('presents its plot as a figure named by its title alone and described by its source line', () => {
+    it.each<{ name: string; subtitle: ReactNode }>([
+        { name: 'no subtitle', subtitle: undefined },
+        { name: 'a null subtitle', subtitle: null },
+        { name: 'an empty subtitle', subtitle: '' },
+        { name: 'a false subtitle', subtitle: false },
+    ])('labels its figure by its title alone, and draws no subtitle, given $name', ({ subtitle }) => {
         render(
             <PerfChart
                 chartId={TEST_CHART_ID}
+                subtitle={subtitle}
                 chartData={barData}
                 configuration={{}}
             />,
         );
 
-        expect(screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] })).toHaveAccessibleDescription(
-            PERF_CHART_SOURCES[TEST_CHART_ID],
-        );
+        const figure = screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] });
+
+        expect(figure).toHaveAttribute('aria-labelledby', screen.getByRole('heading', { level: 3 }).id);
+        expect(figure).toHaveAccessibleDescription(PERF_CHART_SOURCES[TEST_CHART_ID]);
+        expect(screen.queryByTestId(TEST_IDS.PERF_CHART_SUBTITLE)).toBeNull();
     });
 
     it('names its figure by its title and subtitle together, as a report name tells two charts apart', () => {

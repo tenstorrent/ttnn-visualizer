@@ -14,6 +14,7 @@ import {
 } from '../../definitions/PlotConfigurations';
 import PerfChartFrame, { type PerfChartFrameProps } from './PerfChartFrame';
 import { useNearViewport } from '../../hooks/useNearViewport';
+import { getPerfChartFrameIds } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChart.scss';
 
 /** How far outside the viewport a chart starts plotting, so it has plotted by the time it scrolls in. */
@@ -100,10 +101,8 @@ function PerfChart(props: PerfChartProps) {
     const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
-    const figureId = useId();
-    const titleId = `${figureId}-title`;
-    const subtitleId = `${figureId}-subtitle`;
-    const sourceId = `${figureId}-source`;
+    const idPrefix = useId();
+    const { labelledBy, sourceId } = getPerfChartFrameIds(idPrefix, subtitle);
     const plotSlotRef = useRef<HTMLDivElement>(null);
     const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
@@ -131,9 +130,7 @@ function PerfChart(props: PerfChartProps) {
         <PerfChartFrame
             chartId={chartId}
             id={id}
-            titleId={titleId}
-            subtitleId={subtitleId}
-            sourceId={sourceId}
+            idPrefix={idPrefix}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
             })}
@@ -147,7 +144,7 @@ function PerfChart(props: PerfChartProps) {
                 ref={plotSlotRef}
                 className='perf-chart-plot-slot'
                 role='figure'
-                aria-labelledby={subtitle != null ? `${titleId} ${subtitleId}` : titleId}
+                aria-labelledby={labelledBy}
                 aria-describedby={sourceId}
             >
                 {isNearViewport && (

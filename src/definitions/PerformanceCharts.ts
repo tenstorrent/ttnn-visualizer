@@ -60,30 +60,6 @@ export interface PerfTablePrefilterOptions<T extends string | number = string | 
     visibleValues?: readonly T[];
 }
 
-// Matmul and conv each draw these four charts, so both groups read one set of titles and source lines.
-const OP_GROUP_LABELS = {
-    coreCount: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
-    deviceTime: 'Device Time + Ideal Time',
-    kernelDuration: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
-    vsKernelDuration: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
-};
-
-export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
-    [PerfChartId.OpDurationHistogram]: 'Op Duration Distribution',
-    [PerfChartId.OpCountVsRuntime]: 'Operation Count vs Device Time',
-    [PerfChartId.CoreCountKernelRuntime]: 'Core Count + Device Kernel Runtime',
-    [PerfChartId.KernelDurationVsCoreCount]: 'Device Kernel Duration vs Core Count',
-    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_LABELS.coreCount,
-    [PerfChartId.MatmulDeviceTime]: OP_GROUP_LABELS.deviceTime,
-    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_LABELS.kernelDuration,
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_LABELS.vsKernelDuration,
-    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_LABELS.coreCount,
-    [PerfChartId.ConvDeviceTime]: OP_GROUP_LABELS.deviceTime,
-    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_LABELS.kernelDuration,
-    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_LABELS.vsKernelDuration,
-    [PerfChartId.OperationTypes]: 'Operation Types',
-};
-
 const DEVICE_TIME_SOURCE = `Device time from ${DEVICE_PROFILER_TIMING}`;
 const KERNEL_DURATION_SOURCE = `Device kernel duration from ${DEVICE_PROFILER_TIMING}`;
 const CORE_COUNT_SOURCE = `Core count from ${OP_METADATA}`;
@@ -91,29 +67,56 @@ const OP_TYPE_SOURCE = `Op type from ${OP_METADATA}`;
 const IDEAL_TIME_SOURCE = `Ideal time from ${PERFORMANCE_MODEL}`;
 const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ${MODEL_UTILIZATION_FORMULA}`;
 
-const joinSources = (...sources: string[]): string => sources.join(' · ');
+const getSourceLine = (...sources: string[]): string => sources.join(' · ');
 
-const OP_GROUP_SOURCES: Record<keyof typeof OP_GROUP_LABELS, string> = {
-    coreCount: joinSources(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
-    deviceTime: joinSources(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
-    kernelDuration: joinSources(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
-    vsKernelDuration: joinSources(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
+// Matmul and conv each draw these four charts, so both groups read one title and source line per chart.
+const OP_GROUP_CHARTS = {
+    coreCount: {
+        label: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
+        source: getSourceLine(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
+    },
+    deviceTime: {
+        label: 'Device Time + Ideal Time',
+        source: getSourceLine(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
+    },
+    kernelDuration: {
+        label: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
+        source: getSourceLine(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
+    },
+    vsKernelDuration: {
+        label: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
+        source: getSourceLine(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
+    },
+};
+
+/** The matmul and conv charts' titles or source lines, each chart mapped to its op-group chart once. */
+const getOpGroupChartText = (text: 'label' | 'source') => ({
+    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_CHARTS.coreCount[text],
+    [PerfChartId.MatmulDeviceTime]: OP_GROUP_CHARTS.deviceTime[text],
+    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_CHARTS.kernelDuration[text],
+    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_CHARTS.vsKernelDuration[text],
+    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_CHARTS.coreCount[text],
+    [PerfChartId.ConvDeviceTime]: OP_GROUP_CHARTS.deviceTime[text],
+    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_CHARTS.kernelDuration[text],
+    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_CHARTS.vsKernelDuration[text],
+});
+
+export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
+    [PerfChartId.OpDurationHistogram]: 'Op Duration Distribution',
+    [PerfChartId.OpCountVsRuntime]: 'Operation Count vs Device Time',
+    [PerfChartId.CoreCountKernelRuntime]: 'Core Count + Device Kernel Runtime',
+    [PerfChartId.KernelDurationVsCoreCount]: 'Device Kernel Duration vs Core Count',
+    ...getOpGroupChartText('label'),
+    [PerfChartId.OperationTypes]: 'Operation Types',
 };
 
 /** The line under each chart's title naming the source of every figure it plots. */
 export const PERF_CHART_SOURCES: Record<PerfChartId, string> = {
-    [PerfChartId.OpDurationHistogram]: joinSources(DEVICE_TIME_SOURCE, OP_TYPE_SOURCE),
-    [PerfChartId.OpCountVsRuntime]: joinSources(OP_TYPE_SOURCE, DEVICE_TIME_SOURCE),
-    [PerfChartId.CoreCountKernelRuntime]: joinSources(CORE_COUNT_SOURCE, KERNEL_DURATION_SOURCE),
-    [PerfChartId.KernelDurationVsCoreCount]: joinSources(KERNEL_DURATION_SOURCE, CORE_COUNT_SOURCE),
-    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_SOURCES.coreCount,
-    [PerfChartId.MatmulDeviceTime]: OP_GROUP_SOURCES.deviceTime,
-    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_SOURCES.kernelDuration,
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_SOURCES.vsKernelDuration,
-    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_SOURCES.coreCount,
-    [PerfChartId.ConvDeviceTime]: OP_GROUP_SOURCES.deviceTime,
-    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_SOURCES.kernelDuration,
-    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_SOURCES.vsKernelDuration,
+    [PerfChartId.OpDurationHistogram]: getSourceLine(DEVICE_TIME_SOURCE, OP_TYPE_SOURCE),
+    [PerfChartId.OpCountVsRuntime]: getSourceLine(OP_TYPE_SOURCE, DEVICE_TIME_SOURCE),
+    [PerfChartId.CoreCountKernelRuntime]: getSourceLine(CORE_COUNT_SOURCE, KERNEL_DURATION_SOURCE),
+    [PerfChartId.KernelDurationVsCoreCount]: getSourceLine(KERNEL_DURATION_SOURCE, CORE_COUNT_SOURCE),
+    ...getOpGroupChartText('source'),
     [PerfChartId.OperationTypes]: OP_TYPE_SOURCE,
 };
 

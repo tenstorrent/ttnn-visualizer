@@ -14,7 +14,7 @@ import PerfOperationKernelUtilizationChart from '../src/components/performance/P
 import PerfKernelDurationUtilizationChart from '../src/components/performance/PerfKernelDurationUtilizationChart';
 import { PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE } from '../src/definitions/PerfDurationHistogram';
 import { Marker, MarkerColours } from '../src/definitions/PerfTable';
-import { PerfChartId } from '../src/definitions/PerformanceCharts';
+import { PERF_CHART_GROUP_LABELS, PerfChartGroup, PerfChartId } from '../src/definitions/PerformanceCharts';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { getOperationTypesChartId } from '../src/functions/buildChartIndexEntries';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -46,21 +46,25 @@ const IDEAL_TIME = "Ideal time from tt-metal's performance model";
 const MODEL_UTILIZATION =
     "Performance-model utilization: ideal time (tt-metal's performance model) ÷ device kernel duration (device-profiler timing) × available cores ÷ used cores";
 
+// Matmul and conv each draw these four charts, under these titles.
+const OP_GROUP_TITLES = {
+    coreCount: 'Core Count + Performance-Model Utilization',
+    deviceTime: 'Device Time + Ideal Time',
+    kernelDuration: 'Device Kernel Duration + Performance-Model Utilization',
+    vsKernelDuration: 'Performance-Model Utilization vs Device Kernel Duration',
+};
+
 const opGroupCharts = ([coreCount, deviceTime, kernelDuration, vsKernelDuration]: PerfChartId[]) => [
-    {
-        frameId: coreCount,
-        title: 'Core Count + Performance-Model Utilization',
-        source: `${CORE_COUNT} · ${MODEL_UTILIZATION}`,
-    },
-    { frameId: deviceTime, title: 'Device Time + Ideal Time', source: `${DEVICE_TIME} · ${IDEAL_TIME}` },
+    { frameId: coreCount, title: OP_GROUP_TITLES.coreCount, source: `${CORE_COUNT} · ${MODEL_UTILIZATION}` },
+    { frameId: deviceTime, title: OP_GROUP_TITLES.deviceTime, source: `${DEVICE_TIME} · ${IDEAL_TIME}` },
     {
         frameId: kernelDuration,
-        title: 'Device Kernel Duration + Performance-Model Utilization',
+        title: OP_GROUP_TITLES.kernelDuration,
         source: `${KERNEL_DURATION} · ${MODEL_UTILIZATION}`,
     },
     {
         frameId: vsKernelDuration,
-        title: 'Performance-Model Utilization vs Device Kernel Duration',
+        title: OP_GROUP_TITLES.vsKernelDuration,
         source: `${MODEL_UTILIZATION} · ${KERNEL_DURATION}`,
     },
 ];
@@ -246,35 +250,58 @@ describe('the Charts tab', () => {
         );
     });
 
-    it('names each plot by its title and report, and describes it by its source line, in a comparison', () => {
-        renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]);
+    it.each<{
+        reports: string;
+        renderTab: () => void;
+        charts: typeof COMPARISON_CHARTS;
+        subtitles: Partial<Record<string, string>>;
+    }>([
+        { reports: 'a single report', renderTab: () => renderChartsTab(), charts: CHARTS, subtitles: {} },
+        {
+            reports: 'a comparison',
+            renderTab: () => renderChartsTab(WITH_COMPARISON_REPORT, [ROWS]),
+            charts: COMPARISON_CHARTS,
+            subtitles: COMPARISON_SUBTITLES,
+        },
+    ])(
+        'names each plot by its title and any report subtitle, and describes it by its source line, in $reports',
+        ({ renderTab, charts, subtitles }) => {
+            renderTab();
 
-        const links = [...document.querySelectorAll<HTMLElement>('.chart-container')].map((frame) => {
-            const figure = within(frame).getByRole('figure');
-            const { title, source } = getExpectedChart(frame.id);
-            const subtitle = COMPARISON_SUBTITLES[frame.id];
+            const figures = [...document.querySelectorAll<HTMLElement>('.chart-container')].map((frame) => {
+                const figure = within(frame).getByRole('figure');
+                const { title, source } = getExpectedChart(frame.id);
+                const subtitle = subtitles[frame.id];
 
-            expect(figure).toHaveAccessibleName(subtitle === undefined ? title : `${title} ${subtitle}`);
-            expect(figure).toHaveAccessibleDescription(source);
+                expect(figure).toHaveAccessibleName(subtitle === undefined ? title : `${title} ${subtitle}`);
+                expect(figure).toHaveAccessibleDescription(source);
 
-            const titleId = within(frame).getByRole('heading', { level: 3 }).id;
-            const subtitleId = frame.querySelector('.perf-chart-subtitle')?.id;
+                return figure;
+            });
 
-            return {
-                labelledBy: figure.getAttribute('aria-labelledby'),
-                describedBy: figure.getAttribute('aria-describedby'),
-                titleIds: subtitleId === undefined ? titleId : `${titleId} ${subtitleId}`,
-                sourceId: within(frame).getByTestId(TEST_IDS.PERF_CHART_SOURCE).id,
-            };
-        });
+            expect(figures).toHaveLength(charts.length);
+            // Each chart's own ids, so no plot is named or described by another chart's lines.
+            expect(new Set(figures.map((figure) => figure.getAttribute('aria-labelledby'))).size).toBe(figures.length);
+            expect(new Set(figures.map((figure) => figure.getAttribute('aria-describedby'))).size).toBe(figures.length);
+        },
+    );
 
-        expect(links).toHaveLength(COMPARISON_CHARTS.length);
-        links.forEach(({ labelledBy, describedBy, titleIds, sourceId }) => {
-            expect(labelledBy).toBe(titleIds);
-            expect(describedBy).toBe(sourceId);
-        });
-        expect(new Set(links.map(({ labelledBy }) => labelledBy)).size).toBe(links.length);
-        expect(new Set(links.map(({ describedBy }) => describedBy)).size).toBe(links.length);
+    it('tells the matmul and conv plots apart by their group heading, as both groups draw the same four charts', () => {
+        renderChartsTab();
+
+        const headingsAndFigures = [...document.querySelectorAll<HTMLElement>('h2, [role="figure"]')];
+        const getGroupHeading = (figure: HTMLElement) =>
+            headingsAndFigures
+                .slice(0, headingsAndFigures.indexOf(figure))
+                .reverse()
+                .find((element) => element.tagName === 'H2')?.textContent;
+
+        Object.values(OP_GROUP_TITLES).forEach((title) =>
+            expect(screen.getAllByRole('figure', { name: title }).map(getGroupHeading)).toEqual([
+                PERF_CHART_GROUP_LABELS[PerfChartGroup.MATMUL],
+                PERF_CHART_GROUP_LABELS[PerfChartGroup.CONV],
+            ]),
+        );
     });
 });
 

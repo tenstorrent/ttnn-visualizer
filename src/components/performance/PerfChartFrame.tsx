@@ -12,6 +12,7 @@ import {
     PerfChartId,
 } from '../../definitions/PerformanceCharts';
 import { TEST_IDS } from '../../definitions/TestIds';
+import { getPerfChartFrameIds, hasPerfChartSubtitle } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
@@ -21,12 +22,8 @@ export interface PerfChartFrameProps {
     chartId: PerfChartId;
     /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
-    /** The title's id, for a plot to name it as its label. */
-    titleId?: string;
-    /** The subtitle's id, for a plot to name it after the title, as a report name tells two charts apart. */
-    subtitleId?: string;
-    /** The source line's id, for a plot to name it as its description. */
-    sourceId?: string;
+    /** Prefixes the title, subtitle and source line ids, for a plot to name and describe itself by. */
+    idPrefix?: string;
     className?: string;
     subtitle?: ReactNode;
     isClickable: boolean;
@@ -43,9 +40,7 @@ export interface PerfChartFrameProps {
 function PerfChartFrame({
     chartId,
     id = chartId,
-    titleId,
-    subtitleId,
-    sourceId,
+    idPrefix,
     className,
     subtitle,
     isClickable,
@@ -53,6 +48,7 @@ function PerfChartFrame({
     children,
 }: PerfChartFrameProps) {
     const allHints = isClickable ? [PERF_CHART_TABLE_FILTER_HINT, ...hints] : hints;
+    const ids = idPrefix === undefined ? undefined : getPerfChartFrameIds(idPrefix, subtitle);
 
     return (
         <div
@@ -61,17 +57,17 @@ function PerfChartFrame({
                 'perf-chart-clickable': isClickable,
             })}
         >
-            <h3 id={titleId}>{PERF_CHART_LABELS[chartId]}</h3>
-            {subtitle != null && (
+            <h3 id={ids?.titleId}>{PERF_CHART_LABELS[chartId]}</h3>
+            {hasPerfChartSubtitle(subtitle) && (
                 <div
-                    id={subtitleId}
-                    className='perf-chart-subtitle'
+                    id={ids?.subtitleId}
+                    data-testid={TEST_IDS.PERF_CHART_SUBTITLE}
                 >
                     {subtitle}
                 </div>
             )}
             <p
-                id={sourceId}
+                id={ids?.sourceId}
                 className='perf-chart-source'
                 data-testid={TEST_IDS.PERF_CHART_SOURCE}
             >
