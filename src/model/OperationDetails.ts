@@ -12,8 +12,8 @@ import {
     FragmentationEntry,
     Node,
     NodeType,
-    OperationDescription,
     OperationDetailsData,
+    OperationRecord,
     Tensor,
 } from './APIData';
 import { BufferType, StringBufferType } from './BufferType';
@@ -31,6 +31,12 @@ import { getBufferKey } from '../functions/summariseOperationBuffers';
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
 // trying both can't hand a chunk another region's tensor.
 const L1_REGIONS = [BufferType.L1, BufferType.L1_SMALL] as const;
+
+/** What the model reads of each operation in the list: labels, and tensors to resolve buffer addresses. */
+export type OperationDetailsListEntry = Pick<
+    OperationRecord,
+    'id' | 'name' | 'operationFileIdentifier' | 'inputs' | 'outputs'
+>;
 
 export interface OperationDetailsOptions {
     renderPattern: boolean;
@@ -69,7 +75,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     public tensorListById: Map<number, Tensor> = new Map();
 
-    private operations: OperationDescription[] = [];
+    private operations: OperationDetailsListEntry[] = [];
 
     /**
      * Keyed by address because that is how buffers find their report. Built
@@ -150,7 +156,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     constructor(
         data: OperationDetailsData,
-        operations: OperationDescription[],
+        operations: OperationDetailsListEntry[],
         deallocationReport: TensorDeallocationReport[],
         memoryConfig: {
             l1start: number;
