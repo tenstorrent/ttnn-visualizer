@@ -47,6 +47,23 @@ SETTLE_SECONDS = 0.2
 BACKGROUND_DEADLINE_SECONDS = 30
 
 
+@pytest.fixture(autouse=True)
+def _no_flight_left(monkeypatch):
+    """Every test's builds have finished before the next test starts.
+
+    Flights are module-global and tests reuse keys, so a background build still
+    running would hand the next test its report or refuse its prebuild. Taking
+    `monkeypatch` tears this down first, while the test's fakes are still in place.
+    """
+    perf_report_builder._build_slots.cache_clear()
+    yield
+    deadline = time.monotonic() + BACKGROUND_DEADLINE_SECONDS
+    while perf_report_builder._flights_by_key and time.monotonic() < deadline:
+        time.sleep(0.01)
+    perf_report_builder._build_slots.cache_clear()
+    assert perf_report_builder._flights_by_key == {}, "a build outlived its test"
+
+
 @pytest.fixture
 def in_child(monkeypatch):
     """Every CSV builds in a child process, however small."""
@@ -437,12 +454,20 @@ def _in_thread(target):
 
 
 class TestOneBuildPerKey:
-    def test_concurrent_requests_share_one_build(self, tmp_path):
+    def test_concurrent_requests_share_one_build(self, tmp_path, monkeypatch):
         source = _source(tmp_path)
         directory = tmp_path / "cache"
         release = threading.Event()
         calls = []
         build = _blocking_build(release, calls)
+        following = threading.Event()
+        follow_flight = perf_report_builder._follow_flight
+
+        def _following(flight):
+            following.set()
+            return follow_flight(flight)
+
+        monkeypatch.setattr(perf_report_builder, "_follow_flight", _following)
 
         def _request():
             return perf_report_builder.report_frame(
@@ -450,15 +475,16 @@ class TestOneBuildPerKey:
             )
 
         first, first_results = _in_thread(_request)
-        time.sleep(SETTLE_SECONDS)
+        _until(lambda: calls)
         second, second_results = _in_thread(_request)
-        time.sleep(SETTLE_SECONDS)
+        assert following.wait(BACKGROUND_DEADLINE_SECONDS)
         release.set()
         first.join()
         second.join()
 
         assert len(calls) == 1
-        assert first_results["report"] == second_results["report"]
+        # The follower is handed the leader's report, not a fresh read of the entry.
+        assert second_results["report"] is first_results["report"]
         assert first_results["report"].key == "key"
         assert zstd.uncompress(first_results["report"].frame) == b'{"report":[]}'
 
