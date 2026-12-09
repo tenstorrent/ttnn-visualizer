@@ -10,6 +10,7 @@ from the hosted listing with nothing else failing, because the smoke tests uploa
 reports rather than list pre-installed ones.
 """
 
+import re
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -63,3 +64,22 @@ def test_archive_ships_no_tracy_capture(archive_path):
     with zipfile.ZipFile(archive_path) as archive:
         captures = [name for name in archive.namelist() if name.endswith(".tracy")]
     assert captures == []
+
+
+@pytest.mark.parametrize("archive_path", DEMO_REPORT_ARCHIVES, ids=lambda p: p.name)
+def test_archive_configs_name_no_real_user(archive_path):
+    # Hosted serves these configs through /api/config, so their home directories must
+    # be the shared pseudonym rather than whoever captured the report (ITSEC-595).
+    with zipfile.ZipFile(archive_path) as archive:
+        configs = [
+            name
+            for name in archive.namelist()
+            if PurePosixPath(name).name == "config.json"
+        ]
+        homes = {
+            home
+            for name in configs
+            for home in re.findall(r"/home/[^/\"]+", archive.read(name).decode())
+        }
+    assert configs
+    assert homes <= {"/home/user"}

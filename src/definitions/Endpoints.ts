@@ -21,6 +21,7 @@ enum Endpoints {
     OPERATION_BUFFERS = '/api/operation-buffers',
     OPERATIONS_LIST = '/api/operations',
     OPERATION_SUMMARIES = '/api/operation-summaries',
+    OPERATION_RECORDS = '/api/operation-records',
     ALLOCATION_FAILURES = '/api/allocation-failures',
     DRAM_FALLBACKS = '/api/dram-fallbacks',
     PERFORMANCE = '/api/performance',

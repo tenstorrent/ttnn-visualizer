@@ -28,10 +28,10 @@ from ttnn_visualizer.usage_collection import (
     MACHINE_ID_LABEL,
     METRIC_PREFIX,
     UsageCollectionConfig,
-    is_loopback_host,
     load_usage_collection_config,
     usage_file_lock,
 )
+from ttnn_visualizer.utils import is_loopback_host
 
 logger = logging.getLogger(__name__)
 

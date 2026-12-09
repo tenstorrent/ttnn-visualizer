@@ -16,7 +16,6 @@ function mkNode<T extends Partial<Node>>(node: T): Node {
         connections: [],
         inputs: [],
         outputs: [],
-        stacking_level: 0,
         ...node,
     } as Node;
 }

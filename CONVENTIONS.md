@@ -445,7 +445,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` query param absent | **400** | `Missing required query parameter: instanceId` (`@with_instance`) |
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
-| `profiler_path` set but `db.sqlite` missing on disk | **404** | `Database not found at path: <path>` (`DatabaseFileNotFoundException`) |
+| `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
 

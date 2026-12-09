@@ -46,11 +46,18 @@ interface OpenScope {
  * Unlike the perf linking, an end that a crossed pairing already closed counts for
  * nothing here, so the two can disagree on a graph whose ends cross. tt-metal names
  * each end after the innermost open scope, so that shape is not expected.
+ *
+ * `hasRecordedError` decides only each close's `outcome`, never which scopes close or
+ * where, so a walk that needs only the closes may pass `false`. Indices are positions in
+ * `nodes`: a walk must take its outcomes from the array it iterates. Mirrored, as the
+ * closes alone, by `scope_closes` in `backend/ttnn_visualizer/agent/scope_outcomes.py`.
  */
 export const getScopeOutcomes = (nodes: Node[], hasRecordedError: boolean): ScopeOutcomes => {
     const pairing = getScopePairing(nodes);
     const unclosedOutcome = hasRecordedError ? ScopeOutcome.FAILED : ScopeOutcome.UNCLOSED;
     const open: OpenScope[] = [];
+    // The open scopes' start indices, so an end finds its own without scanning `open`.
+    const openStartIndices = new Set<number>();
     const closesByIndex = new Map<number, ScopeClose[]>();
     const outcomeByStartIndex = new Map<number, ScopeOutcome>();
 
@@ -61,6 +68,8 @@ export const getScopeOutcomes = (nodes: Node[], hasRecordedError: boolean): Scop
         abortReason: string | null = null,
     ) => {
         const { startIndex } = open.pop()!;
+
+        openStartIndices.delete(startIndex);
 
         closes.push({ startIndex, outcome, endIndex, abortReason });
         outcomeByStartIndex.set(startIndex, outcome);
@@ -82,10 +91,11 @@ export const getScopeOutcomes = (nodes: Node[], hasRecordedError: boolean): Scop
             }
 
             open.push({ startIndex: index, stackingLevel });
+            openStartIndices.add(index);
         } else if (node.node_type === NodeType.function_end) {
             const startIndex = pairing.startIndexByEndIndex.get(index);
 
-            if (startIndex !== undefined && open.some((scope) => scope.startIndex === startIndex)) {
+            if (startIndex !== undefined && openStartIndices.has(startIndex)) {
                 while (open[open.length - 1].startIndex !== startIndex) {
                     close(closes, unclosedOutcome);
                 }

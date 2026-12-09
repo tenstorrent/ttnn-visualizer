@@ -105,6 +105,7 @@ def test_build_spa_client_config_includes_ssh_defaults_when_not_server_mode():
     assert config["SSH_DEFAULT_PORT"] == 45985
     assert config["SSH_DEFAULT_MEMORY_REPORT_PATH"] == "/mem"
     assert config["SSH_DEFAULT_PERFORMANCE_PATH"] == "/perf"
+    assert config["REPORT_DATA_DIRECTORY"] == "/reports"
     assert config["SERVER_MODE"] is False
 
 
@@ -126,6 +127,8 @@ def test_build_spa_client_config_omits_ssh_defaults_under_server_mode():
     assert "SSH_DEFAULT_PORT" not in config
     assert "SSH_DEFAULT_MEMORY_REPORT_PATH" not in config
     assert "SSH_DEFAULT_PERFORMANCE_PATH" not in config
+    # The page shell reaches every hosted visitor; the footer that shows it is local-only.
+    assert "REPORT_DATA_DIRECTORY" not in config
     assert config["USERNAME"] is None
     assert config["SERVER_MODE"] is True
 

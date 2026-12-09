@@ -12,7 +12,7 @@ import {
     useGetL1StartMarker,
     useGetTensorDeallocationReportByOperation,
     useOperationDetails,
-    useOperationsList,
+    useOperationRecords,
     usePreviousOperationDetails,
     useTensors,
 } from '../../hooks/useAPI';
@@ -107,7 +107,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     const [isL1Active, setIsL1Active] = useState(true);
     const [isDramActive, setIsDramActive] = useState(false);
 
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
     const l1start = useGetL1StartMarker();
     const l1end = useGetL1SmallMarker();
     // TEMP (#1291): fetch L1_Small tensors separately while tt-metal does not emit

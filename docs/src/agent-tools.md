@@ -311,10 +311,14 @@ graph, so these are most likely, not certainly, cached relaunches.
 **A capture written before tt-metal #53041 leaves a failed launch's scope open.** Its
 circular buffers are still listed under that device operation, as the app's view lists
 them: the graph is read in the view's order, which moves each launch's free-all after its
-buffers. That order keeps one snapshot per device operation, so two shapes still leave
-buffers out of the listing: a graph cut off right after a launch's buffers, with no free-all
-to follow, and a launch whose buffers another node splits into two runs, where the second
-run's snapshot replaces the first, as it does in the app. Those are counted in
+buffers, and a scope left open closes at its enclosing scope's end, at the next sibling
+where the capture records `stacking_level`, or at the end of the graph, where it takes the
+buffers it allocated, so a graph cut off right after a launch's buffers lists them too. That
+order keeps one snapshot per device operation, so three shapes still leave buffers out of
+the listing: a failed launch whose buffers a later launch's free-all releases before its
+scope closes; a launch whose buffers another node splits into two runs, where the second
+run's snapshot replaces the first, as it does in the app; and the same split in a graph cut
+off mid-launch, whose second run is never snapshotted. Those are counted in
 `unlisted_circular_buffer_count` rather than listed, once per device section on an older
 mesh capture, and `caveat` says `circular_buffer_count` and `device_operation_count` leave
 them out. For an operation with an error, the failed launch is named in
