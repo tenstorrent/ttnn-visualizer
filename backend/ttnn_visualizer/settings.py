@@ -657,7 +657,7 @@ class DefaultConfig(object):
     # Session Settings
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_SECURE = False  # Recomputed for hosted mode below.
-    # Max uploaded report paths / instance IDs stored in session cookie (FIFO); avoids cookie size limits (e.g. 4KB)
+    # Max uploaded report names / instance IDs stored in session cookie (FIFO); avoids cookie size limits (e.g. 4KB)
     SESSION_MAX_UPLOADED_REPORTS = _parse_session_max_uploaded_reports(
         os.getenv("SESSION_MAX_UPLOADED_REPORTS")
     )

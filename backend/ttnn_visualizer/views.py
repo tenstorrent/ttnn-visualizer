@@ -1350,28 +1350,137 @@ def get_operation_buffers(operation_id, instance: Instance):
 
 
 @dataclasses.dataclass(frozen=True)
+class _HostedUploads:
+    """One kind of hosted upload, and the session list recording this session's.
+
+    The list holds each upload's name in the kind's upload folder, never a path: the
+    session cookie is signed but not encrypted, so any visitor can read it (#2623).
+    """
+
+    # Still the `*_paths` key cookies already carry, though its entries are names now.
+    session_key: str
+    directory_setting: str
+    # The upload a stored path names: memory paths name the `db.sqlite` inside the
+    # report folder, the others the upload itself. Instances store paths, and so did
+    # session cookies issued before #2623.
+    upload_named_by: Callable[[Path], Path]
+
+
+_HOSTED_PROFILER_UPLOADS = _HostedUploads(
+    session_key="profiler_paths",
+    directory_setting="PROFILER_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path.parent,
+)
+_HOSTED_PERFORMANCE_UPLOADS = _HostedUploads(
+    session_key="performance_paths",
+    directory_setting="PERFORMANCE_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path,
+)
+_HOSTED_NPE_UPLOADS = _HostedUploads(
+    session_key="npe_paths",
+    directory_setting="NPE_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path,
+)
+_HOSTED_UPLOADS = (
+    _HOSTED_PROFILER_UPLOADS,
+    _HOSTED_PERFORMANCE_UPLOADS,
+    _HOSTED_NPE_UPLOADS,
+)
+
+
+def _hosted_upload_directory(uploads: _HostedUploads) -> Path:
+    return (
+        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
+        / current_app.config[uploads.directory_setting]
+    )
+
+
+def _record_hosted_upload(uploads: _HostedUploads, upload: Path) -> None:
+    """Record *upload*, which sits directly in its kind's upload folder, by name."""
+    max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
+    session[uploads.session_key] = (
+        session.get(uploads.session_key, []) + [upload.name]
+    )[-max_reports:]
+    session.permanent = True
+
+
+def _hosted_recorded_uploads(uploads: _HostedUploads) -> List[Path]:
+    """The uploads this hosted session recorded, each directly in its kind's folder.
+
+    Names are resolved against that folder, so one reaching outside it through `..` or
+    a link counts for nothing.
+    """
+    directory = _hosted_upload_directory(uploads)
+    resolved_directory = directory.resolve()
+    recorded = []
+    for name in session.get(uploads.session_key, []):
+        if not isinstance(name, str) or Path(name).name != name:
+            continue
+        try:
+            inside = (directory / name).resolve().parent == resolved_directory
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if inside:
+            recorded.append(directory / name)
+    return recorded
+
+
+def _hosted_upload_name(uploads: _HostedUploads, entry: object) -> Optional[str]:
+    """The name a session list entry records its upload by, or None for no upload.
+
+    Cookies issued before #2623 recorded uploads by server path. A path naming an
+    upload directly in its kind's folder becomes that upload's name; the listings
+    ignored any other, so it is dropped.
+    """
+    if not isinstance(entry, str):
+        return None
+    if Path(entry).name == entry:
+        return entry
+    upload = uploads.upload_named_by(Path(entry))
+    return upload.name if upload.parent == _hosted_upload_directory(uploads) else None
+
+
+@api.before_app_request
+def _drop_server_paths_from_hosted_session():
+    """Rewrite the upload lists a cookie from before #2623 holds as server paths.
+
+    Those cookies are still in browsers after the deploy, and a permanent session goes
+    back out with every response, so this runs before every request, not just the
+    API's. Static files are skipped: they reissue the cookie only for a session that
+    changed, and a rewrite there would send it with a file caches keep for a year
+    (`static_assets`).
+    """
+    if not current_app.config.get("SERVER_MODE") or request.endpoint == "static":
+        return
+    for uploads in _HOSTED_UPLOADS:
+        if uploads.session_key not in session:
+            continue
+        stored = session[uploads.session_key]
+        entries = stored if isinstance(stored, list) else []
+        names = [_hosted_upload_name(uploads, entry) for entry in entries]
+        kept = [name for name in names if name]
+        if kept != stored:
+            session[uploads.session_key] = kept
+
+
+@dataclasses.dataclass(frozen=True)
 class _HostedReportKind:
     """Where a hosted session's reports of one kind are recorded, and its demos."""
 
-    session_key: str
+    uploads: _HostedUploads
     instance_path_attr: str
     demo_names: frozenset[str]
-    # The report folder a stored path names: memory paths name the `db.sqlite` inside
-    # it, performance paths the folder itself.
-    report_directory: Callable[[str], Path]
 
 
 _HOSTED_PROFILER_REPORTS = _HostedReportKind(
-    session_key="profiler_paths",
+    uploads=_HOSTED_PROFILER_UPLOADS,
     instance_path_attr="profiler_path",
     demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
-    report_directory=lambda stored_path: Path(stored_path).parent,
 )
 _HOSTED_PERFORMANCE_REPORTS = _HostedReportKind(
-    session_key="performance_paths",
+    uploads=_HOSTED_PERFORMANCE_UPLOADS,
     instance_path_attr="performance_path",
     demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
-    report_directory=Path,
 )
 
 
@@ -1393,14 +1502,16 @@ def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set
         if owner
         else []
     )
-    names = set()
-    for stored_path in instance_paths + list(session.get(kind.session_key, [])):
-        if not stored_path:
-            continue
-        report_directory = kind.report_directory(stored_path)
-        if report_directory.parent == base_path:
-            names.add(report_directory.name)
-    return names
+    report_directories = [
+        kind.uploads.upload_named_by(Path(stored_path))
+        for stored_path in instance_paths
+        if stored_path
+    ] + _hosted_recorded_uploads(kind.uploads)
+    return {
+        directory.name
+        for directory in report_directories
+        if directory.parent == base_path
+    }
 
 
 def _hosted_directory_names(
@@ -2042,12 +2153,7 @@ def create_profiler_files():
         report_name = report_dir.name
 
     if current_app.config["SERVER_MODE"]:
-        # Set session data (FIFO cap to avoid cookie size limits)
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["profiler_paths"] = (
-            session.get("profiler_paths", []) + [str(profiler_path)]
-        )[-max_reports:]
-        session.permanent = True
+        _record_hosted_upload(_HOSTED_PROFILER_UPLOADS, report_dir)
 
     return {
         "path": report_dir.name,
@@ -2121,11 +2227,7 @@ def create_performance_files():
     )
 
     if current_app.config["SERVER_MODE"]:
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["performance_paths"] = (
-            session.get("performance_paths", []) + [str(performance_path)]
-        )[-max_reports:]
-        session.permanent = True
+        _record_hosted_upload(_HOSTED_PERFORMANCE_UPLOADS, report_root)
 
     return StatusMessage(
         status=ConnectionTestStates.OK, message="Success."
@@ -2169,11 +2271,7 @@ def create_npe_files():
     )
 
     if current_app.config["SERVER_MODE"]:
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["npe_paths"] = (session.get("npe_paths", []) + [str(npe_path)])[
-            -max_reports:
-        ]
-        session.permanent = True
+        _record_hosted_upload(_HOSTED_NPE_UPLOADS, paths[0])
 
     return StatusMessage(status=ConnectionTestStates.OK, message="Success").model_dump()
 
