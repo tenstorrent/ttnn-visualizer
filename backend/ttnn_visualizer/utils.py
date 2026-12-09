@@ -4,6 +4,7 @@
 
 import dataclasses
 import enum
+import ipaddress
 import json
 import logging
 import os
@@ -939,6 +940,23 @@ def parse_tcp_port(value: Optional[str], default: int = 22) -> int:
         return require_tcp_port(value)
     except ValueError:
         return default
+
+
+def is_loopback_host(hostname: Optional[str]) -> bool:
+    """Whether *hostname* can only mean this machine.
+
+    Anything that is not ``localhost`` or a loopback IP literal counts as reachable from
+    elsewhere, including the wildcard addresses and every other name, since a name's
+    resolution is not ours to vouch for.
+    """
+    if hostname is None:
+        return False
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 def is_running_in_container():

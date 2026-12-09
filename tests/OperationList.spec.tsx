@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import OperationList from '../src/components/OperationList';
 import { EventLogEvent, FilterSurface } from '../src/definitions/EventLogEvent';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useGetUniqueDeviceOperationsList, useOperationsList, useReportErrors } from '../src/hooks/useAPI';
+import { useGetUniqueDeviceOperationsList, useOperationRecords, useReportErrors } from '../src/hooks/useAPI';
 import { OperationDescription, OperationError, ReportError } from '../src/model/APIData';
 import { TestProviders } from './helpers/TestProviders';
 import { mockLinkedPerformanceReport } from './helpers/linkedReports';
@@ -27,8 +27,13 @@ const { recordEvent, OperationListPerfData } = vi.hoisted(() => ({
 
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 
+const { NO_QUERY_DATA } = vi.hoisted(() => ({ NO_QUERY_DATA: [] as never[] }));
+
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: vi.fn(),
+    useOperationRecords: vi.fn(),
+    // Stable, as a query's data is: a new array each render would rebuild the list's maps.
+    useOperationSummaries: () => ({ data: NO_QUERY_DATA }),
+    useAllocationFailureDetails: () => ({ data: NO_QUERY_DATA }),
     useGetUniqueDeviceOperationsList: vi.fn(),
     useLinkedPerformanceReport: vi.fn(),
     useReportErrors: vi.fn(),
@@ -103,11 +108,11 @@ const listTree = (restoredQuery = '') => (
 );
 
 const renderList = (operations: OperationDescription[], reportErrors: ReportError[], restoredQuery = '') => {
-    vi.mocked(useOperationsList).mockReturnValue({
+    vi.mocked(useOperationRecords).mockReturnValue({
         data: operations,
         error: null,
         isLoading: false,
-    } as unknown as ReturnType<typeof useOperationsList>);
+    } as unknown as ReturnType<typeof useOperationRecords>);
     vi.mocked(useReportErrors).mockReturnValue({ data: reportErrors } as unknown as ReturnType<typeof useReportErrors>);
 
     return render(listTree(restoredQuery));

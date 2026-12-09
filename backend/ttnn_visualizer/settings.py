@@ -20,6 +20,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    is_loopback_host,
     is_running_in_container,
     parse_bool,
     parse_tcp_port,
@@ -220,6 +221,9 @@ DEFAULT_SECRET_KEY = "90909"
 # Stopgap, superseded by #2002; the rationale lives with the validator that applies it,
 # in ``startup_requirements.py::_hosted_secret_key_failure``.
 MIN_HOSTED_SECRET_KEY_BYTES = 8
+
+# The address local mode binds when ``HOST`` names anything but this machine.
+LOCAL_MODE_HOST = "localhost"
 
 
 def _parse_max_content_length(env_value: str) -> Optional[int]:
@@ -630,7 +634,12 @@ class DefaultConfig(object):
     GUNICORN_WORKERS = os.getenv("GUNICORN_WORKERS", "1")
     GUNICORN_TIMEOUT = os.getenv("GUNICORN_TIMEOUT", "60")
     PORT = os.getenv("PORT", "8000")
-    HOST = os.getenv("HOST", "0.0.0.0" if is_running_in_container() else "localhost")
+    # The wildcard in a container is for ``SERVER_MODE`` set by environment alone, which
+    # must still reach a published port; in local mode ``_keep_local_mode_on_loopback``
+    # replaces it with loopback, as it does any other wider bind.
+    HOST = os.getenv(
+        "HOST", "0.0.0.0" if is_running_in_container() else LOCAL_MODE_HOST
+    )
     # Read from the environment because ``.env.sample`` documents both, and an operator
     # running Vite on a non-default port needs the dev CORS allowlist and ``main()``'s
     # browser-open target to follow. Plain strings, like ``HOST`` / ``PORT``.
@@ -688,6 +697,7 @@ class DefaultConfig(object):
 
                 setattr(self, key, _coerce_env_value(key, value, env_value))
 
+        self._keep_local_mode_on_loopback()
         self.recompute_derived_settings()
         self._refuse_debug_under_server_mode()
 
@@ -789,6 +799,30 @@ class DefaultConfig(object):
             self.MAX_CONTENT_LENGTH,
             is_configured="MAX_CONTENT_LENGTH" in os.environ,
         )
+
+    def _keep_local_mode_on_loopback(self) -> None:
+        """Local mode listens on this machine only, whatever ``HOST`` asks for.
+
+        Local mode has no authentication and takes filesystem paths from the caller
+        (``PUT /api/instance`` opens whatever report path it is given), so on a reachable
+        interface anyone on the network can read files as this user (ITSEC-595). Serving
+        the network is what ``SERVER_MODE`` is for. Rebinding rather than refusing to
+        start keeps every existing deployment booting: refusing is the #2004 restart loop,
+        and implying ``SERVER_MODE`` would trip its ``SECRET_KEY`` requirement and set
+        Secure session cookies that plain HTTP never sends back. Applied before
+        :meth:`recompute_derived_settings` so ``GUNICORN_BIND`` follows the rebind.
+        """
+        if self.SERVER_MODE or is_loopback_host(self.HOST):
+            return
+
+        logger.warning(
+            "Binding %s instead of %s: local mode serves this machine's files without "
+            "authentication, so it never listens beyond this machine. Pass --server "
+            "(and set SECRET_KEY) to serve the network.",
+            LOCAL_MODE_HOST,
+            self.HOST,
+        )
+        self.HOST = LOCAL_MODE_HOST
 
     def _refuse_debug_under_server_mode(self) -> None:
         """Hosted mode wins over debug mode, because ``DEBUG`` is not just verbosity.

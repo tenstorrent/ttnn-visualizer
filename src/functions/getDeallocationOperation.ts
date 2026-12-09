@@ -2,13 +2,13 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { OperationDescription, Tensor } from '../model/APIData';
+import { OperationRecord, Tensor } from '../model/APIData';
 import { isDeallocate } from '../definitions/Deallocate';
 
-function getDeallocationOperation(
+function getDeallocationOperation<Operation extends Pick<OperationRecord, 'name' | 'inputs'>>(
     tensor: Tensor,
-    operations: OperationDescription[],
-): OperationDescription | undefined {
+    operations: readonly Operation[],
+): Operation | undefined {
     return operations.find(
         (operation) => isDeallocate(operation.name) && operation.inputs.find((input) => input.id === tensor.id),
     );

@@ -2,12 +2,12 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { OperationDescription, Tensor } from '../model/APIData';
+import { OperationRecord, Tensor } from '../model/APIData';
 
-function getNextAllocationOperation(
+function getNextAllocationOperation<Operation extends Pick<OperationRecord, 'id' | 'outputs'>>(
     tensor: Tensor,
-    operations: OperationDescription[],
-): OperationDescription | undefined {
+    operations: readonly Operation[],
+): Operation | undefined {
     const startingId = tensor.consumers[tensor.consumers.length - 1];
     const matchingOperations = operations.filter(
         (operation) =>
