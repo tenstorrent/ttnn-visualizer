@@ -65,7 +65,8 @@ const concat = opRow(CONCAT.perf_id, 'Concat');
 // tt-perf-report bounds a "(torch)" op HOST; a CPU op without the marker gets no bound.
 const torchOp = opRow(3, '(torch) torch.Tensor.__getitem__', { op_type: OpType.PYTHON_OP, bound: BoundType.HOST });
 const cpuOp = opRow(5, 'CpuOperation', { op_type: OpType.CPU_OP });
-const unmarkedOp = opRow(6, 'CustomOperation', { op_type: OpType.UNKNOWN });
+const UNMARKED_OP_ID = 6;
+const unmarkedOp = opRow(UNMARKED_OP_ID, 'CustomOperation', { op_type: OpType.UNKNOWN });
 const signpost = {
     ...signpostRowDefaults,
     id: 4,
@@ -175,7 +176,8 @@ const readPanel = async () => {
 const ZERO_FIGURE = /(^|[^\d.])0(\.0+)?%/;
 const MERGE_CAPTION = 'the device with the longest kernel duration';
 const HOST_OP_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
-const NOT_DEVICE_OP_REASON = 'No hardware counters: the report does not mark this as a device operation';
+// No memory report is linked in these tests.
+const TENSOR_DRAWER_REASON = 'Load a synced memory report to see tensor details';
 
 afterEach(cleanup);
 
@@ -308,15 +310,14 @@ describe("Performance table rows' hardware counters", () => {
     });
 
     it.each([
-        { kind: 'a "(torch)" op', row: torchOp, reason: HOST_OP_REASON },
-        { kind: 'a CPU op', row: cpuOp, reason: HOST_OP_REASON },
-        { kind: 'an op the report does not mark a device op', row: unmarkedOp, reason: NOT_DEVICE_OP_REASON },
-    ])('says why $kind has no counters on a disabled trigger, which opens nothing', ({ row, reason }) => {
+        { kind: 'a "(torch)" op', row: torchOp },
+        { kind: 'a CPU op', row: cpuOp },
+    ])('says why $kind has no counters on a disabled trigger, which opens nothing', ({ row }) => {
         renderTable([row, matmul]);
         const trigger = countersTrigger(row.raw_op_code);
 
         expect(trigger).toBeDisabled();
-        expect(trigger).toHaveAccessibleDescription(reason);
+        expect(trigger).toHaveAccessibleDescription(HOST_OP_REASON);
         expect(trigger).not.toHaveAttribute('aria-expanded');
 
         fireEvent.click(trigger);
@@ -325,6 +326,37 @@ describe("Performance table rows' hardware counters", () => {
         expect(axiosInstance.get).not.toHaveBeenCalled();
         expect(countersTrigger('Matmul')).toBeEnabled();
         expect(countersTrigger('Matmul')).toHaveAccessibleDescription(HARDWARE_COUNTER_TRIGGER_TITLE);
+    });
+
+    // A disabled button takes no pointer events, so a native title on it may never show.
+    it("shows a host op's reason in a tooltip on hover, as the tensor drawer shows its own beside it", async () => {
+        renderTable([cpuOp]);
+        const trigger = countersTrigger('CpuOperation');
+        const tensorDrawerTrigger = screen.getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON);
+
+        expect(trigger).not.toHaveAttribute('title');
+
+        fireEvent.mouseEnter(trigger);
+
+        expect((await screen.findByText(HOST_OP_REASON)).closest(`.${Classes.TOOLTIP}`)).not.toBeNull();
+
+        fireEvent.mouseLeave(trigger);
+        fireEvent.mouseEnter(tensorDrawerTrigger);
+
+        expect((await screen.findByText(TENSOR_DRAWER_REASON)).closest(`.${Classes.TOOLTIP}`)).not.toBeNull();
+        expect(tensorDrawerTrigger).toHaveAccessibleDescription(TENSOR_DRAWER_REASON);
+    });
+
+    it('opens the counters of an op whose op type the table does not know, the panel saying when it has none', async () => {
+        answerCounters({ [UNMARKED_OP_ID]: { ...CONCAT, perf_id: UNMARKED_OP_ID } });
+        renderTable([unmarkedOp]);
+
+        await openPopover(countersTrigger('CustomOperation'));
+        const panel = await findPanel();
+
+        expect(within(panel).getByTestId(TEST_IDS.HARDWARE_COUNTER_NOTE)).toHaveTextContent(
+            'No counters for this operation: it has no compute kernel',
+        );
     });
 
     it('leaves a signpost without a trigger, as the tensor drawer does', () => {

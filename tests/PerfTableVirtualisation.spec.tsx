@@ -7,6 +7,7 @@
 import '@testing-library/jest-dom/vitest';
 import { Classes } from '@blueprintjs/core';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { type ComponentProps } from 'react';
 import { Mock, afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
@@ -102,7 +103,11 @@ beforeEach(() => {
     (useOperationHardwareCounters as Mock).mockReturnValue({ data: MATMUL, error: null, isLoading: false });
 });
 
-const table = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false) => (
+const table = (
+    rows: TypedPerfTableRow[] = ROWS,
+    hasActiveReportCounters = false,
+    tableProps: Partial<ComponentProps<typeof PerfTable>> = {},
+) => (
     <TestProviders>
         <PerfTable
             data={rows}
@@ -113,6 +118,7 @@ const table = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false
             reportFolderName='unit-test'
             maxCores={DEFAULT_MAX_CORES}
             hasActiveReportCounters={hasActiveReportCounters}
+            {...tableProps}
         />
     </TestProviders>
 );
@@ -379,6 +385,29 @@ describe('PerfTable virtualisation', () => {
         scrollTo(ROW_HEIGHT * 500);
 
         expect(getRowIds()).not.toContain(ROWS[0].id);
+    });
+
+    // Sub-rows pair with primary rows by position, so a rebuilt active report can put another op beside the same row.
+    it("closes a comparison row's open panel once a rebuilt active report puts another op in its place", async () => {
+        const primaryRows = ROWS.slice(0, 20);
+        const activeReportRows = Array.from({ length: 20 }, (_, index) => makeRow(ROW_COUNT + index + 1));
+        const comparisonTab = (rows: TypedPerfTableRow[]) =>
+            table(primaryRows, true, { comparisonData: [rows], activeReportComparisonIndex: 0 });
+        const { rerender } = render(comparisonTab(activeReportRows));
+        // Position 1 is the first primary row's sub-row.
+        const trigger = countersTriggerAt(1);
+
+        await openPopover(trigger);
+        await screen.findByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL);
+
+        expect(useOperationHardwareCounters).toHaveBeenLastCalledWith(activeReportRows[0].id);
+
+        rerender(comparisonTab(activeReportRows.slice(1)));
+
+        expect(trigger).not.toBeInTheDocument();
+        expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL)).toBeNull();
+        expect(countersTriggerAt(1)).toHaveAttribute('aria-expanded', 'false');
+        expect(useOperationHardwareCounters).not.toHaveBeenCalledWith(activeReportRows[1].id);
     });
 
     it('lets the row go once its Counters popover closes', async () => {

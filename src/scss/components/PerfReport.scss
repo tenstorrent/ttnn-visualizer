@@ -241,11 +241,11 @@ $perf-table-max-height: calc(
         }
     }
 
-    .perf-tensor-trigger-wrapper {
+    .perf-row-trigger-wrapper {
         display: inline-flex;
     }
 
-    .perf-tensor-trigger-wrapper .perf-tensor-trigger,
+    .perf-row-trigger-wrapper .perf-tensor-trigger,
     .perf-counters-trigger {
         background-color: transparent;
     }

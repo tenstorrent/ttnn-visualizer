@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { Button, ButtonVariant, Icon, Intent, Size, Tooltip } from '@blueprintjs/core';
-import { IconNames } from '@blueprintjs/icons';
+import { IconName, IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useAtomCallback } from 'jotai/utils';
@@ -480,10 +480,13 @@ const buildDisplayItems = (
         });
 
         comparisonDataTableFields.forEach((dataset, datasetIndex) => {
+            const subRow = dataset[index];
+
             items.push({
                 kind: PerfDisplayItemKind.COMPARISON,
-                key: `${rowKey}-comparison-${datasetIndex}`,
-                subRow: dataset[index],
+                // Sub-rows pair with primary rows by position, so a rebuilt report can put another op here: a new item.
+                key: `${rowKey}-comparison-${datasetIndex}-${subRow?.id ?? 'none'}`,
+                subRow,
                 datasetIndex,
             });
         });
@@ -626,15 +629,15 @@ function PerfVirtualTableBodyInner({
                     row={item.row}
                     isFirstOfOpRun={item.isFirstOfOpRun}
                     isSelected={isPrimaryActiveReport && item.row.id === selectedPerfRowId}
-                    hasTensorDrawerTrigger={isPrimaryActiveReport}
+                    isActiveReportRow={isPrimaryActiveReport}
                     isReportsSynced={isReportsSynced}
-                    countersScope={isPrimaryActiveReport ? countersScope : null}
+                    countersScope={countersScope}
+                    onSelectRow={onSelectRow}
                     onCountersOpenChange={handleCountersOpenChange}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
                     npeFileByCallCount={npeFileByCallCount}
-                    onSelectRow={onSelectRow}
                     onOpenNpe={onOpenNpe}
                 />
             );
@@ -652,14 +655,14 @@ function PerfVirtualTableBodyInner({
                     subRow={item.subRow}
                     datasetIndex={item.datasetIndex}
                     isSelected={isActiveReportRow && item.subRow?.id === selectedPerfRowId}
-                    hasTensorDrawerTrigger={isActiveReportRow}
+                    isActiveReportRow={isActiveReportRow}
                     isReportsSynced={isReportsSynced}
-                    countersScope={isActiveReportRow ? countersScope : null}
+                    countersScope={countersScope}
+                    onSelectRow={onSelectRow}
                     onCountersOpenChange={handleCountersOpenChange}
                     visibleColumns={visibleColumns}
                     operationLabels={operationLabels}
                     filters={filters}
-                    onSelectRow={onSelectRow}
                 />
             );
         }
@@ -739,6 +742,46 @@ const getTensorDrawerStatus = (
     return { canOpen: true, reason: 'View input/output tensor details' };
 };
 
+interface PerfRowTriggerButtonProps {
+    className: string;
+    icon: IconName;
+    /** Shown on hover and read as the button's description: why it is disabled, when it is. */
+    description: string;
+    isDisabled: boolean;
+    label: string;
+    testId: string;
+    onClick?: () => void;
+}
+
+// A row trigger and its tooltip, which hovers on a span since a disabled button takes no pointer events.
+const PerfRowTriggerButton = ({
+    className,
+    icon,
+    description,
+    isDisabled,
+    label,
+    testId,
+    onClick,
+}: PerfRowTriggerButtonProps) => (
+    <Tooltip content={description}>
+        <span className='perf-row-trigger-wrapper'>
+            <Button
+                className={className}
+                disabled={isDisabled}
+                icon={icon}
+                intent={Intent.PRIMARY}
+                variant={ButtonVariant.MINIMAL}
+                size={Size.SMALL}
+                aria-label={label}
+                // The tooltip is hover-only, so screen readers get the same text as a description.
+                aria-description={description}
+                data-testid={testId}
+                onClick={onClick}
+            />
+        </span>
+    </Tooltip>
+);
+
 interface PerfTensorDrawerTriggerProps {
     row: TypedPerfTableRow;
     isReportsSynced: boolean;
@@ -753,38 +796,23 @@ const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTens
     const status = getTensorDrawerStatus(row, isReportsSynced);
 
     return (
-        <Tooltip content={status.reason}>
-            {/* span wrapper lets the Tooltip attach to disabled buttons (Blueprint quirk) */}
-            <span className='perf-tensor-trigger-wrapper'>
-                <Button
-                    className='perf-tensor-trigger'
-                    disabled={!status.canOpen}
-                    icon={IconNames.FLOW_LINEAR}
-                    intent={Intent.PRIMARY}
-                    variant={ButtonVariant.MINIMAL}
-                    size={Size.SMALL}
-                    aria-label={`View tensor details for ${row.raw_op_code}`}
-                    data-testid={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
-                    onClick={() => onSelectRow(row)}
-                />
-            </span>
-        </Tooltip>
+        <PerfRowTriggerButton
+            className='perf-tensor-trigger'
+            icon={IconNames.FLOW_LINEAR}
+            description={status.reason}
+            isDisabled={!status.canOpen}
+            label={`View tensor details for ${row.raw_op_code}`}
+            testId={TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON}
+            onClick={() => onSelectRow(row)}
+        />
     );
 };
 
 const HOST_OP_COUNTERS_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
-const NOT_DEVICE_OP_COUNTERS_REASON = 'No hardware counters: the report does not mark this as a device operation';
 
-// Why a row's counters cannot open, or null when they can: tt-metal reads them only while a device op's kernel runs.
-const getCountersUnavailableReason = (row: TypedPerfTableRow): string | null => {
-    if (row.op_type === OpType.DEVICE_OP) {
-        return null;
-    }
-
-    return row.op_type === OpType.PYTHON_OP || row.op_type === OpType.CPU_OP
-        ? HOST_OP_COUNTERS_REASON
-        : NOT_DEVICE_OP_COUNTERS_REASON;
-};
+// The op type is where tt-metal ran the op; the footer's host count uses tt-perf-report's HOST bound, given (torch) ops only.
+const isHostOpType = (row: TypedPerfTableRow): boolean =>
+    row.op_type === OpType.PYTHON_OP || row.op_type === OpType.CPU_OP;
 
 interface PerfCountersTriggerProps {
     row: TypedPerfTableRow;
@@ -800,73 +828,87 @@ const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCo
         return null;
     }
 
-    const unavailableReason = getCountersUnavailableReason(row);
-    const trigger = (
-        <Button
-            className='perf-counters-trigger'
-            disabled={unavailableReason !== null}
-            icon={IconNames.DASHBOARD}
-            intent={Intent.PRIMARY}
-            variant={ButtonVariant.MINIMAL}
-            size={Size.SMALL}
-            title={unavailableReason ?? HARDWARE_COUNTER_TRIGGER_TITLE}
-            aria-label={`Hardware counters for ${row.raw_op_code}`}
-            data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
-        />
-    );
+    const label = `Hardware counters for ${row.raw_op_code}`;
 
-    if (unavailableReason !== null) {
-        return trigger;
+    // A host op runs no device kernel for tt-metal to count; any other op opens the panel, which says if it has none.
+    if (isHostOpType(row)) {
+        return (
+            <PerfRowTriggerButton
+                className='perf-counters-trigger'
+                icon={IconNames.DASHBOARD}
+                description={HOST_OP_COUNTERS_REASON}
+                isDisabled
+                label={label}
+                testId={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
+            />
+        );
     }
 
+    // A native title, as in operation details: as the popover's child, a Tooltip would take aria-expanded off the button.
     return (
         <HardwareCounterPopover
             perfId={row.id}
             deviceScope={deviceScope}
             onOpenChange={(isOpen) => onOpenChange(itemKey, isOpen)}
         >
-            {trigger}
+            <Button
+                className='perf-counters-trigger'
+                icon={IconNames.DASHBOARD}
+                intent={Intent.PRIMARY}
+                variant={ButtonVariant.MINIMAL}
+                size={Size.SMALL}
+                title={HARDWARE_COUNTER_TRIGGER_TITLE}
+                aria-label={label}
+                data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
+            />
         </HardwareCounterPopover>
     );
 };
 
-interface PerfRowTriggersCellProps {
-    // Undefined where a comparison report is shorter than the primary one.
-    row: TypedPerfTableRow | undefined;
-    itemKey: string;
-    hasTensorDrawerTrigger: boolean;
+// What the table body gives every row for its leading cell.
+interface PerfRowTriggerProps {
+    // Only the active report's rows get triggers: the drawer and the counters read that report.
+    isActiveReportRow: boolean;
     isReportsSynced: boolean;
-    // Null for a row that gets no Counters trigger.
+    // Null when the active report has no counters to open.
     countersScope: HardwareCounterDeviceScope | null;
     onSelectRow: (row: TypedPerfTableRow) => void;
     onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
-// The leading cell of primary and comparison rows alike, holding the triggers of the report each row comes from.
+interface PerfRowTriggersCellProps extends PerfRowTriggerProps {
+    // Undefined where a comparison report is shorter than the primary one.
+    row: TypedPerfTableRow | undefined;
+    itemKey: string;
+}
+
+// The leading cell of primary and comparison rows alike.
 const PerfRowTriggersCell = ({
     row,
     itemKey,
-    hasTensorDrawerTrigger,
+    isActiveReportRow,
     isReportsSynced,
     countersScope,
     onSelectRow,
     onCountersOpenChange,
 }: PerfRowTriggersCellProps) => (
     <td className='cell row-triggers'>
-        {row && hasTensorDrawerTrigger && (
-            <PerfTensorDrawerTrigger
-                row={row}
-                isReportsSynced={isReportsSynced}
-                onSelectRow={onSelectRow}
-            />
-        )}
-        {row && countersScope !== null && (
-            <PerfCountersTrigger
-                row={row}
-                itemKey={itemKey}
-                deviceScope={countersScope}
-                onOpenChange={onCountersOpenChange}
-            />
+        {row && isActiveReportRow && (
+            <>
+                <PerfTensorDrawerTrigger
+                    row={row}
+                    isReportsSynced={isReportsSynced}
+                    onSelectRow={onSelectRow}
+                />
+                {countersScope !== null && (
+                    <PerfCountersTrigger
+                        row={row}
+                        itemKey={itemKey}
+                        deviceScope={countersScope}
+                        onOpenChange={onCountersOpenChange}
+                    />
+                )}
+            </>
         )}
     </td>
 );
@@ -913,21 +955,15 @@ interface PerfVirtualRowProps {
     measureRef: (element: HTMLTableRowElement | null) => void;
 }
 
-interface PerfPrimaryRowProps extends PerfVirtualRowProps {
+interface PerfPrimaryRowProps extends PerfVirtualRowProps, PerfRowTriggerProps {
     row: TypedPerfTableRow;
     isFirstOfOpRun: boolean;
     isSelected: boolean;
-    hasTensorDrawerTrigger: boolean;
-    isReportsSynced: boolean;
-    // Null for a row that gets no Counters trigger.
-    countersScope: HardwareCounterDeviceScope | null;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
     npeFileByCallCount: ReadonlyMap<number, string> | null;
-    onSelectRow: (row: TypedPerfTableRow) => void;
     onOpenNpe: (file: string) => void;
-    onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
 function PerfPrimaryRowInner({
@@ -937,16 +973,12 @@ function PerfPrimaryRowInner({
     row,
     isFirstOfOpRun,
     isSelected,
-    hasTensorDrawerTrigger,
-    isReportsSynced,
-    countersScope,
     visibleColumns,
     operationLabels,
     filters,
     npeFileByCallCount,
-    onSelectRow,
     onOpenNpe,
-    onCountersOpenChange,
+    ...triggerProps
 }: PerfPrimaryRowProps) {
     return (
         <tr
@@ -963,11 +995,7 @@ function PerfPrimaryRowInner({
             <PerfRowTriggersCell
                 row={row}
                 itemKey={itemKey}
-                hasTensorDrawerTrigger={hasTensorDrawerTrigger}
-                isReportsSynced={isReportsSynced}
-                countersScope={countersScope}
-                onSelectRow={onSelectRow}
-                onCountersOpenChange={onCountersOpenChange}
+                {...triggerProps}
             />
             {visibleColumns.map((column) => (
                 <td
@@ -993,19 +1021,13 @@ function PerfPrimaryRowInner({
 
 const PerfPrimaryRow = memo(PerfPrimaryRowInner);
 
-interface PerfComparisonRowProps extends PerfVirtualRowProps {
+interface PerfComparisonRowProps extends PerfVirtualRowProps, PerfRowTriggerProps {
     subRow: TypedPerfTableRow | undefined;
     datasetIndex: number;
     isSelected: boolean;
-    hasTensorDrawerTrigger: boolean;
-    isReportsSynced: boolean;
-    // Null for a row that gets no Counters trigger.
-    countersScope: HardwareCounterDeviceScope | null;
     visibleColumns: ColumnDefinition[];
     operationLabels: ReadonlyMap<number, OperationLabelSource> | undefined;
     filters: PerfTableFilters;
-    onSelectRow: (row: TypedPerfTableRow) => void;
-    onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
 }
 
 function PerfComparisonRowInner({
@@ -1015,14 +1037,10 @@ function PerfComparisonRowInner({
     subRow,
     datasetIndex,
     isSelected,
-    hasTensorDrawerTrigger,
-    isReportsSynced,
-    countersScope,
     visibleColumns,
     operationLabels,
     filters,
-    onSelectRow,
-    onCountersOpenChange,
+    ...triggerProps
 }: PerfComparisonRowProps) {
     return (
         <tr
@@ -1043,11 +1061,7 @@ function PerfComparisonRowInner({
             <PerfRowTriggersCell
                 row={subRow}
                 itemKey={itemKey}
-                hasTensorDrawerTrigger={hasTensorDrawerTrigger}
-                isReportsSynced={isReportsSynced}
-                countersScope={countersScope}
-                onSelectRow={onSelectRow}
-                onCountersOpenChange={onCountersOpenChange}
+                {...triggerProps}
             />
             {visibleColumns.map((column) => (
                 <td

@@ -452,6 +452,16 @@ describe('HardwareCounterPanel', () => {
         expect(screen.getByText(/Each bar/)).not.toHaveTextContent('device');
     });
 
+    it.each([HardwareCounterDeviceScope.MERGED_DEVICES, HardwareCounterDeviceScope.OWN_DEVICE])(
+        'names no device, nor a merge, for a row of several devices that names none (%s)',
+        (deviceScope) => {
+            renderPanel({ ...MATMUL, device_id: null }, deviceScope);
+
+            expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toBeNull();
+            expect(screen.getByText(/Each bar/)).not.toHaveTextContent('device');
+        },
+    );
+
     it('opens on utilization, with the stalls a tab beside it', () => {
         renderPanel(MATMUL);
 

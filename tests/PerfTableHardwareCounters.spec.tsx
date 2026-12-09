@@ -42,7 +42,7 @@ import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { comparisonPerformanceReportListAtom, isStackedViewAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { AtomProviderInitialValues } from './helpers/atomProvider';
-import { NO_COMPUTE_KERNEL_STALLS } from './helpers/pipelineStallFixtures';
+import { CONCAT } from './helpers/hardwareCounterFixtures';
 import { openPopover } from './helpers/testForPortal';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
@@ -365,19 +365,7 @@ describe('PerformanceReport hardware counters switch', () => {
     const countersTriggers = () => screen.queryAllByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
 
     // Only the panel's heading is read here: the device it names.
-    const DEVICE_1_COUNTERS = {
-        perf_id: 1,
-        has_counters: true,
-        op_has_counters: false,
-        architecture: null,
-        device_id: 1,
-        has_compute_kernel: false,
-        units: [],
-        full_grid: [],
-        families: [],
-        performance_model: { fpu_util: null },
-        stalls: NO_COMPUTE_KERNEL_STALLS,
-    } satisfies OperationHardwareCounters;
+    const DEVICE_1_COUNTERS = { ...CONCAT, perf_id: 1, device_id: 1 } satisfies OperationHardwareCounters;
 
     it("offers each row's counters from the active report's own flag, whether or not the switch is on", () => {
         renderReport([counted, uncounted], true, { hasActiveReportCounters: true });
