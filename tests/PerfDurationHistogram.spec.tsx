@@ -24,7 +24,12 @@ import {
     PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE,
 } from '../src/definitions/PerfDurationHistogram';
 import { OpType, PerfTabIds } from '../src/definitions/Performance';
-import { PERF_CHART_TABLE_FILTER_HINT, PerfChartId } from '../src/definitions/PerformanceCharts';
+import {
+    PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
+    PERF_CHART_TABLE_FILTER_HINT,
+    PerfChartId,
+} from '../src/definitions/PerformanceCharts';
 import { PERF_CHART_TRANSPARENT } from '../src/definitions/PlotConfigurations';
 import { formatDurationBucketRange } from '../src/functions/formatDurationBucketRange';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -43,6 +48,8 @@ type HistogramTrace = {
     x?: string[];
     y?: number[];
 };
+
+const HISTOGRAM_TITLE = PERF_CHART_LABELS[PerfChartId.OpDurationHistogram];
 
 const getHintText = () => screen.queryAllByTestId(TEST_IDS.PERF_CHART_HINT).map((hint) => hint.textContent);
 
@@ -97,7 +104,7 @@ describe('PerfDurationHistogram', () => {
         expect(document.getElementById(PerfChartId.OpDurationHistogram)).toBeInTheDocument();
     });
 
-    it('keeps the chart anchor id when there are no eligible ops', () => {
+    it('keeps the chart anchor id and source line when there are no eligible ops', () => {
         render(
             <TestProviders>
                 <PerfDurationHistogram
@@ -110,7 +117,48 @@ describe('PerfDurationHistogram', () => {
         expect(screen.getByTestId(TEST_IDS.PERF_DURATION_HISTOGRAM)).toBeInTheDocument();
         expect(document.getElementById(PerfChartId.OpDurationHistogram)).toBeInTheDocument();
         expect(screen.getByText(PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE)).toBeInTheDocument();
+        expect(screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE).textContent).toBe(
+            PERF_CHART_SOURCES[PerfChartId.OpDurationHistogram],
+        );
     });
+
+    it('draws no figure when there are no eligible ops, so the plotless frame has none to label', () => {
+        render(
+            <TestProviders>
+                <PerfDurationHistogram
+                    rows={[row({ device_time: 0 })]}
+                    selectedOpCodes={[{ opCode: 'Matmul', colour: MarkerColours[0] }]}
+                />
+            </TestProviders>,
+        );
+
+        expect(screen.getByText(PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE)).toBeInTheDocument();
+        expect(screen.queryByRole('figure')).toBeNull();
+    });
+
+    it.each([
+        { reports: 'a single report', hasComparisonReports: false, figureName: HISTOGRAM_TITLE },
+        {
+            reports: 'a comparison',
+            hasComparisonReports: true,
+            figureName: `${HISTOGRAM_TITLE} ${PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE}`,
+        },
+    ])(
+        'names its figure by its title, adding the active-report subtitle only in a comparison: $reports',
+        ({ hasComparisonReports, figureName }) => {
+            render(
+                <TestProviders>
+                    <PerfDurationHistogram
+                        rows={[row()]}
+                        selectedOpCodes={[{ opCode: 'Matmul', colour: MarkerColours[0] }]}
+                        hasComparisonReports={hasComparisonReports}
+                    />
+                </TestProviders>,
+            );
+
+            expect(screen.getByRole('figure', { name: figureName })).toBeInTheDocument();
+        },
+    );
 
     it('documents single-report scope when comparison reports are present', () => {
         render(

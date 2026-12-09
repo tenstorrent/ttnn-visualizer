@@ -5,9 +5,10 @@
 /**
  * The device/repeat bookkeeping that decides how many devices a circular buffer
  * row stands for. Shared by `processMemoryAllocations` (the per-DeviceOp legend and
- * the pressure modal, #1844) and `collapseCbDeviceRows` (the L1 plot legend, #1879)
- * so the three surfaces cannot disagree about a CB's device count — they were
- * separate implementations agreeing only on the sentinel below.
+ * the pressure modal, #1844), `collapseCbDeviceRows` (the L1 plot legend, #1879) and
+ * `getCircularBufferAllocations` (the allocation-size histogram, #1586) so the four
+ * surfaces cannot disagree about a CB's device count — the first three were separate
+ * implementations agreeing only on the sentinel below.
  *
  * Mirrored in `backend/ttnn_visualizer/agent/circular_buffers.py`. #2185
  */

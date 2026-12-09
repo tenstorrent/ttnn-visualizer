@@ -6,7 +6,7 @@ import type { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { Marker } from '../../definitions/PerfTable';
 import { TypedPerfTableRow } from '../../model/PerfTable';
-import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PerfChartId } from '../../definitions/PerformanceCharts';
 import { PerfPieChartLayout } from '../../definitions/PlotConfigurations';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
@@ -63,8 +63,8 @@ function PerfOperationTypesChart({
 
     return (
         <PerfChart
+            chartId={PerfChartId.OperationTypes}
             id={id}
-            title={PERF_CHART_LABELS[PerfChartId.OperationTypes]}
             subtitle={<p>{reportTitle}</p>}
             className={className}
             chartData={chartData}

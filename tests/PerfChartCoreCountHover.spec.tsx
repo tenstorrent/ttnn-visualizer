@@ -39,7 +39,7 @@ afterEach(() => {
 describe('Core count tooltips', () => {
     it.each<{ name: string; renderChart: () => ReactElement }>([
         {
-            name: 'Core Count + Utilization (matmul)',
+            name: 'Core Count + Performance-Model Utilization (matmul)',
             renderChart: () => (
                 <PerfCoreCountUtilizationChart
                     datasets={datasets}
@@ -49,7 +49,7 @@ describe('Core count tooltips', () => {
             ),
         },
         {
-            name: 'Core Count + Utilization (conv)',
+            name: 'Core Count + Performance-Model Utilization (conv)',
             renderChart: () => (
                 <PerfCoreCountUtilizationChart
                     datasets={datasets}

@@ -13,15 +13,7 @@ import {
 import { Buffer, Node, NodeType, OperationDescription, Tensor } from '../model/APIData';
 import { BufferType, isL1BufferType, isL1StringBufferType } from '../model/BufferType';
 import { L1_NUM_CORES } from '../definitions/L1MemorySize';
-
-const addressOf = (params: GraphMemoryParams | null): number | null => {
-    if (params?.address === undefined || params.address === null) {
-        return null;
-    }
-    const address = Number(params.address);
-
-    return Number.isFinite(address) ? address : null;
-};
+import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
 /**
  * Graph nodes are keyed on `type`, not `buffer_type`. Two of the ten local captures
@@ -96,7 +88,7 @@ const findIntermediates = (operations: readonly { id: number; device_operations:
         operation.device_operations?.forEach((node) => {
             const params = node.params as GraphMemoryParams | null;
 
-            const address = isL1ResidentNode(params) ? addressOf(params) : null;
+            const address = isL1ResidentNode(params) ? getGraphNodeAddress(params) : null;
 
             if (address === null) {
                 return;
@@ -149,18 +141,16 @@ function applyNode(node: Node, state: ReplayState, operationId: number, context:
     }
 
     if (node.node_type === NodeType.circular_buffer_allocate) {
-        // A `globally_allocated` CB is a kernel-side view onto an L1 tensor already
-        // counted as a buffer, not a fresh allocation. #1651
-        const cbAddress = addressOf(params);
+        const cbAddress = getGraphNodeAddress(params);
 
-        if (Number(params.globally_allocated) === 1 || cbAddress === null) {
+        if (isGloballyAllocatedCircularBuffer(params) || cbAddress === null) {
             return false;
         }
         state.circularBuffers.set(cbAddress, Number(params.size));
         return true;
     }
 
-    const address = isL1ResidentNode(params) ? addressOf(params) : null;
+    const address = isL1ResidentNode(params) ? getGraphNodeAddress(params) : null;
 
     if (address === null) {
         return false;

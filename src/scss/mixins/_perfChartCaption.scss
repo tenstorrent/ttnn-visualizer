@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+// The small lines under a chart's title: its source line and its hints.
+@mixin perf-chart-caption-typography {
+    margin: 0 0 8px;
+    font-style: italic;
+    font-size: 12px;
+}
