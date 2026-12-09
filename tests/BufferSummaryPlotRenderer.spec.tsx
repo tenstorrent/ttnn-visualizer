@@ -34,7 +34,7 @@ vi.mock('../src/hooks/useTopNAnnotations', () => ({
 
 vi.mock('../src/hooks/useAPI', () => ({
     useDevices: () => ({ data: [{ worker_l1_size: 2048 }], isLoading: false }),
-    useOperationsList: () => ({
+    useOperationRecords: () => ({
         data: [{ id: 1, name: 'op-1', operationFileIdentifier: 'op-1-file' }],
     }),
     useGetL1StartMarker: () => 0,

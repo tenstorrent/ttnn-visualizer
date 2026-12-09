@@ -23,6 +23,7 @@ from ttnn_visualizer.agent.circular_buffers import (
     fold_devices,
     operation_circular_buffers,
     select_read,
+    sort_by_buffer_deallocation,
     summarise,
 )
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph
@@ -465,7 +466,8 @@ class TestUnrecordedLaunches:
         assert response["unrecorded_launch_count"] == 0
         assert response["unlisted_circular_buffer_count"] == 0
 
-    def test_a_lone_launch_cut_off_after_its_buffers_is_not_a_zero(self):
+    def test_a_lone_launch_cut_off_after_its_buffers_lists_them(self):
+        # Its scope closes at the graph's end, which snapshots what it allocated. #2099
         nodes = (
             CapturedGraph()
             .start("ttnn::matmul")
@@ -478,9 +480,9 @@ class TestUnrecordedLaunches:
 
         response = operation_circular_buffers(nodes)
 
-        assert response["circular_buffer_count"] == 0
+        assert response["circular_buffer_count"] == 2
         assert response["unrecorded_launch_count"] == 0
-        assert response["unlisted_circular_buffer_count"] == 2
+        assert response["unlisted_circular_buffer_count"] == 0
 
 
 def _failed_matmul() -> CapturedGraph:
@@ -546,13 +548,15 @@ class TestFailedLaunch:
         assert _listed(nodes) == [("Tilize", 1), ("Matmul", 2), ("Untilize", 1)]
         assert response["unlisted_circular_buffer_count"] == 0
 
-    def test_a_graph_cut_off_after_the_failed_launch_s_buffers_counts_them(self):
+    def test_a_graph_cut_off_after_the_failed_launch_s_buffers_lists_them(self):
+        # No free-all follows them, but the scope left open closes at the graph's end
+        # and snapshots its own buffers. #2099
         nodes = _failed_matmul().nodes
 
         response = operation_circular_buffers(nodes)
 
-        assert _listed(nodes) == [("Tilize", 1)]
-        assert response["unlisted_circular_buffer_count"] == 2
+        assert _listed(nodes) == [("Tilize", 1), ("Matmul", 2)]
+        assert response["unlisted_circular_buffer_count"] == 0
 
     def test_a_parent_that_allocates_before_its_child_is_listed(self):
         # As the demo segformer_decoder's UpSample nests HaloDeviceOperation.
@@ -594,11 +598,46 @@ class TestFailedLaunch:
 class TestUnlistedCount:
     """In raw order, as the parity golden replays the app's walk."""
 
-    def test_buffers_dropped_at_the_walk_s_end_are_counted(self):
+    def test_buffers_left_at_the_walk_s_end_are_listed_under_their_scope(self):
+        # The scope left open closes at the end and takes what it allocated. #2099
         summary = summarise(_failed_matmul().capture_end().nodes)
 
-        assert [snapshot.name for snapshot in select_read(summary)] == ["Tilize"]
-        assert summary.unlisted_count == 2
+        assert [snapshot.name for snapshot in select_read(summary)] == [
+            "Tilize",
+            "Matmul",
+        ]
+        assert summary.unlisted_count == 0
+
+    def test_a_scope_closed_at_the_end_does_not_take_another_s_buffers(self):
+        # Matmul's own buffers went with Untilize's free-all; what is live when the
+        # graph ends is Untilize's, which Matmul must not be attributed. #2099
+        nodes = _failed_matmul().start("Untilize").free_all().cb(400).end().nodes
+
+        summary = summarise(nodes)
+
+        assert "Matmul" not in [snapshot.name for snapshot in summary.snapshots]
+
+    def test_a_second_run_cut_off_mid_launch_is_counted(self):
+        # In the modal's order the free-all after the first run snapshots it; the
+        # graph ends before the second run's, so that run is counted. #2099
+        nodes = (
+            CapturedGraph()
+            .start("ttnn::matmul")
+            .start("Matmul")
+            .free_all()
+            .cb()
+            .tensor()
+            .cb("200")
+            .nodes
+        )
+
+        summary = summarise(sort_by_buffer_deallocation(nodes))
+
+        assert [
+            (snapshot.name, [row.address for row in snapshot.allocations])
+            for snapshot in select_read(summary)
+        ] == [("Matmul", [100])]
+        assert summary.unlisted_count == 1
 
     def test_buffers_a_later_launch_frees_are_counted(self):
         nodes = _failed_matmul().start("Untilize").free_all().cb(400).end().nodes
@@ -669,9 +708,10 @@ class TestSplitRuns:
         assert _listed(nodes) == [("Matmul", 1)]
         assert response["unlisted_circular_buffer_count"] == 1
 
-    def test_an_older_mesh_capture_counts_once_per_device_section(self):
-        """Each device's section is its own launch, so a lost one is counted per
-        device, not folded as the listing is."""
+    def test_an_older_mesh_capture_lists_every_device_section(self):
+        """Each device's section is its own launch: the first's free-all follows its
+        buffers in the modal's order, and the last's scope closes at the graph's end,
+        so neither is lost. #2099"""
         graph = CapturedGraph().start("ttnn::matmul")
         for device in [0, 1]:
             graph.start("Matmul").free_all(device).cb(200, device_id=device)
@@ -679,7 +719,7 @@ class TestSplitRuns:
         response = operation_circular_buffers(graph.nodes)
 
         assert _listed(graph.nodes) == [("Matmul", 1)]
-        assert response["unlisted_circular_buffer_count"] == 1
+        assert response["unlisted_circular_buffer_count"] == 0
 
 
 class TestResponse:

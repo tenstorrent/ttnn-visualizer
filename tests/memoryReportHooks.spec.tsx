@@ -28,6 +28,7 @@ import {
     useOperationBuffers,
     useOperationDetailQuery,
     useOperationDetails,
+    useOperationRecords,
     useOperationSummaries,
     useOperationsList,
     useReportErrors,
@@ -39,6 +40,7 @@ import {
     ALLOCATION_FAILURES_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
     OPERATION_SUMMARIES_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
 } from '../src/definitions/ReportQueryKeys';
@@ -74,6 +76,7 @@ const BODIES: Record<string, unknown> = {
     },
     [`${Endpoints.OPERATION_BUFFERS}/${OPERATION_ID}`]: { id: OPERATION_ID, buffers: [] },
     [Endpoints.OPERATION_SUMMARIES]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
+    [Endpoints.OPERATION_RECORDS]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
     [Endpoints.REPORT_METADATA]: {},
     [Endpoints.DEVICES]: [{ device_id: 0 }],
     [Endpoints.ALLOCATION_FAILURES]: [],
@@ -104,6 +107,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ['useGetClusterDescription', () => useGetClusterDescription(), ['get-cluster-description', REMOTE_REPORT.path]],
     ['useOperationsList', () => useOperationsList(), [OPERATIONS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useOperationSummaries', () => useOperationSummaries(), [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useOperationRecords', () => useOperationRecords(), [OPERATION_RECORDS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportErrors', () => useReportErrors(), ['get-report-errors', REMOTE_REPORT.path]],
     [
         'useOperationDetails',

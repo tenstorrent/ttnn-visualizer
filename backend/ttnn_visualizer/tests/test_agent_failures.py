@@ -1516,18 +1516,15 @@ class TestOperationDetail:
         assert buffers["unlisted_circular_buffer_count"] == 0
         assert "leaves out" not in (detail.get("caveat") or "")
 
-    def test_a_graph_cut_off_after_a_launch_s_buffers_counts_them_in_the_caveat(
-        self, tmp_path
-    ):
-        """Nothing follows the buffers, so no free-all can be moved after them."""
+    def test_a_graph_cut_off_after_a_launch_s_buffers_lists_them(self, tmp_path):
+        """Nothing follows the buffers, so no free-all can be moved after them, but
+        the scope left open closes at the graph's end and takes them. #2099"""
         detail = self._failed_matmul(tmp_path, ended=False)
 
         buffers = detail["circular_buffers"]
-        assert buffers["circular_buffer_count"] == 1
-        assert buffers["unlisted_circular_buffer_count"] == 2
-        assert "leaves out 2 circular buffers" in detail["caveat"]
-        assert "device_operation_count leave them out" in detail["caveat"]
-        assert "unknown, not zero" not in detail["caveat"]
+        assert buffers["circular_buffer_count"] == 3
+        assert buffers["unlisted_circular_buffer_count"] == 0
+        assert "leaves out" not in (detail.get("caveat") or "")
 
     def test_a_relaunch_and_a_lost_buffer_are_each_a_sentence(self, tmp_path):
         """Two reasons share the caveat; each ends before the next begins."""

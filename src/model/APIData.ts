@@ -314,6 +314,33 @@ export interface OperationArgument {
     parsedValue: MemoryConfig | null;
 }
 
+/**
+ * An operation from `GET /api/operation-records`: the whole operations list's fields without the
+ * captured graph or stack trace text, for the views that draw no graph. `call_site` stands in for
+ * the trace, and `operationFileIdentifier` is formatted from it at fetch. #2460
+ */
+export interface OperationRecord {
+    id: number;
+    name: string;
+    rank: number;
+    duration: number;
+    inputs: Tensor[];
+    outputs: Tensor[];
+    arguments: OperationArgument[];
+    call_site: OperationSummary['call_site'];
+    stack_trace_source_file_id: number | null;
+    error: OperationError | null;
+    operationFileIdentifier: string;
+}
+
+/** The paged envelope `GET /api/operation-records` answers with; the server sends one page until #1574. */
+export interface OperationRecordsResponse {
+    operations: OperationRecord[];
+    next_cursor: string | null;
+    has_more: boolean;
+    total_count: number;
+}
+
 export interface OperationDescription extends Operation {
     duration: number;
     arguments: OperationArgument[];
@@ -419,7 +446,6 @@ export interface BaseNode<T extends NodeType, P> {
     params: P;
     inputs: Node[]; // tree specific
     outputs: Node[]; // tree specific
-    operation?: DeviceOperationNode;
     buffer?: BufferNode[];
     allocation?: BufferAllocateNode;
     // How deeply the scope is nested. Absent from most captures, which predate it.
