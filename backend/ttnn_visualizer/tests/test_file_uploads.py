@@ -1059,6 +1059,8 @@ def test_a_write_that_fails_part_way_removes_what_it_wrote(
         def _failing_move(src, dst):
             writes["count"] += 1
             if writes["count"] == 2:
+                # A cross-filesystem move copies before it fails.
+                Path(dst).write_bytes(b"partial")
                 raise OSError(28, "No space left on device")
             return real_move(src, dst)
 
@@ -1071,6 +1073,8 @@ def test_a_write_that_fails_part_way_removes_what_it_wrote(
         def _failing_save(self, dst, *args, **kwargs):
             writes["count"] += 1
             if writes["count"] == 2:
+                # Bytes on disk before the failure, as a full disk leaves them.
+                Path(dst).write_bytes(b"partial")
                 raise OSError(28, "No space left on device")
             return real_save(self, dst, *args, **kwargs)
 
@@ -1092,6 +1096,7 @@ def test_a_write_that_fails_part_way_removes_what_it_wrote(
     )
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    # The partly written part included: it never reached the list of saved paths.
     assert not (_profiler_upload_root(upload_app) / "report").exists()
     assert _temp_files(upload_app) == temp_before
 
@@ -1130,3 +1135,42 @@ def test_a_name_at_the_limit_is_accepted(upload_app, make_report):
 
     assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
     assert (_profiler_upload_root(upload_app) / name / "db.sqlite").exists()
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+def test_a_failed_reupload_part_keeps_the_existing_file_intact(
+    upload_app, make_report, monkeypatch, malware_scanner
+):
+    """A part that fails after writing bytes must not replace the file already there.
+
+    A local re-upload writes into the existing report folder, so a half-written
+    `db.sqlite` would otherwise overwrite a good one and then be discarded with it.
+    """
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    existing = _profiler_upload_root(upload_app) / "report" / "db.sqlite"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"the good copy")
+
+    def _fail_after_writing(dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError(28, "No space left on device")
+
+    if malware_scanner:
+        monkeypatch.setattr(
+            file_uploads.shutil, "move", lambda src, dst: _fail_after_writing(dst)
+        )
+    else:
+        from werkzeug.datastructures import FileStorage
+
+        monkeypatch.setattr(
+            FileStorage, "save", lambda self, dst, *a, **k: _fail_after_writing(dst)
+        )
+
+    client = upload_app.test_client()
+    instance_id = make_report()
+
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"new")])
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert existing.read_bytes() == b"the good copy"
+    assert [path.name for path in existing.parent.iterdir()] == ["db.sqlite"]

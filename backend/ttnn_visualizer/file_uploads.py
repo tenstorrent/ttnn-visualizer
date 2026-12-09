@@ -187,9 +187,11 @@ def save_uploaded_files(
             temp_paths = scan_uploaded_files(files)
             try:
                 for temp_path, dest_path in zip(temp_paths, dest_paths):
-                    dest_path.parent.mkdir(exist_ok=True, parents=True)
                     logger.info(f"Saving uploaded file (clean): {dest_path}")
-                    shutil.move(temp_path, dest_path)
+                    _write_into_place(
+                        dest_path,
+                        lambda staging, source=temp_path: shutil.move(source, staging),
+                    )
                     saved_paths.append(dest_path)
             finally:
                 # Those already moved are gone; the rest would otherwise stay in the
@@ -198,9 +200,8 @@ def save_uploaded_files(
                     Path(temp_path).unlink(missing_ok=True)
         else:
             for file, dest_path in zip(files, dest_paths):
-                dest_path.parent.mkdir(exist_ok=True, parents=True)
                 logger.info(f"Saving uploaded file: {dest_path}")
-                file.save(dest_path)
+                _write_into_place(dest_path, file.save)
                 saved_paths.append(dest_path)
     except BaseException:
         # Folders made for parts that never landed count too, or they keep it alive.
@@ -217,6 +218,26 @@ def save_uploaded_files(
         os.utime(uploaded_dir, None)
 
     return saved_paths
+
+
+def _write_into_place(dest_path, write):
+    """Have *write* fill a staging file beside *dest_path*, then rename it into place.
+
+    A write can put bytes on disk and still raise (a full disk, a cross-filesystem
+    move failing part-way), and the destination would then hold a partial file that
+    the caller never learnt it wrote. Staging in the same folder keeps the final rename
+    atomic, and a failed part leaves any file already at *dest_path* (a local
+    re-upload's earlier copy) untouched. The staging name is short and fixed-length so
+    a destination name at the filesystem's limit still has room for it.
+    """
+    dest_path.parent.mkdir(exist_ok=True, parents=True)
+    staging = dest_path.parent / f".upload-{secrets.token_hex(8)}.partial"
+    try:
+        write(staging)
+        os.replace(staging, dest_path)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
 
 
 def discard_uploaded_files(paths, report_dir=None, planned_paths=()):
