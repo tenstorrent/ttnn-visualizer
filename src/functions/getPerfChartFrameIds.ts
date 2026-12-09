@@ -4,9 +4,11 @@
 
 import type { ReactNode } from 'react';
 
-/** Whether a chart's subtitle draws anything: React draws nothing for null, undefined, a boolean or ''. */
+/** Whether a chart's subtitle draws anything: React draws nothing for null, undefined, a boolean, '' or an array of only those. */
 export const hasPerfChartSubtitle = (subtitle: ReactNode): boolean =>
-    subtitle != null && typeof subtitle !== 'boolean' && subtitle !== '';
+    Array.isArray(subtitle)
+        ? subtitle.some(hasPerfChartSubtitle)
+        : subtitle != null && typeof subtitle !== 'boolean' && subtitle !== '';
 
 /** The ids a chart frame gives its title, subtitle and source line, and the label a plot takes from them. */
 export interface PerfChartFrameIds {

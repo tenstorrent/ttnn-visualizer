@@ -125,6 +125,7 @@ describe('PerfChart', () => {
         { name: 'a null subtitle', subtitle: null },
         { name: 'an empty subtitle', subtitle: '' },
         { name: 'a false subtitle', subtitle: false },
+        { name: 'an empty array subtitle', subtitle: [] },
     ])('labels its figure by its title alone, and draws no subtitle, given $name', ({ subtitle }) => {
         render(
             <PerfChart
