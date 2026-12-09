@@ -49,7 +49,7 @@ import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { KEEPS_BUFFER_FOCUS_CLASS } from '../../definitions/BufferFocus';
 import MemoryPlotRenderer from './MemoryPlotRenderer';
 import { getMemoryAddress } from '../../functions/math';
-import { formatOperationLabel } from '../../functions/formatting';
+import { formatOperationIdLabel } from '../../functions/formatting';
 import {
     getOperationLateDeallocationAvailability,
     getOperationLateDeallocationCount,
@@ -124,7 +124,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
 
     const operation = operations?.find((op) => op.id === operationId);
     const operationLabel = operation
-        ? formatOperationLabel(`${operationId} ${operation.name}`, operation.operationFileIdentifier)
+        ? formatOperationIdLabel(operationId, operation.name, operation.operationFileIdentifier)
         : '';
     const {
         lateDeallocationsByOperation,

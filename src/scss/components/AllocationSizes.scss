@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+@use '../mixins/perfChartClickable' as perf-chart-clickable;
+@use '../mixins/sortableHeaderLabel' as sortable-header;
+
+.allocation-sizes {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 12px;
+
+    .allocation-sizes-headline {
+        margin: 0;
+        font-size: 16px;
+    }
+
+    .allocation-sizes-note {
+        margin: 0;
+        max-width: 90ch;
+        font-size: 12px;
+        opacity: 0.7;
+    }
+
+    .allocation-size-histogram {
+        @include perf-chart-clickable.perf-chart-clickable-cursor;
+    }
+
+    .allocation-sizes-filter {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+
+        // A switch keeps Blueprint's control margin below it, which lifts it off the row's centre line.
+        .global-switch {
+            margin-bottom: 0;
+        }
+    }
+
+    .allocation-sizes-count {
+        margin-left: auto;
+    }
+}
+
+.allocation-sizes-empty {
+    padding-top: 12px;
+    opacity: 0.7;
+}
+
+.allocation-table {
+    height: 500px;
+    width: 100%;
+    max-width: 1200px;
+
+    .allocation-kind-swatch {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        margin-right: 6px;
+        border: 1px solid var(--perf-chart-line);
+        vertical-align: middle;
+    }
+
+    .allocation-table-header {
+        @include sortable-header.sortable-header-button;
+
+        .header-label {
+            font-weight: 600;
+        }
+    }
+
+    @include sortable-header.sort-icon;
+}

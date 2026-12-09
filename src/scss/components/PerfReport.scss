@@ -5,6 +5,7 @@
 @use '../definitions/variables' as *;
 @use '../definitions/colours' as colours;
 @use '../mixins/perfReportColours' as perf;
+@use '../mixins/sortableHeaderLabel' as sortable-header;
 
 $row-pattern-0: linear-gradient(90deg, transparent 50%, rgb(255 255 255 / 5%) 50%);
 $row-pattern-1: linear-gradient(0deg, transparent 50%, rgb(255 255 255 / 5%) 50%);
@@ -170,27 +171,10 @@ $perf-table-max-height: calc(
             }
         }
 
-        .bp6-button {
-            background-color: transparent;
-            width: 100%;
-            padding-left: 2px;
-            padding-right: 2px;
-        }
-
-        .bp6-button-text {
-            display: flex;
-            flex-grow: 1;
-            justify-content: space-between;
-        }
+        @include sortable-header.sortable-header-button;
     }
 
-    .sort-icon {
-        opacity: 0.2;
-
-        &.is-active {
-            opacity: 1;
-        }
-    }
+    @include sortable-header.sort-icon;
 
     tbody {
         tr {
