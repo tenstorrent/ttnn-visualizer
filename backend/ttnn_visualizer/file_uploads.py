@@ -5,6 +5,7 @@
 import logging
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -13,10 +14,16 @@ import time
 from pathlib import Path
 
 from flask import current_app
-from ttnn_visualizer.exceptions import DataFormatError
+from ttnn_visualizer.exceptions import DataFormatError, InvalidRequestPayload
 from ttnn_visualizer.utils import NPE_UPLOAD_NAME_SUFFIXES
 
 logger = logging.getLogger(__name__)
+
+# The longest name one path segment may have on Linux and macOS filesystems (NAME_MAX).
+MAX_UPLOAD_NAME_BYTES = 255
+# Per part. Generous, since a hosted upload may be up to 1 GiB, but bounded: a hung
+# scanner would otherwise hold a gunicorn worker for as long as it hangs.
+MALWARE_SCAN_TIMEOUT_SECONDS = 300
 
 _UPLOAD_NAME_SUFFIX = re.compile(
     "(" + "|".join(re.escape(suffix) for suffix in NPE_UPLOAD_NAME_SUFFIXES) + ")$"
@@ -153,110 +160,161 @@ def save_uploaded_files(
     """
     Save uploaded files to the target directory.
 
+    Every destination is checked before anything is written, so a refused part leaves
+    nothing behind, and a write that fails part-way removes what this upload wrote.
+
     :param files: List of files to be saved.
     :param base_directory: The base directory for saving the files.
     :param parent_folder_name: The name to use for the directory.
     """
-    saved_paths = []
     # One prefix for the whole upload: computed per file, a part saved after the clock
     # ticks over (likely while the malware scanner works through the parts) would land
     # in a sibling folder, splitting the report.
     prefix = _upload_prefix()
+    dest_paths = [
+        construct_dest_path(file, base_directory, parent_folder_name, prefix=prefix)
+        for file in files
+    ]
+    report_root = (
+        Path(base_directory) / f"{prefix}{parent_folder_name}"
+        if parent_folder_name
+        else None
+    )
 
-    if current_app.config["MALWARE_SCANNER"]:
-        scanned_files = scan_uploaded_files(
-            files, base_directory, parent_folder_name, prefix=prefix
-        )
-
-        for temp_path, dest_path in scanned_files:
-            if not dest_path.parent.exists():
+    saved_paths = []
+    try:
+        if current_app.config["MALWARE_SCANNER"]:
+            temp_paths = scan_uploaded_files(files)
+            try:
+                for temp_path, dest_path in zip(temp_paths, dest_paths):
+                    dest_path.parent.mkdir(exist_ok=True, parents=True)
+                    logger.info(f"Saving uploaded file (clean): {dest_path}")
+                    shutil.move(temp_path, dest_path)
+                    saved_paths.append(dest_path)
+            finally:
+                # Those already moved are gone; the rest would otherwise stay in the
+                # system temp directory for good.
+                for temp_path in temp_paths:
+                    Path(temp_path).unlink(missing_ok=True)
+        else:
+            for file, dest_path in zip(files, dest_paths):
                 dest_path.parent.mkdir(exist_ok=True, parents=True)
-
-            logger.info(f"Saving uploaded file (clean): {dest_path}")
-
-            shutil.move(temp_path, dest_path)
-            saved_paths.append(dest_path)
-    else:
-        for file in files:
-            dest_path = construct_dest_path(
-                file, base_directory, parent_folder_name, prefix=prefix
-            )
-            logger.info(f"Writing file to {dest_path}")
-
-            # Create directory if it doesn't exist
-            if not dest_path.parent.exists():
-                logger.info(
-                    f"{dest_path.parent.name} does not exist. Creating directory"
-                )
-                dest_path.parent.mkdir(exist_ok=True, parents=True)
-
-            logger.info(f"Saving uploaded file: {dest_path}")
-            file.save(dest_path)
-            saved_paths.append(dest_path)
+                logger.info(f"Saving uploaded file: {dest_path}")
+                file.save(dest_path)
+                saved_paths.append(dest_path)
+    except BaseException:
+        # Folders made for parts that never landed count too, or they keep it alive.
+        discard_uploaded_files(saved_paths, report_root, planned_paths=dest_paths)
+        raise
 
     for saved_path in saved_paths:
         # Update the modified time of the parent directory (for sorting purposes)
         os.utime(saved_path.parent, None)
 
     # Update the modified time of the uploaded directory
-    if parent_folder_name:
-        uploaded_dir = Path(base_directory) / f"{prefix}{parent_folder_name}"
-    else:
-        uploaded_dir = Path(base_directory)
-
+    uploaded_dir = report_root or Path(base_directory)
     if uploaded_dir.exists():
         os.utime(uploaded_dir, None)
 
     return saved_paths
 
 
-def scan_uploaded_files(
-    files,
-    target_directory,
-    folder_name=None,
-    prefix=None,
-):
-    scanned_files = []
-    if prefix is None:
-        prefix = _upload_prefix()
+def discard_uploaded_files(paths, report_dir=None, planned_paths=()):
+    """Remove the files an upload wrote, then any folders under *report_dir* left empty.
 
-    for file in files:
-        _, temp_path = tempfile.mkstemp()
-        file.save(temp_path)
-        dest_path = construct_dest_path(
-            file, target_directory, folder_name, prefix=prefix
-        )
-
-        cmd_list = shlex.split(current_app.config["MALWARE_SCANNER"])
-        cmd_list.append(temp_path)
-
+    Only this upload's own files: the folder may predate it, as a local re-upload under
+    the same name writes into the existing one. Folders are tried for *planned_paths*
+    as well, the parts a failed upload never wrote, and are removed only when empty.
+    Without *report_dir* (a single-file upload into a shared directory) no folder is
+    removed.
+    """
+    for path in paths:
+        path.unlink(missing_ok=True)
+    if report_dir is None:
+        return
+    for directory in sorted(
+        {
+            parent
+            for path in [*paths, *planned_paths]
+            for parent in path.parents
+            if parent.is_relative_to(report_dir)
+        },
+        key=lambda directory: len(directory.parts),
+        reverse=True,
+    ):
         try:
-            result = subprocess.run(
-                cmd_list,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            if result.returncode == 0:
-                scanned_files.append((temp_path, dest_path))
-            else:
-                os.unlink(temp_path)
+            directory.rmdir()
+        except OSError:
+            pass  # Not empty: it holds files this upload didn't write.
+
+
+def scan_uploaded_files(files):
+    """Write each file to a temporary path and run the malware scanner over it.
+
+    Returns the temporary paths in the order of *files*. Any refusal or failure removes
+    every temporary file written so far, the already-scanned ones included, before it
+    propagates: a scanner that cannot run refuses the upload rather than failing it.
+    """
+    temp_paths = []
+    try:
+        for file in files:
+            # Closed at once: ``file.save`` opens the path itself, and the descriptor
+            # ``mkstemp`` returns would otherwise leak one per scanned part.
+            descriptor, temp_path = tempfile.mkstemp()
+            os.close(descriptor)
+            temp_paths.append(temp_path)
+            file.save(temp_path)
+
+            cmd_list = shlex.split(current_app.config["MALWARE_SCANNER"])
+            cmd_list.append(temp_path)
+            try:
+                result = subprocess.run(
+                    cmd_list,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=MALWARE_SCAN_TIMEOUT_SECONDS,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                logger.error(
+                    "Malware scanner could not scan %s: %s", file.filename, error
+                )
+                raise DataFormatError("The upload could not be scanned.") from error
+
+            if result.returncode != 0:
                 logger.warning(f"Malware scanner flagged file: {file.filename}")
                 raise DataFormatError()
-        except Exception as e:
-            if os.path.exists(temp_path):
-                os.unlink(temp_path)
-            raise
+    except BaseException:
+        for temp_path in temp_paths:
+            Path(temp_path).unlink(missing_ok=True)
+        raise
 
-    return scanned_files
+    return temp_paths
 
 
 def _upload_prefix():
-    """The hosted upload folder prefix, the upload's second; empty locally.
+    """The hosted upload folder prefix; empty locally.
 
-    It keeps same-name uploads apart only when they land in different seconds.
+    The second orders uploads; the random part keeps two same-name uploads in the same
+    second, from different sessions, out of one shared folder.
     """
-    return f"{int(time.time())}_" if current_app.config["SERVER_MODE"] else ""
+    if not current_app.config["SERVER_MODE"]:
+        return ""
+    return f"{int(time.time())}_{secrets.token_hex(4)}_"
+
+
+def _refuse_an_over_long_name(relative_path):
+    """Refuse a destination with a segment the filesystem cannot name.
+
+    Checked before anything touches the disk, where an over-long segment raises
+    ``ENAMETOOLONG`` as a 500. Bytes, not characters, as the filesystem counts them.
+    """
+    for segment in relative_path.parts:
+        if len(os.fsencode(segment)) > MAX_UPLOAD_NAME_BYTES:
+            logger.warning("Refusing upload with an over-long name: %r", segment)
+            raise InvalidRequestPayload(
+                "A file or folder name in the upload is too long."
+            )
 
 
 def construct_dest_path(file, target_directory, folder_name, prefix=None):
@@ -281,6 +339,7 @@ def construct_dest_path(file, target_directory, folder_name, prefix=None):
         head, sep, tail = relative_filename.partition("/")
         if sep and head == folder_name:
             relative_filename = tail
+        _refuse_an_over_long_name(Path(prefixed_folder_name) / relative_filename)
         report_root = Path(target_directory) / prefixed_folder_name
         dest_path = report_root / relative_filename
 
@@ -326,6 +385,7 @@ def construct_dest_path(file, target_directory, folder_name, prefix=None):
         # last path component, mirroring what `werkzeug.utils.secure_filename`
         # does *without* mangling Unicode / spaces in legitimate filenames.
         prefixed_filename = f"{prefix}{Path(file.filename).name}"
+        _refuse_an_over_long_name(Path(prefixed_filename))
         dest_path = Path(target_directory) / prefixed_filename
 
     return dest_path
