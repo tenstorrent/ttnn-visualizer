@@ -18,6 +18,7 @@ from os import environ
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import flask
@@ -46,6 +47,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     ReportNotLoadedException,
+    response_forbidden,
 )
 from ttnn_visualizer.instances import create_instance_from_local_paths
 from ttnn_visualizer.settings import (
@@ -79,6 +81,78 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 logger = logging.getLogger(__name__)
 SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
+
+# Methods a page could use to change something on a local install. A cross-site page
+# can send a "simple" POST (form or multipart) without a CORS preflight, so the
+# allowlist has to be enforced on the request itself, not just on what it may read.
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+CROSS_SITE_WRITE_REFUSAL = "Cross-site request refused"
+
+
+def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
+    """The origin a browser says the request came from, or ``None`` if it says none.
+
+    ``Origin`` wins; ``Referer`` stands in where a browser omits it. A ``Referer`` that
+    does not parse to a scheme and host yields an origin that can never be allowed, rather
+    than ``None``, so a malformed header cannot pass for an absent one.
+    """
+    origin = headers.get("Origin")
+    if origin:
+        return origin
+
+    referer = headers.get("Referer")
+    if not referer:
+        return None
+
+    parts = urlsplit(referer)
+    return (
+        f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else "null"
+    )
+
+
+def _refuse_cross_site_writes(app: flask.Flask) -> None:
+    """Refuse a state-changing request that a browser says came from another site.
+
+    ``flask_cors`` only withholds response headers, so on its own it stops a foreign page
+    *reading* the API but not *writing* to it: a multipart POST from any site the user
+    visits would reach the uploads on their local install (ITSEC-595). The allowed set is
+    the one the socket handshake uses — ``ALLOWED_ORIGINS`` plus the origin the app is
+    served on — so the built SPA, ``--server`` and the Vite dev server keep working.
+
+    A request carrying neither ``Origin`` nor ``Referer`` passes: browsers send one on
+    every cross-site POST, and the CLI, the MCP server and the test client send neither.
+
+    Local mode only. Hosted, the SPA is reached under a proxy's hostname, which
+    self-derivation deliberately does not trust, so enforcing this there would refuse the
+    app's own requests unless every deployment lists that hostname in ``ALLOWED_ORIGINS``.
+    """
+
+    @app.before_request
+    def refuse_cross_site_write():
+        if flask.request.method not in STATE_CHANGING_METHODS:
+            return None
+
+        if is_flag_enabled(app.config["SERVER_MODE"]):
+            return None
+
+        origin = _claimed_origin(flask.request.headers)
+        if origin is None:
+            return None
+
+        is_allowed_origin = build_socketio_origin_check(
+            app.config["ALLOWED_ORIGINS"],
+            bind_host=app.config["HOST"],
+        )
+        if is_allowed_origin(origin, flask.request.environ):
+            return None
+
+        logger.warning(
+            "Refused %s %s from origin %r",
+            flask.request.method,
+            flask.request.path,
+            origin,
+        )
+        return response_forbidden(CROSS_SITE_WRITE_REFUSAL)
 
 
 def _get_client_username(server_mode: bool) -> str | None:
@@ -312,6 +386,7 @@ def middleware(app: flask.Flask):
     :param app: Flask application instance
     :return: None
     """
+    _refuse_cross_site_writes(app)
 
     @app.errorhandler(DatabaseFileNotFoundException)
     @app.errorhandler(ReportNotLoadedException)
