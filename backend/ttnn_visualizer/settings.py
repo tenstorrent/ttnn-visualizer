@@ -86,10 +86,11 @@ def _names_this_machine(host: str, bind_host: str) -> bool:
 
     An **IP literal** cannot be forged that way, because no name is resolved: a page
     whose origin is ``http://10.0.0.5:8000`` was served from that address, so matching
-    it means the request really is same-origin. That keeps ``--server`` and containers
-    reachable by address without configuration. ``localhost`` and the address passed to
-    ``--host`` are accepted as names the operator chose for this machine; every other
-    name — a proxy's, notably — has to go in ``ALLOWED_ORIGINS``.
+    it means the request really is same-origin. That keeps server mode reachable by
+    address without configuration, by ``--server`` or a container's ``SERVER_MODE``.
+    ``localhost`` and the address passed to ``--host`` are accepted as names the
+    operator chose for this machine; every other name — a proxy's, notably — has to go
+    in ``ALLOWED_ORIGINS``.
     """
     hostname = _hostname_of(host)
     if not hostname:
@@ -144,9 +145,9 @@ def build_socketio_origin_check(
     refuses the handshake with a 400, and only its unconfigured branch derives the
     allowed origin from the request. Handing it the HTTP allowlist alone therefore
     breaks the app against itself wherever it is not reached as ``localhost``:
-    ``--server`` binds and opens ``0.0.0.0`` and ``--host`` names an interface. Those
-    same-origin cases are allowed without configuration — the allowlist governs which
-    *other* pages may talk to us.
+    ``--server`` binds and opens ``0.0.0.0``, and ``--host`` names a loopback address
+    (or, with ``--server``, any interface). Those same-origin cases are allowed without
+    configuration — the allowlist governs which *other* pages may talk to us.
 
     Self-derivation stops at hosts that can only mean this machine (see
     :func:`_names_this_machine`), so a hosted deployment behind a proxy, or anything

@@ -445,7 +445,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` query param absent | **400** | `Missing required query parameter: instanceId` (`@with_instance`) |
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
-| `profiler_path` set but `db.sqlite` missing on disk | **404** | `Database not found at path: <path>` (`DatabaseFileNotFoundException`) |
+| `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
 
@@ -1234,6 +1234,14 @@ Nothing in the app is authenticated, so these two controls are what stand betwee
 | `ALLOWED_ORIGINS` (`backend/ttnn_visualizer/settings.py`) | *Which pages may call us at all?* | Any page in the user's browser can read SSH hosts, usernames, and local report paths off their local install |
 
 A new endpoint needs a conscious decision on both. `@local_only` returns 403 automatically under `SERVER_MODE`, and the frontend must hide the matching UI via `getServerConfig()` — gating one side only leaves a feature that 403s in the UI or an endpoint anyone can reach.
+
+### Local mode listens on loopback only
+
+Both boundaries above assume a local install can only be reached from the machine it runs on. Local mode opens whatever report path a caller gives `PUT /api/instance`, so on a reachable interface the network could read files as the user who started it (ITSEC-595). `DefaultConfig._keep_local_mode_on_loopback` (`backend/ttnn_visualizer/settings.py`) therefore replaces any `HOST` that `is_loopback_host` refuses, and only when `SERVER_MODE` is off, with `localhost`, and logs a warning naming `--server`. That covers the `HOST` env var, `--host`, and the container default of `0.0.0.0`. It runs before `recompute_derived_settings`, so `GUNICORN_BIND` follows it.
+
+**Why rebind rather than refuse or imply server mode.** Refusing to boot is the #2004 restart loop for every container started without `--server`. Implying `SERVER_MODE` would trip its fatal `SECRET_KEY` startup requirement and set Secure session cookies, which a browser never returns over plain HTTP. Rebinding keeps every deployment booting and never exposes local mode.
+
+**Don't** add a path that binds or listens beyond loopback in local mode — a second listener, a `HOST` escape hatch, a CLI flag that skips the clamp. Serving the network is what `SERVER_MODE` is for, with its hosted posture. A container in server mode, whether by `--server` or `SERVER_MODE=true` in its environment, keeps `0.0.0.0`; one in local mode is reached through host networking or an SSH tunnel, as `docs/src/running-the-application.md` describes.
 
 ### A request the SPA makes from its own URL is same-origin
 
