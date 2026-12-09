@@ -8,6 +8,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -19,7 +20,9 @@ from ttnn_visualizer.utils import NPE_UPLOAD_NAME_SUFFIXES
 
 logger = logging.getLogger(__name__)
 
-# The longest name one path segment may have on Linux and macOS filesystems (NAME_MAX).
+# The longest name one path segment may have, in bytes as Linux filesystems such as ext4
+# count them (NAME_MAX). APFS counts characters instead, so there the rule is stricter
+# than it need be for a multi-byte name.
 MAX_UPLOAD_NAME_BYTES = 255
 # Per part. Generous, since a hosted upload may be up to 1 GiB, but bounded: a hung
 # scanner would otherwise hold a gunicorn worker for as long as it hangs.
@@ -181,6 +184,15 @@ def save_uploaded_files(
         else None
     )
 
+    # Folders this upload makes, recorded before it makes any: on failure only those are
+    # removed, so a local re-upload's existing folders survive even when emptied.
+    created_folders = {
+        folder
+        for dest_path in dest_paths
+        for folder in (dest_path.parent, *dest_path.parent.parents)
+        if not folder.exists()
+    }
+
     saved_paths = []
     try:
         if current_app.config["MALWARE_SCANNER"]:
@@ -204,8 +216,9 @@ def save_uploaded_files(
                 _write_into_place(dest_path, file.save)
                 saved_paths.append(dest_path)
     except BaseException:
-        # Folders made for parts that never landed count too, or they keep it alive.
-        discard_uploaded_files(saved_paths, report_root, planned_paths=dest_paths)
+        for saved_path in saved_paths:
+            saved_path.unlink(missing_ok=True)
+        _remove_folders(created_folders)
         raise
 
     for saved_path in saved_paths:
@@ -240,31 +253,32 @@ def _write_into_place(dest_path, write):
         raise
 
 
-def discard_uploaded_files(paths, report_dir=None, planned_paths=()):
+def discard_uploaded_files(paths, report_dir=None):
     """Remove the files an upload wrote, then any folders under *report_dir* left empty.
 
     Only this upload's own files: the folder may predate it, as a local re-upload under
-    the same name writes into the existing one. Folders are tried for *planned_paths*
-    as well, the parts a failed upload never wrote, and are removed only when empty.
-    Without *report_dir* (a single-file upload into a shared directory) no folder is
-    removed.
+    the same name writes into the existing one. Without *report_dir* (a single-file
+    upload into a shared directory) no folder is removed.
     """
     for path in paths:
         path.unlink(missing_ok=True)
     if report_dir is None:
         return
-    for directory in sorted(
+    _remove_folders(
         {
             parent
-            for path in [*paths, *planned_paths]
+            for path in paths
             for parent in path.parents
             if parent.is_relative_to(report_dir)
-        },
-        key=lambda directory: len(directory.parts),
-        reverse=True,
-    ):
+        }
+    )
+
+
+def _remove_folders(folders):
+    """Remove each of *folders* that is empty, deepest first."""
+    for folder in sorted(folders, key=lambda folder: len(folder.parts), reverse=True):
         try:
-            directory.rmdir()
+            folder.rmdir()
         except OSError:
             pass  # Not empty: it holds files this upload didn't write.
 
@@ -288,21 +302,8 @@ def scan_uploaded_files(files):
 
             cmd_list = shlex.split(current_app.config["MALWARE_SCANNER"])
             cmd_list.append(temp_path)
-            try:
-                result = subprocess.run(
-                    cmd_list,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=MALWARE_SCAN_TIMEOUT_SECONDS,
-                )
-            except (OSError, subprocess.TimeoutExpired) as error:
-                logger.error(
-                    "Malware scanner could not scan %s: %s", file.filename, error
-                )
-                raise DataFormatError("The upload could not be scanned.") from error
-
-            if result.returncode != 0:
+            returncode = _run_scanner(cmd_list, file.filename)
+            if returncode != 0:
                 logger.warning(f"Malware scanner flagged file: {file.filename}")
                 raise DataFormatError()
     except BaseException:
@@ -311,6 +312,44 @@ def scan_uploaded_files(files):
         raise
 
     return temp_paths
+
+
+def _run_scanner(cmd_list, file_name):
+    """Run the scanner over one file and return its exit status.
+
+    In a session of its own, so a timeout can kill the scanner and everything it
+    started: killing only the direct child leaves a wrapper's own children running, and
+    any of them still holding an output pipe would keep the request waiting on it.
+    Nothing reads the output, so none is captured.
+    """
+    try:
+        process = subprocess.Popen(
+            cmd_list,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as error:
+        logger.error("Malware scanner could not scan %s: %s", file_name, error)
+        raise DataFormatError("The upload could not be scanned.") from error
+
+    try:
+        return process.wait(timeout=MALWARE_SCAN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        logger.error("Malware scanner timed out scanning %s", file_name)
+        _kill_process_group(process)
+        raise DataFormatError("The upload could not be scanned.") from error
+    except BaseException:
+        _kill_process_group(process)
+        raise
+
+
+def _kill_process_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # Already gone, with every process it started.
+    process.wait()
 
 
 def _upload_prefix():
@@ -360,6 +399,16 @@ def construct_dest_path(file, target_directory, folder_name, prefix=None):
         head, sep, tail = relative_filename.partition("/")
         if sep and head == folder_name:
             relative_filename = tail
+        # Only plain segments: a `..` that leaves the report folder and comes back
+        # passes the resolved-path check below, yet `mkdir` and the cleanup of a
+        # failed upload follow the detour, creating or removing folders anywhere
+        # the server user can. Browsers never send `.`, `..` or empty segments.
+        if any(
+            segment in ("", ".", "..") or "\0" in segment
+            for segment in relative_filename.split("/")
+        ):
+            logger.warning("Refusing upload filename %r", str(file.filename))
+            raise DataFormatError(f"Unsafe upload filename {file.filename!r}")
         _refuse_an_over_long_name(Path(prefixed_folder_name) / relative_filename)
         report_root = Path(target_directory) / prefixed_folder_name
         dest_path = report_root / relative_filename
