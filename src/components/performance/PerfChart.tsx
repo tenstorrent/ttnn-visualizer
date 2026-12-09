@@ -4,7 +4,7 @@
 
 import type { Annotations, ClickAnnotationEvent, Layout, LayoutAxis, PlotData, PlotMouseEvent } from 'plotly.js';
 import classNames from 'classnames';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useMemo, useRef } from 'react';
 import Plot from '../../libs/PlotComponent';
 import {
     AxisConfig,
@@ -13,7 +13,11 @@ import {
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
 import PerfChartFrame from './PerfChartFrame';
+import { useNearViewport } from '../../hooks/useNearViewport';
 import 'styles/components/PerfChart.scss';
+
+/** One chart frame (500px) plus its 60px margin, rounded: the next chart plots before it scrolls in. */
+const PLOT_MOUNT_MARGIN_PX = 600;
 
 interface PerfChartSharedProps {
     chartData: Partial<PlotData>[];
@@ -24,7 +28,7 @@ interface PerfChartSharedProps {
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
-    /** Guidance for in-plot controls this chart draws itself, one line each below the click hint. */
+    /** Lines below the click hint: guidance for in-plot controls, or how the plotted data is summarised. */
     hints?: string[];
 }
 
@@ -100,6 +104,8 @@ function PerfChart(props: PerfChartProps) {
     const { chartData, id, title, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
+    const plotSlotRef = useRef<HTMLDivElement>(null);
+    const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
     // every render of the owning view. Callers must memoize their configuration to benefit.
     //
@@ -132,15 +138,24 @@ function PerfChart(props: PerfChartProps) {
             isClickable={isClickable}
             hints={hints}
         >
-            <Plot
-                className='chart'
-                data={data}
-                layout={layout}
-                config={PerfChartConfig}
-                onClick={onPlotClick}
-                onClickAnnotation={onAnnotationClick}
-                useResizeHandler
-            />
+            {/* Plotly drawing is the Charts tab's cost, so a chart plots only as it nears the viewport.
+                The frame and this fixed-height slot stay, so jump links and the scroll spy still find it. */}
+            <div
+                ref={plotSlotRef}
+                className='perf-chart-plot-slot'
+            >
+                {isNearViewport && (
+                    <Plot
+                        className='chart'
+                        data={data}
+                        layout={layout}
+                        config={PerfChartConfig}
+                        onClick={onPlotClick}
+                        onClickAnnotation={onAnnotationClick}
+                        useResizeHandler
+                    />
+                )}
+            </div>
         </PerfChartFrame>
     );
 }

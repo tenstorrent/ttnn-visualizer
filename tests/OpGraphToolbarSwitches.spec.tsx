@@ -34,6 +34,11 @@ interface RenderToolbarOptions {
     areAllBlocksCollapsed?: boolean;
     onExpandAllBlocks?: () => void;
     onCollapseAllBlocks?: () => void;
+    selectedOperationId?: number | null;
+    previousOperationId?: number | null;
+    nextOperationId?: number | null;
+    onGoToOperation?: (operationId: number) => void;
+    onCenterOperation?: (operationId: number) => void;
 }
 
 const renderToolbar = ({
@@ -54,6 +59,11 @@ const renderToolbar = ({
     groupingBlockCount = 0,
     collapseWeightLoads = true,
     onCollapseWeightLoadsChange = vi.fn(),
+    selectedOperationId = 1,
+    previousOperationId = null,
+    nextOperationId = 2,
+    onGoToOperation = vi.fn(),
+    onCenterOperation = vi.fn(),
 }: RenderToolbarOptions) => {
     return render(
         <OpGraphToolbar
@@ -72,10 +82,11 @@ const renderToolbar = ({
             onCollapseWeightLoadsChange={onCollapseWeightLoadsChange}
             onPrevMatch={vi.fn()}
             onNextMatch={vi.fn()}
-            selectedOperationId={1}
-            previousOperationId={null}
-            nextOperationId={2}
-            onGoToOperation={vi.fn()}
+            selectedOperationId={selectedOperationId}
+            previousOperationId={previousOperationId}
+            nextOperationId={nextOperationId}
+            onGoToOperation={onGoToOperation}
+            onCenterOperation={onCenterOperation}
             hideDeallocate
             onHideDeallocateChange={vi.fn()}
             isDimUnrelatedEdges={false}
@@ -241,6 +252,58 @@ describe('performance row', () => {
             expect(row).toContainElement(perfSwitch.input);
         }
         expect(row).not.toContainElement(switchNamed(/^Dim unrelated edges/).input);
+    });
+});
+
+describe('operation navigation', () => {
+    const renderAtOperation = (overrides: Partial<RenderToolbarOptions> = {}) => {
+        const onGoToOperation = vi.fn();
+        const onCenterOperation = vi.fn();
+        renderToolbar({
+            status: PerfOverlayStatus.READY,
+            selectedOperationId: 2,
+            previousOperationId: 1,
+            nextOperationId: 3,
+            onGoToOperation,
+            onCenterOperation,
+            ...overrides,
+        });
+        return { onGoToOperation, onCenterOperation };
+    };
+
+    it.each<[string, Partial<RenderToolbarOptions>, string]>([
+        ['nothing is selected', { selectedOperationId: null }, 'No operation selected'],
+        ['the graph is being laid out', { isDisabled: true }, 'Center on operation 2'],
+    ])('disables Center while %s', (_, overrides, name) => {
+        const { onGoToOperation, onCenterOperation } = renderAtOperation(overrides);
+        const center = screen.getByRole('button', { name });
+
+        fireEvent.click(center);
+
+        expect(center).toBeDisabled();
+        expect(onCenterOperation).not.toHaveBeenCalled();
+        expect(onGoToOperation).not.toHaveBeenCalled();
+    });
+
+    it('centres on the selected operation rather than stepping to it', () => {
+        const { onGoToOperation, onCenterOperation } = renderAtOperation();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Center on operation 2' }));
+
+        expect(onCenterOperation).toHaveBeenCalledExactlyOnceWith(2);
+        expect(onGoToOperation).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['Go to previous operation 1', 1],
+        ['Go to next operation 3', 3],
+    ])('steps with "%s" rather than centring', (name, operationId) => {
+        const { onGoToOperation, onCenterOperation } = renderAtOperation();
+
+        fireEvent.click(screen.getByRole('button', { name }));
+
+        expect(onGoToOperation).toHaveBeenCalledExactlyOnceWith(operationId);
+        expect(onCenterOperation).not.toHaveBeenCalled();
     });
 });
 

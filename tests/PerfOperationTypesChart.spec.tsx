@@ -54,6 +54,26 @@ describe('PerfOperationTypesChart', () => {
         expect((pie?.customdata as unknown[]).every((value) => typeof value === 'string')).toBe(true);
     });
 
+    it('counts rows per op code, in order of first appearance, coloured by marker', () => {
+        render(
+            <TestProviders>
+                <PerfOperationTypesChart
+                    reportTitle='active-report'
+                    data={[row('Conv2d', 1), row('Matmul', 2), row('Conv2d', 3), row('', 4), row('Conv2d', 5)]}
+                    opCodes={[matmulMarker, convMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const pie = (
+            getPlotInstances()[0]?.data as { labels: string[]; values: number[]; marker: { colors: string[] } }[]
+        )[0];
+
+        expect(pie.labels).toEqual(['Conv2d', 'Matmul']);
+        expect(pie.values).toEqual([3, 1]);
+        expect(pie.marker.colors).toEqual([convMarker.colour, matmulMarker.colour]);
+    });
+
     it('passes the pie layout override without Cartesian axes', () => {
         render(
             <TestProviders>

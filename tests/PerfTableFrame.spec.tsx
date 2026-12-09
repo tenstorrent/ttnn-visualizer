@@ -4,7 +4,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import PerfTableFrame from '../src/components/performance/PerfTableFrame';
 
 const BODY = (
@@ -37,5 +37,34 @@ describe('PerfTableFrame', () => {
 
         rerender(<PerfTableFrame scrollResetKey={[2, 1]}>{BODY}</PerfTableFrame>);
         expect(region.scrollTop).toBe(0);
+    });
+
+    it('hands a caller its scroll box, still resets it, and takes it back on unmount', () => {
+        const onScrollBoxChange = vi.fn();
+        const { rerender, unmount } = render(
+            <PerfTableFrame
+                onScrollBoxChange={onScrollBoxChange}
+                scrollResetKey={[1]}
+            >
+                {BODY}
+            </PerfTableFrame>,
+        );
+        const region = screen.getByRole('region', { name: 'Performance table' });
+
+        expect(onScrollBoxChange).toHaveBeenLastCalledWith(region);
+
+        region.scrollTop = 500;
+        rerender(
+            <PerfTableFrame
+                onScrollBoxChange={onScrollBoxChange}
+                scrollResetKey={[2]}
+            >
+                {BODY}
+            </PerfTableFrame>,
+        );
+        expect(region.scrollTop).toBe(0);
+
+        unmount();
+        expect(onScrollBoxChange).toHaveBeenLastCalledWith(null);
     });
 });

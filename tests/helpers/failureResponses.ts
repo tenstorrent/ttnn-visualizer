@@ -28,6 +28,17 @@ export const toAllocationFailureResponse = ({
         failed_device_operations: failedDeviceOperations,
     };
 
+    if (failure.kind === AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT) {
+        return {
+            ...operation,
+            failure: {
+                kind: failure.kind,
+                address_limit: failure.addressLimit,
+                allocated_address: failure.allocatedAddress,
+            },
+        };
+    }
+
     if (failure.kind === AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1) {
         return {
             ...operation,

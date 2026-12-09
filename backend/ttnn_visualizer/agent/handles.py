@@ -13,13 +13,10 @@ answer; that is the capture, not the app's session.) #1995
 """
 
 import csv
-import functools
 import re
 import sqlite3
 from collections import OrderedDict
 from enum import Enum
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import (
     Callable,
@@ -44,6 +41,7 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
 from ttnn_visualizer.models import Instance
+from ttnn_visualizer.perf_report_cache import tt_perf_report_version
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
 # The SQLite database a memory report carries. Named here rather than imported
@@ -580,8 +578,6 @@ def perf_csv_columns(instance: Instance) -> frozenset:
     return _csv_columns(_perf_csv(instance))
 
 
-# Its release decides derived values, such as which `op_category` names exist.
-_TT_PERF_REPORT_DISTRIBUTION = "tt-perf-report"
 # The largest real cluster descriptor is 28 KB; one past this is not read at all.
 MAX_DESCRIPTOR_CHARS = 1_000_000
 # One chip's entry in the descriptor's `arch` mapping, as tt-metal names architectures.
@@ -682,14 +678,6 @@ def _cluster_descriptor_arch(profiler_path: Optional[str]) -> Optional[str]:
     return ", ".join(_descriptor_arch_names(text)) or None
 
 
-@functools.lru_cache(maxsize=None)
-def _tt_perf_report_version() -> Optional[str]:
-    try:
-        return distribution_version(_TT_PERF_REPORT_DISTRIBUTION)
-    except PackageNotFoundError:
-        return None
-
-
 def _hardware(
     instance: Instance, capture: Dict[str, str], perf_csv: Optional[Path]
 ) -> Dict[str, object]:
@@ -713,7 +701,7 @@ def _hardware(
 
     result: Dict[str, object] = {"arch": arch, "device_count": device_count}
     if perf_csv is not None:
-        result["tt_perf_report_version"] = _tt_perf_report_version()
+        result["tt_perf_report_version"] = tt_perf_report_version()
     return result
 
 

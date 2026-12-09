@@ -141,3 +141,48 @@ export const CONV_CHART_ENTRIES: PerfChartIndexEntry[] = [
         group: PerfChartGroup.CONV,
     },
 ];
+
+/**
+ * Most bars an operation-indexed bar chart draws, across all its reports, before consecutive
+ * operations share a bar. Plotly lays out one SVG path per bar and its cost grows faster than the
+ * count: 2,000 bars plot in tens of milliseconds, 20,000 in about a second and 100,000 in over
+ * twenty. Two thousand is still about one bar per pixel across a full-width chart. A comparison
+ * shares the budget, so two 1,500-operation reports already draw two operations per bar.
+ */
+export const PERF_CHART_MAX_BAR_COLUMNS = 2000;
+
+/**
+ * Points above which a markers-only scatter draws through WebGL. An SVG scatter adds one DOM
+ * node per point; below this the SVG version is cheap and keeps its exact look.
+ */
+export const PERF_CHART_WEBGL_POINT_THRESHOLD = 5000;
+
+/**
+ * Which value a bar keeps when it covers a run of operations: the one a reader scans the chart for.
+ * Device time keeps the highest, so one slow operation stands out; core count keeps the lowest, so an
+ * operation that ran on few cores does, beside the runtime or utilisation drawn over it.
+ */
+export enum OperationBinSummary {
+    HIGHEST = 'highest',
+    LOWEST = 'lowest',
+}
+
+/**
+ * Which value a line beside the bars keeps once a point covers a run of operations. Always the highest,
+ * whatever its bars keep, so one outlying operation still shows on the line.
+ */
+export const PERF_CHART_LINE_BIN_SUMMARY = OperationBinSummary.HIGHEST;
+
+const NO_OPERATION_BAR_HINTS: string[] = [];
+
+/**
+ * Says so when a chart's bars, and the line drawn over them, each summarise a run of operations rather
+ * than one. The line keeps `PERF_CHART_LINE_BIN_SUMMARY`, which can differ from the bars' summary.
+ */
+export const getOperationBarHints = (operationsPerBar: number, summary: OperationBinSummary): string[] =>
+    operationsPerBar > 1
+        ? [
+              `Each bar shows the ${summary} value of up to ${operationsPerBar.toLocaleString()} consecutive operations`,
+              `The line shows the ${PERF_CHART_LINE_BIN_SUMMARY} value of each bar's operations`,
+          ]
+        : NO_OPERATION_BAR_HINTS;

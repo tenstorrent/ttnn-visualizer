@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from flask import request
+from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
 from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import (
@@ -19,6 +20,7 @@ from ttnn_visualizer.models import (
     ReportLocation,
     stored_remote_connection,
 )
+from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.utils import (
     get_mlir_path,
     get_npe_path,
@@ -396,6 +398,9 @@ def update_instance(
 ):
     try:
         instance_data = get_or_create_instance(instance_id)
+        previous_performance_path = (
+            instance_data.performance_path if instance_data else None
+        )
 
         if instance_data:
             update_existing_instance(
@@ -439,11 +444,29 @@ def update_instance(
             )
 
         commit_and_log_session(instance_data, instance_id)
+        if (
+            instance_data.performance_path
+            and instance_data.performance_path != previous_performance_path
+        ):
+            _prebuild_performance_report(instance_data.performance_path)
         return jsonify({"message": "Tab instance updated successfully"}), 200
 
     except SQLAlchemyError as e:
         handle_sqlalchemy_error(e)
         return jsonify({"error": "Failed to update tab instance"}), 500
+
+
+def _prebuild_performance_report(performance_path: str) -> None:
+    """Start building the newly opened report's first view, so it is ready sooner.
+
+    Never fails the activation: a report that can't be built fails its own request.
+    """
+    try:
+        OpsPerformanceReportQueries.prebuild_linked_view(
+            performance_path, performance_report_cache_directory(current_app.config)
+        )
+    except Exception:
+        logger.exception("Could not start prebuilding %s", performance_path)
 
 
 def get_or_create_instance(

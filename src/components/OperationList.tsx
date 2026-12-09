@@ -16,11 +16,16 @@ import { SortingOptions } from '../definitions/SortingOptions';
 import { StackTraceLanguage } from '../definitions/StackTrace';
 import { formatSize } from '../functions/math';
 import { formatOperationIdLabel } from '../functions/formatting';
-import { useGetUniqueDeviceOperationsList, useOperationsList } from '../hooks/useAPI';
+import {
+    useAllocationFailureDetails,
+    useGetUniqueDeviceOperationsList,
+    useOperationRecords,
+    useOperationSummaries,
+} from '../hooks/useAPI';
 import { useLinkedReportDeviceTimeTotalUs } from '../hooks/useDeviceOperationPerf';
 import useRestoreScrollPosition from '../hooks/useRestoreScrollPosition';
 import useScrollShade from '../hooks/useScrollShade';
-import { OperationDescription } from '../model/APIData';
+import { OperationRecord } from '../model/APIData';
 import {
     operationListFilterAtom,
     selectedDeviceOperationsAtom,
@@ -34,7 +39,7 @@ import Collapsible from './Collapsible';
 import ListItem from './ListItem';
 import LoadingSpinner from './LoadingSpinner';
 import SourceFileButton from './operation-details/SourceFileButton';
-import { extractOperationSourceData } from '../functions/stackTraceSource';
+import { summarySourceData } from '../functions/stackTraceSource';
 import OperationArguments from './OperationArguments';
 import OperationListPerfData from './OperationListPerfData';
 import OperationPerfRowBar from './OperationPerfRowBar';
@@ -46,12 +51,12 @@ import { useOpPerfRowScores } from '../hooks/useOpPerfRowScores';
 import { filterByOperationRange } from '../functions/filterByOperationRange';
 import { ALLOCATION_FAILURE_KIND_LABELS } from '../definitions/AllocationFailure';
 import { TEST_IDS } from '../definitions/TestIds';
-import { getAllocationFailureDetail } from '../functions/parseAllocationFailure';
 import { AllocationFailure, AllocationFailureDetail } from '../model/AllocationFailure';
 import useRecordFilterUsed from '../hooks/useRecordFilterUsed';
 import { FilterSurface } from '../definitions/EventLogEvent';
 
 const PLACEHOLDER_ARRAY_SIZE = 50;
+const NO_DEVICE_OPERATION_NAMES: string[] = [];
 const OPERATION_EL_HEIGHT = 39; // Height in px of each list item
 const TOTAL_SHADE_HEIGHT = 100; // Total height in px of 'scroll-shade' pseudo elements
 
@@ -72,7 +77,10 @@ const OperationList = () => {
 
     const location = useLocation();
     const navigate = useNavigate();
-    const { data: fetchedOperations, error, isLoading } = useOperationsList();
+    const { data: fetchedOperations, error, isLoading } = useOperationRecords();
+    const { data: operationSummaries } = useOperationSummaries();
+    // Every allocation failure the report records, parsed on the server so no graph is downloaded.
+    const { data: allocationFailureDetails } = useAllocationFailureDetails(true);
     const { scoreByOpId, isAvailable: hasPerfRowBars } = useOpPerfRowScores();
     // Read here rather than in each virtualised row, where it would add a query observer per row.
     const totalDeviceTimeUs = useLinkedReportDeviceTimeTotalUs();
@@ -90,20 +98,22 @@ const OperationList = () => {
     }, [fetchedOperations, selectedOperationRange]);
     const uniqueDeviceOperationNames = useGetUniqueDeviceOperationsList();
 
-    // Parsed once per report rather than per rendered row: the virtual list re-renders on scroll.
-    const allocationFailureByOpId = useMemo(() => {
-        const failures = new Map<number, AllocationFailureDetail>();
-
-        fetchedOperations?.forEach((operation) => {
-            const detail = getAllocationFailureDetail(operation);
-
-            if (detail) {
-                failures.set(operation.id, detail);
-            }
-        });
-
-        return failures;
-    }, [fetchedOperations]);
+    // Keyed once per report rather than looked up per rendered row: the virtual list re-renders on scroll.
+    const allocationFailureByOpId = useMemo(
+        () =>
+            new Map<number, AllocationFailureDetail>(
+                allocationFailureDetails?.map((detail) => [detail.failure.operationId, detail]),
+            ),
+        [allocationFailureDetails],
+    );
+    // The summaries carry each operation's device operation names, which the records leave out with the graph.
+    const deviceOperationNamesById = useMemo(
+        () =>
+            new Map<number, string[]>(
+                operationSummaries?.map((summary) => [summary.id, summary.device_operation_names]),
+            ),
+        [operationSummaries],
+    );
     const hasOperationErrors = useMemo(
         () => !!fetchedOperations?.some((operation) => operation.error),
         [fetchedOperations],
@@ -125,7 +135,9 @@ const OperationList = () => {
 
             if (selectedDeviceOperations.size > 0) {
                 operations = operations.filter((operation) =>
-                    operation.deviceOperationNameList.some((opName) => selectedDeviceOperations.has(opName)),
+                    (deviceOperationNamesById.get(operation.id) ?? NO_DEVICE_OPERATION_NAMES).some((opName) =>
+                        selectedDeviceOperations.has(opName),
+                    ),
                 );
             }
 
@@ -156,6 +168,7 @@ const OperationList = () => {
         operationsWithRange,
         filterQuery,
         selectedDeviceOperations,
+        deviceOperationNamesById,
         showErrorsOnly,
         shouldSortByID,
         shouldSortDuration,
@@ -320,7 +333,7 @@ const OperationList = () => {
         if (initialOperationId) {
             const operationIndex =
                 filteredOperationsList?.findIndex(
-                    (operation: OperationDescription) => operation.id === parseInt(initialOperationId, 10),
+                    (operation: OperationRecord) => operation.id === parseInt(initialOperationId, 10),
                 ) || 0;
 
             setFocusedRow(operationIndex);
@@ -499,7 +512,7 @@ const OperationList = () => {
                         {filteredOperationsList?.length ? (
                             virtualItems.map((virtualRow) => {
                                 const operation = filteredOperationsList[virtualRow.index];
-                                const operationSourceData = extractOperationSourceData(operation);
+                                const operationSourceData = summarySourceData(operation);
                                 const allocationFailureDetail = allocationFailureByOpId.get(operation.id);
 
                                 return (
@@ -577,6 +590,10 @@ const OperationList = () => {
 
                                                 <OperationListPerfData
                                                     operation={operation}
+                                                    deviceOperationNames={
+                                                        deviceOperationNamesById.get(operation.id) ??
+                                                        NO_DEVICE_OPERATION_NAMES
+                                                    }
                                                     totalDeviceTimeUs={totalDeviceTimeUs}
                                                 />
 
@@ -619,7 +636,7 @@ function getShowErrorsOnlyLabel(showErrorsOnly: boolean, hasOperationErrors: boo
     return hasOperationErrors ? 'Show only operations with an error' : 'No operation in the list has an error attached';
 }
 
-function getOperationFilterName(operation: OperationDescription) {
+function getOperationFilterName(operation: OperationRecord) {
     return `${formatOperationIdLabel(operation.id, operation.name, operation.operationFileIdentifier)} `;
 }
 

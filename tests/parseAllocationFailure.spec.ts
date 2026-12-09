@@ -47,6 +47,14 @@ const OUT_OF_MEMORY_WITH_DEPENDENCIES_WITHOUT_PLACEABLE = OUT_OF_MEMORY_WITH_DEP
     '',
 );
 
+// `free_list_opt.cpp`'s format string, unchanged at tt-metal 1ea57244bac: a TT_THROW, not a TT_FATAL.
+// Only reports from tt-metal between its #30386 (the errors table) and #31987 carry it: since
+// #31987 the limit equals the L1 allocator's offset, so no address falls below it.
+const BELOW_INTERLEAVED_ADDRESS_LIMIT = `TT_THROW @ /workspace/tt_metal/impl/allocator/algorithms/free_list_opt.cpp:96: tt::exception
+info:
+Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808
+${BACKTRACE}`;
+
 // As stored in a local report.
 const CIRCULAR_BUFFERS_CLASH = `TT_THROW @ /workspace/tt_metal/impl/program/program.cpp:921: tt::exception
 info:
@@ -125,6 +133,22 @@ describe('parseAllocationFailure', () => {
             placeableBytes: null,
             largestPlaceableBytes: null,
         });
+    });
+
+    it('reads an interleaved L1 buffer placed below the interleaved address limit', () => {
+        expect(parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))).toEqual({
+            operationId: 240,
+            operationName: 'ttnn.conv2d',
+            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+            addressLimit: 1048576,
+            allocatedAddress: 1015808,
+        });
+    });
+
+    it('ignores an address-limit message without the address the allocator picked', () => {
+        expect(
+            parseAllocationFailure(operationError('Out of Memory: Cannot allocate at an address below 1048576.')),
+        ).toBeNull();
     });
 
     it('reads a circular-buffer clash', () => {
@@ -217,6 +241,17 @@ describe('getAllocationFailureSummary', () => {
         );
     });
 
+    it('gives where an interleaved L1 buffer was placed against the limit, in hex when asked', () => {
+        const belowLimit = parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))!;
+
+        expect(getAllocationFailureSummary(belowLimit)).toBe(
+            'Placed at 1015808, below the interleaved L1 address limit at 1048576',
+        );
+        expect(getAllocationFailureSummary(belowLimit, true)).toBe(
+            'Placed at 0xF8000, below the interleaved L1 address limit at 0x100000',
+        );
+    });
+
     it('gives the circular-buffer clash as addresses, in hex when asked', () => {
         const clash = parseAllocationFailure(operationError(CIRCULAR_BUFFERS_CLASH))!;
 
@@ -259,7 +294,7 @@ describe('getAllocationFailureDiagnosis', () => {
     it('gives the shortfall when there is not enough free space', () => {
         expect(diagnose(OUT_OF_MEMORY)).toEqual({
             reason: NOT_ENOUGH_FREE_SPACE,
-            detail: 'Short by 426 KiB per bank: needs 800 KiB, 374 KiB free. An interleaved L1 buffer can use only the part of that free space inside the interleaved region, so it may be short by more.',
+            detail: 'Short by 426 KiB per bank: needs 800 KiB, 374 KiB free.',
         });
         expect(
             getAllocationFailureDiagnosis(bank({ freeBytes: 100, largestFreeBlockBytes: 100, bytesPerBank: 300 })),
@@ -277,15 +312,13 @@ describe('getAllocationFailureDiagnosis', () => {
         ).toBe(FREE_BLOCK_COULD_HOLD_IT);
     });
 
-    it('caveats fragmentation on L1, where an interleaved buffer cannot use all of the free space', () => {
+    it('gives L1 the same diagnosis as DRAM, since interleaved L1 can use the whole bank', () => {
         expect(
             getAllocationFailureDiagnosis(makeAllocationFailure({ freeBytes: 1000000, largestFreeBlockBytes: 300000 })),
-        ).toEqual(
-            matching(
-                FRAGMENTED,
-                /An interleaved L1 buffer can use only the part of that free space inside the interleaved region\.$/,
-            ),
-        );
+        ).toEqual({
+            reason: FRAGMENTED,
+            detail: '977 KiB free per bank, but no single block holds 800 KiB; the largest is 293 KiB.',
+        });
     });
 
     it('never calls it a shortfall when a free block is large enough', () => {
@@ -305,6 +338,11 @@ describe('getAllocationFailureDiagnosis', () => {
                 bank({ ...fits, kind: AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES }),
             ),
         ).toEqual(matching(FREE_BLOCK_COULD_HOLD_IT, /space reserved by other allocators overlaps it\.$/));
+        expect(
+            getAllocationFailureDiagnosis(
+                makeAllocationFailure({ ...fits, kind: AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES }),
+            ),
+        ).toEqual(matching(FREE_BLOCK_COULD_HOLD_IT, /space reserved by other allocators overlaps it\.$/));
     });
 
     it("says other allocators' reservations split a block that would have held the request", () => {
@@ -313,10 +351,7 @@ describe('getAllocationFailureDiagnosis', () => {
             detail: "The largest free block, 3 KiB, could hold the 2 KiB per bank, but other allocators' reservations leave a placeable window of at most 1 KiB.",
         });
         expect(diagnose(OUT_OF_MEMORY_WITH_DEPENDENCIES.replace('B DRAM across', 'B L1 across'))).toEqual(
-            matching(
-                FREE_BLOCK_COULD_HOLD_IT,
-                /at most 1 KiB\. An interleaved L1 buffer is also limited to the interleaved region\.$/,
-            ),
+            matching(FREE_BLOCK_COULD_HOLD_IT, /placeable window of at most 1 KiB\.$/),
         );
     });
 
@@ -351,6 +386,18 @@ describe('getAllocationFailureDiagnosis', () => {
                 bank({ bytesPerBank: 1382720, freeBytes: 382720, largestFreeBlockBytes: 300000 }),
             )?.reason,
         ).toBe(NOT_ENOUGH_FREE_SPACE);
+    });
+
+    it('says an interleaved L1 buffer below the address limit lies outside the interleaved region', () => {
+        const belowLimit = parseAllocationFailure(operationError(BELOW_INTERLEAVED_ADDRESS_LIMIT))!;
+
+        expect(getAllocationFailureDiagnosis(belowLimit)).toEqual({
+            reason: AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION,
+            detail: 'A free block could hold it, but the allocator placed it at 1015808, 32 KiB below the interleaved region, which starts at 1048576: an interleaved L1 buffer may use only the interleaved region.',
+        });
+        expect(getAllocationFailureDiagnosis(belowLimit, true)?.detail).toContain(
+            'placed it at 0xF8000, 32 KiB below the interleaved region, which starts at 0x100000',
+        );
     });
 
     it('gives how far circular buffers run past L1', () => {

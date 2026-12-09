@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import { useMemo } from 'react';
 import PerfDurationHistogram from './PerfDurationHistogram';
 import PerfDeviceKernelDurationChart from './PerfDeviceKernelDurationChart';
 import PerfDeviceKernelRuntimeChart from './PerfDeviceKernelRuntimeChart';
@@ -18,7 +19,11 @@ interface PerfChartsProps {
 }
 
 const PerfCharts = ({ filteredPerfData, comparisonData, selectedOpCodes, onOpCodeClick }: PerfChartsProps) => {
-    const data = [filteredPerfData, ...(comparisonData || [])].filter((set) => set.length > 0);
+    // Memoised so the charts below keep their traces, and Plotly skips a re-plot, across a re-render.
+    const data = useMemo(
+        () => [filteredPerfData, ...(comparisonData || [])].filter((set) => set.length > 0),
+        [filteredPerfData, comparisonData],
+    );
     const hasComparisonReports = Boolean(comparisonData?.some((set) => set.length > 0));
 
     return (

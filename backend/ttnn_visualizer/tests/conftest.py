@@ -16,7 +16,7 @@ import pytest
 from ttnn_visualizer import event_logging, usage_collection
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
-    clear_performance_report_cache,
+    OpsPerformanceReportQueries,
     clear_sum_profiling_cache,
 )
 from ttnn_visualizer.event_logging import (
@@ -25,6 +25,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
 
@@ -52,14 +53,41 @@ def client(app):
     return app.test_client()
 
 
+@pytest.fixture
+def captured_report_kwargs(monkeypatch):
+    """What the report route passes on, captured rather than built from fixtures.
+
+    The route's parsing is the contract under test; whether tt-perf-report then
+    produces the right rows is ``test_perf_report.py``'s job.
+    """
+    captured = {}
+
+    def _report_entry_key(instance, **kwargs):
+        return "captured"
+
+    def _generate_report_frame(instance, cache_directory, **kwargs):
+        captured.update(kwargs)
+        return ReportFrame(compress_report(b'{"report":[]}'), None)
+
+    monkeypatch.setattr(
+        OpsPerformanceReportQueries,
+        "report_entry_key",
+        staticmethod(_report_entry_key),
+    )
+    monkeypatch.setattr(
+        OpsPerformanceReportQueries,
+        "generate_report_frame",
+        staticmethod(_generate_report_frame),
+    )
+    return captured
+
+
 @pytest.fixture(autouse=True)
-def _clear_performance_report_cache():
-    """The report cache is per process, so a cached real report would outlive its test,
-    and so would whether a CSV ran with sum profiling."""
-    clear_performance_report_cache()
+def _clear_sum_profiling_cache():
+    """Whether a CSV ran with sum profiling is cached per process, so it would
+    outlive its test."""
     clear_sum_profiling_cache()
     yield
-    clear_performance_report_cache()
     clear_sum_profiling_cache()
 
 

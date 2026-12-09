@@ -37,7 +37,10 @@ import { DeviceOperationLayoutTypes } from '../src/model/APIData';
 import { OperationCategories } from '../src/definitions/StackedPerfTable';
 import { L1PressureStatus } from '../src/model/L1Pressure';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { PerfTableRow } from '../src/model/PerfTable';
+import { PerfTableRow, TypedPerfTableRow } from '../src/model/PerfTable';
+import { annotatePerfHeuristicFlags } from '../src/functions/computePerfHeuristicFlags';
+import { enrichRowData } from '../src/functions/enrichPerfRowData';
+import { resolveMaxCores } from '../src/functions/getCoreCount';
 import { PerfHeuristicFlag } from '../src/definitions/PerfHeuristics';
 import {
     COMPARISON_LOAD_FAILED_TITLE,
@@ -1124,3 +1127,124 @@ describe('Performance route', () => {
         expect(screen.getByTestId('selected-row-probe')).toHaveTextContent(String(SELECTED_ROW_ID));
     });
 });
+
+describe('Performance route enrichment and range slicing (#2330)', () => {
+    const makeRow = (id: number, overrides: Partial<Record<keyof PerfTableRow, unknown>> = {}) =>
+        ({ ...DRAM_PERF_ROW, id: String(id), ...overrides }) as unknown as PerfTableRow;
+
+    const renderWithRange = (report: PerfTableRow[], range: [number, number]) => {
+        (usePerformanceReport as Mock).mockReturnValue({
+            data: { report, stacked_report: [], signposts: [] },
+            isLoading: false,
+            error: null,
+        });
+        (usePerformanceRange as Mock).mockReturnValue([1, report.length]);
+
+        render(
+            <TestProviders
+                initialAtomValues={[
+                    [activePerformanceReportAtom, REPORT_A],
+                    [selectedPerformanceRangeAtom, range],
+                ]}
+            >
+                <Performance />
+                <RangeController />
+            </TestProviders>,
+        );
+    };
+
+    const lastPerfReportProps = () => perfReportProps.mock.calls.at(-1)?.[0];
+
+    // The route's own linked-data mocks, so a hand-run of the pipeline sees the same inputs.
+    const linkedOperationData = () => ({
+        l1PressureByOpId: null,
+        allocationFailureByOpId: new Map<number, AllocationFailure>(),
+        dramFallbackByOpId: new Map<number, DramFallback>(),
+    });
+
+    it('decides a first call over the loaded report, not the selected range', () => {
+        const report = [
+            makeRow(1, { hash: 'abc', cache_hit: null }),
+            makeRow(2, { hash: 'abc', cache_hit: false }),
+            makeRow(3, { hash: 'abc', cache_hit: true }),
+        ];
+
+        renderWithRange(report, [2, 3]);
+
+        const rows = lastPerfReportProps()?.data as TypedPerfTableRow[];
+        expect(rows.map((row) => row.id)).toEqual([2, 3]);
+        expect(rows.map((row) => row.isFirstHashOccurrence)).toEqual([false, false]);
+        expect(rows[0].heuristicFlags).toContain(PerfHeuristicFlag.RECOMPUTE_CANDIDATE);
+        expect(rows[1].heuristicFlags).not.toContain(PerfHeuristicFlag.RECOMPUTE_CANDIDATE);
+    });
+
+    it('resolves maxCores from the range and flags the range with it', () => {
+        // Without device meta, a core count above the Wormhole default lifts maxCores only
+        // while its row is in range.
+        const report = [makeRow(1, { cores: '40' }), makeRow(2, { cores: '120' })];
+
+        renderWithRange(report, [1, 2]);
+        expect(lastPerfReportProps()?.maxCores).toBe(120);
+
+        fireEvent.click(screen.getByTestId('range-first-row'));
+
+        const props = lastPerfReportProps();
+        const expectedRows = annotatePerfHeuristicFlags(enrichRowData([report[0]], [], linkedOperationData()), 64);
+
+        expect(props?.maxCores).toBe(64);
+        expect(props?.data).toEqual(expectedRows);
+    });
+
+    it('matches enriching and flagging the ranged rows when no program crosses the range', () => {
+        const report = [
+            makeRow(1, { hash: 'a', cores: '200' }),
+            makeRow(2, { hash: 'b', cores: '16' }),
+            makeRow(3, { hash: 'b', cache_hit: false, cores: '32' }),
+            makeRow(4, { hash: 'c' }),
+        ];
+
+        renderWithRange(report, [2, 3]);
+
+        const rangedTypedRows = enrichRowData(report.slice(1, 3), [], linkedOperationData());
+        const expectedRows = annotatePerfHeuristicFlags(rangedTypedRows, resolveMaxCores(undefined, rangedTypedRows));
+
+        expect(lastPerfReportProps()?.data).toEqual(expectedRows);
+    });
+
+    it('keeps row identity across range changes that keep the device capacity', () => {
+        const report = [makeRow(1), makeRow(2), makeRow(3)];
+
+        renderWithRange(report, [1, 3]);
+        const before = lastPerfReportProps()?.data as TypedPerfTableRow[];
+
+        fireEvent.click(screen.getByTestId('range-last-two-rows'));
+        const after = lastPerfReportProps()?.data as TypedPerfTableRow[];
+
+        expect(after.map((row) => row.id)).toEqual([2, 3]);
+        expect(after[0]).toBe(before[1]);
+        expect(after[1]).toBe(before[2]);
+    });
+});
+
+function RangeController() {
+    const setRange = useSetAtom(selectedPerformanceRangeAtom);
+
+    return (
+        <>
+            <button
+                type='button'
+                data-testid='range-first-row'
+                onClick={() => setRange([1, 1])}
+            >
+                first row
+            </button>
+            <button
+                type='button'
+                data-testid='range-last-two-rows'
+                onClick={() => setRange([2, 3])}
+            >
+                last two rows
+            </button>
+        </>
+    );
+}

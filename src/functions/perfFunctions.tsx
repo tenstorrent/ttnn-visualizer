@@ -328,8 +328,8 @@ export const describePlainCell = (row: TypedPerfTableRow, column: ColumnDefiniti
     };
 };
 
-// A native title rather than a Blueprint Tooltip: the table is not virtualised and an unanalysed
-// row has up to five of these cells, so a stateful popover per cell scales badly on large reports.
+// A native title rather than a Blueprint Tooltip: an unanalysed row has up to five of these
+// cells, so a stateful popover per cell multiplies across every rendered row.
 const getNotAnalysedMarkup = (reason: string) => (
     <span
         className={classNames(FALLBACK_CELL_COLOUR, Classes.TOOLTIP_INDICATOR)}

@@ -464,7 +464,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--host",
         type=str,
-        help="Host to bind to (default: auto-detected based on environment)",
+        help=(
+            "Host to bind to (default: localhost). Without --server, a host other than "
+            "localhost or a loopback address is replaced with localhost"
+        ),
         default=None,
     )
     parser.add_argument(

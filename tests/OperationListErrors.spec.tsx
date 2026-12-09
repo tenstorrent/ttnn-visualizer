@@ -9,14 +9,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import OperationList from '../src/components/OperationList';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { useResetMemoryListStates } from '../src/hooks/useRestoreScrollPosition';
-import { OperationDescription, OperationError } from '../src/model/APIData';
+import { getAllocationFailureDetail } from '../src/functions/parseAllocationFailure';
+import { NodeType, OperationDescription, OperationError } from '../src/model/APIData';
+import { AllocationFailureDetail } from '../src/model/AllocationFailure';
 import { showOperationErrorsOnlyAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 
-const apiMock = vi.hoisted(() => ({ operations: [] as OperationDescription[] }));
+const apiMock = vi.hoisted(() => ({
+    operations: [] as OperationDescription[],
+    allocationFailures: [] as AllocationFailureDetail[],
+    summaries: [] as never[],
+}));
 
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: () => ({ data: apiMock.operations, error: null, isLoading: false }),
+    useOperationRecords: () => ({ data: apiMock.operations, error: null, isLoading: false }),
+    // Stable, as a query's data is: a new array each render would rebuild the list's maps.
+    useOperationSummaries: () => ({ data: apiMock.summaries }),
+    useAllocationFailureDetails: () => ({ data: apiMock.allocationFailures }),
     useGetUniqueDeviceOperationsList: () => [],
     useGetDeviceOperationListPerfByOpId: () => new Map(),
     useLinkedPerformanceReport: () => ({ data: undefined }),
@@ -61,8 +70,13 @@ const operation = (id: number, operationError: OperationError | null = null): Op
         stack_trace: '',
     }) as unknown as OperationDescription;
 
+// The list shows the failures `GET /api/allocation-failures` sends, which the server parses as
+// `getAllocationFailureDetail` does (held by the agent failure parity golden). #2460
 const renderList = (operations: OperationDescription[]) => {
     apiMock.operations = operations;
+    apiMock.allocationFailures = operations
+        .map(getAllocationFailureDetail)
+        .filter((detail): detail is AllocationFailureDetail => detail !== null);
     render(
         <TestProviders>
             <OperationList />
@@ -100,6 +114,25 @@ describe('OperationList errors-only filter', () => {
         fireEvent.click(document.querySelector('.list-collapsible .collapsible-button')!);
 
         expect(screen.getByTestId(TEST_IDS.ALLOCATION_FAILURE_DETAILS)).toHaveTextContent('Out of memory');
+    });
+
+    it('names the failed device operation past a scope whose name is not a string', () => {
+        renderList([
+            {
+                ...operation(1, error(OUT_OF_MEMORY)),
+                device_operations: [
+                    { node_type: NodeType.function_start, params: { name: null } },
+                    { node_type: NodeType.function_start, params: { name: 'Matmul' } },
+                ],
+            } as unknown as OperationDescription,
+            operation(2),
+        ]);
+
+        expect(screen.getByText('Showing 2 operations')).toBeInTheDocument();
+
+        fireEvent.click(document.querySelector('.list-collapsible .collapsible-button')!);
+
+        expect(screen.getByTestId(TEST_IDS.ALLOCATION_FAILURE_DETAILS)).toHaveTextContent('Failed in Matmul');
     });
 
     it('is cleared with the rest of the list state', () => {

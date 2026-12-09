@@ -10,7 +10,7 @@ import {
     L1_SMALL_MARKER_COLOR,
     L1_START_MARKER_COLOR,
 } from '../../definitions/PlotConfigurations';
-import { useDevices, useGetL1SmallMarker, useGetL1StartMarker, useOperationsList } from '../../hooks/useAPI';
+import { useDevices, useGetL1SmallMarker, useGetL1StartMarker, useOperationRecords } from '../../hooks/useAPI';
 import { useLateDeallocationOverlay } from '../../hooks/useLateDeallocationOverlay';
 import LoadingSpinner from '../LoadingSpinner';
 import ROUTES from '../../definitions/Routes';
@@ -45,7 +45,7 @@ function BufferSummaryPlotRenderer({
     const showMemoryRegions = useAtomValue(showMemoryRegionsAtom);
 
     const { data: devices, isLoading: isLoadingDevices } = useDevices();
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
     const l1StartMarker = useGetL1StartMarker();
     const l1SmallMarker = useGetL1SmallMarker();
 

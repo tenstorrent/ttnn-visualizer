@@ -68,8 +68,7 @@ $perf-table-max-height: calc(
         // The floor sits on the table rather than on `.perf-report` so a narrow viewport
         // scrolls the table inside `.perf-table-scroll` instead of the whole
         // document. Without it the table tracks the container, and every width change --
-        // collapsing the navigation rail is one, on demand -- re-runs auto table layout
-        // across every unvirtualised row.
+        // collapsing the navigation rail is one, on demand -- re-runs auto table layout.
         min-width: $perf-table-min-width;
 
         .skeleton-cell {
@@ -202,6 +201,17 @@ $perf-table-max-height: calc(
 
                 &.pattern-2 {
                     background-image: $row-pattern-2;
+                }
+            }
+
+            // Stands in for the rows outside the virtualised window, so it takes no row styling.
+            &.perf-table-spacer,
+            &.perf-table-spacer:hover {
+                background-color: transparent;
+
+                > td {
+                    padding: 0;
+                    border: none;
                 }
             }
 

@@ -38,6 +38,9 @@ import { AtomProviderInitialValues } from './helpers/atomProvider';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 
+// jsdom lays nothing out, so render every row of the virtualised perf table.
+vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
+
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({

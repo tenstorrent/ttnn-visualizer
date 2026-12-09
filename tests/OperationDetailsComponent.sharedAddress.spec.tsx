@@ -63,7 +63,7 @@ function sharedAddressOperations() {
 }
 
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: () => ({ data: sharedAddressOperations() }),
+    useOperationRecords: () => ({ data: sharedAddressOperations() }),
     useGetL1StartMarker: () => 0,
     useGetL1SmallMarker: () => 1_500_000,
     useTensors: () => ({ data: [] }),

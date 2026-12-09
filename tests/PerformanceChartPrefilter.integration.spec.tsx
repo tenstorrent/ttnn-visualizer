@@ -32,6 +32,9 @@ import {
 import { setUpScrollResetMocks } from './helpers/mockScrollReset';
 import { TestProviders } from './helpers/TestProviders';
 
+// jsdom lays nothing out, so render every row of the virtualised perf table.
+vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
+
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useL1PressureByOperation: vi.fn(),
