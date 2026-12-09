@@ -14,9 +14,13 @@ import type { NodeChange } from '@xyflow/react';
 
 import type { OperationDescription } from '../src/model/APIData';
 import {
+    blockButton,
     clickWithPointer,
+    hideDeallocateSwitch,
     operation,
     pressEnterOn,
+    pressEnterOnBlueprintButton,
+    pressSpaceOn,
     renderedNode,
     withDeviceOperations,
 } from './helpers/opGraphFixtures';
@@ -29,6 +33,7 @@ import type {
     OpGraphSourceOperation,
 } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphGrouping } from '../src/components/operation-graph/opGraphTypes';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 
 // A layout is the most expensive thing this view can do, and every cheap
 // interaction — typing, selecting, stepping matches — is one dependency array away
@@ -343,7 +348,7 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
-import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
+import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
@@ -1817,7 +1822,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         });
 
         describe('keyboard focus (#2142)', () => {
-            beforeEach(ignoreFocusOnInert);
+            beforeEach(ignoreFocusOnUnfocusable);
 
             // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
             const focusRowThroughBuild = (title: string) => {
@@ -1825,7 +1830,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
                 fireEvent.click(hotOpsSwitch());
                 slowestRow(title).focus();
                 startBuild();
-                dropFocusFromInert();
+                dropFocusFromUnfocusable();
             };
 
             it('puts focus back on the focused row once the build lands', () => {
@@ -4487,5 +4492,57 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(withoutBars).toBe(drawnColor('6'));
             expect(listSwatch('6 suffix')?.style.backgroundColor).toBe(withoutBars);
         });
+    });
+
+    describe('keyboard focus on the block buttons (#2466)', () => {
+        beforeEach(ignoreFocusOnUnfocusable);
+
+        it('hands focus from Expand all to Collapse all', () => {
+            renderFolded();
+
+            pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
+
+            expect(lastAskedExpandedIds()).toHaveLength(2);
+            expect(blockButton(OpGraphBlockAction.EXPAND)).toBeDisabled();
+            expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
+        });
+    });
+});
+
+describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => {
+    beforeEach(ignoreFocusOnUnfocusable);
+
+    // Space on the switch, and a build past the spinner delay that has taken focus off it.
+    const toggleThroughSlowBuild = () => {
+        renderGraph();
+        runBuild.mockClear();
+        pressSpaceOn(hideDeallocateSwitch());
+        expect(runBuild).toHaveBeenLastCalledWith(expect.objectContaining({ hideDeallocate: false }));
+        startBuild();
+        expect(hideDeallocateSwitch()).toBeDisabled();
+        dropFocusFromUnfocusable();
+        expect(document.body).toHaveFocus();
+    };
+
+    it('gives focus back when the build ends without a graph', () => {
+        toggleThroughSlowBuild();
+
+        act(() => {
+            harness.setIsBuilding?.(false);
+        });
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('leaves focus on a node the reader moved to during the build', () => {
+        toggleThroughSlowBuild();
+        const node = renderedNode('3') as HTMLElement;
+        act(() => {
+            node.focus();
+        });
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(node).toHaveFocus();
     });
 });

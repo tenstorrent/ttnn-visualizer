@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { Checkbox, SegmentedControl, Size } from '@blueprintjs/core';
 import classNames from 'classnames';
 import { useAtom } from 'jotai';
@@ -16,6 +16,8 @@ import {
 import { NO_PERF_DATA_LABEL } from '../../definitions/PerfOverlayStatus';
 import { formatDuration, formatShareOfTotal } from '../../functions/formatting';
 import { isHotOpsSort } from '../../functions/hotOpsSettings';
+import isFocusOnPage from '../../functions/isFocusOnPage';
+import useForgetOnReaderMove from '../../hooks/useForgetOnReaderMove';
 import { hotOpsSettingsAtom } from '../../store/app';
 import { type HotOpRow, getVisibleHotOpRows } from './opGraphHotOps';
 import { getPerfColorForNs } from './opGraphPerfOverlay';
@@ -69,8 +71,6 @@ const getFocusTarget = ({ element, rowIndex }: HeldFocus, section: HTMLElement, 
     }
     return rows[Math.min(rowIndex, rows.length - 1)];
 };
-
-const isFocusOnPage = () => document.activeElement === null || document.activeElement === document.body;
 
 interface OpGraphHotOpsPanelProps {
     rows: readonly HotOpRow[];
@@ -153,21 +153,7 @@ const OpGraphHotOpsPanel = ({
         }
     }, [isInert]);
 
-    // A click or a focus move during the build means the reader moved on, even if focus is on the page when it lands.
-    useEffect(() => {
-        if (!isInert) {
-            return undefined;
-        }
-        const forgetHeldFocus = () => {
-            heldFocusRef.current = null;
-        };
-        document.addEventListener('pointerdown', forgetHeldFocus, true);
-        document.addEventListener('focusin', forgetHeldFocus, true);
-        return () => {
-            document.removeEventListener('pointerdown', forgetHeldFocus, true);
-            document.removeEventListener('focusin', forgetHeldFocus, true);
-        };
-    }, [isInert]);
+    useForgetOnReaderMove(heldFocusRef, isInert);
 
     return (
         <section
