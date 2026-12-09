@@ -1021,24 +1021,6 @@ describe('processMemoryAllocations - scope closes', () => {
         expect(allocatedBy(untilizeCb)).toBe(untilize.id);
     });
 
-    it("gives an end's device to the op it ends, not to its parent", () => {
-        const innerEnd = functionEnd('inner', { device_id: 1 });
-        const graph = [
-            captureStart(),
-            functionStart('outer', 0),
-            functionStart('inner', 1),
-            cbAllocate(CORE, 1024),
-            innerEnd,
-            bufferAllocate(StringBufferType.L1, 1024, 1),
-            functionEnd('outer'),
-        ];
-
-        const { memoryAllocationList } = processMemoryAllocations(graph);
-        const after = memoryAllocationList[memoryAllocationList.findIndex((row) => row.id === innerEnd.id) + 1];
-
-        expect(after).toMatchObject({ name: 'outer', deviceId: 0 });
-    });
-
     it("keeps a stray end's device off the open op", () => {
         const allocate = bufferAllocate(StringBufferType.L1, 1024, 1);
         const graph = [

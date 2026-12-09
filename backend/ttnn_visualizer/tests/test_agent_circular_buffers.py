@@ -23,6 +23,7 @@ from ttnn_visualizer.agent.circular_buffers import (
     fold_devices,
     operation_circular_buffers,
     select_read,
+    sort_by_buffer_deallocation,
     summarise,
 )
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph
@@ -615,6 +616,28 @@ class TestUnlistedCount:
         summary = summarise(nodes)
 
         assert "Matmul" not in [snapshot.name for snapshot in summary.snapshots]
+
+    def test_a_second_run_cut_off_mid_launch_is_counted(self):
+        # In the modal's order the free-all after the first run snapshots it; the
+        # graph ends before the second run's, so that run is counted. #2099
+        nodes = (
+            CapturedGraph()
+            .start("ttnn::matmul")
+            .start("Matmul")
+            .free_all()
+            .cb()
+            .tensor()
+            .cb("200")
+            .nodes
+        )
+
+        summary = summarise(sort_by_buffer_deallocation(nodes))
+
+        assert [
+            (snapshot.name, [row.address for row in snapshot.allocations])
+            for snapshot in select_read(summary)
+        ] == [("Matmul", [100])]
+        assert summary.unlisted_count == 1
 
     def test_buffers_a_later_launch_frees_are_counted(self):
         nodes = _failed_matmul().start("Untilize").free_all().cb(400).end().nodes

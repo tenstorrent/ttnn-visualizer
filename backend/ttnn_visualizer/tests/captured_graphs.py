@@ -68,10 +68,14 @@ class CapturedGraph:
         capture names it, unless `name` says otherwise. Scopes pair ends to starts by
         name, so an end without one would close nothing. #2099
 
-        `params` adds the rest, such as `aborted`.
+        `params` adds the rest, such as `aborted`. A named end closes the innermost open
+        scope of that name and those inside it, as the app pairs it; one naming no open
+        scope closes nothing.
         """
-        innermost = self._open.pop() if self._open else None
-        name = innermost if name is None else name
+        if name is None:
+            name = self._open.pop() if self._open else None
+        elif name in self._open:
+            del self._open[len(self._open) - 1 - self._open[::-1].index(name) :]
         named: Dict = {} if name is None else {"name": name}
         return self.add({"node_type": "function_end", "params": {**named, **params}})
 

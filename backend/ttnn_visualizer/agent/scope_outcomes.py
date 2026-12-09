@@ -106,6 +106,8 @@ def scope_closes(nodes: Sequence[object]) -> ScopeCloses:
     graph = [node if isinstance(node, dict) else {} for node in nodes]
     start_by_end, aborted_ends = scope_pairing(graph)
     open_scopes: List[Tuple[int, Optional[int]]] = []
+    # The open scopes' start indices, so an end finds its own without scanning.
+    open_starts: Set[int] = set()
     closes_by_index: Dict[int, List[ScopeClose]] = {}
 
     for index, node in enumerate(graph):
@@ -121,14 +123,20 @@ def scope_closes(nodes: Sequence[object]) -> ScopeCloses:
                 and open_scopes[-1][1] is not None
                 and open_scopes[-1][1] >= level
             ):
-                closes.append((open_scopes.pop()[0], None))
+                closed = open_scopes.pop()[0]
+                open_starts.discard(closed)
+                closes.append((closed, None))
             open_scopes.append((index, level))
+            open_starts.add(index)
         elif node_type == FUNCTION_END:
             start = start_by_end.get(index)
-            if start is not None and any(scope[0] == start for scope in open_scopes):
+            if start is not None and start in open_starts:
                 while open_scopes[-1][0] != start:
-                    closes.append((open_scopes.pop()[0], None))
+                    closed = open_scopes.pop()[0]
+                    open_starts.discard(closed)
+                    closes.append((closed, None))
                 open_scopes.pop()
+                open_starts.discard(start)
                 closes.append((start, index))
         if closes:
             closes_by_index[index] = closes

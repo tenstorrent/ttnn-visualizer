@@ -37,6 +37,11 @@ const createGraphBuilders = () => {
                 node_type: NodeType.buffer_allocate,
                 params: { address: '900', type: 'L1', size: '65536', num_cores: '64' },
             } as unknown as Partial<Node>),
+        tensorRecord: (tensorId: number) =>
+            mkNode({
+                node_type: NodeType.tensor,
+                params: { shape: '[1, 32]', tensor_id: tensorId },
+            } as unknown as Partial<Node>),
     };
 };
 
@@ -89,6 +94,28 @@ describe('OperationDetails device operation attribution', () => {
         ).toEqual([
             ['Conv', [2048]],
             ['Conv', [1024]],
+        ]);
+    });
+
+    it('gives a scope its own L1 buffers and tensor, not those of one of the same name inside it', () => {
+        const { start, end, cb, tensor, tensorRecord } = createGraphBuilders();
+        const { deviceOperations } = buildOperationDetails({
+            data: {
+                device_operations: [
+                    start('Conv'),
+                    start('Conv'),
+                    cb(1024),
+                    end('Conv'),
+                    tensor(),
+                    tensorRecord(7),
+                    end('Conv'),
+                ],
+            },
+        });
+
+        expect(deviceOperations.map((op) => [op.bufferList.map((buffer) => buffer.size), op.tensor?.id])).toEqual([
+            [[1024], 7],
+            [[], undefined],
         ]);
     });
 });
