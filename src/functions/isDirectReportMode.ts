@@ -17,5 +17,5 @@ import getServerConfig from './getServerConfig';
  * config a spec has already mocked.
  */
 export default function isDirectReportMode(): boolean {
-    return !!getServerConfig()?.TT_METAL_HOME;
+    return !!getServerConfig()?.TT_METAL_HOME_SET;
 }

@@ -205,7 +205,9 @@ def _build_spa_client_config(app: Flask) -> dict:
         "SERVER_MODE": server_mode,
         "BASE_PATH": app.config["BASE_PATH"],
         "MAX_CONTENT_LENGTH": app.config.get("MAX_CONTENT_LENGTH"),
-        "TT_METAL_HOME": app.config["TT_METAL_HOME"],
+        # Never the path, which shows where the server keeps its data: the SPA only needs
+        # to know whether direct-report mode is on (#2624).
+        "TT_METAL_HOME_SET": bool(app.config["TT_METAL_HOME"]),
         "USERNAME": _get_client_username(server_mode),
         # Recomputed rather than read from ``app.config``: ``from_object`` resolves the
         # ``_EventLoggingActive`` descriptor before ``settings_override`` is applied,

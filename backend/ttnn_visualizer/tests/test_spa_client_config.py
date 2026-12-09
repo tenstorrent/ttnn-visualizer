@@ -4,17 +4,69 @@
 
 import json
 import re
+from http import HTTPStatus
+from pathlib import Path
 
 import pytest
-from ttnn_visualizer.app import _build_spa_client_config, _serialize_spa_js_config
+from ttnn_visualizer.app import (
+    _build_spa_client_config,
+    _serialize_spa_js_config,
+    create_app,
+)
 from ttnn_visualizer.event_logging import RECORDING_DISABLED_ENV_VAR
 from ttnn_visualizer.settings import DefaultConfig, _parse_env_bool
+from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.frontend_parity import typescript_interface_keys
 from ttnn_visualizer.utils import parse_tcp_port
+
+_SERVER_CONFIG_DEFINITIONS = (
+    Path(__file__).resolve().parents[3] / "src" / "definitions" / "ServerConfig.ts"
+)
+# Distinctive, so finding it anywhere in a page means the path, or one under it, leaked.
+_TT_METAL_HOME_NAME = "operator-tt-metal-checkout"
 
 
 class _FakeApp:
     def __init__(self, config: dict):
         self.config = config
+
+
+def _shell_settings(**overrides) -> dict:
+    """The settings ``_build_spa_client_config`` reads, local unless overridden."""
+    return {
+        "SERVER_MODE": False,
+        "BASE_PATH": "/",
+        "TT_METAL_HOME": None,
+        "REPORT_DATA_DIRECTORY": "/reports",
+        "SSH_DEFAULT_PORT": 22,
+        "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
+        "SSH_DEFAULT_PERFORMANCE_PATH": "",
+    } | overrides
+
+
+def _page_shell_app(monkeypatch, tmp_path, **overrides):
+    """A production app, which serves the shell from ``catch_all``, with TT_METAL_HOME set.
+
+    The stand-in ``index.html`` holds only the placeholder ``catch_all`` replaces, so
+    anything else in a page came from the published config.
+    """
+    monkeypatch.setenv("FLASK_ENV", "production")
+    page_app = create_app(
+        settings_override=base_test_settings(
+            str(tmp_path),
+            TT_METAL_HOME=str(tmp_path / _TT_METAL_HOME_NAME),
+            **overrides,
+        )
+    )
+    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+    page_app.static_folder = str(tmp_path)
+    return page_app
+
+
+def _published_config(page: str) -> dict:
+    match = re.search(r"window\.TTNN_VISUALIZER_CONFIG = (.*);</script>", page)
+    assert match is not None, page
+    return json.loads(match.group(1))
 
 
 @pytest.mark.parametrize("env_value, expected", [("false", False), ("true", True)])
@@ -147,6 +199,59 @@ def test_build_spa_client_config_publishes_the_request_limit():
     config = _build_spa_client_config(app)
 
     assert config["MAX_CONTENT_LENGTH"] == 1024
+
+
+@pytest.mark.parametrize("server_mode", [False, True])
+@pytest.mark.parametrize(
+    "tt_metal_home, expected", [(None, False), ("", False), ("/opt/tt-metal", True)]
+)
+def test_tt_metal_home_reaches_the_browser_only_as_whether_it_is_set(
+    server_mode, tt_metal_home, expected
+):
+    # Empty is unset, as it is to the path resolver and was to the SPA's `!!`.
+    config = _build_spa_client_config(
+        _FakeApp(_shell_settings(SERVER_MODE=server_mode, TT_METAL_HOME=tt_metal_home))
+    )
+
+    assert config["TT_METAL_HOME_SET"] is expected
+
+
+@pytest.mark.parametrize("path", ["/", "/operations/12"])
+def test_a_hosted_page_shell_never_contains_tt_metal_home(path, monkeypatch, tmp_path):
+    # The shell reaches every hosted visitor, and the data directories default to paths
+    # under TT_METAL_HOME (#2624). A client-side route takes catch_all's other rule.
+    page_app = _page_shell_app(monkeypatch, tmp_path)
+
+    response = page_app.test_client().get(path)
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == HTTPStatus.OK
+    assert _TT_METAL_HOME_NAME not in page
+    assert _published_config(page)["TT_METAL_HOME_SET"] is True
+
+
+def test_a_local_page_shell_still_says_tt_metal_home_is_set(monkeypatch, tmp_path):
+    # Direct-report mode keys off it: reading a TT-Metal tree hides upload, sync and delete.
+    page_app = _page_shell_app(monkeypatch, tmp_path, SERVER_MODE=False)
+
+    page = page_app.test_client().get("/").get_data(as_text=True)
+
+    assert _published_config(page)["TT_METAL_HOME_SET"] is True
+
+
+def test_every_key_the_page_shell_publishes_is_one_the_spa_declares():
+    # The SPA reads the shell through ``ServerConfig``, so a key renamed on one side only
+    # is read by nothing: TT_METAL_HOME_SET would quietly turn direct-report mode off.
+    required, optional = typescript_interface_keys(
+        _SERVER_CONFIG_DEFINITIONS, "ServerConfig"
+    )
+
+    for server_mode in (False, True):
+        published = _build_spa_client_config(
+            _FakeApp(_shell_settings(SERVER_MODE=server_mode))
+        )
+
+        assert set(published) <= required | optional, server_mode
 
 
 def test_serialize_spa_js_config_escapes_script_breakout():
