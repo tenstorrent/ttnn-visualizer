@@ -87,6 +87,13 @@ SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
 # allowlist has to be enforced on the request itself, not just on what it may read.
 STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CROSS_SITE_WRITE_REFUSAL = "Cross-site request refused"
+ALLOWED_ORIGINS_SETTING = "ALLOWED_ORIGINS"
+# A local install reached under a forwarder's own hostname is refused too, so the
+# refusal names the setting that lets it through.
+CROSS_SITE_WRITE_REMEDY = (
+    f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
+    "if it should be allowed to write."
+)
 
 
 def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
@@ -151,13 +158,19 @@ def _refuse_cross_site_writes(app: flask.Flask) -> None:
         if is_allowed_origin(origin, flask.request.environ):
             return None
 
+        # The raw headers rather than the derived origin, so a malformed Referer is
+        # not logged as the "null" a sandboxed page sends.
         logger.warning(
-            "Refused %s %s from origin %r",
+            "Refused %s %s: Origin %r, Referer %r is not this app or in %s",
             flask.request.method,
             flask.request.path,
-            origin,
+            flask.request.headers.get("Origin"),
+            flask.request.headers.get("Referer"),
+            ALLOWED_ORIGINS_SETTING,
         )
-        return response_forbidden(CROSS_SITE_WRITE_REFUSAL)
+        return response_forbidden(
+            CROSS_SITE_WRITE_REFUSAL, detail=CROSS_SITE_WRITE_REMEDY
+        )
 
 
 def _get_client_username(server_mode: bool) -> str | None:

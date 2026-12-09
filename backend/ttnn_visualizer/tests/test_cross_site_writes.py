@@ -18,6 +18,10 @@ from pathlib import Path
 import pytest
 from ttnn_visualizer.app import CROSS_SITE_WRITE_REFUSAL, STATE_CHANGING_METHODS
 
+# Written out rather than read from the constant under test, so dropping a method from
+# the hook fails here rather than shrinking the sweep with it.
+EXPECTED_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
 FOREIGN_ORIGIN = "https://evil.example"
 OWN_ORIGIN = "http://localhost:8000"
 
@@ -61,9 +65,11 @@ def _post_upload(client, route, headers=None, **kwargs):
 
 
 def _is_refused(response):
-    return response.status_code == HTTPStatus.FORBIDDEN and response.get_json() == {
-        "error": CROSS_SITE_WRITE_REFUSAL
-    }
+    body = response.get_json(silent=True) or {}
+    return (
+        response.status_code == HTTPStatus.FORBIDDEN
+        and body.get("error") == CROSS_SITE_WRITE_REFUSAL
+    )
 
 
 def _written_files(app):
@@ -166,8 +172,8 @@ def test_every_configured_origin_may_write(local_app, client):
         # Vite's proxy keeps the browser's Host, so the dev server reached by address
         # rather than as localhost is matched by self-derivation.
         "http://127.0.0.1:5173",
-        # `--server` binds 0.0.0.0 and is reached by the machine's address.
-        "http://10.0.0.5:8000",
+        # Local mode listens on loopback, IPv6 included.
+        "http://[::1]:8000",
     ],
 )
 def test_the_app_reached_by_address_may_write_to_itself(local_app, client, base_url):
@@ -179,6 +185,58 @@ def test_the_app_reached_by_address_may_write_to_itself(local_app, client, base_
     )
 
     assert not _is_refused(response)
+
+
+@pytest.mark.parametrize(
+    "origin, base_url",
+    [
+        # Another server on the same machine is a different origin, and the page on it
+        # is exactly what the allowlist exists to keep out.
+        ("http://localhost:3000", "http://localhost:8000"),
+        ("http://127.0.0.1:3000", "http://127.0.0.1:8000"),
+        ("http://[::1]:3000", "http://[::1]:8000"),
+        # An address is trusted only as the one the request was actually sent to.
+        ("http://192.168.1.20:8000", "http://127.0.0.1:8000"),
+        ("http://127.0.0.1:8000", "http://[::1]:8000"),
+    ],
+)
+def test_another_local_origin_cannot_write(local_app, client, origin, base_url):
+    response = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": origin},
+        base_url=base_url,
+    )
+
+    assert _is_refused(response), origin
+
+
+def test_origin_wins_over_an_allowed_referer(local_app, client):
+    response = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": FOREIGN_ORIGIN, "Referer": f"{OWN_ORIGIN}/performance"},
+    )
+
+    assert _is_refused(response)
+
+
+def test_origin_wins_over_a_foreign_referer(local_app, client):
+    response = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": OWN_ORIGIN, "Referer": f"{FOREIGN_ORIGIN}/page.html"},
+    )
+
+    assert not _is_refused(response)
+
+
+def test_the_refusal_names_the_setting_that_allows_an_origin(local_app, client):
+    response = _post_upload(
+        client, "/api/local/upload/performance", headers={"Origin": FOREIGN_ORIGIN}
+    )
+
+    assert "ALLOWED_ORIGINS" in response.get_json()["detail"]
 
 
 def test_an_allowed_referer_may_write_when_origin_is_absent(local_app, client):
@@ -221,9 +279,13 @@ def test_hosted_mode_is_left_to_its_own_gates(app, client):
     assert not _is_refused(response)
 
 
+def test_the_hook_covers_every_state_changing_method():
+    assert STATE_CHANGING_METHODS == EXPECTED_STATE_CHANGING_METHODS
+
+
 def _state_changing_routes(app):
     for rule in app.url_map.iter_rules():
-        for method in sorted(rule.methods & STATE_CHANGING_METHODS):
+        for method in sorted(rule.methods & EXPECTED_STATE_CHANGING_METHODS):
             path = re.sub(r"<(?:[^:>]+:)?[^>]+>", "placeholder", rule.rule)
             yield method, path
 
