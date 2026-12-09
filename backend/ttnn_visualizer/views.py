@@ -79,6 +79,7 @@ from ttnn_visualizer.exceptions import (
     response_unprocessable_entity,
 )
 from ttnn_visualizer.file_uploads import (
+    discard_uploaded_files,
     extract_uploaded_name,
     resolve_parent_folder_name,
     save_uploaded_files,
@@ -1971,30 +1972,6 @@ def get_devices(instance: Instance):
         )
 
 
-def _discard_uploaded_files(paths: List[Path], report_dir: Path) -> None:
-    """Remove the files a refused upload wrote, then the folders it left empty.
-
-    Only this upload's own files: the folder may predate it, as a local re-upload under
-    the same name writes into the existing one.
-    """
-    for path in paths:
-        path.unlink(missing_ok=True)
-    for directory in sorted(
-        {
-            parent
-            for path in paths
-            for parent in path.parents
-            if parent.is_relative_to(report_dir)
-        },
-        key=lambda directory: len(directory.parts),
-        reverse=True,
-    ):
-        try:
-            directory.rmdir()
-        except OSError:
-            pass  # Not empty: it holds files this upload didn't write.
-
-
 def _created_report_root(paths: List[Path], target_directory: Path) -> Path:
     """The report folder a folder upload created under *target_directory*.
 
@@ -2041,7 +2018,7 @@ def create_profiler_files():
     # client chose, the one the hosted listing derives from `profiler_paths`.
     profiler_path = report_dir / "db.sqlite"
     if profiler_path not in paths:
-        _discard_uploaded_files(paths, report_dir)
+        discard_uploaded_files(paths, report_dir)
         return response_unprocessable_entity(
             "The memory report's db.sqlite must be at the top of its folder."
         )
