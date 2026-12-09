@@ -102,7 +102,7 @@ function PerfChart(props: PerfChartProps) {
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
     const idPrefix = useId();
-    const { labelledBy, sourceId } = getPerfChartFrameIds(idPrefix, subtitle);
+    const ids = getPerfChartFrameIds(idPrefix, subtitle);
     const plotSlotRef = useRef<HTMLDivElement>(null);
     const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
@@ -130,7 +130,7 @@ function PerfChart(props: PerfChartProps) {
         <PerfChartFrame
             chartId={chartId}
             id={id}
-            idPrefix={idPrefix}
+            ids={ids}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
             })}
@@ -144,8 +144,8 @@ function PerfChart(props: PerfChartProps) {
                 ref={plotSlotRef}
                 className='perf-chart-plot-slot'
                 role='figure'
-                aria-labelledby={labelledBy}
-                aria-describedby={sourceId}
+                aria-labelledby={ids.labelledBy}
+                aria-describedby={ids.sourceId}
             >
                 {isNearViewport && (
                     <Plot

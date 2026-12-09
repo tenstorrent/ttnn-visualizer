@@ -12,7 +12,7 @@ import {
     PerfChartId,
 } from '../../definitions/PerformanceCharts';
 import { TEST_IDS } from '../../definitions/TestIds';
-import { getPerfChartFrameIds, hasPerfChartSubtitle } from '../../functions/getPerfChartFrameIds';
+import { type PerfChartFrameIds, hasPerfChartSubtitle } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
@@ -22,8 +22,8 @@ export interface PerfChartFrameProps {
     chartId: PerfChartId;
     /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
-    /** Prefixes the title, subtitle and source line ids, for a plot to name and describe itself by. */
-    idPrefix?: string;
+    /** The title, subtitle and source line ids from `getPerfChartFrameIds`, for a plot to name and describe itself by. */
+    ids?: PerfChartFrameIds;
     className?: string;
     subtitle?: ReactNode;
     isClickable: boolean;
@@ -40,7 +40,7 @@ export interface PerfChartFrameProps {
 function PerfChartFrame({
     chartId,
     id = chartId,
-    idPrefix,
+    ids,
     className,
     subtitle,
     isClickable,
@@ -48,7 +48,6 @@ function PerfChartFrame({
     children,
 }: PerfChartFrameProps) {
     const allHints = isClickable ? [PERF_CHART_TABLE_FILTER_HINT, ...hints] : hints;
-    const ids = idPrefix === undefined ? undefined : getPerfChartFrameIds(idPrefix, subtitle);
 
     return (
         <div

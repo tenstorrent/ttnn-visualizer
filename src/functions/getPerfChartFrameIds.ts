@@ -9,7 +9,15 @@ export const hasPerfChartSubtitle = (subtitle: ReactNode): boolean =>
     subtitle != null && typeof subtitle !== 'boolean' && subtitle !== '';
 
 /** The ids a chart frame gives its title, subtitle and source line, and the label a plot takes from them. */
-export const getPerfChartFrameIds = (idPrefix: string, subtitle: ReactNode) => {
+export interface PerfChartFrameIds {
+    titleId: string;
+    subtitleId: string | undefined;
+    sourceId: string;
+    labelledBy: string;
+}
+
+/** Derives a chart frame's ids from one prefix, with a subtitle id only where a subtitle draws. */
+export const getPerfChartFrameIds = (idPrefix: string, subtitle: ReactNode): PerfChartFrameIds => {
     const titleId = `${idPrefix}-title`;
     // A subtitle names the plot after the title, as a report name tells two charts apart.
     const subtitleId = hasPerfChartSubtitle(subtitle) ? `${idPrefix}-subtitle` : undefined;
