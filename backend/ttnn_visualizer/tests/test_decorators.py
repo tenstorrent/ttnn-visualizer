@@ -129,7 +129,9 @@ def test_profiler_route_returns_404_when_db_file_missing(client, app):
     assert response.status_code == HTTPStatus.NOT_FOUND
     error_json = response.get_json()
     assert error_json is not None
-    assert error_json["error"].startswith("Database not found at path:")
+    # The path is the server's layout, which a hosted caller must not learn (ITSEC-595).
+    assert error_json["error"] == "Memory report database not found."
+    assert "pytest-does-not-exist" not in response.get_data(as_text=True)
 
 
 # The client caches a memory-report read under the report it asked about, so each

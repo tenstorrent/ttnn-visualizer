@@ -204,3 +204,20 @@ def test_the_route_still_refuses_a_report_without_a_device_log(client, mounted):
     response = client.get(META_ENDPOINT, query_string={"instanceId": mounted})
 
     assert response.status_code == HTTPStatus.NOT_FOUND
+
+
+def test_a_failed_read_does_not_quote_the_device_logs_path(
+    client, mounted, tmp_path, monkeypatch
+):
+    # An OS error names the file it failed on: the server's absolute report path, which
+    # this route answers to hosted callers too (ITSEC-595).
+    def _fail(instance):
+        raise PermissionError(13, "Permission denied", str(tmp_path / "log.csv"))
+
+    monkeypatch.setattr(DeviceLogProfilerQueries, "read_device_meta", _fail)
+
+    response = client.get(META_ENDPOINT, query_string={"instanceId": mounted})
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert response.get_json()["error"] == "Failed to read the device log metadata."
+    assert str(tmp_path) not in response.get_data(as_text=True)

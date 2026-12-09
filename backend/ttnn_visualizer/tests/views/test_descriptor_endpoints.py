@@ -5,6 +5,7 @@
 import tempfile
 from pathlib import Path
 
+import pytest
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 
@@ -216,3 +217,52 @@ def test_cluster_descriptor_quotes_chip_unique_ids_on_the_wire(app, client):
         # unquoted anywhere in the payload.
         assert f"{exact}," not in body.replace(f'"{exact}"', "")
         assert f'"{exact + 2}"' in body
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "file_name", "message"),
+    [
+        (
+            "/api/cluster-descriptor",
+            "cluster_descriptor.yaml",
+            "Failed to parse the cluster descriptor.",
+        ),
+        (
+            "/api/mesh-descriptor",
+            "physical_chip_mesh_coordinate_mapping.yaml",
+            "Failed to parse the mesh descriptor.",
+        ),
+    ],
+)
+def test_a_malformed_descriptor_does_not_quote_its_path(
+    app, client, endpoint, file_name, message
+):
+    # PyYAML's error mark names the file it was reading, which is the server's
+    # absolute report path, and hosted users can upload a malformed one (ITSEC-595).
+    instance_id = f"test-malformed-{file_name}"
+    with tempfile.TemporaryDirectory() as tmp:
+        report_dir = Path(tmp)
+        (report_dir / file_name).write_text("chips: [unclosed\n", encoding="utf-8")
+        _register_profiler_instance_with_dir(app, instance_id, report_dir)
+
+        response = client.get(endpoint, query_string={"instanceId": instance_id})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == message
+        assert tmp not in response.get_data(as_text=True)
+
+
+def test_an_unreadable_cluster_descriptor_does_not_quote_its_path(app, client):
+    instance_id = "test-unreadable-cluster-descriptor"
+    with tempfile.TemporaryDirectory() as tmp:
+        report_dir = Path(tmp)
+        (report_dir / "cluster_descriptor.yaml").write_bytes(b"\xff\xfe not utf-8")
+        _register_profiler_instance_with_dir(app, instance_id, report_dir)
+
+        response = client.get(
+            "/api/cluster-descriptor", query_string={"instanceId": instance_id}
+        )
+
+        assert response.status_code == 500
+        assert response.get_json()["error"] == "Failed to read the cluster descriptor."
+        assert tmp not in response.get_data(as_text=True)

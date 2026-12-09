@@ -4,6 +4,7 @@
 
 import dataclasses
 import enum
+import logging
 import sqlite3
 import types
 from pathlib import Path
@@ -46,6 +47,8 @@ from ttnn_visualizer.models import (
     TensorComparisonRecord,
     TensorLifetime,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _python_scalar_to_sql_literal(value: Any) -> str:
@@ -107,9 +110,10 @@ class LocalQueryRunner:
                 raise ProfilerReportNotLoadedException()
             db_path = str(instance.profiler_path)
             if not Path(db_path).exists():
-                raise DatabaseFileNotFoundException(
-                    f"Database not found at path: {db_path}"
-                )
+                # The path stays in the log: hosted error bodies reach untrusted
+                # callers, and the server's layout is none of theirs (ITSEC-595).
+                logger.warning("Memory report database not found: %s", db_path)
+                raise DatabaseFileNotFoundException("Memory report database not found.")
             self.connection = sqlite3.connect(
                 instance.profiler_path, isolation_level=None, timeout=30
             )

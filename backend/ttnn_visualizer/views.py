@@ -1818,9 +1818,10 @@ def get_performance_device_meta(instance: Instance):
 
     try:
         meta = DeviceLogProfilerQueries.read_device_meta(instance)
-    except Exception as e:
+    except Exception:
+        # Logged, not returned: an OS error names the device log's absolute path.
         logger.exception("Failed to parse device meta")
-        return response_internal_server_error(str(e))
+        return response_internal_server_error("Failed to read the device log metadata.")
 
     if meta is None:
         return response_not_found()
@@ -2318,11 +2319,15 @@ def get_cluster_descriptor(instance: Instance):
         # Chip unique ids are 64-bit; the browser would round them on parse. #1950
         return jsonify(stringify_chip_unique_ids(cluster_desc)), HTTPStatus.OK
 
-    except yaml.YAMLError as e:
-        return response_bad_request(f"Failed to parse YAML: {str(e)}")
+    # A YAML error's mark and an OS error both quote the file's absolute path, so the
+    # detail stays in the log rather than reaching a hosted caller (ITSEC-595).
+    except yaml.YAMLError:
+        logger.warning("Failed to parse cluster descriptor %s", path, exc_info=True)
+        return response_bad_request("Failed to parse the cluster descriptor.")
 
-    except Exception as e:
-        return response_internal_server_error(f"An unexpected error occurred: {str(e)}")
+    except Exception:
+        logger.exception("Failed to read cluster descriptor %s", path)
+        return response_internal_server_error("Failed to read the cluster descriptor.")
 
 
 @api.route("/mesh-descriptor", methods=["GET"])
@@ -2368,8 +2373,10 @@ def get_mesh_descriptor(instance: Instance):
         if len(docs) == 1:
             return jsonify(docs[0])
         return jsonify({"docs": docs})
-    except yaml.YAMLError as e:
-        return response_bad_request(f"Failed to parse YAML: {str(e)}")
+    # The YAML error's mark quotes the file's absolute path; see the cluster descriptor.
+    except yaml.YAMLError:
+        logger.warning("Failed to parse mesh descriptor %s", path, exc_info=True)
+        return response_bad_request("Failed to parse the mesh descriptor.")
 
 
 # Why a table rather than a guard per state: this is the only place that reads
@@ -3111,17 +3118,22 @@ def health_check():
     return Response(status=HTTPStatus.OK)
 
 
+_INSTANCE_PATH_KEYS = ("profiler_path", "performance_path", "npe_path", "mlir_path")
+
+
 @api.route("/instance", methods=["GET"])
 @with_instance
 def get_instance(instance: Instance):
     # Used to gate UI functions if no report is active
+    payload = instance.model_dump()
+    if current_app.config["SERVER_MODE"]:
+        # The SPA keys everything off the report names and locations, never these, and
+        # in hosted mode they would hand any visitor the server's layout (ITSEC-595).
+        payload.update(dict.fromkeys(_INSTANCE_PATH_KEYS))
     return Response(
-        orjson.dumps(instance.model_dump()),
+        orjson.dumps(payload),
         mimetype="application/json",
     )
-
-
-_INSTANCE_PATH_KEYS = ("profiler_path", "performance_path", "npe_path", "mlir_path")
 
 
 def _hosted_instance_update_refusal(
