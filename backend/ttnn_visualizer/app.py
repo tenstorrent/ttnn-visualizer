@@ -16,7 +16,7 @@ import webbrowser
 from http import HTTPStatus
 from os import environ
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -122,6 +122,20 @@ def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
     )
 
 
+def _build_origin_check(
+    app: flask.Flask,
+) -> Callable[[Optional[str], Mapping[str, Any]], bool]:
+    """The one origin check the socket handshake and HTTP writes both answer to.
+
+    Built in one place so the two gates cannot drift: the docs promise a page refused
+    at one is refused at the other.
+    """
+    return build_socketio_origin_check(
+        app.config[ALLOWED_ORIGINS_SETTING],
+        bind_host=app.config["HOST"],
+    )
+
+
 def _refuse_cross_site_writes(app: flask.Flask) -> None:
     """Refuse a state-changing request that a browser says came from another site.
 
@@ -151,11 +165,9 @@ def _refuse_cross_site_writes(app: flask.Flask) -> None:
         if origin is None:
             return None
 
-        is_allowed_origin = build_socketio_origin_check(
-            app.config["ALLOWED_ORIGINS"],
-            bind_host=app.config["HOST"],
-        )
-        if is_allowed_origin(origin, flask.request.environ):
+        # Built per request rather than at registration: the allowlist and host are
+        # read from config, which tests change after the app is created.
+        if _build_origin_check(app)(origin, flask.request.environ):
             return None
 
         # The raw headers rather than the derived origin, so a malformed Referer is
@@ -376,10 +388,7 @@ def extensions(app: flask.Flask):
     if app.config["USE_WEBSOCKETS"]:
         socketio.init_app(
             app,
-            cors_allowed_origins=build_socketio_origin_check(
-                app.config["ALLOWED_ORIGINS"],
-                bind_host=app.config["HOST"],
-            ),
+            cors_allowed_origins=_build_origin_check(app),
         )
 
     # Create app data and report directories
@@ -472,7 +481,7 @@ def middleware(app: flask.Flask):
         app.wsgi_app = ProxyFix(app.wsgi_app)
 
     # CORS configuration
-    origins = app.config["ALLOWED_ORIGINS"]
+    origins = app.config[ALLOWED_ORIGINS_SETTING]
 
     CORS(app, origins=origins)
 

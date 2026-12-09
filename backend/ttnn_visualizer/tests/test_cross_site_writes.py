@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from ttnn_visualizer.app import CROSS_SITE_WRITE_REFUSAL, STATE_CHANGING_METHODS
+from ttnn_visualizer.enums import ConnectionTestStates
 
 # Written out rather than read from the constant under test, so dropping a method from
 # the hook fails here rather than shrinking the sweep with it.
@@ -51,6 +52,10 @@ UPLOAD_ROUTES = [
 @pytest.fixture
 def local_app(app):
     app.config["SERVER_MODE"] = False
+    # The shared fixture stores it as a string, which the profiler and NPE handlers
+    # join with `/` and would fail on with a 500 that a refusal check cannot tell from
+    # success. `test_file_uploads.py` converts it the same way.
+    app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
     return app
 
 
@@ -70,6 +75,16 @@ def _is_refused(response):
         response.status_code == HTTPStatus.FORBIDDEN
         and body.get("error") == CROSS_SITE_WRITE_REFUSAL
     )
+
+
+def _assert_uploaded(response, app):
+    """The upload ran to completion, not merely got past the origin check."""
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    # A refused upload is still a 200, with a failed status; success has no common
+    # shape (the profiler route answers with the report's `path`), so the files on
+    # disk are the proof it ran.
+    assert response.get_json().get("status") != ConnectionTestStates.FAILED.value
+    assert _written_files(app)
 
 
 def _written_files(app):
@@ -132,28 +147,66 @@ def test_dns_rebinding_cannot_pass_for_same_origin(local_app, client):
     assert _is_refused(response)
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        # The CLI, the MCP server and the test client send neither header.
+        {},
+        # The built app, served by Flask itself.
+        {"Origin": OWN_ORIGIN},
+    ],
+    ids=["no-origin", "own-origin"],
+)
 @pytest.mark.parametrize("route", UPLOAD_ROUTES)
-def test_a_request_without_an_origin_still_uploads(local_app, client, route):
-    """The CLI, the MCP server and the test client send neither header."""
-    response = _post_upload(client, route)
+def test_an_allowed_request_uploads(local_app, client, route, headers):
+    response = _post_upload(client, route, headers=headers)
 
-    assert not _is_refused(response)
-
-
-@pytest.mark.parametrize("route", UPLOAD_ROUTES)
-def test_the_built_app_can_upload_from_its_own_origin(local_app, client, route):
-    response = _post_upload(client, route, headers={"Origin": OWN_ORIGIN})
-
-    assert not _is_refused(response)
+    _assert_uploaded(response, local_app)
 
 
-def test_a_same_origin_upload_succeeds(local_app, client):
-    route = "/api/local/upload/performance"
+def test_the_app_writes_to_itself_with_an_empty_allowlist(local_app, client):
+    """``ALLOWED_ORIGINS=""`` trusts no other page; the app must still reach itself.
 
-    response = _post_upload(client, route, headers={"Origin": OWN_ORIGIN})
+    The default allowlist lists ``http://localhost:<PORT>``, so without emptying it a
+    same-origin request passes through the list and self-derivation goes untested.
+    """
+    local_app.config["ALLOWED_ORIGINS"] = []
 
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
-    assert _written_files(local_app)
+    own = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": OWN_ORIGIN},
+        base_url=OWN_ORIGIN,
+    )
+    foreign = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": FOREIGN_ORIGIN},
+        base_url=OWN_ORIGIN,
+    )
+
+    _assert_uploaded(own, local_app)
+    assert _is_refused(foreign)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_listing_a_hostname_lets_it_write(local_app, client, listed):
+    """The remedy the refusal names, against the input DNS rebinding also produces.
+
+    Origin and Host agree on a name either way, so only the allowlist entry can make
+    the difference.
+    """
+    origin = "http://viz.lan:8000"
+    local_app.config["ALLOWED_ORIGINS"] = [origin] if listed else []
+
+    response = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={"Origin": origin},
+        base_url=origin,
+    )
+
+    assert _is_refused(response) is not listed
 
 
 def test_every_configured_origin_may_write(local_app, client):
