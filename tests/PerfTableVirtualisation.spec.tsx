@@ -102,21 +102,23 @@ beforeEach(() => {
     (useOperationHardwareCounters as Mock).mockReturnValue({ data: MATMUL, error: null, isLoading: false });
 });
 
+const table = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false) => (
+    <TestProviders>
+        <PerfTable
+            data={rows}
+            comparisonData={[]}
+            filters={null}
+            provideMatmulAdvice={false}
+            hiliteHighDispatch={false}
+            reportFolderName='unit-test'
+            maxCores={DEFAULT_MAX_CORES}
+            hasActiveReportCounters={hasActiveReportCounters}
+        />
+    </TestProviders>
+);
+
 const renderTable = (rows: TypedPerfTableRow[] = ROWS, hasActiveReportCounters = false) =>
-    render(
-        <TestProviders>
-            <PerfTable
-                data={rows}
-                comparisonData={[]}
-                filters={null}
-                provideMatmulAdvice={false}
-                hiliteHighDispatch={false}
-                reportFolderName='unit-test'
-                maxCores={DEFAULT_MAX_CORES}
-                hasActiveReportCounters={hasActiveReportCounters}
-            />
-        </TestProviders>,
-    );
+    render(table(rows, hasActiveReportCounters));
 
 const getDataRows = () => Array.from(document.querySelectorAll('tbody tr:not(.perf-table-spacer)'));
 
@@ -137,6 +139,9 @@ const scrollTo = (scrollTop: number) => {
         fireEvent.scroll(region);
     });
 };
+
+const countersTriggerAt = (position: number) =>
+    within(getDataRows()[position] as HTMLElement).getByTestId(TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER);
 
 const selectRow = (position: number) =>
     fireEvent.click(
@@ -316,6 +321,64 @@ describe('PerfTable virtualisation', () => {
         expect(trigger).toHaveAttribute('aria-expanded', 'true');
         expect(panel).toBeInTheDocument();
         expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement);
+    });
+
+    // A synthetic click has no mousedown, so the first panel's outside-click close arrives after the second opens.
+    it("keeps the second row's panel pinned when the first row's closes after it opens", async () => {
+        renderTable(ROWS, true);
+        const firstTrigger = countersTriggerAt(0);
+        const secondTrigger = countersTriggerAt(1);
+
+        await openPopover(firstTrigger);
+        await openPopover(secondTrigger);
+        fireEvent.mouseDown(secondTrigger);
+        await waitFor(() => expect(firstTrigger).toHaveAttribute('aria-expanded', 'false'));
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getDataRows()[0]).toHaveAttribute('aria-rowindex', '3');
+        expect(secondTrigger).toBeInTheDocument();
+        expect(secondTrigger).toHaveAttribute('aria-expanded', 'true');
+        expect(firstTrigger).not.toBeInTheDocument();
+    });
+
+    // The open panel takes focus back on the next frame: until then, focus and the panel pin different rows.
+    it("keeps a focused row above the window and an open panel's row below it, once each and in order", async () => {
+        renderTable(ROWS, true);
+        scrollTo(ROW_HEIGHT * 900);
+        const panelRowId = getRowIds()[10];
+        await openPopover(countersTriggerAt(10));
+        scrollTo(0);
+        act(() =>
+            within(getDataRows()[0] as HTMLElement)
+                .getByTestId(TEST_IDS.PERF_TENSOR_DRAWER_OPEN_BUTTON)
+                .focus(),
+        );
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        const rowIds = getRowIds();
+        const rowIndexes = getDataRows().map((row) => Number(row.getAttribute('aria-rowindex')));
+
+        expect(rowIds[0]).toBe(ROWS[0].id);
+        expect(rowIds.at(-1)).toBe(panelRowId);
+        expect(rowIds[1]).toBeGreaterThan(400);
+        expect(rowIds.at(-2)).toBeLessThan(panelRowId);
+        expect(rowIndexes).toEqual([...rowIndexes].sort((a, b) => a - b));
+        expect(new Set(rowIndexes).size).toBe(rowIndexes.length);
+    });
+
+    it("lets an open panel's row go once a filter has dropped it and brought it back", async () => {
+        const { rerender } = renderTable(ROWS, true);
+
+        await openPopover(countersTriggerAt(0));
+        rerender(table(ROWS.slice(1), true));
+        rerender(table(ROWS, true));
+        expect(getRowIds()[0]).toBe(ROWS[0].id);
+
+        scrollTo(ROW_HEIGHT * 500);
+
+        expect(getRowIds()).not.toContain(ROWS[0].id);
     });
 
     it('lets the row go once its Counters popover closes', async () => {

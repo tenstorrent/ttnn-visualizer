@@ -50,6 +50,22 @@ export enum HardwareCounterDeviceScope {
     OWN_DEVICE = 'own_device',
 }
 
+interface HardwareCounterDeviceScopeOptions {
+    isMultiDevice: boolean;
+    mergeDevices: boolean;
+}
+
+export const getHardwareCounterDeviceScope = ({
+    isMultiDevice,
+    mergeDevices,
+}: HardwareCounterDeviceScopeOptions): HardwareCounterDeviceScope => {
+    if (!isMultiDevice) {
+        return HardwareCounterDeviceScope.SINGLE_DEVICE;
+    }
+
+    return mergeDevices ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.OWN_DEVICE;
+};
+
 export const HARDWARE_COUNTER_CAPTURE_FLAG = '--profiler-capture-perf-counters';
 // tt-metal's one-pass example: at most one L1 group fits a pass.
 export const HARDWARE_COUNTER_EXAMPLE_GROUPS = 'fpu,pack,unpack,instrn,l1_0';

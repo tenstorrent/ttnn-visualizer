@@ -3,13 +3,20 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Classes } from '@blueprintjs/core';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useSetAtom } from 'jotai';
+import { type ReactNode } from 'react';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import DeviceOperationUtilization from '../src/components/operation-details/DeviceOperationUtilization';
+import DeviceOperationCounters from '../src/components/operation-details/DeviceOperationCounters';
 import PerfTable from '../src/components/performance/PerfTable';
 import Endpoints from '../src/definitions/Endpoints';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
-import { HARDWARE_COUNTER_UNIT_LABELS, HardwareCounterUnit } from '../src/definitions/HardwareCounters';
+import {
+    HARDWARE_COUNTER_TRIGGER_TITLE,
+    HARDWARE_COUNTER_UNIT_LABELS,
+    HardwareCounterUnit,
+} from '../src/definitions/HardwareCounters';
 import { BoundType } from '../src/definitions/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { ReportFolder } from '../src/definitions/Reports';
@@ -58,6 +65,7 @@ const concat = opRow(CONCAT.perf_id, 'Concat');
 // tt-perf-report bounds a "(torch)" op HOST; a CPU op without the marker gets no bound.
 const torchOp = opRow(3, '(torch) torch.Tensor.__getitem__', { op_type: OpType.PYTHON_OP, bound: BoundType.HOST });
 const cpuOp = opRow(5, 'CpuOperation', { op_type: OpType.CPU_OP });
+const unmarkedOp = opRow(6, 'CustomOperation', { op_type: OpType.UNKNOWN });
 const signpost = {
     ...signpostRowDefaults,
     id: 4,
@@ -83,6 +91,8 @@ interface RenderTableOptions {
     mergeDevices?: boolean;
     comparisonData?: TypedPerfTableRow[][];
     activeReportComparisonIndex?: number | null;
+    /** Rendered beside the table, inside its providers. */
+    children?: ReactNode;
 }
 
 const renderTable = (
@@ -93,6 +103,7 @@ const renderTable = (
         mergeDevices = true,
         comparisonData = [],
         activeReportComparisonIndex = null,
+        children,
     }: RenderTableOptions = {},
 ) =>
     render(
@@ -114,8 +125,23 @@ const renderTable = (
                 hasActiveReportCounters={hasActiveReportCounters}
                 isActiveReportMultiDevice={isActiveReportMultiDevice}
             />
+            {children}
         </TestProviders>,
     );
+
+// Unmerges the table's devices while it stays mounted, as the report's merge switch does.
+const UnmergeDevicesButton = () => {
+    const setMergeDevices = useSetAtom(mergeDevicesAtom);
+
+    return (
+        <button
+            type='button'
+            onClick={() => setMergeDevices(false)}
+        >
+            Unmerge devices
+        </button>
+    );
+};
 
 const countersTrigger = (opCode: string) => screen.getByRole('button', { name: `Hardware counters for ${opCode}` });
 
@@ -148,6 +174,8 @@ const readPanel = async () => {
 // A figure that reads as a measured zero, which a row without counters must never show.
 const ZERO_FIGURE = /(^|[^\d.])0(\.0+)?%/;
 const MERGE_CAPTION = 'the device with the longest kernel duration';
+const HOST_OP_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
+const NOT_DEVICE_OP_REASON = 'No hardware counters: the report does not mark this as a device operation';
 
 afterEach(cleanup);
 
@@ -190,7 +218,7 @@ describe("Performance table rows' hardware counters", () => {
         answerCounters({ [MATMUL.perf_id]: MATMUL });
         const { unmount } = render(
             <TestProviders initialAtomValues={[[activePerformanceReportAtom, ACTIVE_REPORT]]}>
-                <DeviceOperationUtilization perfId={MATMUL.perf_id} />
+                <DeviceOperationCounters perfId={MATMUL.perf_id} />
             </TestProviders>,
         );
 
@@ -279,10 +307,72 @@ describe("Performance table rows' hardware counters", () => {
         expect(bodyRowOf('Matmul')).not.toHaveClass('missing-data');
     });
 
-    it('puts no trigger on a signpost or an op that runs on the host, which have no kernel to count', () => {
-        renderTable([signpost, torchOp, cpuOp, matmul]);
+    it.each([
+        { kind: 'a "(torch)" op', row: torchOp, reason: HOST_OP_REASON },
+        { kind: 'a CPU op', row: cpuOp, reason: HOST_OP_REASON },
+        { kind: 'an op the report does not mark a device op', row: unmarkedOp, reason: NOT_DEVICE_OP_REASON },
+    ])('says why $kind has no counters on a disabled trigger, which opens nothing', ({ row, reason }) => {
+        renderTable([row, matmul]);
+        const trigger = countersTrigger(row.raw_op_code);
+
+        expect(trigger).toBeDisabled();
+        expect(trigger).toHaveAccessibleDescription(reason);
+        expect(trigger).not.toHaveAttribute('aria-expanded');
+
+        fireEvent.click(trigger);
+
+        expect(screen.queryByTestId(TEST_IDS.HARDWARE_COUNTER_PANEL)).toBeNull();
+        expect(axiosInstance.get).not.toHaveBeenCalled();
+        expect(countersTrigger('Matmul')).toBeEnabled();
+        expect(countersTrigger('Matmul')).toHaveAccessibleDescription(HARDWARE_COUNTER_TRIGGER_TITLE);
+    });
+
+    it('leaves a signpost without a trigger, as the tensor drawer does', () => {
+        renderTable([signpost, matmul]);
 
         expect(triggerRows()).toEqual([countersTrigger('Matmul').closest('tr')]);
+        expect(within(bodyRowOf('---SIGNPOST---') as HTMLElement).queryAllByRole('button')).toEqual([]);
+    });
+
+    it('puts no trigger on a device op without an id, which names no row to read', () => {
+        renderTable([opRow(null, 'Softmax'), matmul]);
+
+        expect(triggerRows()).toEqual([countersTrigger('Matmul').closest('tr')]);
+    });
+
+    it('opens from the keyboard, and Escape closes it with focus back on its trigger', async () => {
+        answerCounters({ [MATMUL.perf_id]: MATMUL });
+        renderTable([matmul]);
+        const trigger = countersTrigger('Matmul');
+
+        act(() => trigger.focus());
+        fireEvent.keyDown(trigger, { key: 'Enter' });
+        const panel = await findPanel();
+        await waitFor(() =>
+            expect(panel.closest(`.${Classes.PORTAL}`)).toContainElement(document.activeElement as HTMLElement),
+        );
+
+        fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' });
+
+        await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'));
+        await waitFor(() => expect(trigger).toHaveFocus());
+    });
+
+    it("updates an already rendered row's panel to its own device when the devices are unmerged", async () => {
+        answerCounters({ [MATMUL.perf_id]: { ...MATMUL, device_id: 1 } });
+        renderTable([matmul], { isActiveReportMultiDevice: true, children: <UnmergeDevicesButton /> });
+        const row = bodyRowOf('Matmul');
+
+        await openPopover(countersTrigger('Matmul'));
+        const panel = await findPanel();
+
+        expect(within(panel).getByText(/Each bar/)).toHaveTextContent(MERGE_CAPTION);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Unmerge devices' }));
+
+        expect(bodyRowOf('Matmul')).toBe(row);
+        expect(within(panel).getByTestId(TEST_IDS.HARDWARE_COUNTER_DEVICE)).toHaveTextContent('Device 1');
+        expect(within(panel).getByText(/Each bar/).textContent).not.toContain(MERGE_CAPTION);
     });
 
     it('offers no trigger on a report without hardware counters, and names the column for the tensor drawer alone', () => {
@@ -328,6 +418,7 @@ describe("Performance table rows' hardware counters", () => {
         const thirdReportMatmul = opRow(21, 'Matmul');
         const thirdReportConcat = opRow(22, 'Concat');
 
+        // Counters on a comparison report's own rows are #2617.
         it("offers no trigger on a comparison report's rows, and marks its placeholders missing", () => {
             renderTable([matmul, concat], { comparisonData: [[comparisonMatmul, comparisonPlaceholder]] });
 
@@ -358,6 +449,19 @@ describe("Performance table rows' hardware counters", () => {
                     params: { name: ACTIVE_REPORT.reportName },
                 },
             );
+        });
+
+        it("puts no trigger in the gap where the active report's rows run out on a comparison report's tab", () => {
+            renderTable([comparisonMatmul, comparisonConcat], {
+                comparisonData: [[matmul]],
+                activeReportComparisonIndex: 0,
+            });
+            const [activeReportRow, gapRow] = Array.from(
+                document.querySelectorAll<HTMLElement>('tbody tr.comparison-row'),
+            );
+
+            expect(triggerRows()).toEqual([activeReportRow]);
+            expect(within(gapRow).queryAllByRole('button')).toEqual([]);
         });
 
         it("names the device without a merge on a comparison report's tab when devices are unmerged", async () => {

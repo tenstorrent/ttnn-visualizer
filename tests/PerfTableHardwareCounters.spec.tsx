@@ -386,6 +386,16 @@ describe('PerformanceReport hardware counters switch', () => {
         expect(countersTriggers()).toHaveLength(2);
     });
 
+    it('offers no row its counters in the stacked view, whose rows group ops by op code', () => {
+        renderReport([counted], true, { isStackedView: true, hasActiveReportCounters: true });
+
+        expect(countersTriggers()).toEqual([]);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Standard' }));
+
+        expect(countersTriggers()).toHaveLength(1);
+    });
+
     it('offers no row its counters when only a comparison report has them', () => {
         renderReport([plain], true, { comparisonData: [[counted]] });
 

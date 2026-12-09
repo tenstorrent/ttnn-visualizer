@@ -45,6 +45,7 @@ import { clampSelectionToRange } from '../functions/perfRangeSelection';
 import ComparisonReportSelector from '../components/performance/ComparisonReportSelector';
 import 'styles/routes/Performance.scss';
 import getServerConfig from '../functions/getServerConfig';
+import isMultiDeviceReport from '../functions/isMultiDeviceReport';
 import { TEST_IDS } from '../definitions/TestIds';
 import { ReportFolder } from '../definitions/Reports';
 import {
@@ -149,7 +150,7 @@ export default function Performance() {
         [data, comparisonData],
     );
     const hasActiveReportCounters = data?.has_hardware_counters === true;
-    const isActiveReportMultiDevice = (data?.device_count ?? 0) > 1;
+    const isActiveReportMultiDevice = isMultiDeviceReport(data);
     // Reports asked for a signpost range they hold no signposts for come back whole,
     // so their figures are not the window's: name each one rather than let them pass
     // for it. A comparison report captured without signposts is the usual case.

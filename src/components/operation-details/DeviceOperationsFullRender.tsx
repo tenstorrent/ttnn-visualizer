@@ -47,7 +47,7 @@ import { ScopeOutcome } from '../../definitions/ScopeOutcome';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { useDeviceOperationPerf } from '../../hooks/useDeviceOperationPerf';
 import { DeviceOperationPerfSummary, OperationDevicePerfSummary } from './DeviceOperationPerf';
-import DeviceOperationUtilization from './DeviceOperationUtilization';
+import DeviceOperationCounters from './DeviceOperationCounters';
 
 type BufferDetails = {
     bufferOrTensorNode?: BufferNode | TensorNode;
@@ -362,7 +362,7 @@ function useDeviceOperationsFullRenderModel(args: {
                                             totalDeviceTimeUs={totalDeviceTimeUs}
                                         />
                                         {hasHardwareCounters && (
-                                            <DeviceOperationUtilization
+                                            <DeviceOperationCounters
                                                 perfId={perfRow.id}
                                                 isMultiDevice={isMultiDeviceReport}
                                             />

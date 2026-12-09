@@ -2,28 +2,13 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { Fragment, type MouseEvent, type ReactNode, useState } from 'react';
-import {
-    Button,
-    ButtonVariant,
-    Classes,
-    Dialog,
-    DialogBody,
-    Icon,
-    Popover,
-    PopoverInteractionKind,
-    type PopperModifierOverrides,
-    Size,
-    Tab,
-    Tabs,
-} from '@blueprintjs/core';
+import { Fragment, type MouseEvent, useState } from 'react';
+import { Button, ButtonVariant, Classes, Dialog, DialogBody, Size, Tab, Tabs } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
-import { DrilldownTarget } from '../../definitions/EventLogEvent';
 import {
     HARDWARE_COUNTER_ABSENCE_LABELS,
     HARDWARE_COUNTER_FAMILY_LABELS,
-    HARDWARE_COUNTER_TRIGGER_TITLE,
     HARDWARE_COUNTER_UNIT_LABELS,
     HardwareCounterAbsence,
     HardwareCounterDeviceScope,
@@ -31,28 +16,21 @@ import {
     HardwareCounterTab,
     getHardwareCounterCaptureAdvice,
 } from '../../definitions/HardwareCounters';
-import { LoadingSpinnerSizes } from '../../definitions/LoadingSpinner';
 import { TEST_IDS } from '../../definitions/TestIds';
-import { BELOW_TRIGGER, fitPopoverToWindow } from '../../functions/fitPopoverToWindow';
-import getResponseError from '../../functions/getResponseError';
 import { formatHardwareCounterValue, getMissingReason } from '../../functions/hardwareCounters';
 import { clampPercent, formatPercentage } from '../../functions/math';
-import { recordDrilldownOpened } from '../../functions/surfaceEvents';
-import { useOperationHardwareCounters } from '../../hooks/useAPI';
 import {
     HardwareCounterFamilyReading,
     HardwareCounterReading,
     HardwareCounterUnitReading,
     OperationHardwareCounters,
 } from '../../model/HardwareCounters';
-import LoadingSpinner from '../LoadingSpinner';
 import DeviceOperationStalls from './DeviceOperationStalls';
 import MissingValue from './MissingValue';
-import 'styles/components/DeviceOperationUtilization.scss';
+import 'styles/components/HardwareCounterPanel.scss';
 
 const MODEL_DECIMALS = 1;
 
-const TRIGGER_LABEL = 'Counters';
 const PANEL_TITLE = 'Hardware counters';
 const TABS_ID = 'hardware-counter-tabs';
 const UTILIZATION_TAB_TITLE = 'Utilization';
@@ -74,7 +52,6 @@ const MODEL_CAPTION = 'Modelled compute time over the measured kernel time: an e
 const NOT_MODELLED = 'not modelled for this operation';
 const ALL_COUNTERS_LABEL = 'All counters';
 const ALL_COUNTERS_TITLE = 'All hardware counters';
-const LOAD_FAILED = 'Hardware counters could not be loaded.';
 const STAT_COLUMNS: { heading: string; read: (reading: HardwareCounterReading) => number | null }[] = [
     { heading: 'Min', read: (reading) => reading.min },
     { heading: 'Median', read: (reading) => reading.median },
@@ -84,9 +61,6 @@ const STAT_COLUMNS: { heading: string; read: (reading: HardwareCounterReading) =
 const STAT_HEADINGS = STAT_COLUMNS.map(({ heading }) => heading);
 const STAT_LIST = `${STAT_HEADINGS.slice(0, -1).join(', ')} and ${STAT_HEADINGS.at(-1)}`;
 
-// fitPopoverToWindow picks the side; flip would only pick again by its own rule, for the modifier to undo.
-const POPOVER_MODIFIERS: PopperModifierOverrides = { flip: { enabled: false } };
-const POPOVER_CUSTOM_MODIFIERS = [fitPopoverToWindow];
 // Once the dialog has closed on this press, the popover would take it as an outside click and close too.
 const DIALOG_BACKDROP_PROPS = { onMouseDown: (event: MouseEvent) => event.stopPropagation() };
 
@@ -409,7 +383,7 @@ interface HardwareCounterPanelProps {
     deviceScope?: HardwareCounterDeviceScope;
 }
 
-export const HardwareCounterPanel = ({
+const HardwareCounterPanel = ({
     counters,
     deviceScope = HardwareCounterDeviceScope.SINGLE_DEVICE,
 }: HardwareCounterPanelProps) => {
@@ -459,119 +433,4 @@ export const HardwareCounterPanel = ({
     );
 };
 
-interface HardwareCounterPanelLoaderProps {
-    perfId: number;
-    deviceScope: HardwareCounterDeviceScope;
-}
-
-const HardwareCounterPanelLoader = ({ perfId, deviceScope }: HardwareCounterPanelLoaderProps) => {
-    const { data, error, isLoading } = useOperationHardwareCounters(perfId);
-
-    if (isLoading) {
-        return (
-            <div className='hardware-counter-panel'>
-                <LoadingSpinner size={LoadingSpinnerSizes.SMALL} />
-            </div>
-        );
-    }
-
-    if (error || !data) {
-        return <div className='hardware-counter-panel'>{getResponseError(error, LOAD_FAILED)}</div>;
-    }
-
-    return (
-        <HardwareCounterPanel
-            counters={data}
-            deviceScope={deviceScope}
-        />
-    );
-};
-
-interface HardwareCounterPopoverProps {
-    perfId: number;
-    deviceScope: HardwareCounterDeviceScope;
-    onOpenChange?: (isOpen: boolean) => void;
-    /** The trigger, which opens the panel on a click. */
-    children: ReactNode;
-}
-
-/** Opens one performance row's hardware counter panel from its trigger, fetched on first open. */
-export const HardwareCounterPopover = ({
-    perfId,
-    deviceScope,
-    onOpenChange,
-    children,
-}: HardwareCounterPopoverProps) => {
-    const [isOpen, setIsOpen] = useState(false);
-
-    const handleInteraction = (nextIsOpen: boolean) => {
-        if (nextIsOpen && !isOpen) {
-            recordDrilldownOpened(DrilldownTarget.HARDWARE_COUNTERS);
-        }
-
-        if (nextIsOpen !== isOpen) {
-            onOpenChange?.(nextIsOpen);
-        }
-
-        setIsOpen(nextIsOpen);
-    };
-
-    return (
-        <Popover
-            content={
-                <HardwareCounterPanelLoader
-                    perfId={perfId}
-                    deviceScope={deviceScope}
-                />
-            }
-            interactionKind={PopoverInteractionKind.CLICK}
-            isOpen={isOpen}
-            onInteraction={handleInteraction}
-            placement={BELOW_TRIGGER}
-            modifiers={POPOVER_MODIFIERS}
-            modifiersCustom={POPOVER_CUSTOM_MODIFIERS}
-            popoverClassName='hardware-counter-popover'
-        >
-            {children}
-        </Popover>
-    );
-};
-
-interface DeviceOperationUtilizationProps {
-    perfId: number | null;
-    isMultiDevice?: boolean;
-}
-
-/** Opens the operation's hardware counter panel, fetched on first open. */
-const DeviceOperationUtilization = ({ perfId, isMultiDevice = false }: DeviceOperationUtilizationProps) => {
-    if (perfId === null) {
-        return null;
-    }
-
-    return (
-        <HardwareCounterPopover
-            perfId={perfId}
-            // Operation details reads the linked report, whose rows always merge devices.
-            deviceScope={
-                isMultiDevice ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.SINGLE_DEVICE
-            }
-        >
-            <Button
-                icon={
-                    <Icon
-                        icon={IconNames.DASHBOARD}
-                        size={12}
-                    />
-                }
-                size={Size.SMALL}
-                variant={ButtonVariant.OUTLINED}
-                title={HARDWARE_COUNTER_TRIGGER_TITLE}
-                data-testid={TEST_IDS.HARDWARE_COUNTER_TRIGGER}
-            >
-                {TRIGGER_LABEL}
-            </Button>
-        </HardwareCounterPopover>
-    );
-};
-
-export default DeviceOperationUtilization;
+export default HardwareCounterPanel;

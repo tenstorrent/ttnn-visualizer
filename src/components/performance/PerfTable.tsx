@@ -30,7 +30,11 @@ import { formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
 import { isMissingPerfRow } from '../../functions/normalisePerformanceData';
-import { HARDWARE_COUNTER_TRIGGER_TITLE, HardwareCounterDeviceScope } from '../../definitions/HardwareCounters';
+import {
+    HARDWARE_COUNTER_TRIGGER_TITLE,
+    HardwareCounterDeviceScope,
+    getHardwareCounterDeviceScope,
+} from '../../definitions/HardwareCounters';
 import { useGetNPEManifest, useOpToPerfIdFiltered } from '../../hooks/useAPI';
 import useOperationLabels from '../../hooks/useOperationLabels';
 import { OperationLabelSource } from '../../functions/stackTraceSource';
@@ -46,7 +50,7 @@ import PerfTableSkeleton from './PerfTableSkeleton';
 import SortableHeaderLabel from './SortableHeaderLabel';
 import PerfTensorDrawer from './PerfTensorDrawer';
 import PerfTableToolbar from './PerfTableToolbar';
-import { HardwareCounterPopover } from '../operation-details/DeviceOperationUtilization';
+import HardwareCounterPopover from '../HardwareCounterPopover';
 import { recordDrilldownOpened } from '../../functions/surfaceEvents';
 import { DrilldownTarget } from '../../definitions/EventLogEvent';
 
@@ -77,14 +81,6 @@ interface PerformanceTableProps {
 const NO_HARDWARE_COUNTER_KEYS: ReadonlySet<ColumnKeys> = new Set();
 const TRIGGERS_HEADER = 'Tensor details';
 const TRIGGERS_HEADER_WITH_COUNTERS = 'Tensor details and hardware counters';
-
-const getDeviceScope = (isMultiDevice: boolean, mergeDevices: boolean): HardwareCounterDeviceScope => {
-    if (!isMultiDevice) {
-        return HardwareCounterDeviceScope.SINGLE_DEVICE;
-    }
-
-    return mergeDevices ? HardwareCounterDeviceScope.MERGED_DEVICES : HardwareCounterDeviceScope.OWN_DEVICE;
-};
 
 const PerformanceTable = ({
     data,
@@ -221,7 +217,9 @@ const PerformanceTable = ({
     );
     const canShowTensorDrawer = isReportsSynced && activeReportRows.length > 0;
     // Null gives the active report's rows no Counters trigger.
-    const countersScope = hasActiveReportCounters ? getDeviceScope(isActiveReportMultiDevice, mergeDevices) : null;
+    const countersScope = hasActiveReportCounters
+        ? getHardwareCounterDeviceScope({ isMultiDevice: isActiveReportMultiDevice, mergeDevices })
+        : null;
 
     useEffect(() => {
         if (!canShowTensorDrawer) {
@@ -545,6 +543,11 @@ function PerfVirtualTableBodyInner({
     const [openCountersItemKey, setOpenCountersItemKey] = useState<string | null>(null);
     const openCountersItemIndex = openCountersItemKey === null ? undefined : indexByItemKey.get(openCountersItemKey);
 
+    // A row filtered out or re-keyed unmounts its popover without closing it, so it must not stay pinned if it returns.
+    if (openCountersItemKey !== null && openCountersItemIndex === undefined) {
+        setOpenCountersItemKey(null);
+    }
+
     const handleCountersOpenChange = useCallback((itemKey: string, isOpen: boolean) => {
         setOpenCountersItemKey((current) => {
             if (isOpen) {
@@ -769,6 +772,20 @@ const PerfTensorDrawerTrigger = ({ row, isReportsSynced, onSelectRow }: PerfTens
     );
 };
 
+const HOST_OP_COUNTERS_REASON = 'No hardware counters: this operation runs on the host, with no device kernel to count';
+const NOT_DEVICE_OP_COUNTERS_REASON = 'No hardware counters: the report does not mark this as a device operation';
+
+// Why a row's counters cannot open, or null when they can: tt-metal reads them only while a device op's kernel runs.
+const getCountersUnavailableReason = (row: TypedPerfTableRow): string | null => {
+    if (row.op_type === OpType.DEVICE_OP) {
+        return null;
+    }
+
+    return row.op_type === OpType.PYTHON_OP || row.op_type === OpType.CPU_OP
+        ? HOST_OP_COUNTERS_REASON
+        : NOT_DEVICE_OP_COUNTERS_REASON;
+};
+
 interface PerfCountersTriggerProps {
     row: TypedPerfTableRow;
     itemKey: string;
@@ -778,9 +795,28 @@ interface PerfCountersTriggerProps {
 
 // Unlike the tensor drawer it needs no memory report, since the counters are read from the performance report alone.
 const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCountersTriggerProps) => {
-    // tt-metal reads counters only while a device op's kernel runs, and a placeholder stands for no row at all.
-    if (row.id === null || row.op_type !== OpType.DEVICE_OP || isMissingPerfRow(row)) {
+    // A signpost marks a point in the run, a placeholder stands for no row at all, and a row without an id has none to read.
+    if (row.op_type === OpType.SIGNPOST || isMissingPerfRow(row) || row.id === null) {
         return null;
+    }
+
+    const unavailableReason = getCountersUnavailableReason(row);
+    const trigger = (
+        <Button
+            className='perf-counters-trigger'
+            disabled={unavailableReason !== null}
+            icon={IconNames.DASHBOARD}
+            intent={Intent.PRIMARY}
+            variant={ButtonVariant.MINIMAL}
+            size={Size.SMALL}
+            title={unavailableReason ?? HARDWARE_COUNTER_TRIGGER_TITLE}
+            aria-label={`Hardware counters for ${row.raw_op_code}`}
+            data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
+        />
+    );
+
+    if (unavailableReason !== null) {
+        return trigger;
     }
 
     return (
@@ -789,19 +825,51 @@ const PerfCountersTrigger = ({ row, itemKey, deviceScope, onOpenChange }: PerfCo
             deviceScope={deviceScope}
             onOpenChange={(isOpen) => onOpenChange(itemKey, isOpen)}
         >
-            <Button
-                className='perf-counters-trigger'
-                icon={IconNames.DASHBOARD}
-                intent={Intent.PRIMARY}
-                variant={ButtonVariant.MINIMAL}
-                size={Size.SMALL}
-                title={HARDWARE_COUNTER_TRIGGER_TITLE}
-                aria-label={`Hardware counters for ${row.raw_op_code}`}
-                data-testid={TEST_IDS.PERF_HARDWARE_COUNTER_TRIGGER}
-            />
+            {trigger}
         </HardwareCounterPopover>
     );
 };
+
+interface PerfRowTriggersCellProps {
+    // Undefined where a comparison report is shorter than the primary one.
+    row: TypedPerfTableRow | undefined;
+    itemKey: string;
+    hasTensorDrawerTrigger: boolean;
+    isReportsSynced: boolean;
+    // Null for a row that gets no Counters trigger.
+    countersScope: HardwareCounterDeviceScope | null;
+    onSelectRow: (row: TypedPerfTableRow) => void;
+    onCountersOpenChange: (itemKey: string, isOpen: boolean) => void;
+}
+
+// The leading cell of primary and comparison rows alike, holding the triggers of the report each row comes from.
+const PerfRowTriggersCell = ({
+    row,
+    itemKey,
+    hasTensorDrawerTrigger,
+    isReportsSynced,
+    countersScope,
+    onSelectRow,
+    onCountersOpenChange,
+}: PerfRowTriggersCellProps) => (
+    <td className='cell row-triggers'>
+        {row && hasTensorDrawerTrigger && (
+            <PerfTensorDrawerTrigger
+                row={row}
+                isReportsSynced={isReportsSynced}
+                onSelectRow={onSelectRow}
+            />
+        )}
+        {row && countersScope !== null && (
+            <PerfCountersTrigger
+                row={row}
+                itemKey={itemKey}
+                deviceScope={countersScope}
+                onOpenChange={onCountersOpenChange}
+            />
+        )}
+    </td>
+);
 
 const renderPrimaryCell = (
     row: TypedPerfTableRow,
@@ -892,23 +960,15 @@ function PerfPrimaryRowInner({
                 'is-selected': isSelected,
             })}
         >
-            <td className='cell row-triggers'>
-                {hasTensorDrawerTrigger && (
-                    <PerfTensorDrawerTrigger
-                        row={row}
-                        isReportsSynced={isReportsSynced}
-                        onSelectRow={onSelectRow}
-                    />
-                )}
-                {countersScope !== null && (
-                    <PerfCountersTrigger
-                        row={row}
-                        itemKey={itemKey}
-                        deviceScope={countersScope}
-                        onOpenChange={onCountersOpenChange}
-                    />
-                )}
-            </td>
+            <PerfRowTriggersCell
+                row={row}
+                itemKey={itemKey}
+                hasTensorDrawerTrigger={hasTensorDrawerTrigger}
+                isReportsSynced={isReportsSynced}
+                countersScope={countersScope}
+                onSelectRow={onSelectRow}
+                onCountersOpenChange={onCountersOpenChange}
+            />
             {visibleColumns.map((column) => (
                 <td
                     key={column.key}
@@ -980,23 +1040,15 @@ function PerfComparisonRowInner({
                 `pattern-${datasetIndex >= PATTERN_COUNT ? datasetIndex - PATTERN_COUNT : datasetIndex}`,
             )}
         >
-            <td className='cell row-triggers'>
-                {hasTensorDrawerTrigger && subRow ? (
-                    <PerfTensorDrawerTrigger
-                        row={subRow}
-                        isReportsSynced={isReportsSynced}
-                        onSelectRow={onSelectRow}
-                    />
-                ) : null}
-                {countersScope !== null && subRow ? (
-                    <PerfCountersTrigger
-                        row={subRow}
-                        itemKey={itemKey}
-                        deviceScope={countersScope}
-                        onOpenChange={onCountersOpenChange}
-                    />
-                ) : null}
-            </td>
+            <PerfRowTriggersCell
+                row={subRow}
+                itemKey={itemKey}
+                hasTensorDrawerTrigger={hasTensorDrawerTrigger}
+                isReportsSynced={isReportsSynced}
+                countersScope={countersScope}
+                onSelectRow={onSelectRow}
+                onCountersOpenChange={onCountersOpenChange}
+            />
             {visibleColumns.map((column) => (
                 <td
                     key={column.key}

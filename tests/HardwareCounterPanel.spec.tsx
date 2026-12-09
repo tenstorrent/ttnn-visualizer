@@ -6,9 +6,8 @@ import '@testing-library/jest-dom/vitest';
 import { Classes } from '@blueprintjs/core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Mock, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import DeviceOperationUtilization, {
-    HardwareCounterPanel,
-} from '../src/components/operation-details/DeviceOperationUtilization';
+import DeviceOperationCounters from '../src/components/operation-details/DeviceOperationCounters';
+import HardwareCounterPanel from '../src/components/operation-details/HardwareCounterPanel';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
 import {
     HARDWARE_COUNTER_CAPTURE_FLAG,
@@ -508,7 +507,7 @@ describe('HardwareCounterPanel', () => {
     });
 });
 
-describe('DeviceOperationUtilization', () => {
+describe('DeviceOperationCounters', () => {
     beforeEach(() => {
         recordEvent.mockClear();
         (useOperationHardwareCounters as Mock).mockReset();
@@ -516,13 +515,13 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('renders nothing for a row without an id', () => {
-        const { container } = render(<DeviceOperationUtilization perfId={null} />);
+        const { container } = render(<DeviceOperationCounters perfId={null} />);
 
         expect(container).toBeEmptyDOMElement();
     });
 
     it('fetches the row only once the panel is opened', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         expect(useOperationHardwareCounters).not.toHaveBeenCalled();
 
@@ -534,7 +533,7 @@ describe('DeviceOperationUtilization', () => {
 
     it('shows a spinner rather than the panel while the counters load', async () => {
         (useOperationHardwareCounters as Mock).mockReturnValue({ data: undefined, error: null, isLoading: true });
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -549,7 +548,7 @@ describe('DeviceOperationUtilization', () => {
             isLoading: false,
         });
         render(
-            <DeviceOperationUtilization
+            <DeviceOperationCounters
                 perfId={2}
                 isMultiDevice
             />,
@@ -561,7 +560,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('records each opening of the panel as a drilldown, and a close as nothing', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -585,7 +584,7 @@ describe('DeviceOperationUtilization', () => {
     it('opens the panel below a button high in the window, sized to the room under it', async () => {
         const top = 100;
         placeTriggerAt(top);
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -598,7 +597,7 @@ describe('DeviceOperationUtilization', () => {
     it('opens the panel above a button low in the window, sized to the room over it', async () => {
         const top = window.innerHeight - 60;
         placeTriggerAt(top);
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
@@ -607,7 +606,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('closes the dialog of every counter back to the open panel, with focus on the button', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -620,7 +619,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('closes the dialog of every counter from its Close button, leaving the panel open', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
 
         await openPopover(trigger);
@@ -635,7 +634,7 @@ describe('DeviceOperationUtilization', () => {
     // jsdom runs no microtask between a press's listeners, so it cannot show the browser's race, where the dialog
     // leaves Blueprint's overlay stack before the popover's outside-click listener sees the press; this pins its cause.
     it("closes only the dialog on a press of its backdrop, which never reaches the popover's listener", async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
         const trigger = countersTrigger();
         const pressReachedDocument = vi.fn();
 
@@ -651,7 +650,7 @@ describe('DeviceOperationUtilization', () => {
     });
 
     it('reads both tabs from the one fetch it makes on opening', async () => {
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(screen.getByTestId(TEST_IDS.HARDWARE_COUNTER_TRIGGER));
         fireEvent.click(await screen.findByRole('tab', { name: 'Stalls' }));
@@ -668,7 +667,7 @@ describe('DeviceOperationUtilization', () => {
             error: new Error('No performance row 2.'),
             isLoading: false,
         });
-        render(<DeviceOperationUtilization perfId={2} />);
+        render(<DeviceOperationCounters perfId={2} />);
 
         await openPopover(countersTrigger());
 
