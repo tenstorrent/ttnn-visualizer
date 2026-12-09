@@ -7,7 +7,7 @@
  * errors but draw no operation's captured graph, so they read `GET /api/operation-records`, never
  * the whole operations list with every graph and stack trace in it. #2460
  *
- * GraphTree and the Buffers Peak tab still draw from every graph, and still read the whole list.
+ * GraphTree and the Buffers Peak and Allocation sizes tabs still draw from every graph, and still read the whole list.
  */
 
 import '@testing-library/jest-dom/vitest';

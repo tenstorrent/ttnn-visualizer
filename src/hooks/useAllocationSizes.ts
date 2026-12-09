@@ -16,7 +16,10 @@ export interface AllocationSizesState {
     error: AxiosError | null;
 }
 
-/** Every allocation over the run, read from the whole-run queries the other buffer summary tabs share. */
+/**
+ * Every allocation over the run. CBs come from the captured graphs, so this reads the whole operations list, as the
+ * Peak tab does, rather than the records the L1 and DRAM tabs read (#2460).
+ */
 export const useAllocationSizes = (): AllocationSizesState => {
     const operationsQuery = useOperationsList();
     const l1Query = useBuffers(BufferType.L1, false);
