@@ -1039,6 +1039,26 @@ describe('processMemoryAllocations - scope closes', () => {
         expect(after).toMatchObject({ name: 'outer', deviceId: 0 });
     });
 
+    it("keeps a stray end's device off the open op", () => {
+        const allocate = bufferAllocate(StringBufferType.L1, 1024, 1);
+        const graph = [
+            captureStart(),
+            functionStart('outer', 0),
+            functionStart('inner', 1),
+            functionEnd('ttnn.matmul', { aborted: 'true', device_id: 2 }),
+            allocate,
+            functionEnd('inner'),
+            functionEnd('outer'),
+        ];
+
+        const { memoryAllocationList } = processMemoryAllocations(graph);
+
+        expect(memoryAllocationList.find((row) => row.id === allocate.id)).toMatchObject({
+            name: 'inner',
+            deviceId: 1,
+        });
+    });
+
     it('reads outcomes passed in as it reads its own', () => {
         const graph = [
             captureStart(),

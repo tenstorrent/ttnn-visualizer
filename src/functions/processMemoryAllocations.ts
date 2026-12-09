@@ -133,7 +133,9 @@ export function processMemoryAllocations(
         }
         const currentOp = curOpList[curOpList.length - 1];
 
-        if (node.params?.device_id !== undefined && curOpList.length > 1) {
+        // Not from an end: its `device_id` is copied from its own start, and a stray
+        // end closes nothing, so it would give the open op another op's device. #2099
+        if (node.params?.device_id !== undefined && node.node_type !== NodeType.function_end && curOpList.length > 1) {
             curOpList[curOpList.length - 1].deviceId = node.params.device_id;
         }
 
@@ -239,9 +241,6 @@ export function processMemoryAllocations(
         }
 
         if (node.node_type === NodeType.function_end) {
-            // Here rather than ahead of the node, as the tree closes them: the
-            // `device_id` above, copied from this end's own start, must land on
-            // the op it ends, not on its parent.
             scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
         }
 
