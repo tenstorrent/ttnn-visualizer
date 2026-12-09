@@ -2,10 +2,12 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import logging
 import tempfile
 from pathlib import Path
 
 import pytest
+from ttnn_visualizer import views
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 
@@ -235,7 +237,7 @@ def test_cluster_descriptor_quotes_chip_unique_ids_on_the_wire(app, client):
     ],
 )
 def test_a_malformed_descriptor_does_not_quote_its_path(
-    app, client, endpoint, file_name, message
+    app, client, caplog, endpoint, file_name, message
 ):
     # PyYAML's error mark names the file it was reading, which is the server's
     # absolute report path, and hosted users can upload a malformed one (ITSEC-595).
@@ -245,24 +247,39 @@ def test_a_malformed_descriptor_does_not_quote_its_path(
         (report_dir / file_name).write_text("chips: [unclosed\n", encoding="utf-8")
         _register_profiler_instance_with_dir(app, instance_id, report_dir)
 
-        response = client.get(endpoint, query_string={"instanceId": instance_id})
+        with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.views"):
+            response = client.get(endpoint, query_string={"instanceId": instance_id})
 
         assert response.status_code == 400
         assert response.get_json()["error"] == message
         assert tmp not in response.get_data(as_text=True)
+        # The server log keeps the file and PyYAML's line and column for its operator.
+        assert str(report_dir / file_name) in caplog.text
+        assert "line 1, column" in caplog.text
 
 
-def test_an_unreadable_cluster_descriptor_does_not_quote_its_path(app, client):
+def test_an_unreadable_cluster_descriptor_does_not_quote_its_path(
+    app, client, caplog, monkeypatch
+):
+    # A real OS error, which names the file it failed on. A permission bit would not
+    # bite when the suite runs as root, so the route's ``open`` is made to refuse.
     instance_id = "test-unreadable-cluster-descriptor"
     with tempfile.TemporaryDirectory() as tmp:
         report_dir = Path(tmp)
-        (report_dir / "cluster_descriptor.yaml").write_bytes(b"\xff\xfe not utf-8")
+        descriptor = report_dir / "cluster_descriptor.yaml"
+        descriptor.write_text("chips: {}\n", encoding="utf-8")
         _register_profiler_instance_with_dir(app, instance_id, report_dir)
 
-        response = client.get(
-            "/api/cluster-descriptor", query_string={"instanceId": instance_id}
-        )
+        def _refuse(path, *args, **kwargs):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        monkeypatch.setattr(views, "open", _refuse, raising=False)
+        with caplog.at_level(logging.ERROR, logger="ttnn_visualizer.views"):
+            response = client.get(
+                "/api/cluster-descriptor", query_string={"instanceId": instance_id}
+            )
 
         assert response.status_code == 500
         assert response.get_json()["error"] == "Failed to read the cluster descriptor."
         assert tmp not in response.get_data(as_text=True)
+        assert str(descriptor) in caplog.text

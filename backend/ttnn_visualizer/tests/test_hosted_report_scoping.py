@@ -703,6 +703,14 @@ def test_hosted_instance_reports_no_server_paths(hosted_app):
     folder = _upload_profiler(
         client, "mine", [("report/db.sqlite", b"sqlite")]
     ).get_json()["path"]
+    # Every kind set, so redacting only some of them cannot pass as their absence.
+    # Hosted uploads reach all of them: performance and NPE through their own routes.
+    with hosted_app.app_context():
+        row = InstanceTable.query.filter_by(instance_id="mine").first()
+        row.performance_path = "/srv/hosted/performance-reports/run"
+        row.npe_path = "/srv/hosted/npe/trace.json"
+        row.mlir_path = "/srv/hosted/mlir/graph.json"
+        db.session.commit()
 
     payload = client.get(
         "/api/instance", query_string={"instanceId": "mine"}
@@ -710,8 +718,9 @@ def test_hosted_instance_reports_no_server_paths(hosted_app):
 
     assert payload["active_report"]["profiler_name"] == folder
     for key in ("profiler_path", "performance_path", "npe_path", "mlir_path"):
-        assert payload[key] is None
+        assert payload[key] is None, key
     assert str(_profiler_root(hosted_app)) not in json.dumps(payload)
+    assert "/srv/hosted" not in json.dumps(payload)
 
 
 def test_local_instance_still_reports_its_paths(hosted_app):
