@@ -269,18 +269,19 @@ function useDeviceOperationsFullRenderModel(args: {
     // `selectedAddress` — every legend click is one. Memoising also makes the
     // three returned objects stable, without which the `renderNodes`
     // `useCallback` below memoises nothing. #1844
+    const scopeOutcomes = useMemo(
+        () => getScopeOutcomes(deviceOperations, hasRecordedError),
+        [deviceOperations, hasRecordedError],
+    );
+    // Takes the tree's closes, so the snapshots and rows close the scopes it draws.
     const { memoryAllocationList, peakMemoryLoad, cbPressureByOpId, cbFanout } = useMemo(
-        () => processMemoryAllocations(deviceOperations),
-        [deviceOperations],
+        () => processMemoryAllocations(deviceOperations, scopeOutcomes),
+        [deviceOperations, scopeOutcomes],
     );
     // A linear scan per node is quadratic over a graph with one entry per node.
     const memoryDetailsByNodeId = useMemo(
         () => new Map<number, AllocationDetails>(memoryAllocationList.map((data) => [data.id, data])),
         [memoryAllocationList],
-    );
-    const scopeOutcomes = useMemo(
-        () => getScopeOutcomes(deviceOperations, hasRecordedError),
-        [deviceOperations, hasRecordedError],
     );
 
     const formatTensor = useCallback((node: Node) => formatTensorRendering(node, details), [details]);
@@ -798,10 +799,6 @@ const DeviceID = ({ _deviceId, _node }: DeviceIDProps) => {
     // PLO, debugging code
     // return (
     //     <span>
-    //         <span style={{ color: 'yellow' }}>
-    //             (id: {_node.operation?.id}) {_node.operation?.connections.join(',')}
-    //         </span>
-    //         | |
     //         <span style={{ color: 'yellow' }}>
     //             (id: {_node.id}) {_node.connections.join(',')}
     //         </span>

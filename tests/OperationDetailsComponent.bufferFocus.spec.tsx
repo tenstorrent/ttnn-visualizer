@@ -58,7 +58,7 @@ function inputBuffers() {
 
 vi.mock('../src/hooks/useAPI', () => ({
     useGetClusterDescription: () => ({ data: undefined }),
-    useOperationsList: () => ({
+    useOperationRecords: () => ({
         data: [
             buildOperationDescription({ id: 0, name: 'producer', outputs: [inputTensor()] }),
             buildOperationDescription({

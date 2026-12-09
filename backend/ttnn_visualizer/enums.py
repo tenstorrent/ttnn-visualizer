@@ -66,3 +66,14 @@ class StackSourceOrigin(str, enum.Enum):
 class SyncMethod(str, enum.Enum):
     SFTP = "sftp"
     SCP = "scp"
+
+
+class StackedGroupBy(str, enum.Enum):
+    """The groupings tt-perf-report's stacked report accepts, as the SPA sends them.
+
+    Any other value builds the same report under a new cache key (#2333).
+    """
+
+    OPERATION = "operation"
+    MEMORY = "memory"
+    CATEGORY = "category"

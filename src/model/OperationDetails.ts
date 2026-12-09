@@ -12,8 +12,8 @@ import {
     FragmentationEntry,
     Node,
     NodeType,
-    OperationDescription,
     OperationDetailsData,
+    OperationRecord,
     Tensor,
 } from './APIData';
 import { BufferType, StringBufferType } from './BufferType';
@@ -26,11 +26,18 @@ import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySiz
 import { TensorDeallocationReport } from './BufferSummary';
 import { normaliseDeviceId } from '../functions/collapseCbDeviceRows';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
+import { getScopeOutcomes } from '../functions/scopeOutcomes';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
 // trying both can't hand a chunk another region's tensor.
 const L1_REGIONS = [BufferType.L1, BufferType.L1_SMALL] as const;
+
+/** What the model reads of each operation in the list: labels, and tensors to resolve buffer addresses. */
+export type OperationDetailsListEntry = Pick<
+    OperationRecord,
+    'id' | 'name' | 'operationFileIdentifier' | 'inputs' | 'outputs'
+>;
 
 export interface OperationDetailsOptions {
     renderPattern: boolean;
@@ -69,7 +76,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     public tensorListById: Map<number, Tensor> = new Map();
 
-    private operations: OperationDescription[] = [];
+    private operations: OperationDetailsListEntry[] = [];
 
     /**
      * Keyed by address because that is how buffers find their report. Built
@@ -150,7 +157,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     constructor(
         data: OperationDetailsData,
-        operations: OperationDescription[],
+        operations: OperationDetailsListEntry[],
         deallocationReport: TensorDeallocationReport[],
         memoryConfig: {
             l1start: number;
@@ -241,12 +248,18 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         this.tensorListById = byId;
 
         const deviceOpList: DeviceOperationNode[] = [];
+        // By the start's id, not its name: a scope inside one of the same name would
+        // otherwise take what its parent allocated after it closed. #2099
+        const deviceOperationById = new Map<number, DeviceOperation>();
         if (this.device_operations !== null) {
             this.device_operations = this.sortDeviceOperationsByBufferDeallocation(this.device_operations);
+            const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 
-            this.device_operations.forEach((node) => {
+            this.device_operations.forEach((node, index) => {
+                closesByIndex.get(index)?.forEach(() => deviceOpList.pop());
+
                 if (node.node_type === NodeType.function_start) {
-                    this.deviceOperations.push({
+                    const deviceOperation: DeviceOperation = {
                         name: node.params.name,
                         cbList: [],
                         bufferList: [],
@@ -255,19 +268,15 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                         tensor: undefined,
                         events: [],
                         id: node.id,
-                    });
+                    };
+                    this.deviceOperations.push(deviceOperation);
+                    deviceOperationById.set(node.id, deviceOperation);
                     deviceOpList.push(node);
-                }
-                if (node.node_type === NodeType.function_end) {
-                    deviceOpList.pop();
                 }
                 if (node.node_type === NodeType.circular_buffer_allocate) {
                     const deviceOpNode = deviceOpList.at(-1);
                     if (deviceOpNode) {
-                        const deviceOp = this.deviceOperations
-                            .slice()
-                            .reverse()
-                            .find((op) => op.name === deviceOpNode.params.name);
+                        const deviceOp = deviceOperationById.get(deviceOpNode.id);
 
                         if (deviceOp) {
                             // Accept string/number for forward-compat — keep in sync with processMemoryAllocations. #1651 / #1652
@@ -296,10 +305,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                 if (node.node_type === NodeType.buffer_allocate) {
                     const deviceOpNode = deviceOpList.at(-1);
                     if (deviceOpNode) {
-                        const deviceOp = this.deviceOperations
-                            .slice()
-                            .reverse()
-                            .find((op) => op.name === deviceOpNode.params.name);
+                        const deviceOp = deviceOperationById.get(deviceOpNode.id);
 
                         if (deviceOp) {
                             if (node.params.type === StringBufferType.L1) {
@@ -317,10 +323,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                 if (node.node_type === NodeType.tensor) {
                     const deviceOpNode = deviceOpList.at(-1);
                     if (deviceOpNode) {
-                        const deviceOp = this.deviceOperations
-                            .slice()
-                            .reverse()
-                            .find((op) => op.name === deviceOpNode.params.name);
+                        const deviceOp = deviceOperationById.get(deviceOpNode.id);
 
                         if (deviceOp) {
                             deviceOp.tensor = { shape: node.params.shape, id: node.params.tensor_id };
@@ -756,10 +759,9 @@ ${getMemoryAddress(bufferCondensed.address, this.options.showHex)} <br /> ${form
                     return [];
                 });
 
-                // connect end to start
+                // An end takes its start's device, which `processMemoryAllocations` reads.
                 getConnectedNodes(op).forEach((n) => {
                     if (n.node_type === NodeType.function_end) {
-                        n.operation = op;
                         n.params.device_id = op.params.device_id;
                     }
                 });
@@ -824,18 +826,18 @@ ${getMemoryAddress(bufferCondensed.address, this.options.showHex)} <br /> ${form
     }
 
     // Mirrored in `backend/ttnn_visualizer/agent/circular_buffers.py` (`sort_by_buffer_deallocation`). #2218
+    // Scopes close where `getScopeOutcomes` closes them, in each pass's own array. #2099
     // eslint-disable-next-line class-methods-use-this
     sortDeviceOperationsByBufferDeallocation(deviceOperations: Node[]): Node[] {
         const circularBufferDeallocations: Map<number, Node> = new Map();
         const nodes: Node[] = [];
         const opList: Node[] = [];
+        const rawOutcomes = getScopeOutcomes(deviceOperations, false);
 
-        for (const node of deviceOperations) {
+        deviceOperations.forEach((node, index) => {
+            rawOutcomes.closesByIndex.get(index)?.forEach(() => opList.pop());
             if (node.node_type === NodeType.function_start) {
                 opList.push(node);
-            }
-            if (node.node_type === NodeType.function_end) {
-                opList.pop();
             }
             if (node.node_type === NodeType.circular_buffer_deallocate_all) {
                 const opId = opList.length > 0 ? opList[opList.length - 1].id : -1;
@@ -843,16 +845,18 @@ ${getMemoryAddress(bufferCondensed.address, this.options.showHex)} <br /> ${form
             } else {
                 nodes.push(node);
             }
-        }
+        });
+        rawOutcomes.closesAtEnd.forEach(() => opList.pop());
 
+        // Dropping the free-alls leaves the starts and ends as they were but moves
+        // their indices, so this pass takes its own.
+        const keptOutcomes = getScopeOutcomes(nodes, false);
         const sortedNodes: Node[] = [];
         nodes.forEach((node, index) => {
             sortedNodes.push(node);
+            keptOutcomes.closesByIndex.get(index)?.forEach(() => opList.pop());
             if (node.node_type === NodeType.function_start) {
                 opList.push(node);
-            }
-            if (node.node_type === NodeType.function_end) {
-                opList.pop();
             }
             if (node.node_type === NodeType.circular_buffer_allocate) {
                 const nextNode = nodes[index + 1];

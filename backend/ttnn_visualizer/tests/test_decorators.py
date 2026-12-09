@@ -14,6 +14,7 @@ frontend always sends `instanceId`), so we pin it here. The empty-instance
 contract intact.
 """
 
+import logging
 import re
 from http import HTTPStatus
 from unittest.mock import Mock
@@ -104,7 +105,7 @@ def test_profiler_route_returns_404_when_profiler_not_loaded(client, path):
     }
 
 
-def test_profiler_route_returns_404_when_db_file_missing(client, app):
+def test_profiler_route_returns_404_when_db_file_missing(client, app, caplog):
     """When profiler_path points at a missing db.sqlite, surface 404 not 500."""
     with app.app_context():
         existing = InstanceTable.query.filter_by(
@@ -122,14 +123,19 @@ def test_profiler_route_returns_404_when_db_file_missing(client, app):
         )
         db.session.commit()
 
-    response = client.get(
-        "/api/operations",
-        query_string={"instanceId": MISSING_DB_INSTANCE_ID},
-    )
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.queries"):
+        response = client.get(
+            "/api/operations",
+            query_string={"instanceId": MISSING_DB_INSTANCE_ID},
+        )
     assert response.status_code == HTTPStatus.NOT_FOUND
+    # The log is now the only place the path survives, for whoever runs the server.
+    assert "/tmp/pytest-does-not-exist/db.sqlite" in caplog.text
     error_json = response.get_json()
     assert error_json is not None
-    assert error_json["error"].startswith("Database not found at path:")
+    # The path is the server's layout, which a hosted caller must not learn (ITSEC-595).
+    assert error_json["error"] == "Memory report database not found."
+    assert "pytest-does-not-exist" not in response.get_data(as_text=True)
 
 
 # The client caches a memory-report read under the report it asked about, so each

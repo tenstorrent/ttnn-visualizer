@@ -20,6 +20,7 @@ from ttnn_visualizer.utils import (
     get_mlir_path,
     get_npe_path,
     get_report_data_directory,
+    is_loopback_host,
     is_running_in_container,
     is_valid_profiler_ranked_entry,
     parse_bool,
@@ -1301,3 +1302,16 @@ def test_parse_memory_config_reads_an_interleaved_newer_config_as_unsharded():
         "memory_layout": "TensorMemoryLayout::INTERLEAVED",
         "shard_spec": "std::nullopt",
     }
+
+
+@pytest.mark.parametrize("hostname", ["localhost", "LOCALHOST", "127.0.0.1", "::1"])
+def test_is_loopback_host_accepts_names_for_this_machine(hostname):
+    assert is_loopback_host(hostname) is True
+
+
+@pytest.mark.parametrize(
+    "hostname", [None, "", "0.0.0.0", "::", "192.0.2.1", "example.test"]
+)
+def test_is_loopback_host_refuses_anything_reachable_from_elsewhere(hostname):
+    # The wildcard addresses listen everywhere, and a name may resolve anywhere.
+    assert is_loopback_host(hostname) is False

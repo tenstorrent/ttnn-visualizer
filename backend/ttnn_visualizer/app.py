@@ -102,7 +102,6 @@ def _build_spa_client_config(app: Flask) -> dict:
         "BASE_PATH": app.config["BASE_PATH"],
         "MAX_CONTENT_LENGTH": app.config.get("MAX_CONTENT_LENGTH"),
         "TT_METAL_HOME": app.config["TT_METAL_HOME"],
-        "REPORT_DATA_DIRECTORY": str(app.config["REPORT_DATA_DIRECTORY"]),
         "USERNAME": _get_client_username(server_mode),
         # Recomputed rather than read from ``app.config``: ``from_object`` resolves the
         # ``_EventLoggingActive`` descriptor before ``settings_override`` is applied,
@@ -113,9 +112,11 @@ def _build_spa_client_config(app: Flask) -> dict:
         "USAGE_RECORDING_ACTIVE": is_recording_enabled(server_mode),
     }
 
-    # SSH dialog defaults are local-dev convenience only. Never publish
-    # operator-configured paths/ports under SERVER_MODE (same posture as USERNAME).
+    # The report directory and SSH dialog defaults are local-dev convenience only. Never
+    # publish operator-configured paths/ports under SERVER_MODE (same posture as
+    # USERNAME): the page shell reaches every hosted visitor (ITSEC-595).
     if not server_mode:
+        js_config["REPORT_DATA_DIRECTORY"] = str(app.config["REPORT_DATA_DIRECTORY"])
         js_config["SSH_DEFAULT_PORT"] = app.config["SSH_DEFAULT_PORT"]
         js_config["SSH_DEFAULT_MEMORY_REPORT_PATH"] = app.config[
             "SSH_DEFAULT_MEMORY_REPORT_PATH"
@@ -464,7 +465,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--host",
         type=str,
-        help="Host to bind to (default: auto-detected based on environment)",
+        help=(
+            "Host to bind to (default: localhost). Without --server, a host other than "
+            "localhost or a loopback address is replaced with localhost"
+        ),
         default=None,
     )
     parser.add_argument(

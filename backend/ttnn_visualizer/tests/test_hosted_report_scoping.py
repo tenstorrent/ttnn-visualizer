@@ -694,3 +694,43 @@ def test_requests_leaving_a_page_together_share_its_owner_token(monkeypatch, tmp
         HTTPStatus.OK,
         HTTPStatus.OK,
     ]
+
+
+def test_hosted_instance_reports_no_server_paths(hosted_app):
+    # The SPA keys off report names, never these paths, and in hosted mode they would
+    # hand any visitor the server's directory layout (ITSEC-595).
+    client = hosted_app.test_client()
+    folder = _upload_profiler(
+        client, "mine", [("report/db.sqlite", b"sqlite")]
+    ).get_json()["path"]
+    # Every kind set, so redacting only some of them cannot pass as their absence.
+    # Hosted uploads reach all of them: performance and NPE through their own routes.
+    with hosted_app.app_context():
+        row = InstanceTable.query.filter_by(instance_id="mine").first()
+        row.performance_path = "/srv/hosted/performance-reports/run"
+        row.npe_path = "/srv/hosted/npe/trace.json"
+        row.mlir_path = "/srv/hosted/mlir/graph.json"
+        db.session.commit()
+
+    payload = client.get(
+        "/api/instance", query_string={"instanceId": "mine"}
+    ).get_json()
+
+    assert payload["active_report"]["profiler_name"] == folder
+    for key in ("profiler_path", "performance_path", "npe_path", "mlir_path"):
+        assert payload[key] is None, key
+    assert str(_profiler_root(hosted_app)) not in json.dumps(payload)
+    assert "/srv/hosted" not in json.dumps(payload)
+
+
+def test_local_instance_still_reports_its_paths(hosted_app):
+    # Borrowed for its Path-typed upload directory, then switched back to local.
+    hosted_app.config["SERVER_MODE"] = False
+    client = hosted_app.test_client()
+    _upload_profiler(client, "mine", [("report/db.sqlite", b"sqlite")])
+
+    payload = client.get(
+        "/api/instance", query_string={"instanceId": "mine"}
+    ).get_json()
+
+    assert payload["profiler_path"].endswith("db.sqlite")

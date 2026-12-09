@@ -512,6 +512,7 @@ def _assert_scoped_to_rank_zero(payload: Any, path: str) -> None:
     [
         ("/api/operations", {}),
         ("/api/operation-summaries", {}),
+        ("/api/operation-records", {}),
         ("/api/tensors", {}),
         ("/api/devices", {}),
         ("/api/buffers", {}),
@@ -802,6 +803,7 @@ def test_invalid_rank_query_returns_400(app, client, rank, reason):
     [
         ("/api/operations", {}),
         ("/api/operation-summaries", {}),
+        ("/api/operation-records", {}),
         ("/api/tensors", {}),
         ("/api/devices", {}),
         ("/api/buffers", {}),

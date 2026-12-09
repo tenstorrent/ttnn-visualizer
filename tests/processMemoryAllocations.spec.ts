@@ -4,6 +4,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
+import { getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
 import { StringBufferType } from '../src/model/BufferType';
 
@@ -21,7 +22,6 @@ function mkNode<T extends Partial<Node>>(node: T): Node {
         connections: [],
         inputs: [],
         outputs: [],
-        stacking_level: 0,
         ...node,
     } as Node;
 }
@@ -33,17 +33,18 @@ function captureStart(): Node {
     } as unknown as Partial<Node>);
 }
 
-function functionStart(name: string, deviceId: number | undefined = 0): Node {
+function functionStart(name: string, deviceId: number | undefined = 0, stackingLevel?: number): Node {
     return mkNode({
         node_type: NodeType.function_start,
         params: { name, device_id: deviceId },
+        ...(stackingLevel !== undefined && { stacking_level: stackingLevel }),
     } as unknown as Partial<Node>);
 }
 
-function functionEnd(name: string): Node {
+function functionEnd(name: string, params: { aborted?: string; abort_reason?: string; device_id?: number } = {}): Node {
     return mkNode({
         node_type: NodeType.function_end,
-        params: { name },
+        params: { name, ...params },
     } as unknown as Partial<Node>);
 }
 
@@ -935,5 +936,123 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         expect(peakMemoryLoad).toBe(4096 + 2048);
         expect(snap.allocations.map((cb) => cb.deviceCount)).toEqual([1, 1]);
         expect(snap.byCore).toEqual({ '0,0': 6144, '1,0': 6144 });
+    });
+});
+
+// Scopes close where `getScopeOutcomes` closes them, not on every `function_end`. #2099
+describe('processMemoryAllocations - scope closes', () => {
+    const CORE = '{[(x=0,y=0) - (x=0,y=0)]}';
+    const allocatedBy = (node: Node) => (node.params as unknown as Record<string, unknown>).allocateOperationId;
+
+    beforeEach(() => {
+        nextId = 0;
+        nextCbAddress = 0x1000;
+    });
+
+    it('closes a scope at its aborted end, so a later CB has no op', () => {
+        const conv = functionStart('Conv2d');
+        const after = cbAllocate(CORE, 2048);
+        const graph = [captureStart(), conv, cbAllocate(CORE, 1024), functionEnd('Conv2d', { aborted: 'true' }), after];
+
+        const { cbPressureByOpId } = processMemoryAllocations(graph);
+
+        expect(cbPressureByOpId.get(conv.id)?.allocations.map((cb) => cb.size)).toEqual([1024]);
+        expect(allocatedBy(after)).toBeUndefined();
+    });
+
+    it('closes a scope left open at its enclosing end, snapshotting it', () => {
+        const model = functionStart('ttnn.model');
+        const outer = functionStart('ttnn.conv2d');
+        const inner = functionStart('Conv2d');
+        const outerEnd = functionEnd('ttnn.conv2d');
+        const graph = [captureStart(), model, outer, inner, cbAllocate(CORE, 4096), outerEnd];
+
+        const { cbPressureByOpId, memoryAllocationList } = processMemoryAllocations(graph);
+
+        expect(cbPressureByOpId.get(inner.id)?.allocations.map((cb) => cb.allocateOperationId)).toEqual([inner.id]);
+        // The enclosing end closed both, so its row belongs to their parent.
+        expect(memoryAllocationList.find((row) => row.id === outerEnd.id)?.name).toBe('ttnn.model');
+    });
+
+    it('lets a stray end close nothing, so the open scope keeps its CBs', () => {
+        const conv = functionStart('Conv2d');
+        const cb = cbAllocate(CORE, 2048);
+        const graph = [
+            captureStart(),
+            conv,
+            functionEnd('ttnn.matmul', { aborted: 'true' }),
+            cb,
+            functionEnd('Conv2d'),
+        ];
+
+        const { cbPressureByOpId } = processMemoryAllocations(graph);
+
+        expect(allocatedBy(cb)).toBe(conv.id);
+        expect(cbPressureByOpId.get(conv.id)?.allocations).toHaveLength(1);
+    });
+
+    it('closes both crossed scopes at the outer end', () => {
+        const cb = cbAllocate(CORE, 2048);
+        const graph = [captureStart(), functionStart('A'), functionStart('B'), functionEnd('A'), cb, functionEnd('B')];
+
+        processMemoryAllocations(graph);
+
+        expect(allocatedBy(cb)).toBeUndefined();
+    });
+
+    it('snapshots a scope still open at the end of the graph', () => {
+        const matmul = functionStart('Matmul');
+        const graph = [captureStart(), matmul, cbAllocate(CORE, 4096)];
+
+        const { cbPressureByOpId } = processMemoryAllocations(graph);
+
+        expect(cbPressureByOpId.get(matmul.id)?.maxBytes).toBe(4096);
+    });
+
+    it('closes a scope left open at a sibling start by stacking level', () => {
+        const matmul = functionStart('Matmul', 0, 1);
+        const untilize = functionStart('Untilize', 0, 1);
+        const untilizeCb = cbAllocate(CORE, 2048);
+        const graph = [captureStart(), matmul, cbAllocate(CORE, 4096), untilize, untilizeCb, functionEnd('Untilize')];
+
+        const { cbPressureByOpId } = processMemoryAllocations(graph);
+
+        expect(cbPressureByOpId.get(matmul.id)?.allocations.map((cb) => cb.size)).toEqual([4096]);
+        expect(allocatedBy(untilizeCb)).toBe(untilize.id);
+    });
+
+    it("keeps a stray end's device off the open op", () => {
+        const allocate = bufferAllocate(StringBufferType.L1, 1024, 1);
+        const graph = [
+            captureStart(),
+            functionStart('outer', 0),
+            functionStart('inner', 1),
+            functionEnd('ttnn.matmul', { aborted: 'true', device_id: 2 }),
+            allocate,
+            functionEnd('inner'),
+            functionEnd('outer'),
+        ];
+
+        const { memoryAllocationList } = processMemoryAllocations(graph);
+
+        expect(memoryAllocationList.find((row) => row.id === allocate.id)).toMatchObject({
+            name: 'inner',
+            deviceId: 1,
+        });
+    });
+
+    it('reads outcomes passed in as it reads its own', () => {
+        const graph = [
+            captureStart(),
+            functionStart('ttnn.conv2d'),
+            functionStart('Conv2d'),
+            cbAllocate(CORE, 4096),
+            functionEnd('ttnn.conv2d'),
+        ];
+
+        const own = processMemoryAllocations(structuredClone(graph));
+        const passed = processMemoryAllocations(structuredClone(graph), getScopeOutcomes(graph, true));
+
+        expect(passed).toEqual(own);
     });
 });
