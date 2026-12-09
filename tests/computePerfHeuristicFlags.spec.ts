@@ -307,7 +307,9 @@ describe('annotatePerfHeuristicFlags', () => {
             PerfHeuristicFlag.UNDERUTILISED_CORES,
         ]);
         expect(annotated.heuristicFlagDetails?.[PerfHeuristicFlag.DRAM_BOUND]).toBe('Bound: DRAM');
-        expect(annotated.heuristicFlagDetails?.[PerfHeuristicFlag.LOW_UTILISATION]).toMatch(/Core utilisation:/);
+        expect(annotated.heuristicFlagDetails?.[PerfHeuristicFlag.LOW_UTILISATION]).toMatch(
+            /Performance-model utilisation:/,
+        );
         expect(annotated.heuristicFlagDetails?.[PerfHeuristicFlag.UNDERUTILISED_CORES]).toBe('Cores: 8 / 64');
     });
 
@@ -375,7 +377,7 @@ describe('annotatePerfHeuristicFlags', () => {
         );
 
         it('says the ideal time is less reliable on an unmodelled op', () => {
-            expect(getDetail(BoundAnalysis.NONE)).toMatch(/^Core utilisation: .+\. /);
+            expect(getDetail(BoundAnalysis.NONE)).toMatch(/^Performance-model utilisation: .+\. /);
             expect(getDetail(BoundAnalysis.NONE)).toContain(LOW_UTILISATION_UNMODELLED_NOTE);
         });
 

@@ -5,6 +5,7 @@
 import { BoundAnalysis, BoundType, RepeatCacheOutcome } from '../definitions/PerfTable';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { PERF_HEURISTIC_THRESHOLDS, PerfHeuristicFlag } from '../definitions/PerfHeuristics';
+import { MODEL_UTILIZATION_FLAG_LABEL } from '../definitions/FigureSources';
 import { OpType } from '../definitions/Performance';
 import getCoreUtilization from './getCoreUtilization';
 import isUnmodelledIdealTime from './isUnmodelledIdealTime';
@@ -120,7 +121,7 @@ function evaluateRowHeuristics(row: TypedPerfTableRow, maxCores: number): RowHeu
 
     if (utilisation !== null && utilisation > 0 && utilisation < LOW_CORE_UTILISATION_RATIO) {
         flags.push(PerfHeuristicFlag.LOW_UTILISATION);
-        const utilisationDetail = `Core utilisation: ${formatPercentage(utilisation * 100)}`;
+        const utilisationDetail = `${MODEL_UTILIZATION_FLAG_LABEL}: ${formatPercentage(utilisation * 100)}`;
 
         details[PerfHeuristicFlag.LOW_UTILISATION] =
             row.bound_analysis === BoundAnalysis.NONE

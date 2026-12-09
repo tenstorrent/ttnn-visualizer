@@ -4,6 +4,7 @@
 
 import { Annotations, Config, HoverLabel, Layout, LayoutAxis } from 'plotly.js';
 import { cssVar } from '../functions/colour';
+import { MODEL_UTILIZATION_TITLE } from './FigureSources';
 
 export const L1RenderConfiguration: PlotConfiguration = {
     height: 110,
@@ -283,7 +284,7 @@ export const L1_SMALL_MARKER_COLOR: string = '#FF0000';
 export const L1_START_MARKER_COLOR: string = '#8EF32F';
 
 export const getDeviceUtilizationAxisConfig = (maxValue: number): AxisConfig => ({
-    title: { text: 'Utilization (%)' },
+    title: { text: `${MODEL_UTILIZATION_TITLE} (%)` },
     tickformat: '.0%',
     hoverformat: '.2%',
     range: [0, Math.max(1.1, maxValue * 1.1)], // Using 1.1 because otherwise the top end tick label can get cut off

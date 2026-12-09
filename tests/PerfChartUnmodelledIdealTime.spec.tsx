@@ -63,8 +63,16 @@ type OpUtilisationChart = typeof PerfCoreCountUtilizationChart;
 
 // Both charts that plot utilisation per op gate the merged-devices notice on a known utilisation.
 const OP_UTILISATION_CHARTS: [string, OpUtilisationChart, PerfChartId][] = [
-    ['Core Count + Utilization', PerfCoreCountUtilizationChart, PerfChartId.MatmulCoreCountUtilization],
-    ['Kernel Duration + Utilization', PerfOperationKernelUtilizationChart, PerfChartId.MatmulKernelDurationUtilization],
+    [
+        'Core Count + Performance-Model Utilization',
+        PerfCoreCountUtilizationChart,
+        PerfChartId.MatmulCoreCountUtilization,
+    ],
+    [
+        'Kernel Duration + Performance-Model Utilization',
+        PerfOperationKernelUtilizationChart,
+        PerfChartId.MatmulKernelDurationUtilization,
+    ],
 ];
 
 const renderWithDevicesMerged = (Chart: OpUtilisationChart, chartId: PerfChartId, rows: TypedPerfTableRow[]) =>
@@ -84,7 +92,7 @@ afterEach(() => {
 });
 
 describe('utilisation charts', () => {
-    it('leave an unknown utilisation out of Core Count + Utilization, against its own op', () => {
+    it('leave an unknown utilisation out of Core Count + Performance-Model Utilization, against its own op', () => {
         render(
             <TestProviders>
                 <PerfCoreCountUtilizationChart
@@ -102,7 +110,7 @@ describe('utilisation charts', () => {
         expect(layout().yaxis2?.range).toEqual([0, 1.1]);
     });
 
-    it('leave an unknown utilisation out of Kernel Duration + Utilization, against its own op', () => {
+    it('leave an unknown utilisation out of Kernel Duration + Performance-Model Utilization, against its own op', () => {
         render(
             <TestProviders>
                 <PerfOperationKernelUtilizationChart
@@ -119,7 +127,7 @@ describe('utilisation charts', () => {
         expect(markersOnY2()).toMatchObject([{ ...ISOLATED_MARKERS, y: [0.5], yaxis: 'y2' }]);
     });
 
-    it('leave an unknown utilisation out of Utilization vs Kernel Duration', () => {
+    it('leave an unknown utilisation out of Performance-Model Utilization vs Kernel Duration', () => {
         render(
             <TestProviders>
                 <PerfKernelDurationUtilizationChart
@@ -136,7 +144,7 @@ describe('utilisation charts', () => {
         expect(layout().yaxis?.range).toEqual([0, 1.1]);
     });
 
-    it('size the Utilization vs Kernel Duration axis to the largest utilisation of every report', () => {
+    it('size the Performance-Model Utilization vs Kernel Duration axis to the largest utilisation of every report', () => {
         render(
             <TestProviders>
                 <PerfKernelDurationUtilizationChart
@@ -151,7 +159,7 @@ describe('utilisation charts', () => {
         expect(layout().yaxis?.range?.[1]).toBeCloseTo(2.2);
     });
 
-    it('name each Utilization vs Kernel Duration trace after its report', () => {
+    it('name each Performance-Model Utilization vs Kernel Duration trace after its report', () => {
         render(
             <TestProviders initialAtomValues={NAMED_REPORTS}>
                 <PerfKernelDurationUtilizationChart
@@ -324,7 +332,7 @@ describe('bar and line charts', () => {
 
     it.each<[string, (datasets: TypedPerfTableRow[][]) => ReactElement]>([
         [
-            'Core Count + Utilization',
+            'Core Count + Performance-Model Utilization',
             (datasets) => (
                 <PerfCoreCountUtilizationChart
                     datasets={datasets}
@@ -334,7 +342,7 @@ describe('bar and line charts', () => {
             ),
         ],
         [
-            'Kernel Duration + Utilization',
+            'Kernel Duration + Performance-Model Utilization',
             (datasets) => (
                 <PerfOperationKernelUtilizationChart
                     datasets={datasets}

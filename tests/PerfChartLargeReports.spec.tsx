@@ -79,7 +79,7 @@ const BAR_CHARTS: BarChartCase[] = [
         renderChart: (datasets) => <PerfDeviceKernelRuntimeChart datasets={datasets} />,
     },
     {
-        name: 'Core Count + Utilization',
+        name: 'Core Count + Performance-Model Utilization',
         summary: OperationBinSummary.LOWEST,
         standoutBarValue: STANDOUT_CORES,
         standoutLineValue: STANDOUT_UTILISATION,
@@ -104,7 +104,7 @@ const BAR_CHARTS: BarChartCase[] = [
         ),
     },
     {
-        name: 'Device Kernel Duration + Utilization',
+        name: 'Device Kernel Duration + Performance-Model Utilization',
         summary: OperationBinSummary.HIGHEST,
         standoutBarValue: STANDOUT_DEVICE_TIME_NS,
         standoutLineValue: STANDOUT_UTILISATION,
@@ -289,7 +289,7 @@ describe('Marker scatter charts on a large report', () => {
             renderChart: (datasets) => <PerfDeviceKernelDurationChart datasets={datasets} />,
         },
         {
-            name: 'Utilization vs Device Kernel Duration',
+            name: 'Performance-Model Utilization vs Device Kernel Duration',
             renderChart: (datasets) => (
                 <PerfKernelDurationUtilizationChart
                     datasets={datasets}

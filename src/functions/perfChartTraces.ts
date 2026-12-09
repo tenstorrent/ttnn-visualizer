@@ -5,6 +5,7 @@
 import type { PlotData } from 'plotly.js';
 import { TypedPerfTableRow } from '../model/PerfTable';
 import { getPrimaryDataColours, getSecondaryDataColours } from '../definitions/PerformancePlotColours';
+import { MODEL_UTILIZATION_LABEL } from '../definitions/FigureSources';
 import {
     OperationBinSummary,
     PERF_CHART_LINE_BIN_SUMMARY,
@@ -191,7 +192,7 @@ export const buildUtilisationTraces = (
     reportLabels: ReportLabels,
 ): SecondaryLineTraces =>
     buildSecondaryLineTraces(datasets, (row) => getCoreUtilization(row, maxCores), {
-        valueHoverTemplate: 'Utilization: %{y}',
+        valueHoverTemplate: `${MODEL_UTILIZATION_LABEL}: %{y}`,
         yaxis: 'y2',
         ...reportLabels,
     });

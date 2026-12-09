@@ -210,7 +210,7 @@ describe('getChartOperationsPerColumn', () => {
 });
 
 describe('buildUtilisationTraces', () => {
-    it("plots each row's core utilisation against maxCores, on the second axis", () => {
+    it("plots each row's performance-model utilization against maxCores, on the second axis", () => {
         // 5 µs of a 10 µs op on 64 cores, with 128 available.
         const row = { pm_ideal_ns: 5_000, device_time: 10, cores: 64, available_cores: null } as TypedPerfTableRow;
 
@@ -219,7 +219,8 @@ describe('buildUtilisationTraces', () => {
                 {
                     y: [1, 1],
                     yaxis: 'y2',
-                    hovertemplate: '<b>%{data.name}</b><br />Operation: %{x}<br />Utilization: %{y}<extra></extra>',
+                    hovertemplate:
+                        '<b>%{data.name}</b><br />Operation: %{x}<br />Performance-model utilization: %{y}<extra></extra>',
                 },
             ],
             maxValue: 1,
