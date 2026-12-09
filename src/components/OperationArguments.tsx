@@ -5,11 +5,11 @@
 import 'styles/components/OperationArguments.scss';
 import { ScrollToOptions } from '@tanstack/react-virtual';
 import { useRef } from 'react';
-import { OperationDescription } from '../model/APIData';
+import { OperationRecord } from '../model/APIData';
 import TensorArgument from './TensorArgument';
 
 interface OperationArgumentsProps {
-    operation: OperationDescription;
+    operation: Pick<OperationRecord, 'id' | 'arguments'>;
     operationIndex?: number;
     onCollapseTensor?: (index: number, { align, behavior }: ScrollToOptions) => void;
 }

@@ -5,7 +5,7 @@
 import classNames from 'classnames';
 import { Link } from 'react-router';
 import { useAtomValue } from 'jotai';
-import { OperationDescription, Tensor } from '../model/APIData';
+import { OperationRecord, Tensor } from '../model/APIData';
 import { getMemoryAddress } from '../functions/math';
 import { toReadableShape, toReadableType } from '../functions/formatting';
 import ROUTES from '../definitions/Routes';
@@ -21,7 +21,7 @@ import { showHexAtom } from '../store/app';
 
 interface BufferDetailsProps {
     tensor: Tensor;
-    operations: OperationDescription[];
+    operations: OperationRecord[];
     className?: string;
 }
 

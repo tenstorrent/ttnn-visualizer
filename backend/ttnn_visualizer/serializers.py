@@ -158,9 +158,7 @@ def serialize_operations(
 
     errors_by_operation = select_errors_by_operation(error_records, operations)
 
-    arguments_dict = defaultdict(list)
-    for argument in operation_arguments:
-        arguments_dict[argument.operation_id].append(argument)
+    arguments_dict = _operation_arguments_by_id(operation_arguments)
 
     inputs_dict, outputs_dict = serialize_inputs_outputs(
         inputs, outputs, producers_consumers, tensors_dict
@@ -168,35 +166,54 @@ def serialize_operations(
 
     results = []
     for operation in operations:
-        inputs = inputs_dict[operation.operation_id]
-        outputs = outputs_dict[operation.operation_id]
-        arguments = [a.to_dict() for a in arguments_dict[operation.operation_id]]
-        operation_data = operation.to_dict()
-        operation_data["id"] = operation.operation_id
-        operation_device_operations = _device_ops_for_operation(
-            device_operations_dict, operation
+        record = _operation_record(
+            operation, arguments_dict, inputs_dict, outputs_dict, errors_by_operation
         )
-        id = operation_data.pop("operation_id", None)
-
-        error = errors_by_operation.get(error_key(operation))
-        error_data = error.to_nested_dict() if error else None
-
         results.append(
             {
-                **operation_data,
-                "id": id,
+                **record["operation"],
                 "stack_trace": _stack_trace_for_operation(stack_traces_dict, operation),
                 "stack_trace_source_file_id": _stack_trace_source_file_id_for_operation(
                     stack_trace_source_file_ids_dict, operation
                 ),
-                "device_operations": operation_device_operations,
-                "arguments": arguments,
-                "inputs": inputs,
-                "outputs": outputs,
-                "error": error_data,
+                "device_operations": _device_ops_for_operation(
+                    device_operations_dict, operation
+                ),
+                **record["details"],
             }
         )
     return results
+
+
+def _operation_arguments_by_id(operation_arguments) -> DefaultDict[int, list]:
+    arguments_dict: DefaultDict[int, list] = defaultdict(list)
+    for argument in operation_arguments:
+        arguments_dict[argument.operation_id].append(argument)
+    return arguments_dict
+
+
+def _operation_record(
+    operation, arguments_dict, inputs_dict, outputs_dict, errors_by_operation
+) -> Dict[str, Dict[str, object]]:
+    """What `GET /operations` and `GET /operation-records` both send of an operation,
+    split around where the full list puts its trace and graph so its key order holds:
+    `operation` (its columns, with `id`) before them and `details` (arguments, tensors
+    and error) after."""
+    operation_data = operation.to_dict()
+    operation_data.pop("operation_id", None)
+    operation_data["id"] = operation.operation_id
+
+    error = errors_by_operation.get(error_key(operation))
+
+    return {
+        "operation": operation_data,
+        "details": {
+            "arguments": [a.to_dict() for a in arguments_dict[operation.operation_id]],
+            "inputs": inputs_dict[operation.operation_id],
+            "outputs": outputs_dict[operation.operation_id],
+            "error": error.to_nested_dict() if error else None,
+        },
+    }
 
 
 TraceSummary = Tuple[Optional[Dict[str, object]], Optional[int]]
@@ -251,6 +268,56 @@ def serialize_operation_summaries(
                 "stack_trace_source_file_id": source_file_id,
                 **graph,
                 "has_error": error_key(operation) in errors_by_operation,
+            }
+        )
+    return {
+        "operations": results,
+        "next_cursor": None,
+        "has_more": False,
+        "total_count": len(results),
+    }
+
+
+def serialize_operation_records(
+    inputs,
+    operation_arguments,
+    operations: Iterable[Operation],
+    outputs,
+    tensors,
+    producers_consumers,
+    trace_summaries_by_key: Mapping[Tuple[int, int], TraceSummary],
+    error_records: Iterable[ErrorRecord],
+) -> Dict[str, object]:
+    """`GET /api/operation-records`: `GET /operations` without the captured graph and
+    stack trace text. #2460
+
+    Each operation is the full list's item with `device_operations` and `stack_trace`
+    dropped and the summaries' `call_site` added, chosen at its rank and else at rank 0
+    as the full list chooses its trace. The envelope is #1574's paginated one, sent as a
+    single page, as `serialize_operation_summaries` sends it.
+    """
+    operations = list(operations)
+    tensors_dict = {(t.tensor_id, t.rank): t for t in tensors}
+    errors_by_operation = select_errors_by_operation(error_records, operations)
+    arguments_dict = _operation_arguments_by_id(operation_arguments)
+    inputs_dict, outputs_dict = serialize_inputs_outputs(
+        inputs, outputs, producers_consumers, tensors_dict
+    )
+
+    results = []
+    for operation in operations:
+        record = _operation_record(
+            operation, arguments_dict, inputs_dict, outputs_dict, errors_by_operation
+        )
+        site, source_file_id = _for_operation(
+            trace_summaries_by_key, operation, _EMPTY_TRACE_SUMMARY
+        )
+        results.append(
+            {
+                **record["operation"],
+                "call_site": site,
+                "stack_trace_source_file_id": source_file_id,
+                **record["details"],
             }
         )
     return {

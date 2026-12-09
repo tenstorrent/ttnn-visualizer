@@ -8,10 +8,12 @@ import { DEVICE_TIME_SHARE_SUFFIX } from '../definitions/Performance';
 import { formatSize } from '../functions/math';
 import { formatDeviceTimeShare, getCoreColour, getOpToOpGapColour } from '../functions/perfFunctions';
 import { useGetDeviceOperationListPerfByOpId } from '../hooks/useAPI';
-import { OperationDescription } from '../model/APIData';
+import { OperationRecord } from '../model/APIData';
 
 interface OperationListPerfDataProps {
-    operation: OperationDescription;
+    operation: Pick<OperationRecord, 'id'>;
+    /** The operation's device operations by name, shown when the linked report has no rows for them. */
+    deviceOperationNames: string[];
     /** The linked report's device time, which each device operation's share divides by. */
     totalDeviceTimeUs: number;
 }
@@ -37,7 +39,7 @@ const DeviceTimeShare = ({ deviceTimeUs, totalDeviceTimeUs }: DeviceTimeSharePro
     );
 };
 
-const OperationListPerfData = ({ operation, totalDeviceTimeUs }: OperationListPerfDataProps) => {
+const OperationListPerfData = ({ operation, deviceOperationNames, totalDeviceTimeUs }: OperationListPerfDataProps) => {
     // Grouped by op id rather than scanned, because this renders once per row of
     // a virtualised list and a filter over the whole match is O(rows) per row.
     const perfDataByOpId = useGetDeviceOperationListPerfByOpId();
@@ -89,9 +91,9 @@ const OperationListPerfData = ({ operation, totalDeviceTimeUs }: OperationListPe
                         </Fragment>
                     );
                 })}
-            {perfDeviceOperations.length === 0 && operation.deviceOperationNameList.length > 0 && (
+            {perfDeviceOperations.length === 0 && deviceOperationNames.length > 0 && (
                 <div>
-                    {operation.deviceOperationNameList.map((op: string, index) => {
+                    {deviceOperationNames.map((op: string, index) => {
                         return (
                             <div key={`${operation.id}-${op}-${index}`}>
                                 <strong>{op}</strong>
