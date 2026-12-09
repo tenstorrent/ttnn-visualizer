@@ -1219,8 +1219,9 @@ def operation_failure_fields(
                 withheld.append(
                     f"circular_buffers leaves out {unlisted} circular "
                     f"{unlisted_buffers} missing from their device operation's "
-                    "snapshot, as a graph cut off mid-launch or a launch whose buffers "
-                    "run in two batches leaves them, so "
+                    "snapshot, as a later launch freeing a failed launch's buffers, "
+                    "a launch whose buffers run in two batches or a graph cut off "
+                    "mid-launch leaves them, so "
                     "circular_buffer_count and device_operation_count leave them out "
                     "and their bytes per core are unknown"
                 )

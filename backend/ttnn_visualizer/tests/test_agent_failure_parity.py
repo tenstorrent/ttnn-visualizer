@@ -986,6 +986,70 @@ def _curated_cb_graphs() -> List[List[object]]:
         .cb("300", device_id="\x1c1")
         .end()
         .nodes,
+        *_curated_scope_graphs(),
+    ]
+
+
+def _curated_scope_graphs() -> List[List[object]]:
+    """Each place a scope closes other than at its own end, and an end that closes
+    none: the walks close scopes where `scope_closes` does. #2099"""
+    return [
+        # An aborted end closes its scope: the buffer after it has no owner.
+        CapturedGraph()
+        .start("Conv2d")
+        .free_all()
+        .cb()
+        .end("Conv2d", aborted="true")
+        .cb("200")
+        .nodes,
+        # A scope left open closes at its enclosing end and takes its own buffers.
+        CapturedGraph()
+        .start("ttnn.conv2d")
+        .start("Conv2d")
+        .free_all()
+        .cb()
+        .end("ttnn.conv2d")
+        .nodes,
+        # A stray end closes nothing, so the open scope keeps what follows.
+        CapturedGraph()
+        .start("Conv2d")
+        .end("ttnn.matmul", aborted="true")
+        .free_all()
+        .cb()
+        .end("Conv2d")
+        .nodes,
+        # Crossed ends: the outer end closes both, and the inner end closes nothing.
+        CapturedGraph()
+        .start("A")
+        .start("B")
+        .free_all()
+        .cb()
+        .end("A")
+        .cb("200")
+        .end("B")
+        .nodes,
+        # Cut off after a launch's buffers: its scope closes at the graph's end.
+        CapturedGraph().start("ttnn::matmul").start("Matmul").free_all().cb().nodes,
+        # A sibling at the same stacking level closes the one a failed launch left open.
+        CapturedGraph()
+        .start("Matmul", stacking_level=1)
+        .free_all()
+        .cb()
+        .start("Untilize", stacking_level=1)
+        .free_all()
+        .cb("200")
+        .end("Untilize")
+        .nodes,
+        # What is live when a scope left open closes is a later launch's, not its own.
+        CapturedGraph()
+        .start("Matmul")
+        .free_all()
+        .cb()
+        .start("Untilize")
+        .free_all()
+        .cb("200")
+        .end("Untilize")
+        .nodes,
     ]
 
 
@@ -1109,6 +1173,30 @@ def _curated_order_graphs() -> List[List[object]]:
         .end()
         .capture_end()
         .nodes,
+        # A stray end closes nothing, so the free-all stays with its scope's buffers.
+        CapturedGraph()
+        .start("Conv2d")
+        .free_all()
+        .end("ttnn.matmul", aborted="true")
+        .cb()
+        .tensor()
+        .end("Conv2d")
+        .nodes,
+        # A scope left open does not carry into the second pass: the buffer before any
+        # scope keys the free-all outside every scope.
+        CapturedGraph().free_all().cb().tensor().start("Matmul").cb("200").nodes,
+        # The enclosing end closes the scope left open, so the free-all after it is
+        # the enclosing scope's.
+        CapturedGraph()
+        .start("ttnn.model")
+        .start("ttnn.conv2d")
+        .start("Conv2d")
+        .end("ttnn.conv2d")
+        .free_all()
+        .cb()
+        .end("ttnn.model")
+        .nodes,
+        *_curated_scope_graphs(),
     ]
 
 
@@ -1250,12 +1338,14 @@ def test_the_golden_exercises_every_branch():
         )
     )
     # Snapshots taken at a free-all and at a scope's end, and a graph with several.
+    # Each prefix also closes the scopes it leaves open, which snapshots them at its
+    # last node, whatever that is, so only these two are required. #2099
     taken_at = {
         case["nodes"][next_id]["node_type"]
         for case in golden["circularBuffers"]
         for next_id in _snapshot_triggers(case["nodes"])
     }
-    assert taken_at == {"circular_buffer_deallocate_all", "function_end"}
+    assert {"circular_buffer_deallocate_all", "function_end"} <= taken_at
     assert any(len(case["snapshots"]) > 1 for case in golden["circularBuffers"])
     # The sort moves a free, follows two runs with one, and drops one.
     orders = [case["order"] for case in golden["deviceOperationOrder"]]

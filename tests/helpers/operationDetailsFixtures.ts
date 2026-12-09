@@ -110,6 +110,6 @@ export const createNodeFactory = () => {
 
     return <T extends Partial<Node>>(node: T): Node => {
         nextId += 1;
-        return { id: nextId, connections: [], inputs: [], outputs: [], stacking_level: 0, ...node } as Node;
+        return { id: nextId, connections: [], inputs: [], outputs: [], ...node } as Node;
     };
 };
