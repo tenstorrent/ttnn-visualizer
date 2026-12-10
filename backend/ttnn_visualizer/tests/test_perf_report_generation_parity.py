@@ -233,10 +233,22 @@ def test_generation_matches_golden(tmp_path):
 
 
 @pytest.mark.parametrize("options_name", ["route", "agent"])
+@pytest.mark.parametrize(
+    "case, answer",
+    [
+        pytest.param("smoke", "report", id="smoke"),
+        # Small enough for the report's own line count to decide: it refuses a
+        # header-only CSV and skips the stacked report of one row.
+        pytest.param("one-row", "report", id="one-row"),
+        pytest.param("header-only", "error", id="header-only"),
+    ],
+)
 @pytest.mark.parametrize("start", MARKED_STARTS)
-def test_a_byte_order_mark_changes_no_report(tmp_path, start, options_name):
+def test_a_byte_order_mark_changes_no_report(
+    tmp_path, start, case, answer, options_name
+):
     """pandas reads past the mark, and so must the report's own reads of the CSV. #2473"""
-    text = _smoke().encode()
+    text = _CASES[case]().encode()
     contents = {
         "unmarked": start.removeprefix(codecs.BOM_UTF8) + text,
         "marked": start + text,
@@ -248,7 +260,7 @@ def test_a_byte_order_mark_changes_no_report(tmp_path, start, options_name):
         csv_path.write_bytes(content)
         reports[name] = _generated(csv_path, _OPTIONS[options_name])
 
-    assert "report" in reports["unmarked"]
+    assert answer in reports["unmarked"]
     assert reports["marked"] == reports["unmarked"]
 
 
