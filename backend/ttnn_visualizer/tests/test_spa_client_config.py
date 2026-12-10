@@ -141,15 +141,11 @@ def test_the_usage_recording_state_is_published_under_both_postures(
 
 def test_build_spa_client_config_includes_ssh_defaults_when_not_server_mode():
     app = _FakeApp(
-        {
-            "SERVER_MODE": False,
-            "BASE_PATH": "/",
-            "TT_METAL_HOME": "/metal",
-            "REPORT_DATA_DIRECTORY": "/reports",
-            "SSH_DEFAULT_PORT": 45985,
-            "SSH_DEFAULT_MEMORY_REPORT_PATH": "/mem",
-            "SSH_DEFAULT_PERFORMANCE_PATH": "/perf",
-        }
+        _shell_settings(
+            SSH_DEFAULT_PORT=45985,
+            SSH_DEFAULT_MEMORY_REPORT_PATH="/mem",
+            SSH_DEFAULT_PERFORMANCE_PATH="/perf",
+        )
     )
 
     config = _build_spa_client_config(app)
@@ -163,15 +159,12 @@ def test_build_spa_client_config_includes_ssh_defaults_when_not_server_mode():
 
 def test_build_spa_client_config_omits_ssh_defaults_under_server_mode():
     app = _FakeApp(
-        {
-            "SERVER_MODE": True,
-            "BASE_PATH": "/",
-            "TT_METAL_HOME": "/metal",
-            "REPORT_DATA_DIRECTORY": "/reports",
-            "SSH_DEFAULT_PORT": 45985,
-            "SSH_DEFAULT_MEMORY_REPORT_PATH": "/secret/home/reports",
-            "SSH_DEFAULT_PERFORMANCE_PATH": "/secret/home/perf",
-        }
+        _shell_settings(
+            SERVER_MODE=True,
+            SSH_DEFAULT_PORT=45985,
+            SSH_DEFAULT_MEMORY_REPORT_PATH="/secret/home/reports",
+            SSH_DEFAULT_PERFORMANCE_PATH="/secret/home/perf",
+        )
     )
 
     config = _build_spa_client_config(app)
@@ -186,15 +179,7 @@ def test_build_spa_client_config_omits_ssh_defaults_under_server_mode():
 
 
 def test_build_spa_client_config_publishes_the_request_limit():
-    app = _FakeApp(
-        {
-            "SERVER_MODE": True,
-            "BASE_PATH": "/",
-            "MAX_CONTENT_LENGTH": 1024,
-            "TT_METAL_HOME": "/metal",
-            "REPORT_DATA_DIRECTORY": "/reports",
-        }
-    )
+    app = _FakeApp(_shell_settings(SERVER_MODE=True, MAX_CONTENT_LENGTH=1024))
 
     config = _build_spa_client_config(app)
 
@@ -208,7 +193,7 @@ def test_build_spa_client_config_publishes_the_request_limit():
 def test_tt_metal_home_reaches_the_browser_only_as_whether_it_is_set(
     server_mode, tt_metal_home, expected
 ):
-    # Empty is unset, as it is to the path resolver and was to the SPA's `!!`.
+    # Empty is unset, as it is to the path resolver.
     config = _build_spa_client_config(
         _FakeApp(_shell_settings(SERVER_MODE=server_mode, TT_METAL_HOME=tt_metal_home))
     )
@@ -220,9 +205,33 @@ def test_tt_metal_home_reaches_the_browser_only_as_whether_it_is_set(
 def test_a_hosted_page_shell_never_contains_tt_metal_home(path, monkeypatch, tmp_path):
     # The shell reaches every hosted visitor, and the data directories default to paths
     # under TT_METAL_HOME (#2624). A client-side route takes catch_all's other rule.
-    page_app = _page_shell_app(monkeypatch, tmp_path)
+    page_app = _page_shell_app(monkeypatch, tmp_path, SERVER_MODE=True)
 
     response = page_app.test_client().get(path)
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == HTTPStatus.OK
+    assert _TT_METAL_HOME_NAME not in page
+    assert _published_config(page)["TT_METAL_HOME_SET"] is True
+
+
+def test_a_hosted_page_shell_never_contains_data_directories_under_tt_metal_home(
+    monkeypatch, tmp_path
+):
+    # Their defaults once TT_METAL_HOME is set: publishing one would publish it too.
+    generated = tmp_path / _TT_METAL_HOME_NAME / "generated"
+    reports = generated / "reports"
+    page_app = _page_shell_app(
+        monkeypatch,
+        tmp_path,
+        SERVER_MODE=True,
+        APP_DATA_DIRECTORY=str(generated / "ttnn-visualizer"),
+        REPORT_DATA_DIRECTORY=str(reports),
+        LOCAL_DATA_DIRECTORY=str(reports / "local"),
+        REMOTE_DATA_DIRECTORY=str(reports / "remote"),
+    )
+
+    response = page_app.test_client().get("/")
     page = response.get_data(as_text=True)
 
     assert response.status_code == HTTPStatus.OK
