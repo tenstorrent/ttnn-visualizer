@@ -212,7 +212,7 @@ def test_hosted_cookie_headroom_trims_report_history_before_minting_id(
 
     serializer = app.session_interface.get_signing_serializer(app)
     target_size = app.config["MAX_COOKIE_SIZE"] - SESSION_COOKIE_HEADROOM_BYTES
-    history: list = []
+    history: list[str] = []
     # Random names, as uploads' are: the cookie is compressed, so repetitive ones would
     # never fill it. Just past the headroom, and still a cookie browsers send.
     while len(serializer.dumps({"profiler_paths": history})) <= target_size:
