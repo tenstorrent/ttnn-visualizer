@@ -17,5 +17,6 @@ import getServerConfig from './getServerConfig';
  * config a spec has already mocked.
  */
 export default function isDirectReportMode(): boolean {
+    // `!!` because specs that mock getServerConfig with a partial config leave the required key out.
     return !!getServerConfig()?.TT_METAL_HOME_SET;
 }
