@@ -17,7 +17,17 @@ from collections import Counter
 from functools import wraps
 from pathlib import Path
 from timeit import default_timer
-from typing import Any, Callable, Dict, Iterable, List, Optional, Pattern, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    MutableMapping,
+    Optional,
+    Pattern,
+    Tuple,
+)
 
 from ttnn_visualizer.npe_index import ZSTD_TRACE_SUFFIX
 
@@ -792,6 +802,8 @@ class PathResolver:
                 return remote_host_report_path(
                     remote_dir, remote_connection.host, dir_name
                 )
+            # Must match `views._upload_directory`, or the hosted listing and selection
+            # drop every recorded upload.
             return local_dir / dir_name
 
     def get_profiler_path(self, profiler_name: str, remote_connection=None):
@@ -1110,8 +1122,8 @@ def get_available_reports(current_app):
     return reports
 
 
-# A hosted session's lists of its uploads, by kind, which the upload cap and the event
-# log's cookie trim keep in bounds. The keys say `paths`; since #2623 they hold names.
+# A hosted session's lists of its uploads, by kind. The keys say `paths`; since #2623
+# they hold names.
 PROFILER_UPLOADS_SESSION_KEY = "profiler_paths"
 PERFORMANCE_UPLOADS_SESSION_KEY = "performance_paths"
 NPE_UPLOADS_SESSION_KEY = "npe_paths"
@@ -1120,6 +1132,17 @@ UPLOAD_SESSION_KEYS = (
     PERFORMANCE_UPLOADS_SESSION_KEY,
     NPE_UPLOADS_SESSION_KEY,
 )
+INSTANCES_SESSION_KEY = "instances"
+# Every session list `SESSION_MAX_UPLOADED_REPORTS` caps and the event log's cookie
+# trim shortens.
+SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, INSTANCES_SESSION_KEY)
+
+
+def append_capped(
+    session: MutableMapping[str, Any], key: str, value: str, max_entries: int
+) -> None:
+    """Append *value* to the session list *key*, keeping its newest *max_entries*."""
+    session[key] = (session.get(key, []) + [value])[-max_entries:]
 
 
 # What the NPE upload accepts (`create_npe_files`), and what `extract_uploaded_name`

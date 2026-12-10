@@ -28,6 +28,7 @@ from ttnn_visualizer.extensions import db
 from ttnn_visualizer.instances import get_or_create_instance
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
+from ttnn_visualizer.utils import INSTANCES_SESSION_KEY, append_capped
 
 logger = logging.getLogger(__name__)
 
@@ -162,14 +163,16 @@ def with_instance(func):
             )
             return response
 
-        if "instances" not in session:
-            session["instances"] = []
+        if INSTANCES_SESSION_KEY not in session:
+            session[INSTANCES_SESSION_KEY] = []
 
-        if instance.instance_id not in session["instances"]:
-            max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-            session["instances"] = (
-                session.get("instances", []) + [instance.instance_id]
-            )[-max_reports:]
+        if instance.instance_id not in session[INSTANCES_SESSION_KEY]:
+            append_capped(
+                session,
+                INSTANCES_SESSION_KEY,
+                instance.instance_id,
+                current_app.config["SESSION_MAX_UPLOADED_REPORTS"],
+            )
 
         return func(*args, **kwargs)
 

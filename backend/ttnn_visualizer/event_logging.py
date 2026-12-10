@@ -78,8 +78,8 @@ from typing import (
 from ttnn_visualizer.agent.tool_names import McpToolName
 from ttnn_visualizer.utils import (
     FALSE_VALUES,
+    SESSION_REPORT_LIST_KEYS,
     TRUE_VALUES,
-    UPLOAD_SESSION_KEYS,
     is_flag_enabled,
     is_running_in_container,
     parse_bool,
@@ -228,7 +228,6 @@ _hosted_quota_warning_logged = False
 _hosted_reservation_failure_logged = False
 
 SESSION_COOKIE_HEADROOM_BYTES = 256
-_SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, "instances")
 
 
 class EventLogEvent(str, Enum):
@@ -663,7 +662,7 @@ def _trim_session_for_event_log_id(app: Any, session: Any) -> bool:
 
     while cookie_size() > target_size:
         largest_key = max(
-            _SESSION_REPORT_LIST_KEYS,
+            SESSION_REPORT_LIST_KEYS,
             key=lambda key: len(session.get(key, [])),
         )
         largest_list = session.get(largest_key, [])
