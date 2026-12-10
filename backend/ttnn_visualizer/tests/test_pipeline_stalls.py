@@ -41,6 +41,7 @@ from ttnn_visualizer.tests.stall_capture import (
     per_core_kernel_us,
     stall_rows,
 )
+from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
 
 
 @pytest.fixture(scope="module")
@@ -259,6 +260,21 @@ class TestCaptureHasCbWaits:
         assert pipeline_stalls.capture_has_cb_waits(
             io.StringIO(" \t \n" + source.read())
         )
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_is_read_past_as_pandas_reads_past_it(
+        self, tmp_path, rows, start
+    ):
+        """Through `read_sum_profiled`, which opens the CSV itself. #2473"""
+        text = self._csv(rows).read().encode()
+        plain, marked = tmp_path / "plain.csv", tmp_path / "marked.csv"
+        plain.write_bytes(text)
+        marked.write_bytes(start + text)
+
+        assert [
+            OpsPerformanceReportQueries.read_sum_profiled(str(path))
+            for path in (plain, marked)
+        ] == [True, True]
 
     def test_without_one_it_had_none(self):
         assert not pipeline_stalls.capture_has_cb_waits(

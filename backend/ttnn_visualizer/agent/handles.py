@@ -39,7 +39,12 @@ from ttnn_visualizer.csv_queries import (
     DeviceLogProfilerQueries,
     OpsPerformanceQueries,
 )
-from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
+from ttnn_visualizer.csv_rows import (
+    PERF_CSV_ENCODING,
+    is_blank_cell,
+    is_blank_line,
+    pandas_rows,
+)
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.perf_report_cache import tt_perf_report_version
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
@@ -480,7 +485,7 @@ def _csv_columns(path: Optional[Path]) -> frozenset:
     if path is None:
         return frozenset()
     try:
-        with path.open(newline="") as source:
+        with path.open(encoding=PERF_CSV_ENCODING, newline="") as source:
             return frozenset(next(pandas_rows(source), []))
     except (OSError, UnicodeDecodeError, csv.Error):
         return frozenset()
@@ -544,11 +549,6 @@ def _checked_csv_header(
     return None, columns
 
 
-def _csv_problem(path: Path, required: frozenset) -> Optional[str]:
-    """Why the tool reading this CSV would fail on it, or None when it would not."""
-    return _checked_csv_header(path, required)[0]
-
-
 def _perf_csv_problem(path: Optional[Path]) -> Optional[str]:
     """Why tt-perf-report cannot report on this CSV, or None when it can.
 
@@ -556,7 +556,9 @@ def _perf_csv_problem(path: Optional[Path]) -> Optional[str]:
     """
     if path is None:
         return None
-    return _csv_problem(path, TOP_OPS_REQUIRED_COLUMNS)
+    return _checked_csv_header(
+        path, TOP_OPS_REQUIRED_COLUMNS, encoding=PERF_CSV_ENCODING
+    )[0]
 
 
 def _perf_csv(instance: Instance) -> Optional[Path]:

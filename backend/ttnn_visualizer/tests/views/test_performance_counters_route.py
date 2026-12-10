@@ -5,6 +5,7 @@
 """`GET /api/performance/counters/<perf_id>`: one row's every counter label (#2371)
 and its stalls per thread (#2372)."""
 
+import codecs
 import csv
 from http import HTTPStatus
 from pathlib import Path
@@ -53,8 +54,10 @@ from ttnn_visualizer.tests.stall_capture import (
     stall_rows,
     write_stall_capture,
 )
+from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
 
 ROUTE = "/api/performance/counters"
+RAW_CSV_ROUTE = "/api/performance/perf-results/raw"
 _STALLS_MODEL = (
     Path(__file__).resolve().parents[4] / "src" / "model" / "PipelineStalls.ts"
 )
@@ -240,6 +243,41 @@ def test_a_blank_line_shifts_no_later_rows_counters_for_the_panel_or_the_agent(
         body = _get(client, instance_id, position + REPORT_ROW_ID_OFFSET).get_json()
         assert _units(body)["fpu"]["avg"] == average
         assert table.reader(position)("FPU Util", CounterStat.AVG) == average
+
+
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start):
+    """tt-perf-report's pandas read reads past the mark, so each id still names the row
+    it names without it. #2473"""
+    plain = write_counter_capture(tmp_path / "plain")
+    marked = write_counter_capture(tmp_path / "marked")
+    marked.write_bytes(start + plain.read_bytes())
+    plain_id, marked_id = _mount(app, plain.parent), _mount(app, marked.parent)
+    row_count = len(counter_rows())
+
+    for position in range(row_count):
+        response = _get(client, marked_id, position + REPORT_ROW_ID_OFFSET)
+        assert response.status_code == HTTPStatus.OK
+        expected = _get(client, plain_id, position + REPORT_ROW_ID_OFFSET).get_json()
+        assert response.get_json() == expected
+    past = _get(client, marked_id, row_count + REPORT_ROW_ID_OFFSET)
+    assert past.status_code == HTTPStatus.NOT_FOUND
+
+
+def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path):
+    """Decoded as every other read of the CSV decodes it. #2473"""
+    plain = write_ops_perf(tmp_path / "plain", smoke_rows())
+    marked = write_ops_perf(tmp_path / "marked", smoke_rows())
+    marked.write_bytes(codecs.BOM_UTF8 + plain.read_bytes())
+
+    responses = [
+        client.get(RAW_CSV_ROUTE, query_string={"instanceId": _mount(app, path.parent)})
+        for path in (plain, marked)
+    ]
+
+    assert [response.status_code for response in responses] == [HTTPStatus.OK] * 2
+    assert not responses[1].data.startswith(codecs.BOM_UTF8)
+    assert responses[1].data == responses[0].data
 
 
 def test_a_label_this_version_does_not_know_is_listed_under_other(client, counted):

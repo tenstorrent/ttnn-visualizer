@@ -8,6 +8,10 @@ is how a report row's id names its CSV position. #2388"""
 import csv
 from typing import Iterator, List, TextIO
 
+# UTF-8 read past a leading byte-order mark, as pandas reads it: Excel's "CSV UTF-8"
+# writes one. #2473
+PERF_CSV_ENCODING = "utf-8-sig"
+
 # pandas' only blanks (`IS_WHITESPACE`): a form feed or a no-break space is text.
 _BLANKS = " \t"
 _LINE_ENDINGS = "\r\n"
@@ -40,4 +44,4 @@ def pandas_rows(source: TextIO) -> Iterator[List[str]]:
             yield row
 
 
-__all__ = ["is_blank_cell", "is_blank_line", "pandas_rows"]
+__all__ = ["PERF_CSV_ENCODING", "is_blank_cell", "is_blank_line", "pandas_rows"]

@@ -26,6 +26,7 @@ them. Write the digests before the change, then compare after it:
         uv run pytest -k local_captures <this file>
 """
 
+import codecs
 import csv
 import hashlib
 import io
@@ -46,6 +47,7 @@ from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
 from ttnn_visualizer.tests.smoke_capture import signposted_rows, smoke_rows
+from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
 
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[3]
@@ -228,6 +230,26 @@ def test_generation_matches_golden(tmp_path):
     for key, expected in committed.items():
         # Compared as text, not parsed, so key order and number formatting count.
         assert generated[key] == expected, f"{key} no longer matches the golden"
+
+
+@pytest.mark.parametrize("options_name", ["route", "agent"])
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_changes_no_report(tmp_path, start, options_name):
+    """pandas reads past the mark, and so must the report's own reads of the CSV. #2473"""
+    text = _smoke().encode()
+    contents = {
+        "unmarked": start.removeprefix(codecs.BOM_UTF8) + text,
+        "marked": start + text,
+    }
+    reports = {}
+    for name, content in contents.items():
+        csv_path = tmp_path / name / "ops_perf_results.csv"
+        csv_path.parent.mkdir()
+        csv_path.write_bytes(content)
+        reports[name] = _generated(csv_path, _OPTIONS[options_name])
+
+    assert "report" in reports["unmarked"]
+    assert reports["marked"] == reports["unmarked"]
 
 
 def _digest(csv_path: Path, options: Dict[str, object]) -> str:
