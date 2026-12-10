@@ -2149,6 +2149,8 @@ class OpsPerformanceReportQueries:
         "available_cores": "Available Cores",
         "op_category": "Op Category",
         "bound_analysis": "Bound Analysis",
+        # Blank unless tt-perf-report measured ops overlapping on a partitioned capture (#2240).
+        "overlap": "Overlap",
         "advice": "Advice",
         "raw_op_code": "Raw OP Code",
     }

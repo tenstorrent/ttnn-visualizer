@@ -71,6 +71,7 @@ _READS: Dict[str, Callable[[object], Optional[float]]] = {
     "flops": parse_filled_float,
     "flops_percent": parse_filled_float,
     "available_cores": parse_nullable_integer,
+    "overlap": parse_filled_float,
     "pm_ideal_ns": parse_filled_float,
     **{column: parse_filled_float for column in KERNEL_DURATION_COLUMNS},
 }

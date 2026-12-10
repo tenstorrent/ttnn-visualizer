@@ -145,6 +145,9 @@ def test_the_page_carries_the_null_bound_caveat():
     assert "lacked the inputs the model needs" in page
     assert "`op_category`" in page
     assert "The list can grow" in page
+    # #2240: a per-row figure that looks additive and is not.
+    assert "Rows also carry `overlap`" in page
+    assert "Do not add `overlap` up across rows" in page
 
 
 def test_the_page_describes_every_include_group():

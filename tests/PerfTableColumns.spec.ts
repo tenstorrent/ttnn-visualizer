@@ -16,6 +16,7 @@ describe('PerfTable column helpers', () => {
             hasNpe: true,
             hasSubDeviceIds: true,
             hasMultipleAvailableCoreBudgets: true,
+            hasOverlap: true,
             hardwareCounterKeys: new Set(),
         });
 
@@ -35,6 +36,7 @@ describe('PerfTable column helpers', () => {
             ColumnKeys.Layout,
             ColumnKeys.DeviceTime,
             ColumnKeys.OpToOpGap,
+            ColumnKeys.OVERLAP,
             ColumnKeys.Cores,
             ColumnKeys.AVAILABLE_CORES,
             ColumnKeys.DEVICE_FW_START_CYCLE,
@@ -67,12 +69,15 @@ describe('PerfTable column helpers', () => {
             hasNpe: false,
             hasSubDeviceIds: false,
             hasMultipleAvailableCoreBudgets: false,
+            hasOverlap: false,
             hardwareCounterKeys: new Set(),
         });
 
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.Flags);
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.Hash);
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.CacheHit);
+        // Overlap is only measured on partitioned captures (#2240).
+        expect(eligibleColumns.map((column) => column.key)).not.toContain(ColumnKeys.OVERLAP);
     });
 
     it('keeps locked columns visible even when hidden', () => {

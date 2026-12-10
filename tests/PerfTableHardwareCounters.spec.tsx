@@ -152,6 +152,7 @@ describe('the hardware counter column group', () => {
         hasNpe: false,
         hasSubDeviceIds: false,
         hasMultipleAvailableCoreBudgets: false,
+        hasOverlap: false,
     };
 
     it('offers none of its columns until asked', () => {

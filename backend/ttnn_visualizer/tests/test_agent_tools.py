@@ -1803,6 +1803,35 @@ class TestTopOps:
 
         assert "2 sub-devices" in result["caveat"]
 
+    def test_measured_overlap_caveats_a_report_without_sub_devices(self, tmp_path):
+        """A capture partitioned only by worker core budget has no sub-device ids,
+        but tt-perf-report still measures its ops overlapping. #2240"""
+        registry = self._registry(tmp_path)
+        rows = [_row(id="1"), _row(id="2", overlap="4.0"), _row(id="3", overlap="")]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1")
+
+        assert "ran concurrently" in result["caveat"]
+        assert "measured overlap on 1 op:" in result["caveat"]
+        assert "sub-devices" not in result["caveat"]
+
+    def test_measured_overlap_adds_to_the_sub_device_caveat(self, tmp_path):
+        registry = self._registry(tmp_path)
+        rows = [
+            _row(id="1", sub_device_id="0", overlap="4.0"),
+            _row(id="2", sub_device_id="1", overlap="2.0"),
+        ]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1")
+
+        assert "2 sub-devices" in result["caveat"]
+        assert "measured overlap on 2 ops:" in result["caveat"]
+        assert "ran concurrently, so" not in result["caveat"]
+
     def test_a_single_sub_device_report_carries_no_caveat(self, tmp_path):
         registry = self._registry(tmp_path)
         rows = [_row(id="1", sub_device_id="0"), _row(id="2", sub_device_id="0")]
@@ -4469,6 +4498,13 @@ class TestProjectRow:
 
         assert projected["bound_analysis"] is None
         assert projected["op_category"] is None
+        assert projected["overlap"] is None
+
+    def test_a_row_reports_the_overlap_tt_perf_report_measured(self):
+        """`Overlap [μs]` is blank unless tt-perf-report measured ops overlapping.
+        #2240"""
+        assert tools.project_row(_row(overlap="12.5"))["overlap"] == 12.5
+        assert tools.project_row(_row(overlap=""))["overlap"] is None
 
 
 class TestCountableDeviceTime:
