@@ -1110,6 +1110,18 @@ def get_available_reports(current_app):
     return reports
 
 
+# A hosted session's lists of its uploads, by kind, which the upload cap and the event
+# log's cookie trim keep in bounds. The keys say `paths`; since #2623 they hold names.
+PROFILER_UPLOADS_SESSION_KEY = "profiler_paths"
+PERFORMANCE_UPLOADS_SESSION_KEY = "performance_paths"
+NPE_UPLOADS_SESSION_KEY = "npe_paths"
+UPLOAD_SESSION_KEYS = (
+    PROFILER_UPLOADS_SESSION_KEY,
+    PERFORMANCE_UPLOADS_SESSION_KEY,
+    NPE_UPLOADS_SESSION_KEY,
+)
+
+
 # What the NPE upload accepts (`create_npe_files`), and what `extract_uploaded_name`
 # drops from a file's name to name the report. A file with any other accepted
 # extension keeps its whole name.

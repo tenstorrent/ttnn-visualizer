@@ -1309,6 +1309,8 @@ Without the guard, downstream `files[0]` indexing or empty-collection iteration 
 >
 > The per-report folder is itself client-controlled (the `folderName` form field, or the leading segment of the first filename), so containment within it proves nothing on its own. `validate_files` refuses any folder name that is not a single plain segment, and `construct_dest_path` also requires the resolved report folder to sit directly under the server-chosen upload directory. Before both checks existed, `folderName=../..` let an unauthenticated upload overwrite the app database (ITSEC-561). A new folder-upload handler must go through `validate_files` and `construct_dest_path`, not compose its own path from the folder name.
 
+**The hosted session cookie holds upload names, never server paths:** it is signed but not encrypted, so any visitor can read it. Record an upload with `_record_hosted_upload`, never by adding `str(path)` to a session list (#2623).
+
 ---
 
 ## Toolchain and package management

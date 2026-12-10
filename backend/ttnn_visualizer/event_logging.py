@@ -79,6 +79,7 @@ from ttnn_visualizer.agent.tool_names import McpToolName
 from ttnn_visualizer.utils import (
     FALSE_VALUES,
     TRUE_VALUES,
+    UPLOAD_SESSION_KEYS,
     is_flag_enabled,
     is_running_in_container,
     parse_bool,
@@ -227,12 +228,7 @@ _hosted_quota_warning_logged = False
 _hosted_reservation_failure_logged = False
 
 SESSION_COOKIE_HEADROOM_BYTES = 256
-_SESSION_REPORT_LIST_KEYS = (
-    "profiler_paths",
-    "performance_paths",
-    "npe_paths",
-    "instances",
-)
+_SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, "instances")
 
 
 class EventLogEvent(str, Enum):
