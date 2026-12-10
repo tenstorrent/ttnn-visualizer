@@ -135,7 +135,7 @@ const getServerConfig = (): ServerConfig => {
             BASE_PATH: '/',
             SERVER_MODE: serverMode,
             MAX_CONTENT_LENGTH: getViteMaxContentLength(import.meta.env.VITE_MAX_CONTENT_LENGTH, serverMode),
-            TT_METAL_HOME: import.meta.env.VITE_TT_METAL_HOME,
+            TT_METAL_HOME_SET: !!import.meta.env.VITE_TT_METAL_HOME,
             REPORT_DATA_DIRECTORY: import.meta.env.VITE_REPORT_DATA_DIRECTORY || '/path/to/data/directory', // Default value for development
             // On, matching the backend default, because this is not the switch: `/api`
             // proxies to Flask in dev, so the real `is_recording_enabled` decides whether
@@ -160,7 +160,7 @@ const getServerConfig = (): ServerConfig => {
         // reading that made `SERVER_MODE` invertible in the first place, and this is the
         // branch the hosted deployment actually takes.
         SERVER_MODE: isServerModeEnabled(windowConfig?.SERVER_MODE),
-        TT_METAL_HOME: windowConfig?.TT_METAL_HOME,
+        TT_METAL_HOME_SET: isFlagEnabled(windowConfig?.TT_METAL_HOME_SET),
         REPORT_DATA_DIRECTORY: windowConfig?.REPORT_DATA_DIRECTORY,
         USAGE_RECORDING_ACTIVE: isFlagEnabled(windowConfig?.USAGE_RECORDING_ACTIVE),
         USERNAME: windowConfig?.USERNAME,

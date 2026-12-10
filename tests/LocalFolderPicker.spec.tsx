@@ -197,7 +197,7 @@ describe('LocalFolderPicker link badges', () => {
     });
 
     it('offers no delete action or confirmation in direct-report mode', async () => {
-        getServerConfigMock.mockReturnValue({ SERVER_MODE: false, TT_METAL_HOME: '/opt/tt-metal' });
+        getServerConfigMock.mockReturnValue({ SERVER_MODE: false, TT_METAL_HOME_SET: true });
 
         render(
             <TestProviders>
