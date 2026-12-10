@@ -917,6 +917,28 @@ def test_hosted_listing_ignores_a_recorded_name_resolving_outside_its_folder(
     assert update.status_code == HTTPStatus.FORBIDDEN
 
 
+def test_hosted_listing_ignores_a_recorded_link_to_another_upload(hosted_app):
+    """A link inside the upload folder would alias a report another session owns."""
+    root = _profiler_root(hosted_app)
+    (root / "victim").mkdir(parents=True)
+    (root / "victim" / "db.sqlite").write_bytes(b"sqlite")
+    (root / "alias").symlink_to(root / "victim", target_is_directory=True)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = ["alias"]
+
+    listing = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    update = _put_instance(
+        client, "mine", {"profiler_name": "alias", "profiler_location": "local"}
+    )
+
+    assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
+    listed = [report["path"] for report in listing.get_json()]
+    assert "alias" not in listed
+    assert "victim" not in listed
+    assert update.status_code == HTTPStatus.FORBIDDEN
+
+
 def test_a_v0_115_session_cookie_keeps_its_uploads_without_their_paths(hosted_app):
     """v0.115.0 cookies, which record uploads by server path, outlive the deploy."""
     recorded_lists = _make_v0_115_uploads(hosted_app)

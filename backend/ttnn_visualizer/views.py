@@ -1351,7 +1351,7 @@ def get_operation_buffers(operation_id, instance: Instance):
 
 @dataclasses.dataclass(frozen=True)
 class _HostedUploads:
-    """One kind of hosted upload, and the session list recording this session's.
+    """One kind of hosted upload, and the session list of this session's uploads.
 
     The list holds each upload's name in the kind's upload folder, never a path: the
     session cookie is signed but not encrypted, so any visitor can read it (#2623).
@@ -1407,8 +1407,9 @@ def _record_hosted_upload(uploads: _HostedUploads, upload: Path) -> None:
 def _hosted_recorded_uploads(uploads: _HostedUploads) -> List[Path]:
     """The uploads this hosted session recorded, each directly in its kind's folder.
 
-    Names are resolved against that folder, so one reaching outside it through `..` or
-    a link counts for nothing.
+    Names are resolved against that folder, so one reaching outside it through `..`
+    counts for nothing. Neither does a link, even to another upload in the folder,
+    since it would alias a report another session owns.
     """
     directory = _hosted_upload_directory(uploads)
     resolved_directory = directory.resolve()
@@ -1416,12 +1417,16 @@ def _hosted_recorded_uploads(uploads: _HostedUploads) -> List[Path]:
     for name in session.get(uploads.session_key, []):
         if not isinstance(name, str) or Path(name).name != name:
             continue
+        upload = directory / name
         try:
-            inside = (directory / name).resolve().parent == resolved_directory
+            inside = (
+                not upload.is_symlink()
+                and upload.resolve().parent == resolved_directory
+            )
         except (OSError, RuntimeError, ValueError):
             continue
         if inside:
-            recorded.append(directory / name)
+            recorded.append(upload)
     return recorded
 
 
