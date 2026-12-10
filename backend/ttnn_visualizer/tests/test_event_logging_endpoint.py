@@ -12,6 +12,7 @@ batch is worse than a refused one, because a reader cannot tell it from a comple
 """
 
 import json
+import secrets
 from http import HTTPStatus
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from ttnn_visualizer.event_logging import (
     RUN_ID_FIELD,
     SCHEMA_VERSION,
     SCHEMA_VERSION_FIELD,
+    SESSION_COOKIE_HEADROOM_BYTES,
     TIMESTAMP_FIELD,
     EventLogEvent,
     get_disabled_marker_path,
@@ -208,16 +210,25 @@ def test_hosted_cookie_headroom_trims_report_history_before_minting_id(
     app.config["SERVER_MODE"] = True
     app.config["SESSION_MAX_UPLOADED_REPORTS"] = 100
 
+    serializer = app.session_interface.get_signing_serializer(app)
+    target_size = app.config["MAX_COOKIE_SIZE"] - SESSION_COOKIE_HEADROOM_BYTES
+    history: list[str] = []
+    # Random names, as uploads' are: the cookie is compressed, so repetitive ones would
+    # never fill it. Just past the headroom, and still a cookie browsers send.
+    while len(serializer.dumps({"profiler_paths": history})) <= target_size:
+        history.append(secrets.token_hex(52))
     with client.session_transaction() as flask_session:
-        flask_session["profiler_paths"] = [
-            f"/reports/{index}-" + ("x" * 100) for index in range(100)
-        ]
+        flask_session["profiler_paths"] = history
 
     response = _post_events(client, [VIEW_OPENED_EVENT])
 
     assert response.status_code == HTTPStatus.NO_CONTENT
     assert _event_log_id(client)
     assert len(read_event_log_lines(event_log_directory / _event_log_id(client))) == 1
+    with client.session_transaction() as flask_session:
+        kept = flask_session["profiler_paths"]
+    assert 0 < len(kept) < len(history)
+    assert kept == history[-len(kept) :]
 
 
 def test_hosted_endpoint_enforces_log_quota(
