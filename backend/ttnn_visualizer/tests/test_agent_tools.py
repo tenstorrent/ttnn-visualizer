@@ -1517,6 +1517,26 @@ class TestTopOps:
         ]
         assert result["op_to_op_gap_total"] == 5.0
 
+    def test_a_negative_gap_counts_as_zero_in_the_gap_total(self, tmp_path):
+        """A partitioned capture's op that started before its predecessor finished
+        keeps its negative gap on its row, but that is overlap, not time between ops,
+        so the total counts it as 0, as tt-perf-report's `gap_time` does. #2655"""
+        registry = self._registry(tmp_path)
+        rows = [
+            _row(id="a", op_to_op_gap="3"),
+            _row(id="b", op_to_op_gap="-2"),
+        ]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1", by="op_to_op_gap")
+
+        assert [(op["id"], op["op_to_op_gap"]) for op in result["ops"]] == [
+            ("a", 3.0),
+            ("b", -2.0),
+        ]
+        assert result["op_to_op_gap_total"] == 3.0
+
     def test_it_ranks_by_the_requested_metric(self, tmp_path):
         registry = self._registry(tmp_path)
         rows = [

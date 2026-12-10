@@ -324,6 +324,21 @@ class TestThresholds:
         assert change["delta"] == 5.0
         assert change["delta_percent"] is None
 
+    def test_a_negative_gap_counts_as_zero(self, tmp_path):
+        """A gap that turns negative on a partitioned capture is overlap, not a gap
+        shorter than none at all. #2655"""
+        before = [_row(op_code="Matmul", op_to_op_gap="4.0")]
+        after = [_row(op_code="Matmul", op_to_op_gap="-3.0")]
+
+        result = _diff(
+            _registry(tmp_path),
+            {"report-1": before, "report-2": after},
+            by="op_to_op_gap",
+        )
+
+        (change,) = result["changes"]
+        assert change["delta"] == -4.0
+
     def test_total_percent_is_floored_in_percentage_points(self, tmp_path):
         before = [_row(op_code="Matmul", total_percent="2.0")]
         after = [_row(op_code="Matmul", total_percent="2.15")]
