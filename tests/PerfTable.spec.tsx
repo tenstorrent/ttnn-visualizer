@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useAtomValue } from 'jotai';
+import { useLocation } from 'react-router';
 import { Mock, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PerfTable from '../src/components/performance/PerfTable';
 import { BoundType, ColumnKeys } from '../src/definitions/PerfTable';
@@ -13,22 +14,29 @@ import { PERF_HEURISTIC_FLAG_DEFINITIONS, PerfHeuristicFlag } from '../src/defin
 import { HIGH_DISPATCH_THRESHOLD_US, OpType } from '../src/definitions/Performance';
 import { OperationCategories } from '../src/definitions/StackedPerfTable';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationsList, usePerfMeta } from '../src/hooks/useAPI';
+import ROUTES from '../src/definitions/Routes';
+import { useGetNPEManifest, useOpToPerfIdFiltered, useOperationSummaries, usePerfMeta } from '../src/hooks/useAPI';
 import { hiddenPerfTableColumnsAtom, selectedPerfRowIdAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { DEFAULT_MAX_CORES } from '../src/functions/getCoreCount';
+import { OperationSummary } from '../src/model/APIData';
+import { focusTooltipTarget } from './helpers/focusTooltipTarget';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { makeRawPerfRow } from './helpers/perfRowFixtures';
 import { DrilldownTarget, EventLogEvent } from '../src/definitions/EventLogEvent';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 
+// jsdom lays nothing out, so render every row of the virtualised perf table.
+vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
+
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
     usePerfMeta: vi.fn(),
 }));
 
@@ -63,6 +71,7 @@ interface RenderTableOptions {
     hiddenColumns?: ColumnKeys[];
     hiliteHighDispatch?: boolean;
     hasL1PressureData?: boolean;
+    provideMatmulAdvice?: boolean;
 }
 
 function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}) {
@@ -72,6 +81,7 @@ function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}
         hiddenColumns = [],
         hiliteHighDispatch = false,
         hasL1PressureData = false,
+        provideMatmulAdvice = false,
     } = options;
 
     return render(
@@ -80,7 +90,7 @@ function renderTable(rows: TypedPerfTableRow[], options: RenderTableOptions = {}
                 data={rows}
                 comparisonData={comparisonData}
                 filters={null}
-                provideMatmulAdvice={false}
+                provideMatmulAdvice={provideMatmulAdvice}
                 hiliteHighDispatch={hiliteHighDispatch}
                 reportFolderName='unit-test'
                 maxCores={DEFAULT_MAX_CORES}
@@ -98,8 +108,60 @@ beforeEach(() => {
     (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
     // Reset per test: a value left by an earlier test would make results depend on run order.
     (useOpToPerfIdFiltered as Mock).mockReturnValue([]);
-    (useOperationsList as Mock).mockReturnValue({ data: [] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
+});
+
+describe('PerfTable rows without a unique id', () => {
+    it('renders every row when normalisation placeholders share an id or have none', () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const placeholderWithoutId = baseRow({ id: null as unknown as number, raw_op_code: 'MISSING - Conv2d' });
+        const placeholderSharingId = baseRow({ id: matmulRow.id, raw_op_code: 'MISSING - Softmax' });
+
+        try {
+            renderTable([matmulRow, placeholderWithoutId, placeholderSharingId, placeholderWithoutId]);
+
+            const rowTexts = Array.from(document.querySelectorAll('tbody tr')).map((row) => row.textContent);
+
+            expect(rowTexts).toHaveLength(4);
+            expect(rowTexts.filter((text) => text?.includes('MISSING - Conv2d'))).toHaveLength(2);
+            expect(rowTexts.some((text) => text?.includes('MISSING - Softmax'))).toBe(true);
+            expect(consoleError.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+        } finally {
+            // A failed assertion must not leave console.error muted for the rest of the file.
+            consoleError.mockRestore();
+        }
+    });
+});
+
+describe('PerfTable Matmul advice', () => {
+    const adviceMatmul = baseRow({ id: 1, raw_op_code: 'Matmul', op: 11, advice: ['Use more cores', 'Try bfloat8_b'] });
+    const softmax = baseRow({ id: 2, raw_op_code: 'Softmax', op: 12, advice: ['Unused'] });
+    const comparisonMatmul = baseRow({ id: 1, raw_op_code: 'Matmul', op: 11 });
+    const comparisonSoftmax = baseRow({ id: 2, raw_op_code: 'Softmax', op: 12 });
+
+    it('follows a Matmul row and its comparison rows with its advice, across every column', () => {
+        renderTable([adviceMatmul, softmax], {
+            provideMatmulAdvice: true,
+            comparisonData: [[comparisonMatmul, comparisonSoftmax]],
+        });
+
+        const bodyRows = Array.from(document.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+        const adviceCell = bodyRows[2].querySelector<HTMLTableCellElement>('td.advice')!;
+        const columnCount = document.querySelectorAll('thead th').length;
+
+        expect(bodyRows).toHaveLength(5);
+        expect(bodyRows[1]).toHaveClass('comparison-row');
+        expect(adviceCell.colSpan).toBe(columnCount);
+        expect(
+            within(adviceCell)
+                .getAllByRole('listitem')
+                .map((item) => item.textContent),
+        ).toEqual(['Use more cores', 'Try bfloat8_b']);
+        expect(bodyRows[3]).toHaveTextContent('Softmax');
+        expect(bodyRows[4]).toHaveClass('comparison-row');
+        expect(document.querySelectorAll('td.advice')).toHaveLength(1);
+    });
 });
 
 // #2084: with devices unmerged, each device's row of a linked op carries the same `op`.
@@ -432,6 +494,34 @@ describe('PerfTable layout', () => {
 
         expect(screen.getByText('No data to display')).toBeInTheDocument();
         expect(screen.queryByRole('region', { name: 'Performance table' })).toBeNull();
+    });
+});
+
+const summary = (id: number, name: string, file: string, line: number) =>
+    ({
+        id,
+        name,
+        rank: 0,
+        call_site: { file, line, function: 'forward' },
+        stack_trace_source_file_id: null,
+        device_operation_names: [],
+        linkable_device_operations: { starts: [], ends: [] },
+        has_error: false,
+    }) as OperationSummary;
+
+describe('PerfTable OP column', () => {
+    // An id can repeat in a report; the label names the first, as the link opens it. #2460
+    it("labels an op by its summary's name and call site, the first summary when ids repeat", async () => {
+        (useOperationSummaries as Mock).mockReturnValue({
+            data: [summary(11, 'ttnn.matmul', '/models/first.py', 3), summary(11, 'ttnn.add', '/models/last.py', 9)],
+        });
+        (useOpToPerfIdFiltered as Mock).mockReturnValue([{ opId: 11, perfId: '1' }]);
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', op: 11 })]);
+
+        focusTooltipTarget(screen.getByRole('link', { name: '11' }));
+
+        expect(await screen.findByText(/ttnn\.matmul \(first\.py:3\)/)).toBeInTheDocument();
+        expect(screen.queryByText(/ttnn\.add/)).not.toBeInTheDocument();
     });
 });
 
@@ -848,6 +938,61 @@ describe('PerfTable NPE timeline link', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_NPE_LINK)).toBeNull();
     });
 
+    it('opens the matching NPE timeline when the link is clicked', () => {
+        (useGetNPEManifest as Mock).mockReturnValue({
+            data: [{ global_call_count: 2049, file: '_ID2049.npeviz.zst' }],
+            error: null,
+        });
+
+        render(
+            <TestProviders>
+                <PerfTable
+                    data={[npeRow(2049)]}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+                <LocationProbe />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Launch NPE timeline for Matmul' }));
+
+        expect(screen.getByTestId('location-probe')).toHaveTextContent(`${ROUTES.NPE}/_ID2049.npeviz.zst`);
+    });
+
+    it('opens the first manifest entry for a repeated call count', () => {
+        (useGetNPEManifest as Mock).mockReturnValue({
+            data: [
+                { global_call_count: 2049, file: '_ID2049.npeviz.zst' },
+                { global_call_count: 2049, file: '_ID2049-again.npeviz.zst' },
+            ],
+            error: null,
+        });
+
+        render(
+            <TestProviders>
+                <PerfTable
+                    data={[npeRow(2049)]}
+                    comparisonData={[]}
+                    filters={null}
+                    provideMatmulAdvice={false}
+                    hiliteHighDispatch={false}
+                    reportFolderName='unit-test'
+                    maxCores={DEFAULT_MAX_CORES}
+                />
+                <LocationProbe />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Launch NPE timeline for Matmul' }));
+
+        expect(screen.getByTestId('location-probe')).toHaveTextContent(`${ROUTES.NPE}/_ID2049.npeviz.zst`);
+    });
+
     it('never matches a zero global call count, which NPE uses as "no value"', () => {
         // `parseInt(...) || -1` maps 0 to -1 deliberately, so a manifest entry of 0
         // must not light up every unnumbered row. Pinned in both directions because
@@ -862,6 +1007,12 @@ describe('PerfTable NPE timeline link', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_NPE_LINK)).toBeNull();
     });
 });
+
+function LocationProbe() {
+    const { pathname } = useLocation();
+
+    return <span data-testid='location-probe'>{pathname}</span>;
+}
 
 function SelectedRowProbe() {
     const selected = useAtomValue(selectedPerfRowIdAtom);

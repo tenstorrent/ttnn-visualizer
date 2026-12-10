@@ -18,8 +18,18 @@ export const isMemoryReportLinked = <T>(
 // See `DeviceOperationEndParams.aborted`. `scope_outcomes.py` reads it the same way.
 const ABORTED_PARAM_VALUE = 'true';
 
-// Graph params come straight from the capture, so `params` is guarded despite its type.
-const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => node.params?.name;
+// Captures are unchecked: callers must guard nodes (#2510); this guards `params` and keeps a string name (`node_name`).
+const getNodeName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | undefined => {
+    const name = node.params?.name;
+
+    return typeof name === 'string' ? name : undefined;
+};
+
+export const getDeviceOperationName = (node: DeviceOperationNode | DeviceOperationNodeEnd): string | null => {
+    const name = getNodeName(node);
+
+    return name !== undefined && isDeviceOperation(name) ? name : null;
+};
 
 const isAbortedEnd = (node: DeviceOperationNodeEnd): boolean => {
     const aborted = node.params?.aborted;
@@ -48,12 +58,12 @@ export const getScopePairing = (nodes: Node[]): ScopePairing => {
     const abortedEndIndices = new Set<number>();
 
     nodes.forEach((node, index) => {
-        if (node.node_type === NodeType.function_start) {
+        if (node?.node_type === NodeType.function_start) {
             openStarts.push({ name: getNodeName(node), index });
             return;
         }
 
-        if (node.node_type !== NodeType.function_end) {
+        if (node?.node_type !== NodeType.function_end) {
             return;
         }
 
@@ -118,14 +128,14 @@ const getLinkableScopes = (
     const scopes: LinkableDeviceOperation[] = [];
 
     nodes.forEach((node, index) => {
-        if (node.node_type !== nodeType) {
+        if (node?.node_type !== nodeType) {
             return;
         }
 
-        const name = getNodeName(node);
+        const name = getDeviceOperationName(node);
         const startIndex = getStartIndex(index);
 
-        if (name !== undefined && isDeviceOperation(name) && startIndex !== undefined) {
+        if (name !== null && startIndex !== undefined) {
             scopes.push({ name, startNodeId: nodes[startIndex].id });
         }
     });
@@ -160,7 +170,9 @@ export interface LinkableDeviceOperations {
  * filter and the graph panel are where a user goes looking for the failed one.
  *
  * Mirrored as `linkable_device_operations` in `backend/ttnn_visualizer/operation_summaries.py`, which
- * `GET /api/operation-summaries` is built with, and as `_device_operation_names` in
+ * `GET /api/operation-summaries` is built with. The app links from those summaries rather than
+ * calling this on every graph, so this is the reference the server is held to
+ * (`tests/operationSummariesParity.spec.ts`), not a runtime path. Also mirrored as `_device_operation_names` in
  * `backend/ttnn_visualizer/agent/linking.py`, which refuses a nameless scope where this skips it.
  */
 export const getLinkableDeviceOperations = (nodes: Node[] | null | undefined): LinkableDeviceOperations => {
@@ -191,12 +203,12 @@ export const getDeviceOperationNames = (nodes: Node[] | null | undefined): strin
     }
 
     return nodes.flatMap((node) => {
-        if (node.node_type !== NodeType.function_start) {
+        if (node?.node_type !== NodeType.function_start) {
             return [];
         }
 
-        const name = getNodeName(node);
+        const name = getDeviceOperationName(node);
 
-        return typeof name === 'string' && isDeviceOperation(name) ? [name] : [];
+        return name !== null ? [name] : [];
     });
 };

@@ -17,8 +17,8 @@ the same answers from the same inputs.
 Graphs are held as the app reads them, after the `counter` rename, which
 `test_operation_summaries.py` pins through the route. Only inputs where the two sides
 are meant to agree: no frame on line 0 or past `2**31` (`call_site` reads those as no
-call site, where the app labels them), and no name or trace that is not a string
-(the app's functions assume one).
+call site, where the app labels them), and no trace that is neither text nor `None`
+(`getCallSiteFrame` takes a string or `null`).
 
     pnpm run agent:parity-golden    <- regenerates tests/data/operationSummariesParity.json
 """
@@ -109,6 +109,16 @@ _CURATED_GRAPHS: List[List[Dict]] = [
     ],
     # A nameless end closes no named start.
     [_start(0, "BinaryDeviceOperation"), _end(1, None)],
+    # Names that are not strings are no name, so the end named 7 closes the start named
+    # null; neither is a device operation, and the scope around them links. No graph here
+    # can hold a null entry: `_graph_case` stores the graph after `graph_nodes` drops it,
+    # so `tests/linkableDeviceOperations.spec.ts` alone covers one.
+    [
+        _start(0, "BinaryDeviceOperation"),
+        {"id": 1, "node_type": "function_start", "params": {"name": None}},
+        {"id": 2, "node_type": "function_end", "params": {"name": 7}},
+        _end(3, "BinaryDeviceOperation"),
+    ],
     # Params that are not an object, and a node with no id.
     [
         {"id": 0, "node_type": "function_start", "params": None},
@@ -197,6 +207,13 @@ _CURATED_TRACES: List[Optional[str]] = [
     '  File "/m/model.py", line \u0663, in f\n'
     + _FRAME.format(file="/m/b.py", line=6, function="f"),
     '  File "/m/model.py", line 0000000000007, in f',
+    # The function name is trimmed as JavaScript's `trim` trims: its whitespace set
+    # differs from Python's `strip()` (U+FEFF is trimmed there, U+001C is not).
+    _FRAME.format(file="/m/pad.py", line=11, function="  forward\t "),
+    _FRAME.format(file="/m/bom.py", line=12, function="\ufeffforward\u00a0"),
+    _FRAME.format(file="/m/sep.py", line=13, function="\x1cforward"),
+    _FRAME.format(file="/m/empty.py", line=14, function=""),
+    _FRAME.format(file="/m/blank.py", line=15, function="   "),
 ]
 
 

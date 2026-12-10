@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { formatSize } from './math';
+import { BINARY_SIZE_UNITS, formatSize } from './math';
 import { TensorMemoryLayout } from '../model/MemoryConfig';
 import { SshConfigHost } from '../model/SshConfigHost';
 
@@ -13,6 +13,26 @@ export const toReadableShape = (input: string) => {
     }
     return match[1];
 };
+
+/** One core range of a device-side shard grid, as the JSON in `ShardSpec{grid=[...]}` writes it. */
+export interface CoreRange {
+    start: { x: number; y: number };
+    end: { x: number; y: number };
+}
+
+/**
+ * A shard grid as `(0,0) – (3,0)`, one core as `(0,0)`, ranges joined by `, `. Mirrored by
+ * `_readable_grid` in `backend/ttnn_visualizer/utils.py`, whose grids reach the tensor panels;
+ * change both.
+ */
+export const toReadableCoreRangeSet = (ranges: CoreRange[]) =>
+    ranges
+        .map(({ start, end }) =>
+            start.x === end.x && start.y === end.y
+                ? `(${start.x},${start.y})`
+                : `(${start.x},${start.y}) – (${end.x},${end.y})`,
+        )
+        .join(', ');
 
 export const toReadableType = (input: string) => {
     return toShortTypeLabel(stripEnum(input));
@@ -36,6 +56,10 @@ export const getPathBasename = (path: string): string => path.split(/[\\/]/).pop
  */
 export const formatOperationLabel = (label: string, fileIdentifier: string | undefined): string =>
     fileIdentifier ? `${label} (${fileIdentifier})` : label;
+
+/** "12 ttnn.add", with the call site on multi-file reports. */
+export const formatOperationIdLabel = (id: number, name: string, fileIdentifier: string | undefined): string =>
+    formatOperationLabel(`${id} ${name}`, fileIdentifier);
 
 export const stripEnum = (v: string) => {
     if (!v) {
@@ -125,6 +149,26 @@ export const formatNonZeroShareOfTotal = (part: number, total: number): string =
         ? `<${SMALLEST_SHOWN_SHARE_PERCENT}%`
         : formatShareOfTotal(part, total);
 };
+
+const BINARY_UNIT_EXPONENT_STEP = 10;
+
+/** 2^exponent bytes, exact: `formatMemorySize` prints 2^20 as "1.00 MiB", which reads as rounded. */
+export const formatPowerOfTwoBytes = (exponent: number): string => {
+    const unitIndex = Math.min(Math.floor(exponent / BINARY_UNIT_EXPONENT_STEP), BINARY_SIZE_UNITS.length - 1);
+
+    return `${formatSize(2 ** (exponent - unitIndex * BINARY_UNIT_EXPONENT_STEP))} ${BINARY_SIZE_UNITS[unitIndex]}`;
+};
+
+/** The half-open range [2^exponent, 2^(exponent + 1)) one log2 size bucket covers. */
+export const formatPowerOfTwoBytesRange = (exponent: number): string =>
+    `${formatPowerOfTwoBytes(exponent)} – ${formatPowerOfTwoBytes(exponent + 1)}`;
+
+/**
+ * Plotly reads hover and label text as pseudo-HTML, and operation names can carry C++ template brackets.
+ * Only for text handed to Plotly: it is not an HTML or attribute escaper.
+ */
+export const escapePlotlyText = (text: string): string =>
+    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 /** Remote folder sync timestamps are Unix epoch seconds. */
 export const getUTCFromEpoch = (epoch: number): Date => new Date(epoch * 1000);

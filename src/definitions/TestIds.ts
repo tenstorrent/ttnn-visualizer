@@ -69,9 +69,12 @@ export const TEST_IDS = Object.freeze({
     PERF_COMPARISON_ERROR: 'perf-comparison-error',
     PERF_SIGNPOST_RANGE_IGNORED: 'perf-signpost-range-ignored',
     PERF_CHART_HINT: 'perf-chart-hint',
+    PERF_CHART_SOURCE: 'perf-chart-source',
+    PERF_CHART_SUBTITLE: 'perf-chart-subtitle',
     PERF_NPE_LINK: 'perf-npe-link',
     PERF_HARDWARE_COUNTERS_SWITCH: 'perf-hardware-counters-switch',
     HARDWARE_COUNTER_TRIGGER: 'hardware-counter-trigger',
+    PERF_HARDWARE_COUNTER_TRIGGER: 'perf-hardware-counter-trigger',
     HARDWARE_COUNTER_PANEL: 'hardware-counter-panel',
     HARDWARE_COUNTER_UNIT: 'hardware-counter-unit',
     HARDWARE_COUNTER_EMPTY: 'hardware-counter-empty',
@@ -114,6 +117,12 @@ export const TEST_IDS = Object.freeze({
     TOP_N_RAIL: 'top-n-rail',
     TOP_N_RAIL_DOT: 'top-n-rail-dot',
 
+    // Buffer summary allocation sizes
+    ALLOCATION_SIZES: 'allocation-sizes',
+    ALLOCATION_SIZE_HISTOGRAM: 'allocation-size-histogram',
+    ALLOCATION_SIZE_COUNT: 'allocation-size-count',
+    ALLOCATION_TABLE: 'allocation-table',
+
     // Operation list
     UNATTACHED_ERRORS: 'unattached-errors',
 
@@ -134,4 +143,8 @@ export const TEST_IDS = Object.freeze({
     NPE_PROCESSING_INVALID_JSON: 'npe-processing-invalid-json',
     NPE_PROCESSING_EMPTY_TRACE: 'npe-processing-empty-trace',
     NPE_PROCESSING_UNHANDLED_ERROR: 'npe-processing-unhandled-error',
+
+    // Device operation arguments dialog
+    DEVICE_OPERATION_ARGUMENT: 'device-operation-argument',
+    DEVICE_OPERATION_ARGUMENT_TABLE: 'device-operation-argument-table',
 });

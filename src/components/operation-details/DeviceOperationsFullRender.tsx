@@ -18,7 +18,6 @@ import {
 import { IconNames } from '@blueprintjs/icons';
 import { useAtomValue } from 'jotai';
 import classNames from 'classnames';
-import hljs from '../../functions/highlightSource';
 import { BufferNode, DeviceOperationNode, Node, NodeType, Tensor, TensorNode } from '../../model/APIData';
 import 'styles/components/DeviceOperationFullRender.scss';
 import 'styles/components/DeviceOperationArgumentsComponent.scss';
@@ -30,6 +29,7 @@ import { AllocationDetails, CBPressureSnapshot } from '../../model/MemoryAllocat
 import { processMemoryAllocations } from '../../functions/processMemoryAllocations';
 import { formatMemorySize, prettyPrintAddress } from '../../functions/math';
 import CircularBufferPressureModal from './CircularBufferPressureModal';
+import DeviceOperationArgument from './DeviceOperationArgument';
 import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../../definitions/L1MemorySize';
 import { getBufferColor, getTensorColor } from '../../functions/colorGenerator';
 import MemoryTag from '../MemoryTag';
@@ -47,7 +47,7 @@ import { ScopeOutcome } from '../../definitions/ScopeOutcome';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { useDeviceOperationPerf } from '../../hooks/useDeviceOperationPerf';
 import { DeviceOperationPerfSummary, OperationDevicePerfSummary } from './DeviceOperationPerf';
-import DeviceOperationUtilization from './DeviceOperationUtilization';
+import DeviceOperationCounters from './DeviceOperationCounters';
 
 type BufferDetails = {
     bufferOrTensorNode?: BufferNode | TensorNode;
@@ -269,18 +269,19 @@ function useDeviceOperationsFullRenderModel(args: {
     // `selectedAddress` — every legend click is one. Memoising also makes the
     // three returned objects stable, without which the `renderNodes`
     // `useCallback` below memoises nothing. #1844
+    const scopeOutcomes = useMemo(
+        () => getScopeOutcomes(deviceOperations, hasRecordedError),
+        [deviceOperations, hasRecordedError],
+    );
+    // Takes the tree's closes, so the snapshots and rows close the scopes it draws.
     const { memoryAllocationList, peakMemoryLoad, cbPressureByOpId, cbFanout } = useMemo(
-        () => processMemoryAllocations(deviceOperations),
-        [deviceOperations],
+        () => processMemoryAllocations(deviceOperations, scopeOutcomes),
+        [deviceOperations, scopeOutcomes],
     );
     // A linear scan per node is quadratic over a graph with one entry per node.
     const memoryDetailsByNodeId = useMemo(
         () => new Map<number, AllocationDetails>(memoryAllocationList.map((data) => [data.id, data])),
         [memoryAllocationList],
-    );
-    const scopeOutcomes = useMemo(
-        () => getScopeOutcomes(deviceOperations, hasRecordedError),
-        [deviceOperations, hasRecordedError],
     );
 
     const formatTensor = useCallback((node: Node) => formatTensorRendering(node, details), [details]);
@@ -362,7 +363,7 @@ function useDeviceOperationsFullRenderModel(args: {
                                             totalDeviceTimeUs={totalDeviceTimeUs}
                                         />
                                         {hasHardwareCounters && (
-                                            <DeviceOperationUtilization
+                                            <DeviceOperationCounters
                                                 perfId={perfRow.id}
                                                 isMultiDevice={isMultiDeviceReport}
                                             />
@@ -799,10 +800,6 @@ const DeviceID = ({ _deviceId, _node }: DeviceIDProps) => {
     // return (
     //     <span>
     //         <span style={{ color: 'yellow' }}>
-    //             (id: {_node.operation?.id}) {_node.operation?.connections.join(',')}
-    //         </span>
-    //         | |
-    //         <span style={{ color: 'yellow' }}>
     //             (id: {_node.id}) {_node.connections.join(',')}
     //         </span>
     //     </span>
@@ -842,30 +839,14 @@ const DeviceOperationArgumentsComponent = ({ node, open, onClose }: DeviceOperat
                 </div>
                 {node?.arguments && (
                     <div className='operation-arguments'>
-                        {node?.arguments.map((arg, index) => {
-                            const parsed = hljs.highlight(
-                                arg //
-                                    .replaceAll('=', ' = ')
-                                    .replaceAll(',', ', '),
-                                {
-                                    language: 'cpp',
-                                },
-                            ).value;
-                            return (
-                                <div
-                                    className='argument'
-                                    key={`arg-${index}`}
-                                >
-                                    <code
-                                        className='arg'
-                                        // eslint-disable-next-line react/no-danger
-                                        dangerouslySetInnerHTML={{
-                                            __html: parsed,
-                                        }}
-                                    />
-                                </div>
-                            );
-                        })}
+                        {node?.arguments.map((arg, index) => (
+                            <div
+                                className='argument'
+                                key={`arg-${index}`}
+                            >
+                                <DeviceOperationArgument argument={arg} />
+                            </div>
+                        ))}
                     </div>
                 )}
             </Card>

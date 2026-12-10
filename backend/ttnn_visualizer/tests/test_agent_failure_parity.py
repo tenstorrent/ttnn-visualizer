@@ -86,6 +86,11 @@ def _messages() -> List[str]:
                     f"additional occupied range(s), {placeable} B remained placeable "
                     f"across 2 window(s), largest {largest_placeable} B"
                 )
+    # A gap that is not a whole KiB, and the lowest address, beside the usual case.
+    messages += [
+        f"Out of Memory: Cannot allocate at an address below 1048576. Allocation at {at}"
+        for at in (1015808, 1000000, 0)
+    ]
     messages += [
         "Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] "
         "grow to 1600000 B which is beyond max L1 size of 1499136 B",
@@ -116,9 +121,7 @@ DETAIL_PHRASES = [
     "leave a placeable window",
     "no single block holds",
     "Short by",
-    "free space inside the interleaved region",
-    "so it may be short by more",
-    "is also limited to the interleaved region",
+    "below the interleaved region",
     "past the end of L1",
     "overlap the L1 buffer at",
 ]
@@ -193,6 +196,20 @@ def _curated_graphs() -> List[List[Dict]]:
             {"params": {"name": "Matmul"}},
             {"node_type": end, "params": None},
         ],
+        # A name that is not a string is no name: each end here closes the first start,
+        # failing the Matmul open inside it.
+        [
+            {"node_type": start, "params": {"name": None}},
+            _scope(start, "Matmul"),
+            {"node_type": end, "params": {"name": 7}},
+            _scope(end, "Matmul"),
+        ],
+        [
+            {"node_type": start, "params": {}},
+            _scope(start, "Matmul"),
+            {"node_type": end, "params": {"name": None}},
+            _scope(end, "Matmul"),
+        ],
     ]
 
 
@@ -245,6 +262,7 @@ _FALLBACK_ERRORS = [
     "Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] grow "
     "to 1600000 B which is beyond max L1 size of 1499136 B",
     "Operation 'ttnn.add' started but never completed (likely crashed)",
+    "Out of Memory: Cannot allocate at an address below 1048576. Allocation at 1015808",
 ]
 
 
@@ -328,8 +346,10 @@ def _operation(
 
 def _curated_fallback_runs() -> List[List[Dict]]:
     """Each retry rule once: in the window, at its edge, past it, kept in L1, a CB failure
-    with and without an L1 request, and a later failure overwriting an earlier one."""
+    with and without an L1 request, an interleaved address-limit failure with and without
+    a DRAM request, and a later failure overwriting an earlier one."""
     oom_l1, oom_dram, cb = _FALLBACK_ERRORS[0], _FALLBACK_ERRORS[1], _FALLBACK_ERRORS[2]
+    below_limit = _FALLBACK_ERRORS[4]
     # Unreadable shapes count as NaN, which equals nothing, so this output is no view.
     unreadable = {**_dram(10), "shape": "Shape([1 2])"}
     view_like = {
@@ -418,6 +438,14 @@ def _curated_fallback_runs() -> List[List[Dict]]:
         [
             _operation(1, "ttnn.matmul", [], oom_l1, "DRAM"),
             _operation(2, "ttnn.matmul", [_dram(7)]),
+        ],
+        [
+            _operation(1, "ttnn.matmul", [], below_limit),
+            _operation(2, "ttnn.matmul", [_dram(12)]),
+        ],
+        [
+            _operation(1, "ttnn.matmul", [], below_limit, "DRAM"),
+            _operation(2, "ttnn.matmul", [_dram(13)]),
         ],
         [
             _operation(1, "ttnn.matmul", [], oom_l1),
@@ -958,6 +986,70 @@ def _curated_cb_graphs() -> List[List[object]]:
         .cb("300", device_id="\x1c1")
         .end()
         .nodes,
+        *_curated_scope_graphs(),
+    ]
+
+
+def _curated_scope_graphs() -> List[List[object]]:
+    """Each place a scope closes other than at its own end, and an end that closes
+    none: the walks close scopes where `scope_closes` does. #2099"""
+    return [
+        # An aborted end closes its scope: the buffer after it has no owner.
+        CapturedGraph()
+        .start("Conv2d")
+        .free_all()
+        .cb()
+        .end("Conv2d", aborted="true")
+        .cb("200")
+        .nodes,
+        # A scope left open closes at its enclosing end and takes its own buffers.
+        CapturedGraph()
+        .start("ttnn.conv2d")
+        .start("Conv2d")
+        .free_all()
+        .cb()
+        .end("ttnn.conv2d")
+        .nodes,
+        # A stray end closes nothing, so the open scope keeps what follows.
+        CapturedGraph()
+        .start("Conv2d")
+        .end("ttnn.matmul", aborted="true")
+        .free_all()
+        .cb()
+        .end("Conv2d")
+        .nodes,
+        # Crossed ends: the outer end closes both, and the inner end closes nothing.
+        CapturedGraph()
+        .start("A")
+        .start("B")
+        .free_all()
+        .cb()
+        .end("A")
+        .cb("200")
+        .end("B")
+        .nodes,
+        # Cut off after a launch's buffers: its scope closes at the graph's end.
+        CapturedGraph().start("ttnn::matmul").start("Matmul").free_all().cb().nodes,
+        # A sibling at the same stacking level closes the one a failed launch left open.
+        CapturedGraph()
+        .start("Matmul", stacking_level=1)
+        .free_all()
+        .cb()
+        .start("Untilize", stacking_level=1)
+        .free_all()
+        .cb("200")
+        .end("Untilize")
+        .nodes,
+        # What is live when a scope left open closes is a later launch's, not its own.
+        CapturedGraph()
+        .start("Matmul")
+        .free_all()
+        .cb()
+        .start("Untilize")
+        .free_all()
+        .cb("200")
+        .end("Untilize")
+        .nodes,
     ]
 
 
@@ -1081,6 +1173,30 @@ def _curated_order_graphs() -> List[List[object]]:
         .end()
         .capture_end()
         .nodes,
+        # A stray end closes nothing, so the free-all stays with its scope's buffers.
+        CapturedGraph()
+        .start("Conv2d")
+        .free_all()
+        .end("ttnn.matmul", aborted="true")
+        .cb()
+        .tensor()
+        .end("Conv2d")
+        .nodes,
+        # A scope left open does not carry into the second pass: the buffer before any
+        # scope keys the free-all outside every scope.
+        CapturedGraph().free_all().cb().tensor().start("Matmul").cb("200").nodes,
+        # The enclosing end closes the scope left open, so the free-all after it is
+        # the enclosing scope's.
+        CapturedGraph()
+        .start("ttnn.model")
+        .start("ttnn.conv2d")
+        .start("Conv2d")
+        .end("ttnn.conv2d")
+        .free_all()
+        .cb()
+        .end("ttnn.model")
+        .nodes,
+        *_curated_scope_graphs(),
     ]
 
 
@@ -1122,6 +1238,26 @@ def _generate_golden() -> Dict:
 
 def test_the_ports_reproduce_the_golden():
     GOLDEN.check(_generate_golden())
+
+
+def test_every_buffer_type_gets_the_same_bank_diagnosis():
+    """Interleaved L1 can use the whole bank since tt-metal #31987, so L1 reads like DRAM."""
+    by_figures: Dict[Tuple, Dict[str, Optional[Dict[str, str]]]] = {}
+    for message in _messages():
+        failure = allocation_failures.parse_allocation_failure(message)
+        if not failure or failure["kind"] not in allocation_failures.BANK_KINDS:
+            continue
+        figures = tuple(
+            (key, value) for key, value in failure.items() if key != "buffer_type"
+        )
+        by_figures.setdefault(figures, {})[failure["buffer_type"]] = (
+            allocation_failures.diagnose(failure)
+        )
+
+    assert by_figures
+    for diagnoses in by_figures.values():
+        assert diagnoses["L1"] == diagnoses["DRAM"]
+        assert diagnoses["L1"] == diagnoses["L1_SMALL"]
 
 
 def test_the_golden_exercises_every_branch():
@@ -1202,12 +1338,14 @@ def test_the_golden_exercises_every_branch():
         )
     )
     # Snapshots taken at a free-all and at a scope's end, and a graph with several.
+    # Each prefix also closes the scopes it leaves open, which snapshots them at its
+    # last node, whatever that is, so only these two are required. #2099
     taken_at = {
         case["nodes"][next_id]["node_type"]
         for case in golden["circularBuffers"]
         for next_id in _snapshot_triggers(case["nodes"])
     }
-    assert taken_at == {"circular_buffer_deallocate_all", "function_end"}
+    assert {"circular_buffer_deallocate_all", "function_end"} <= taken_at
     assert any(len(case["snapshots"]) > 1 for case in golden["circularBuffers"])
     # The sort moves a free, follows two runs with one, and drops one.
     orders = [case["order"] for case in golden["deviceOperationOrder"]]

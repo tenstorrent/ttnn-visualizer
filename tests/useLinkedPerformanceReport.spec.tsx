@@ -38,8 +38,11 @@ import { OpType } from '../src/definitions/Performance';
 import { useAllocationFailures } from '../src/hooks/useAllocationFailures';
 import { AtomProvider, type AtomProviderInitialValues } from './helpers/atomProvider';
 import axiosInstance from '../src/libs/axiosInstance';
+import { toAllocationFailuresBody } from './helpers/failureResponses';
+import { Operation } from '../src/model/APIData';
 import Endpoints from '../src/definitions/Endpoints';
 import type { PerfTableRow } from '../src/model/PerfTable';
+import { toOperationSummariesResponse } from './helpers/operationSummaries';
 
 vi.mock('../src/libs/axiosInstance', () => ({
     default: {
@@ -338,6 +341,10 @@ describe('report matching under a filtered performance tab', () => {
                 return Promise.resolve({ data: [...memoryOperations] });
             }
 
+            if (url.includes(Endpoints.OPERATION_SUMMARIES)) {
+                return Promise.resolve({ data: toOperationSummariesResponse(memoryOperations) });
+            }
+
             if (url.includes(Endpoints.DEVICES)) {
                 return Promise.resolve({
                     data: Array.from({ length: NUM_DEVICES }, (_, device) => ({ device_id: device })),
@@ -393,6 +400,10 @@ describe('report matching under a filtered performance tab', () => {
 
             if (url.includes(Endpoints.OPERATIONS_LIST)) {
                 return Promise.resolve({ data: [...nestedMemoryOperations] });
+            }
+
+            if (url.includes(Endpoints.OPERATION_SUMMARIES)) {
+                return Promise.resolve({ data: toOperationSummariesResponse(nestedMemoryOperations) });
             }
 
             if (url.includes(Endpoints.DEVICES)) {
@@ -481,6 +492,16 @@ describe('report matching under a filtered performance tab', () => {
 
                 if (url.includes(Endpoints.OPERATIONS_LIST)) {
                     return Promise.resolve({ data: operationsWith(failedGraph) });
+                }
+
+                if (url.includes(Endpoints.OPERATION_SUMMARIES)) {
+                    return Promise.resolve({ data: toOperationSummariesResponse(operationsWith(failedGraph)) });
+                }
+
+                if (url.includes(Endpoints.ALLOCATION_FAILURES)) {
+                    return Promise.resolve({
+                        data: toAllocationFailuresBody(operationsWith(failedGraph) as unknown as Operation[]),
+                    });
                 }
 
                 if (url.includes(Endpoints.DEVICES)) {

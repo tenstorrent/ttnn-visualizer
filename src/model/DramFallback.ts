@@ -26,3 +26,16 @@ export interface RetryAfterFailureFallback extends DramFallbackOutputs {
 
 /** A likely L1-to-DRAM fallback, inferred from the memory report rather than recorded in it. */
 export type DramFallback = ArgumentMismatchFallback | RetryAfterFailureFallback;
+
+/**
+ * A likely fallback from `GET /api/dram-fallbacks`: the agent's port of `getDramFallbacks`, run on
+ * the server so the performance view needs no operation's tensors or arguments. #2460
+ */
+export type DramFallbackResponseEntry = {
+    operation_id: number;
+    dram_output_count: number;
+    output_count: number;
+} & (
+    | { signal: DramFallbackSignal.ARGUMENT_MISMATCH; requested_buffer_type: keyof typeof BufferType }
+    | { signal: DramFallbackSignal.RETRY_AFTER_FAILURE; failed_operation_id: number; failed_operation_name: string }
+);

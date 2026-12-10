@@ -418,6 +418,41 @@ class TestErrors:
         assert failure["core_range_full_length"] == len(core_range)
         assert error["diagnosis"]["reason"] == "beyond_end_of_l1"
 
+    def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
+        self, tmp_path
+    ):
+        """The message carries only the limit and where the buffer was placed; the
+        detail must keep the two apart and subtract them the right way round."""
+        registry, handle = _report(
+            tmp_path,
+            operations=[(1, "ttnn.matmul")],
+            errors=[
+                (
+                    1,
+                    "ttnn.matmul",
+                    "TT_THROW",
+                    "TT_THROW @ free_list_opt.cpp:96: tt::exception\ninfo:\nOut of "
+                    "Memory: Cannot allocate at an address below 1048576. Allocation "
+                    "at 1015808\nbacktrace:\n --- tt::tt_metal::FreeListOpt::allocate",
+                )
+            ],
+        )
+
+        error = failures.errors(registry, handle)["errors"][0]
+
+        assert error["allocation_failure"] == {
+            "kind": "below_interleaved_address_limit",
+            "address_limit": 1048576,
+            "allocated_address": 1015808,
+        }
+        assert error["diagnosis"]["reason"] == "outside_interleaved_region"
+        detail = error["diagnosis"]["detail"]
+        assert (
+            "placed it at address 1015808, 32,768 B below the interleaved region"
+            in (detail)
+        )
+        assert "which starts at address 1048576" in detail
+
     def test_failed_device_operations_are_capped_and_counted(self, tmp_path):
         """A graph left with every scope open would name each one, in every answer
         that carries the error."""
@@ -1481,18 +1516,15 @@ class TestOperationDetail:
         assert buffers["unlisted_circular_buffer_count"] == 0
         assert "leaves out" not in (detail.get("caveat") or "")
 
-    def test_a_graph_cut_off_after_a_launch_s_buffers_counts_them_in_the_caveat(
-        self, tmp_path
-    ):
-        """Nothing follows the buffers, so no free-all can be moved after them."""
+    def test_a_graph_cut_off_after_a_launch_s_buffers_lists_them(self, tmp_path):
+        """Nothing follows the buffers, so no free-all can be moved after them, but
+        the scope left open closes at the graph's end and takes them. #2099"""
         detail = self._failed_matmul(tmp_path, ended=False)
 
         buffers = detail["circular_buffers"]
-        assert buffers["circular_buffer_count"] == 1
-        assert buffers["unlisted_circular_buffer_count"] == 2
-        assert "leaves out 2 circular buffers" in detail["caveat"]
-        assert "device_operation_count leave them out" in detail["caveat"]
-        assert "unknown, not zero" not in detail["caveat"]
+        assert buffers["circular_buffer_count"] == 3
+        assert buffers["unlisted_circular_buffer_count"] == 0
+        assert "leaves out" not in (detail.get("caveat") or "")
 
     def test_a_relaunch_and_a_lost_buffer_are_each_a_sentence(self, tmp_path):
         """Two reasons share the caveat; each ends before the next begins."""

@@ -18,20 +18,32 @@ import { QueryClient, QueryClientProvider, QueryKey } from '@tanstack/react-quer
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    useAllocationFailureDetails,
     useBufferChunks,
     useBuffers,
     useDevices,
+    useDramFallbackMap,
     useGetClusterDescription,
     useGetL1SmallMarker,
     useOperationBuffers,
+    useOperationDetailQuery,
     useOperationDetails,
+    useOperationRecords,
+    useOperationSummaries,
     useOperationsList,
     useReportErrors,
     useReportMetadata,
     useReportSourceFiles,
     useTensors,
 } from '../src/hooks/useAPI';
-import { OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import {
+    ALLOCATION_FAILURES_QUERY_KEY,
+    DRAM_FALLBACKS_QUERY_KEY,
+    OPERATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
+    REPORT_METADATA_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 import { activeProfilerReportAtom } from '../src/store/app';
 import axiosInstance from '../src/libs/axiosInstance';
 import Endpoints from '../src/definitions/Endpoints';
@@ -63,8 +75,12 @@ const BODIES: Record<string, unknown> = {
         buffers: [],
     },
     [`${Endpoints.OPERATION_BUFFERS}/${OPERATION_ID}`]: { id: OPERATION_ID, buffers: [] },
+    [Endpoints.OPERATION_SUMMARIES]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
+    [Endpoints.OPERATION_RECORDS]: { operations: [], next_cursor: null, has_more: false, total_count: 0 },
     [Endpoints.REPORT_METADATA]: {},
     [Endpoints.DEVICES]: [{ device_id: 0 }],
+    [Endpoints.ALLOCATION_FAILURES]: [],
+    [Endpoints.DRAM_FALLBACKS]: [],
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
     [Endpoints.MESH_DESCRIPTOR]: { chips: {} },
 };
@@ -90,12 +106,25 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useGetClusterDescription', () => useGetClusterDescription(), ['get-cluster-description', REMOTE_REPORT.path]],
     ['useOperationsList', () => useOperationsList(), [OPERATIONS_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useOperationSummaries', () => useOperationSummaries(), [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useOperationRecords', () => useOperationRecords(), [OPERATION_RECORDS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportErrors', () => useReportErrors(), ['get-report-errors', REMOTE_REPORT.path]],
     [
         'useOperationDetails',
         () => useOperationDetails(OPERATION_ID),
         ['get-operation-detail', OPERATION_ID, REMOTE_REPORT.path],
     ],
+    [
+        'useOperationDetailQuery',
+        () => useOperationDetailQuery(OPERATION_ID),
+        ['get-operation-detail', OPERATION_ID, REMOTE_REPORT.path],
+    ],
+    [
+        'useAllocationFailureDetails',
+        () => useAllocationFailureDetails(true),
+        [ALLOCATION_FAILURES_QUERY_KEY, REMOTE_REPORT.path],
+    ],
+    ['useDramFallbackMap', () => useDramFallbackMap(true), [DRAM_FALLBACKS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportMetadata', () => useReportMetadata(), [REPORT_METADATA_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportSourceFiles', () => useReportSourceFiles(), ['get-report-source-files', REMOTE_REPORT.path]],
     [
@@ -144,6 +173,21 @@ describe.each(HOOKS)('%s for a freshly picked remote report (#2375)', (_name, us
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(isReportChangedError(queryClient.getQueryState(queryKey)?.error)).toBe(true);
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    });
+});
+
+// Read whole until #1574: the app reads one page, so a first page must not pass for the report
+describe('useOperationSummaries given a paged answer', () => {
+    it('refuses it rather than reading the first page as every operation', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: { operations: [], next_cursor: 'next', has_more: true, total_count: 10 },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+        });
+        const queryClient = renderForRemoteReport(() => useOperationSummaries());
+        const queryKey = [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path];
+
+        await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
     });
 });

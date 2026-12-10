@@ -7,6 +7,7 @@ import { BoundAnalysis, RepeatCacheOutcome } from '../definitions/PerfTable';
 import { OperationCategories } from '../definitions/StackedPerfTable';
 import { BufferType } from '../model/BufferType';
 import { DeviceOperationLayoutTypes } from '../model/APIData';
+import { OpPerfLink } from '../model/DeviceOperationMapping';
 import { nsToUs } from './math';
 import { parsePerfRowTensorAttributes } from './parsePerfRowTensorAttributes';
 import { isFlagEnabled } from './getServerConfig';
@@ -47,7 +48,7 @@ const getLinkedValue = <T>(valueByOpId: Map<number, T> | null | undefined, op: n
     (op !== undefined ? valueByOpId?.get(op) : undefined) ?? null;
 
 // Operations that matched no perf row carry no `perfId`, and have nothing to join on.
-export const getOpIdByPerfId = (opIdsMap: { perfId?: string; opId: number }[]): Map<string, number> => {
+export const getOpIdByPerfId = (opIdsMap: OpPerfLink[]): Map<string, number> => {
     const opIdByPerfId = new Map<string, number>();
 
     for (const { perfId, opId } of opIdsMap) {
@@ -81,7 +82,7 @@ export const getRepeatCacheOutcome = (row: TypedPerfTableRow): RepeatCacheOutcom
 // The fields the heuristic flags read are mirrored as `typed_row` in `backend/ttnn_visualizer/agent/perf_flags.py`.
 export const enrichRowData = (
     rows: PerfTableRow[],
-    opIdsMap: { perfId?: string; opId: number }[],
+    opIdsMap: OpPerfLink[],
     linkedOperationData: LinkedOperationData | null,
 ): TypedPerfTableRow[] => {
     // Build the perf-id -> op-id lookup once so enrichment stays O(N) instead of O(N·M) — the
@@ -139,7 +140,8 @@ export const enrichRowData = (
         };
     });
 
-    // Mark which rows are the first occurrence of each hash
+    // Mark which rows are the first occurrence of each hash. "First" is relative to the rows passed
+    // in, so callers pass a whole loaded report rather than a range of it.
     // Mirrored as `program_calls` in `backend/ttnn_visualizer/agent/perf_flags.py`.
     const hashFirstOccurrence = new Map<string | null, boolean>();
     for (const row of typedRows) {

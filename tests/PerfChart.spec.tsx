@@ -4,11 +4,17 @@
 
 import '@testing-library/jest-dom/vitest';
 import type { Layout, PlotData } from 'plotly.js';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import PerfChart from '../src/components/performance/PerfChart';
-import { PERF_CHART_TABLE_FILTER_HINT } from '../src/definitions/PerformanceCharts';
+import {
+    PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
+    PERF_CHART_TABLE_FILTER_HINT,
+    PerfChartId,
+} from '../src/definitions/PerformanceCharts';
 import {
     NS_AXIS_HOVER_FORMAT,
     NS_AXIS_TICK_FORMAT,
@@ -26,6 +32,7 @@ afterEach(() => {
 
 const barData = [{ type: 'bar', x: ['a'], y: [1] } as Partial<PlotData>];
 const baseLayout = getPerfChartLayout();
+const TEST_CHART_ID = PerfChartId.OpCountVsRuntime;
 /** Module scope so re-render tests can vary one input at a time; an inline literal is never stable. */
 const stableConfiguration: PlotConfiguration = { yAxis: { title: { text: 'Time (ns)' } } };
 
@@ -35,7 +42,7 @@ describe('PerfChart', () => {
 
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{}}
                 onPlotClick={onPlotClick}
@@ -53,7 +60,7 @@ describe('PerfChart', () => {
     it('does not show the hint when the chart is not clickable', () => {
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{}}
             />,
@@ -65,7 +72,7 @@ describe('PerfChart', () => {
     it('renders subtitle when provided', () => {
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 subtitle={<p>active-report</p>}
                 chartData={barData}
                 configuration={{}}
@@ -75,10 +82,86 @@ describe('PerfChart', () => {
         expect(screen.getByText('active-report')).toBeInTheDocument();
     });
 
+    it('shows its source line after the title and subtitle, ahead of the hints', () => {
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                subtitle={<p>active-report</p>}
+                chartData={barData}
+                configuration={{}}
+                onPlotClick={vi.fn()}
+            />,
+        );
+
+        const sourceLine = screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE);
+        const frameLines = [...(sourceLine.parentElement?.children ?? [])];
+        const sourceIndex = frameLines.indexOf(sourceLine);
+
+        expect(sourceLine).toHaveTextContent(PERF_CHART_SOURCES[TEST_CHART_ID]);
+        expect(frameLines.findIndex((line) => line.contains(screen.getByText('active-report')))).toBe(sourceIndex - 1);
+        expect(frameLines.indexOf(screen.getByTestId(TEST_IDS.PERF_CHART_HINT))).toBe(sourceIndex + 1);
+    });
+
+    it.each<{ name: string; id?: string; frameId: string }>([
+        { name: 'its chart id', frameId: TEST_CHART_ID },
+        { name: 'the id it is given', id: 'perf-chart-test-frame', frameId: 'perf-chart-test-frame' },
+    ])('looks its title and source line up by chart id, with $name as its DOM id', ({ id, frameId }) => {
+        const { container } = render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                id={id}
+                chartData={barData}
+                configuration={{}}
+            />,
+        );
+
+        expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(PERF_CHART_LABELS[TEST_CHART_ID]);
+        expect(screen.getByTestId(TEST_IDS.PERF_CHART_SOURCE)).toHaveTextContent(PERF_CHART_SOURCES[TEST_CHART_ID]);
+        expect(container.firstElementChild).toHaveAttribute('id', frameId);
+    });
+
+    it.each<{ name: string; subtitle: ReactNode }>([
+        { name: 'no subtitle', subtitle: undefined },
+        { name: 'a null subtitle', subtitle: null },
+        { name: 'an empty subtitle', subtitle: '' },
+        { name: 'a false subtitle', subtitle: false },
+        { name: 'an empty array subtitle', subtitle: [] },
+    ])('labels its figure by its title alone, and draws no subtitle, given $name', ({ subtitle }) => {
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                subtitle={subtitle}
+                chartData={barData}
+                configuration={{}}
+            />,
+        );
+
+        const figure = screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] });
+
+        expect(figure).toHaveAttribute('aria-labelledby', screen.getByRole('heading', { level: 3 }).id);
+        expect(figure).toHaveAccessibleDescription(PERF_CHART_SOURCES[TEST_CHART_ID]);
+        expect(screen.queryByTestId(TEST_IDS.PERF_CHART_SUBTITLE)).toBeNull();
+    });
+
+    it('names its figure by its title and subtitle together, as a report name tells two charts apart', () => {
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                subtitle={<p>active-report</p>}
+                chartData={barData}
+                configuration={{}}
+            />,
+        );
+
+        expect(
+            screen.getByRole('figure', { name: `${PERF_CHART_LABELS[TEST_CHART_ID]} active-report` }),
+        ).toHaveAccessibleDescription(PERF_CHART_SOURCES[TEST_CHART_ID]);
+    });
+
     it('forwards className onto the chart frame', () => {
         const { container } = render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{}}
                 className='flex-chart'
@@ -91,7 +174,7 @@ describe('PerfChart', () => {
     it('forwards a custom layout override without injecting Cartesian axes', () => {
         render(
             <PerfChart
-                title='Pie chart'
+                chartId={PerfChartId.OperationTypes}
                 chartData={[{ type: 'pie', values: [1], labels: ['a'] } as Partial<PlotData>]}
                 layout={PerfPieChartLayout}
             />,
@@ -108,7 +191,7 @@ describe('PerfChart', () => {
     it('does not apply legend-instructions when a custom layout is supplied', () => {
         const { container } = render(
             <PerfChart
-                title='Pie chart'
+                chartId={PerfChartId.OperationTypes}
                 chartData={[{ type: 'pie', values: [1], labels: ['a'] } as Partial<PlotData>]}
                 layout={PerfPieChartLayout}
                 className='flex-chart'
@@ -122,7 +205,7 @@ describe('PerfChart', () => {
     it('applies legend-instructions for Cartesian charts with showLegend', () => {
         const { container } = render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{ showLegend: true }}
             />,
@@ -139,7 +222,7 @@ describe('PerfChart', () => {
 
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{
                     margin: { l: 100, r: 0, b: 50, t: 0 },
@@ -179,7 +262,7 @@ describe('PerfChart', () => {
 
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{
                     xAxis: { title: { text: 'Device time', standoff: CALLER_STANDOFF }, showticklabels: false },
@@ -210,7 +293,7 @@ describe('PerfChart', () => {
     it('hands Plotly the same layout object across a re-render with unchanged configuration and data', () => {
         const { rerender } = render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -218,7 +301,7 @@ describe('PerfChart', () => {
 
         rerender(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -234,7 +317,7 @@ describe('PerfChart', () => {
     it('rebuilds the layout when the data changes even though configuration is unchanged', () => {
         const { rerender } = render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={stableConfiguration}
             />,
@@ -242,7 +325,7 @@ describe('PerfChart', () => {
 
         rerender(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={[{ type: 'bar', x: ['a'], y: [2] } as Partial<PlotData>]}
                 configuration={stableConfiguration}
             />,
@@ -256,7 +339,7 @@ describe('PerfChart', () => {
     it('applies an explicit all-zero margin rather than falling back to defaults', () => {
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{
                     margin: { l: 0, r: 0, b: 0, t: 0 },
@@ -275,7 +358,7 @@ describe('PerfChart', () => {
 
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{ annotations }}
             />,
@@ -291,7 +374,7 @@ describe('PerfChart', () => {
     it('omits annotations from the layout when configuration supplies none', () => {
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{}}
             />,
@@ -304,7 +387,7 @@ describe('PerfChart', () => {
     it('falls back to the shared layout margin when configuration omits margin', () => {
         render(
             <PerfChart
-                title='Test chart'
+                chartId={TEST_CHART_ID}
                 chartData={barData}
                 configuration={{}}
             />,

@@ -10,7 +10,9 @@ export interface ServerConfig {
     SERVER_MODE?: boolean;
     BASE_PATH?: string;
     MAX_CONTENT_LENGTH?: number | null;
-    TT_METAL_HOME?: string;
+    // Whether TT_METAL_HOME is set, never its value: the page shell reaches every hosted visitor.
+    // Required so tsc catches a getServerConfig branch dropping it, which would turn direct-report mode off.
+    TT_METAL_HOME_SET: boolean;
     REPORT_DATA_DIRECTORY?: string;
     USERNAME?: string;
     // Named for the state, matching DefaultConfig.USAGE_RECORDING_ACTIVE: the backend's

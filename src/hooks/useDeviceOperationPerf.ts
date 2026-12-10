@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { ReportLinkMatchResult } from '../definitions/ReportLinks';
 import { enrichRowData } from '../functions/enrichPerfRowData';
+import isMultiDeviceReport from '../functions/isMultiDeviceReport';
 import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
 import { DeviceOperationMapping } from '../model/DeviceOperationMapping';
 import { PerfTableRow, TypedPerfTableRow } from '../model/PerfTable';
@@ -36,8 +37,11 @@ const NO_REPORT_ROWS: PerfTableRow[] = [];
 export const useLinkedReportDeviceTimeTotalUs = (): number =>
     sumLinkedReportDeviceTimeUs(useLinkedPerformanceReport().data?.report ?? NO_REPORT_ROWS);
 
-const hasPerfRow = (mapping: DeviceOperationMapping): mapping is DeviceOperationMapping & { perfData: PerfTableRow } =>
-    mapping.perfData !== undefined;
+// A scope whose start node has no id cannot be looked up by node, so it gets no row
+const hasPerfRow = (
+    mapping: DeviceOperationMapping,
+): mapping is DeviceOperationMapping & { perfData: PerfTableRow; startNodeId: number } =>
+    mapping.perfData !== undefined && mapping.startNodeId !== null;
 
 /** @description One operation's device-operation perf rows, from the report linked to the memory report. */
 export const useDeviceOperationPerf = (operationId: number): DeviceOperationPerf => {
@@ -63,7 +67,7 @@ export const useDeviceOperationPerf = (operationId: number): DeviceOperationPerf
     }, [linkStatus, mappings]);
 
     const hasHardwareCounters = perfReport?.has_hardware_counters === true;
-    const isMultiDeviceReport = (perfReport?.device_count ?? 0) > 1;
+    const isMultiDevice = isMultiDeviceReport(perfReport);
 
     return useMemo(
         () => ({
@@ -72,15 +76,8 @@ export const useDeviceOperationPerf = (operationId: number): DeviceOperationPerf
             rowByStartNodeId,
             totalDeviceTimeUs,
             hasHardwareCounters,
-            isMultiDeviceReport,
+            isMultiDeviceReport: isMultiDevice,
         }),
-        [
-            linkStatus,
-            hasPerformanceReport,
-            rowByStartNodeId,
-            totalDeviceTimeUs,
-            hasHardwareCounters,
-            isMultiDeviceReport,
-        ],
+        [linkStatus, hasPerformanceReport, rowByStartNodeId, totalDeviceTimeUs, hasHardwareCounters, isMultiDevice],
     );
 };

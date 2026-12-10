@@ -24,6 +24,12 @@ import zstd
 from flask import Blueprint, Response, abort, current_app, jsonify, request, session
 from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.agent.bounds import GraphTooLargeError
+from ttnn_visualizer.agent.failures import (
+    report_allocation_failures,
+    report_dram_fallbacks,
+)
+from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
@@ -42,6 +48,7 @@ from ttnn_visualizer.enums import (
     ConnectionTestStates,
     HostKeyIssue,
     RemoteConnectionFailureReason,
+    StackedGroupBy,
     StackSourceOrigin,
 )
 from ttnn_visualizer.event_logging import (
@@ -60,6 +67,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     InvalidSignpostRange,
+    PerformanceReportBuildFailed,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
@@ -71,6 +79,7 @@ from ttnn_visualizer.exceptions import (
     response_unprocessable_entity,
 )
 from ttnn_visualizer.file_uploads import (
+    discard_uploaded_files,
     extract_uploaded_name,
     resolve_parent_folder_name,
     save_uploaded_files,
@@ -107,6 +116,7 @@ from ttnn_visualizer.models import (
     HostKeyTrustRequest,
     Instance,
     MlirServerConnection,
+    Operation,
     RemoteConnection,
     RemoteReportFolder,
     ReportLocation,
@@ -128,6 +138,15 @@ from ttnn_visualizer.operation_summaries import (
     call_site,
     summarise_graph,
 )
+from ttnn_visualizer.perf_report_cache import (
+    ReportFrame,
+    performance_report_cache_directory,
+)
+from ttnn_visualizer.perf_report_response import (
+    not_acceptable,
+    not_modified,
+    report_response,
+)
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
@@ -139,6 +158,7 @@ from ttnn_visualizer.report_source_file import (
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
+    TraceSummary,
     UnreadableOperationGraphError,
     select_error_for_operation,
     serialize_buffer,
@@ -147,6 +167,7 @@ from ttnn_visualizer.serializers import (
     serialize_error_records,
     serialize_operation,
     serialize_operation_buffers,
+    serialize_operation_records,
     serialize_operation_summaries,
     serialize_operations,
     serialize_operations_buffers,
@@ -174,9 +195,15 @@ from ttnn_visualizer.stack_trace_source import (
     stack_source_response,
 )
 from ttnn_visualizer.utils import (
+    INSTANCES_SESSION_KEY,
     NPE_UPLOAD_EXTENSIONS,
+    NPE_UPLOADS_SESSION_KEY,
     PERFORMANCE_OPS_PERF_PREFIX,
     PERFORMANCE_REPORT_REQUIRED_FILES,
+    PERFORMANCE_UPLOADS_SESSION_KEY,
+    PROFILER_UPLOADS_SESSION_KEY,
+    SESSION_REPORT_LIST_KEYS,
+    append_capped,
     create_path_resolver,
     get_mlir_path,
     get_performance_path,
@@ -511,7 +538,7 @@ def _trim_session_report_lists():
     if not current_app.config.get("SERVER_MODE"):
         return
     max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-    for key in ("profiler_paths", "performance_paths", "npe_paths", "instances"):
+    for key in SESSION_REPORT_LIST_KEYS:
         lst = session.get(key, [])
         if len(lst) > max_reports:
             session[key] = lst[-max_reports:]
@@ -591,6 +618,34 @@ def operation_list(instance: Instance):
         )
 
 
+def _operation_row_keys(operations: List[Operation]) -> Set[Tuple[int, int]]:
+    """The `(operation_id, rank)` keys the operations can read a graph or trace at:
+    their own rank, or else rank 0. A row at no such key is never parsed."""
+    return {
+        key
+        for operation in operations
+        for key in (
+            (operation.operation_id, operation.rank),
+            (operation.operation_id, 0),
+        )
+    }
+
+
+def _trace_summaries_by_key(
+    db: DatabaseQueries, wanted_keys: Set[Tuple[int, int]], rank: int
+) -> Dict[Tuple[int, int], TraceSummary]:
+    """Each wanted trace's call site and source file id, streamed row by row so one
+    trace's text is held at a time. Keyed and overwritten in table order, so a repeated
+    key keeps its last row, as `serialize_operations`' dicts do."""
+    return {
+        key: (call_site(trace.stack_trace), trace.source_file_id)
+        for trace in db.iter_stack_traces(
+            db.merge_rank_filter("stack_traces", None, rank)
+        )
+        if (key := (trace.operation_id, trace.rank)) in wanted_keys
+    }
+
+
 @api.route("/operation-summaries", methods=["GET"])
 @with_instance
 @timer
@@ -611,17 +666,7 @@ def operation_summaries(instance: Instance):
         )
         operations.sort(key=lambda o: o.operation_id)
 
-        # Only the keys an operation can read, at its rank or else at rank 0: a row
-        # no operation reads is never parsed. Keyed and overwritten in table order,
-        # so a repeated key keeps its last row, as `serialize_operations`' dicts do.
-        wanted_keys = {
-            key
-            for operation in operations
-            for key in (
-                (operation.operation_id, operation.rank),
-                (operation.operation_id, 0),
-            )
-        }
+        wanted_keys = _operation_row_keys(operations)
         graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
             key: summarise_graph(device_operation.captured_graph)
             for device_operation in db.iter_device_operations(
@@ -630,13 +675,7 @@ def operation_summaries(instance: Instance):
             if (key := (device_operation.operation_id, device_operation.rank))
             in wanted_keys
         }
-        trace_summaries_by_key = {
-            key: (call_site(trace.stack_trace), trace.source_file_id)
-            for trace in db.iter_stack_traces(
-                db.merge_rank_filter("stack_traces", None, rank)
-            )
-            if (key := (trace.operation_id, trace.rank)) in wanted_keys
-        }
+        trace_summaries_by_key = _trace_summaries_by_key(db, wanted_keys, rank)
 
         error_records = _query_error_records(db, None, rank)
 
@@ -650,6 +689,124 @@ def operation_summaries(instance: Instance):
         except UnreadableOperationGraphError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(summaries), mimetype="application/json")
+
+
+@api.route("/operation-records", methods=["GET"])
+@with_instance
+@timer
+def operation_records(instance: Instance):
+    """Every operation as `GET /operations` sends it, without its captured graph and
+    stack trace text: the call site stands in for the trace. #2460
+
+    For the views that show an operation's tensors, arguments and error but draw no
+    graph. No captured graph is read, and traces are streamed and reduced row by row.
+    `GET /operations` is unchanged, for the views that draw graphs and for older
+    clients.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+        if rejected is not None:
+            return rejected
+        operations = list(
+            db.query_operations(db.merge_rank_filter("operations", None, rank))
+        )
+        operations.sort(key=lambda o: o.operation_id)
+        operation_arguments = list(
+            db.query_operation_arguments(
+                db.merge_rank_filter("operation_arguments", None, rank)
+            )
+        )
+        outputs = list(
+            db.query_output_tensors(db.merge_rank_filter("output_tensors", None, rank))
+        )
+        tensors = list(db.query_tensors(db.merge_rank_filter("tensors", None, rank)))
+        inputs = list(
+            db.query_input_tensors(db.merge_rank_filter("input_tensors", None, rank))
+        )
+        producers_consumers = list(db.query_producers_consumers(rank=rank))
+        trace_summaries_by_key = _trace_summaries_by_key(
+            db, _operation_row_keys(operations), rank
+        )
+        error_records = _query_error_records(db, None, rank)
+
+        records = serialize_operation_records(
+            inputs,
+            operation_arguments,
+            operations,
+            outputs,
+            tensors,
+            producers_consumers,
+            trace_summaries_by_key,
+            error_records,
+        )
+        return Response(orjson.dumps(records), mimetype="application/json")
+
+
+def _agent_rank_scope(
+    db: DatabaseQueries, rank: int
+) -> Tuple[Optional[RankScope], Any]:
+    """The agent's scope for `rank`, for a route that serves an agent port's answer,
+    else the response refusing it: 422 for a nonzero rank on a report with no rank
+    column, as the other routes answer, and 400 for a rank the report does not hold,
+    which `rank_scope` refuses where the others answer empty. A request naming no rank
+    reads rank 0 unrefused, so an empty report, or one without rank 0, answers empty as
+    the neighbouring routes do."""
+    rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
+    if rejected is not None:
+        return None, rejected
+    named = request.args.get("rank") not in (None, "")
+    try:
+        return rank_scope(db, rank if named else None), None
+    except ValueError as error:
+        return None, response_bad_request(str(error))
+
+
+@api.route("/allocation-failures", methods=["GET"])
+@with_instance
+@timer
+def allocation_failures_list(instance: Instance):
+    """Every allocation failure in the memory report, with the device operations whose
+    launch it stopped. #2460
+
+    The answer is `report_allocation_failures`, the agent's port of the app's
+    `getAllocationFailureDetail`, uncapped. It lets the performance view and the
+    operations list show failures without downloading every operation's captured graph
+    from `GET /operations`.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        try:
+            failures = report_allocation_failures(db, scope)
+        except GraphTooLargeError as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(failures), mimetype="application/json")
+
+
+@api.route("/dram-fallbacks", methods=["GET"])
+@with_instance
+@timer
+def dram_fallbacks_list(instance: Instance):
+    """Every likely L1-to-DRAM fallback in the memory report, in operation id order. #2460
+
+    The answer is `report_dram_fallbacks`, the agent's port of the app's
+    `getDramFallbacks`, uncapped, with the allocation failures it reads folded in on
+    the server. It reads every operation's arguments and tensors, but no captured graph.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        report = report_dram_fallbacks(db, scope)
+        fallbacks = [
+            report.by_operation_id[operation_id]
+            for operation_id in sorted(report.by_operation_id)
+        ]
+        return Response(orjson.dumps(fallbacks), mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])
@@ -1199,57 +1356,191 @@ def get_operation_buffers(operation_id, instance: Instance):
 
 
 @dataclasses.dataclass(frozen=True)
+class _UploadKind:
+    """One kind of upload: its folder, and the hosted session list that records it.
+
+    The list holds each upload's name in that folder, never a path: the session cookie
+    is signed but not encrypted, so any visitor can read it (#2623).
+    """
+
+    session_key: str
+    directory_setting: str
+    # The upload a stored path names: memory paths name the `db.sqlite` inside the
+    # report folder, the others the upload itself. Instances store paths, and so did
+    # session cookies issued before #2623.
+    upload_named_by: Callable[[Path], Path]
+
+
+_PROFILER_UPLOADS = _UploadKind(
+    session_key=PROFILER_UPLOADS_SESSION_KEY,
+    directory_setting="PROFILER_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path.parent,
+)
+_PERFORMANCE_UPLOADS = _UploadKind(
+    session_key=PERFORMANCE_UPLOADS_SESSION_KEY,
+    directory_setting="PERFORMANCE_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path,
+)
+_NPE_UPLOADS = _UploadKind(
+    session_key=NPE_UPLOADS_SESSION_KEY,
+    directory_setting="NPE_DIRECTORY_NAME",
+    upload_named_by=lambda stored_path: stored_path,
+)
+# The upload cap and the cookie trim go by `UPLOAD_SESSION_KEYS`, so a kind added here
+# needs its key there too; a test holds the two together.
+_UPLOAD_KINDS = (_PROFILER_UPLOADS, _PERFORMANCE_UPLOADS, _NPE_UPLOADS)
+
+
+def _upload_directory(uploads: _UploadKind) -> Path:
+    """Where uploads of this kind are saved, and where their recorded names resolve.
+
+    Must match `PathResolver.get_base_report_path`: the hosted listing and selection
+    drop a recorded upload whose folder differs from it.
+    """
+    return (
+        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
+        / current_app.config[uploads.directory_setting]
+    )
+
+
+def _is_bare_upload_name(entry: object) -> bool:
+    """Whether a session list entry is one plain name, never `.` or `..`."""
+    return (
+        isinstance(entry, str)
+        and entry not in ("", ".", "..")
+        and Path(entry).name == entry
+    )
+
+
+def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
+    """Record *upload*, which sits directly in its kind's upload folder, by name."""
+    append_capped(
+        session,
+        uploads.session_key,
+        upload.name,
+        current_app.config["SESSION_MAX_UPLOADED_REPORTS"],
+    )
+    session.permanent = True
+
+
+def _hosted_recorded_uploads(uploads: _UploadKind) -> List[Path]:
+    """The uploads this hosted session recorded, each directly in its kind's folder.
+
+    Only a bare name counts, and only while it resolves directly into that folder, so
+    none reaches outside it. A link never counts, even to another upload in the folder,
+    since it would alias a report another session owns.
+    """
+    directory = _upload_directory(uploads)
+    resolved_directory = directory.resolve()
+    recorded = []
+    for name in session.get(uploads.session_key, []):
+        if not _is_bare_upload_name(name):
+            continue
+        upload = directory / name
+        try:
+            inside = (
+                not upload.is_symlink()
+                and upload.resolve().parent == resolved_directory
+            )
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if inside:
+            recorded.append(upload)
+    return recorded
+
+
+def _hosted_upload_name(uploads: _UploadKind, entry: object) -> Optional[str]:
+    """The name a session list entry records its upload by, or None for no upload.
+
+    Cookies issued before #2623 recorded uploads by server path. A path naming an
+    upload directly in its kind's folder becomes that upload's name; the listings
+    ignored any other, so it is dropped.
+    """
+    if not isinstance(entry, str):
+        return None
+    if _is_bare_upload_name(entry):
+        return entry
+    upload = uploads.upload_named_by(Path(entry))
+    if upload.parent != _upload_directory(uploads):
+        return None
+    return upload.name if _is_bare_upload_name(upload.name) else None
+
+
+# Exists only for the cookies v0.115.0 issued: remove once they have expired (#2637).
+@api.before_app_request
+def _drop_server_paths_from_hosted_session():
+    """Rewrite the upload lists a cookie from before #2623 holds as server paths.
+
+    Those cookies are still in browsers after the deploy, and a permanent session goes
+    back out with every response, so this runs before every request, not just the
+    API's. Static files are skipped: they reissue the cookie only for a session that
+    changed, and a rewrite there would send it with a file caches keep for a year
+    (`static_assets`).
+    """
+    if not current_app.config.get("SERVER_MODE") or request.endpoint == "static":
+        return
+    for uploads in _UPLOAD_KINDS:
+        if uploads.session_key not in session:
+            continue
+        stored = session[uploads.session_key]
+        entries = stored if isinstance(stored, list) else []
+        names = [_hosted_upload_name(uploads, entry) for entry in entries]
+        kept = [name for name in names if name]
+        if kept != stored:
+            session[uploads.session_key] = kept
+
+
+@dataclasses.dataclass(frozen=True)
 class _HostedReportKind:
     """Where a hosted session's reports of one kind are recorded, and its demos."""
 
-    session_key: str
+    uploads: _UploadKind
     instance_path_attr: str
     demo_names: frozenset[str]
-    # The report folder a stored path names: memory paths name the `db.sqlite` inside
-    # it, performance paths the folder itself.
-    report_directory: Callable[[str], Path]
 
 
 _HOSTED_PROFILER_REPORTS = _HostedReportKind(
-    session_key="profiler_paths",
+    uploads=_PROFILER_UPLOADS,
     instance_path_attr="profiler_path",
     demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
-    report_directory=lambda stored_path: Path(stored_path).parent,
 )
 _HOSTED_PERFORMANCE_REPORTS = _HostedReportKind(
-    session_key="performance_paths",
+    uploads=_PERFORMANCE_UPLOADS,
     instance_path_attr="performance_path",
     demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
-    report_directory=Path,
 )
 
 
 def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set[str]:
     """Report folders this hosted session uploaded or has open, by name.
 
-    Session cookies outlive deploys, so entries written before the checks that now
-    guard them are filtered here too: instances this session doesn't own, enrolled when
-    naming an instance was enough, and stored paths below a report folder rather than
-    directly under *base_path*, which an upload with a nested `db.sqlite` could store.
+    `_hosted_recorded_uploads` vets the session's upload names; only its instances'
+    paths are filtered here. Entries from before the checks that now guard them
+    remain: the session may list instances it doesn't own, enrolled when naming an
+    instance was enough, and an instance may store a path below a report folder
+    rather than directly under *base_path*, as an upload with a nested `db.sqlite`
+    could.
     """
     owner = session.get("instance_owner")
     instance_paths = (
         [
             getattr(instance, kind.instance_path_attr)
-            for instance in get_instances(session.get("instances", []))
+            for instance in get_instances(session.get(INSTANCES_SESSION_KEY, []))
             if instance.owner == owner
         ]
         if owner
         else []
     )
-    names = set()
-    for stored_path in instance_paths + list(session.get(kind.session_key, [])):
-        if not stored_path:
-            continue
-        report_directory = kind.report_directory(stored_path)
-        if report_directory.parent == base_path:
-            names.add(report_directory.name)
-    return names
+    report_directories = [
+        kind.uploads.upload_named_by(Path(stored_path))
+        for stored_path in instance_paths
+        if stored_path
+    ] + _hosted_recorded_uploads(kind.uploads)
+    return {
+        directory.name
+        for directory in report_directories
+        if directory.parent == base_path
+    }
 
 
 def _hosted_directory_names(
@@ -1335,7 +1626,7 @@ def get_profiler_data_list(instance: Instance):
     return Response(orjson.dumps(valid_dirs), mimetype="application/json")
 
 
-def _report_directory_to_delete(directory_name_key: str, report_name: str) -> Path:
+def _report_directory_to_delete(uploads: _UploadKind, report_name: str) -> Path:
     """Resolve a delete request to one report directory under the local data directory.
 
     ``refuse_in_direct_report_mode`` rejects the request before this runs, so the listings
@@ -1343,11 +1634,7 @@ def _report_directory_to_delete(directory_name_key: str, report_name: str) -> Pa
     the local data directory, making that the only tree a delete may reach — and only one
     report inside it, since anything wider removes reports the client never listed.
     """
-    return (
-        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
-        / current_app.config[directory_name_key]
-        / sanitise_path_segment(report_name)
-    )
+    return _upload_directory(uploads) / sanitise_path_segment(report_name)
 
 
 @api.route("/profiler/<profiler_name>", methods=["DELETE"])
@@ -1359,7 +1646,7 @@ def delete_profiler_report(profiler_name, instance: Instance):
         return response_bad_request("Report name is required.")
 
     try:
-        path = _report_directory_to_delete("PROFILER_DIRECTORY_NAME", profiler_name)
+        path = _report_directory_to_delete(_PROFILER_UPLOADS, profiler_name)
     except (TypeError, ValueError):
         return response_bad_request(f"Invalid report name: {profiler_name}")
 
@@ -1542,9 +1829,7 @@ def delete_performance_report(performance_name, instance: Instance):
         return response_bad_request("Report name is required.")
 
     try:
-        path = _report_directory_to_delete(
-            "PERFORMANCE_DIRECTORY_NAME", performance_name
-        )
+        path = _report_directory_to_delete(_PERFORMANCE_UPLOADS, performance_name)
     except (TypeError, ValueError):
         return response_bad_request(f"Invalid report name: {performance_name}")
 
@@ -1617,32 +1902,54 @@ def get_performance_results_report(instance: Instance):
     merge_devices = str_to_bool(request.args.get("merge_devices", "true"))
     tracing_mode = str_to_bool(request.args.get("tracing_mode", "false"))
     group_by = request.args.get("group_by", None)
+    # Each value is its own cache key, so an unchecked one costs a build and an
+    # entry in the shared cache per request (#2333).
+    if group_by is not None and group_by not in {g.value for g in StackedGroupBy}:
+        return response_bad_request(
+            "group_by must be one of: " + ", ".join(g.value for g in StackedGroupBy)
+        )
 
     if not instance.performance_path:
         raise PerformanceReportNotLoadedException()
 
     _apply_requested_performance_name(instance)
 
-    try:
-        report_json = OpsPerformanceReportQueries.generate_report_json(
-            instance,
-            start_signpost=start_signpost,
-            print_signposts=print_signposts,
-            end_signpost=end_signpost,
-            hide_host_ops=hide_host_ops,
-            merge_devices=merge_devices,
-            tracing_mode=tracing_mode,
-            group_by=group_by,
-            # What the frontend links every device's row of an operation through
-            # while devices are unmerged (#2177); only a merged report can carry it.
-            device_row_ids=merge_devices,
+    cache_directory = performance_report_cache_directory(current_app.config)
+    options = dict(
+        start_signpost=start_signpost,
+        print_signposts=print_signposts,
+        end_signpost=end_signpost,
+        hide_host_ops=hide_host_ops,
+        merge_devices=merge_devices,
+        tracing_mode=tracing_mode,
+        group_by=group_by,
+        # What the frontend links every device's row of an operation through
+        # while devices are unmerged (#2177); only a merged report can carry it.
+        device_row_ids=merge_devices,
+    )
+
+    def _report() -> ReportFrame:
+        return OpsPerformanceReportQueries.generate_report_frame(
+            instance, cache_directory, **options
         )
+
+    refused = not_acceptable()
+    if refused is not None:
+        return refused
+
+    try:
+        unchanged = not_modified(
+            OpsPerformanceReportQueries.report_entry_key(instance, **options)
+        )
+        if unchanged is not None:
+            return unchanged
+        return report_response(_report(), cache_directory, _report)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:
         return response_unprocessable_entity(str(error))
-
-    return Response(report_json, mimetype="application/json")
+    except PerformanceReportBuildFailed as error:
+        return response_internal_server_error(str(error))
 
 
 @api.route("/performance/counters/<perf_id>", methods=["GET"])
@@ -1721,9 +2028,10 @@ def get_performance_device_meta(instance: Instance):
 
     try:
         meta = DeviceLogProfilerQueries.read_device_meta(instance)
-    except Exception as e:
+    except Exception:
+        # Logged, not returned: an OS error names the device log's absolute path.
         logger.exception("Failed to parse device meta")
-        return response_internal_server_error(str(e))
+        return response_internal_server_error("Failed to read the device log metadata.")
 
     if meta is None:
         return response_not_found()
@@ -1798,30 +2106,6 @@ def get_devices(instance: Instance):
         )
 
 
-def _discard_uploaded_files(paths: List[Path], report_dir: Path) -> None:
-    """Remove the files a refused upload wrote, then the folders it left empty.
-
-    Only this upload's own files: the folder may predate it, as a local re-upload under
-    the same name writes into the existing one.
-    """
-    for path in paths:
-        path.unlink(missing_ok=True)
-    for directory in sorted(
-        {
-            parent
-            for path in paths
-            for parent in path.parents
-            if parent.is_relative_to(report_dir)
-        },
-        key=lambda directory: len(directory.parts),
-        reverse=True,
-    ):
-        try:
-            directory.rmdir()
-        except OSError:
-            pass  # Not empty: it holds files this upload didn't write.
-
-
 def _created_report_root(paths: List[Path], target_directory: Path) -> Path:
     """The report folder a folder upload created under *target_directory*.
 
@@ -1838,10 +2122,7 @@ def create_profiler_files():
     folder_name = request.form.get(
         "folderName"
     )  # Optional folder name - Used for Safari compatibility
-    profiler_directory = (
-        current_app.config["LOCAL_DATA_DIRECTORY"]
-        / current_app.config["PROFILER_DIRECTORY_NAME"]
-    )
+    profiler_directory = _upload_directory(_PROFILER_UPLOADS)
 
     if not validate_files(files, {"db.sqlite"}, folder_name=folder_name):
         return StatusMessage(
@@ -1868,7 +2149,7 @@ def create_profiler_files():
     # client chose, the one the hosted listing derives from `profiler_paths`.
     profiler_path = report_dir / "db.sqlite"
     if profiler_path not in paths:
-        _discard_uploaded_files(paths, report_dir)
+        discard_uploaded_files(paths, report_dir)
         return response_unprocessable_entity(
             "The memory report's db.sqlite must be at the top of its folder."
         )
@@ -1892,12 +2173,7 @@ def create_profiler_files():
         report_name = report_dir.name
 
     if current_app.config["SERVER_MODE"]:
-        # Set session data (FIFO cap to avoid cookie size limits)
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["profiler_paths"] = (
-            session.get("profiler_paths", []) + [str(profiler_path)]
-        )[-max_reports:]
-        session.permanent = True
+        _record_hosted_upload(_PROFILER_UPLOADS, report_dir)
 
     return {
         "path": report_dir.name,
@@ -1910,7 +2186,6 @@ def create_profiler_files():
 def create_performance_files():
     files = request.files.getlist("files")
     folder_name = request.form.get("folderName")  # Optional folder name
-    data_directory = Path(current_app.config["LOCAL_DATA_DIRECTORY"])
 
     if not validate_files(
         files,
@@ -1923,7 +2198,7 @@ def create_performance_files():
             message="Invalid project directory.",
         ).model_dump()
 
-    target_directory = data_directory / current_app.config["PERFORMANCE_DIRECTORY_NAME"]
+    target_directory = _upload_directory(_PERFORMANCE_UPLOADS)
 
     if not target_directory.exists():
         target_directory.mkdir(parents=True, exist_ok=True)
@@ -1971,11 +2246,7 @@ def create_performance_files():
     )
 
     if current_app.config["SERVER_MODE"]:
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["performance_paths"] = (
-            session.get("performance_paths", []) + [str(performance_path)]
-        )[-max_reports:]
-        session.permanent = True
+        _record_hosted_upload(_PERFORMANCE_UPLOADS, report_root)
 
     return StatusMessage(
         status=ConnectionTestStates.OK, message="Success."
@@ -1986,7 +2257,6 @@ def create_performance_files():
 @hosted_instance_owner_required
 def create_npe_files():
     files = request.files.getlist("files")
-    data_directory = current_app.config["LOCAL_DATA_DIRECTORY"]
 
     for file in files:
         if not file.filename.endswith(NPE_UPLOAD_EXTENSIONS):
@@ -2000,7 +2270,7 @@ def create_npe_files():
             ).model_dump()
 
     npe_name = extract_uploaded_name(files)
-    target_directory = data_directory / current_app.config["NPE_DIRECTORY_NAME"]
+    target_directory = _upload_directory(_NPE_UPLOADS)
     target_directory.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -2019,11 +2289,8 @@ def create_npe_files():
     )
 
     if current_app.config["SERVER_MODE"]:
-        max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
-        session["npe_paths"] = (session.get("npe_paths", []) + [str(npe_path)])[
-            -max_reports:
-        ]
-        session.permanent = True
+        # No hosted NPE listing or selection reads this yet, so it scopes nothing.
+        _record_hosted_upload(_NPE_UPLOADS, paths[0])
 
     return StatusMessage(status=ConnectionTestStates.OK, message="Success").model_dump()
 
@@ -2221,11 +2488,15 @@ def get_cluster_descriptor(instance: Instance):
         # Chip unique ids are 64-bit; the browser would round them on parse. #1950
         return jsonify(stringify_chip_unique_ids(cluster_desc)), HTTPStatus.OK
 
-    except yaml.YAMLError as e:
-        return response_bad_request(f"Failed to parse YAML: {str(e)}")
+    # A YAML error's mark and an OS error both quote the file's absolute path, so the
+    # detail stays in the log rather than reaching a hosted caller (ITSEC-595).
+    except yaml.YAMLError:
+        logger.warning("Failed to parse cluster descriptor %s", path, exc_info=True)
+        return response_bad_request("Failed to parse the cluster descriptor.")
 
-    except Exception as e:
-        return response_internal_server_error(f"An unexpected error occurred: {str(e)}")
+    except Exception:
+        logger.exception("Failed to read cluster descriptor %s", path)
+        return response_internal_server_error("Failed to read the cluster descriptor.")
 
 
 @api.route("/mesh-descriptor", methods=["GET"])
@@ -2271,8 +2542,10 @@ def get_mesh_descriptor(instance: Instance):
         if len(docs) == 1:
             return jsonify(docs[0])
         return jsonify({"docs": docs})
-    except yaml.YAMLError as e:
-        return response_bad_request(f"Failed to parse YAML: {str(e)}")
+    # The YAML error's mark quotes the file's absolute path; see the cluster descriptor.
+    except yaml.YAMLError:
+        logger.warning("Failed to parse mesh descriptor %s", path, exc_info=True)
+        return response_bad_request("Failed to parse the mesh descriptor.")
 
 
 # Why a table rather than a guard per state: this is the only place that reads
@@ -3014,17 +3287,22 @@ def health_check():
     return Response(status=HTTPStatus.OK)
 
 
+_INSTANCE_PATH_KEYS = ("profiler_path", "performance_path", "npe_path", "mlir_path")
+
+
 @api.route("/instance", methods=["GET"])
 @with_instance
 def get_instance(instance: Instance):
     # Used to gate UI functions if no report is active
+    payload = instance.model_dump()
+    if current_app.config["SERVER_MODE"]:
+        # The SPA keys everything off the report names and locations, never these, and
+        # in hosted mode they would hand any visitor the server's layout (ITSEC-595).
+        payload.update(dict.fromkeys(_INSTANCE_PATH_KEYS))
     return Response(
-        orjson.dumps(instance.model_dump()),
+        orjson.dumps(payload),
         mimetype="application/json",
     )
-
-
-_INSTANCE_PATH_KEYS = ("profiler_path", "performance_path", "npe_path", "mlir_path")
 
 
 def _hosted_instance_update_refusal(

@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SSH_PORT } from '../src/definitions/RemoteConnection';
-import { HOSTED_DEFAULT_MAX_CONTENT_LENGTH } from '../src/definitions/ServerConfig';
+import { HOSTED_DEFAULT_MAX_CONTENT_LENGTH, ServerConfig } from '../src/definitions/ServerConfig';
 import {
     getOptionalPathDefault,
     getValidSshDefaultPort,
@@ -154,6 +154,27 @@ describe('getServerConfig (dev / Vite env)', () => {
         expect(getServerConfig().MAX_CONTENT_LENGTH).toBe(2048);
     });
 
+    it.each([
+        ['/opt/tt-metal', true],
+        ['', false],
+        [undefined, false],
+    ])('reads VITE_TT_METAL_HOME=%o as TT_METAL_HOME_SET=%s', async (value, expected) => {
+        vi.stubEnv('VITE_TT_METAL_HOME', value);
+
+        const { default: getServerConfig } = await import('../src/functions/getServerConfig');
+
+        expect(getServerConfig().TT_METAL_HOME_SET).toBe(expected);
+    });
+
+    // The shipped shell never publishes the path, so anything reading it would work only under Vite.
+    it('keeps the VITE_TT_METAL_HOME path out of the config', async () => {
+        vi.stubEnv('VITE_TT_METAL_HOME', '/opt/tt-metal');
+
+        const { default: getServerConfig } = await import('../src/functions/getServerConfig');
+
+        expect(Object.values(getServerConfig())).not.toContain('/opt/tt-metal');
+    });
+
     // No VITE_ counterpart on purpose: `/api` proxies to Flask, so the backend's own
     // switch decides whether anything is recorded. A dev-only flag could only disagree
     // with it, and an off default would stop dev exercising the path production takes.
@@ -236,6 +257,23 @@ describe('getServerConfig (shipped / inlined window config)', () => {
         const { default: getServerConfig } = await import('../src/functions/getServerConfig');
 
         expect(getServerConfig().USAGE_RECORDING_ACTIVE).toBe(expected);
+    });
+
+    // The shipped build's only source of direct-report mode, where a read of the wrong key still type-checks.
+    it.each([
+        [{ TT_METAL_HOME_SET: true }, true],
+        [{ TT_METAL_HOME_SET: false }, false],
+        [{}, false],
+        [{ TT_METAL_HOME_SET: 'false' as unknown as boolean }, false],
+        // What the shell published before #2624: the path isn't read, so no shell needs to send it.
+        [{ TT_METAL_HOME: '/opt/tt-metal' } as Partial<ServerConfig>, false],
+    ])('reads %o as TT_METAL_HOME_SET=%s', async (windowConfig, expected) => {
+        vi.stubEnv('DEV', false);
+        window.TTNN_VISUALIZER_CONFIG = windowConfig;
+
+        const { default: getServerConfig } = await import('../src/functions/getServerConfig');
+
+        expect(getServerConfig().TT_METAL_HOME_SET).toBe(expected);
     });
 
     it('keeps the backend-published request limit', async () => {

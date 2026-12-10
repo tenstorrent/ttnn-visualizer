@@ -14,9 +14,13 @@ import type { NodeChange } from '@xyflow/react';
 
 import type { OperationDescription } from '../src/model/APIData';
 import {
+    blockButton,
     clickWithPointer,
+    hideDeallocateSwitch,
     operation,
     pressEnterOn,
+    pressEnterOnBlueprintButton,
+    pressSpaceOn,
     renderedNode,
     withDeviceOperations,
 } from './helpers/opGraphFixtures';
@@ -29,6 +33,7 @@ import type {
     OpGraphSourceOperation,
 } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphGrouping } from '../src/components/operation-graph/opGraphTypes';
+import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
 
 // A layout is the most expensive thing this view can do, and every cheap
 // interaction — typing, selecting, stepping matches — is one dependency array away
@@ -313,7 +318,7 @@ import {
 } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
-import { NODE_ZOOM_VAR } from '../src/components/operation-graph/opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { formatDuration } from '../src/functions/formatting';
 // Imported, where opGraphRevealPan.spec hard-codes 48: that spec pins the value, these pin the view applying it.
@@ -343,7 +348,7 @@ import {
     HOT_OPS_TITLE,
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
-import { dropFocusFromInert, ignoreFocusOnInert } from './helpers/inertFocus';
+import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
@@ -930,14 +935,20 @@ describe('OperationGraphReactFlow perf overlay report scope', () => {
     });
 });
 
-// The SCSS divides the perf bar's floor and the rank badge's size by this property to hold an
-// on-screen size at overview zoom. `opGraphPerfBarStyles.spec.ts` asserts the stylesheet reads it;
-// these assert something writes it, so the compensation cannot go dead silently.
-describe('OperationGraphReactFlow node zoom compensation', () => {
+// The perf bar, the rank badge and the critical path's overview stroke divide by this to hold a screen size.
+// `opGraphPerfBarStyles.spec.ts` and `opGraphNodeStyles.spec.ts` check the SCSS reads it; these, that something writes it.
+describe('OperationGraphReactFlow zoom compensation', () => {
     const graphRoot = (container: HTMLElement) =>
         container.querySelector<HTMLElement>('.operation-graph-react-flow') as HTMLElement;
 
-    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(NODE_ZOOM_VAR);
+    const publishedZoom = (container: HTMLElement) => graphRoot(container).style.getPropertyValue(GRAPH_ZOOM_VAR);
+
+    // Bucketed, so near the zoom rather than equal to it: the contract is the tolerance, not the bucket boundaries.
+    const expectPublishedNear = (container: HTMLElement, zoom: number) => {
+        const published = Number(publishedZoom(container));
+        expect(published).toBeGreaterThan(zoom * 0.95);
+        expect(published).toBeLessThan(zoom * 1.05);
+    };
 
     it('publishes the current zoom when the overlay turns on', () => {
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
@@ -975,11 +986,7 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.3);
 
-        // Bucketed, so the nearest bucket rather than 0.3 exactly. The contract is
-        // the tolerance, not the bucket boundaries.
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
     });
 
     it('republishes for the badges alone when a gesture crosses a bucket', () => {
@@ -988,22 +995,21 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.3);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
     });
 
-    it('keeps publishing for the badges once the overlay is switched off', () => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
+    it.each<[string, () => void]>([
+        ['the badges', enableHotOpsMarking],
+        ['the critical path', enableCriticalPath],
+    ])('keeps publishing for %s once the overlay is switched off', (_, turnOn) => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
         enableOverlay();
-        enableHotOpsMarking();
+        turnOn();
 
         fireEvent.click(overlaySwitch());
         setFlowZoom(0.3);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0.3 * 0.95);
-        expect(published).toBeLessThan(0.3 * 1.05);
+        expectPublishedNear(container, 0.3);
         // The input that kept it changed, so it must neither drop nor double the subscription.
         expect(flowStoreListeners.size).toBe(1);
     });
@@ -1028,7 +1034,7 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
     });
 
     it('never publishes a zero, which would invalidate the bar geometry', () => {
-        // The bar sizes with `calc(2px / var(--op-graph-node-zoom))`: invalid at 0,
+        // The bar sizes with `calc(2px / var(--op-graph-zoom))`: invalid at 0,
         // so the declaration would drop and the bar vanish at MIN_ZOOM. Absolute
         // quantisation steps round the whole overview range to zero.
         const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
@@ -1036,38 +1042,58 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
 
         setFlowZoom(0.02);
 
-        const published = Number(publishedZoom(container));
-        expect(published).toBeGreaterThan(0);
-        expect(published).toBeLessThan(0.02 * 1.05);
+        expectPublishedNear(container, 0.02);
     });
 
-    it('unsubscribes when the overlay is switched off', () => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
-        enableOverlay();
+    it.each<[string, () => void, () => void]>([
+        ['the overlay is switched off', enableOverlay, () => fireEvent.click(overlaySwitch())],
+        ['marking is unticked with the overlay off', enableHotOpsMarking, () => fireEvent.click(markSwitch())],
+        ['the list goes off with marking on', enableHotOpsMarking, () => fireEvent.click(hotOpsSwitch())],
+        ['the critical path is switched off', enableCriticalPath, () => fireEvent.click(criticalPathSwitch())],
+    ])('unsubscribes when %s', (_, turnOn, turnOff) => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        turnOn();
         setFlowZoom(2);
         const lastPublished = publishedZoom(container);
-
-        fireEvent.click(overlaySwitch());
-        setFlowZoom(0.5);
-
-        expect(flowStoreListeners.size).toBe(0);
-        expect(publishedZoom(container)).toBe(lastPublished);
-    });
-
-    it.each<[string, () => void]>([
-        ['marking is unticked with the overlay off', () => fireEvent.click(markSwitch())],
-        ['the list goes off with marking on', () => fireEvent.click(hotOpsSwitch())],
-    ])('unsubscribes when %s', (_, turnOff) => {
-        const { container } = renderGraph(OPERATION_LIST, PERF_ROWS);
-        enableHotOpsMarking();
-        setFlowZoom(2);
-        const lastPublished = publishedZoom(container);
+        expect(lastPublished).not.toBe('');
 
         turnOff();
         setFlowZoom(0.5);
 
         expect(flowStoreListeners.size).toBe(0);
         expect(publishedZoom(container)).toBe(lastPublished);
+    });
+
+    it('publishes the current zoom as the critical path turns on, which holds its width with it (#1902)', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        setFlowZoom(0.05);
+        expect(publishedZoom(container)).toBe('');
+
+        enableCriticalPath();
+
+        // No zoom event since the switch, so this is the toggle's own write rather than the subscriber's.
+        expectPublishedNear(container, 0.05);
+    });
+
+    it('republishes for the critical path alone when a gesture crosses a bucket', () => {
+        const { container } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+
+        setFlowZoom(0.05);
+
+        expectPublishedNear(container, 0.05);
+    });
+
+    it('hands React Flow nothing new when a zoom takes the path into overview', () => {
+        // Only the subscription is live here (`useStore` is a static stub), so this pins that it sets no state.
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        const rendersBefore = flowRenders.length;
+
+        setFlowZoom(0.05);
+        setFlowZoom(1);
+
+        expect(flowRenders).toHaveLength(rendersBefore);
     });
 
     it('drops the badges and the subscription when the perf data goes', () => {
@@ -1078,6 +1104,16 @@ describe('OperationGraphReactFlow node zoom compensation', () => {
         rerender(graphElement(OPERATION_LIST));
 
         expect(hotRankBadges()).toEqual([]);
+        expect(flowStoreListeners.size).toBe(0);
+    });
+
+    it('drops the subscription for the critical path when the perf data goes', () => {
+        const { rerender } = renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        enableCriticalPath();
+        expect(flowStoreListeners.size).toBe(1);
+
+        rerender(graphElement(BRANCHING_OPERATION_LIST));
+
         expect(flowStoreListeners.size).toBe(0);
     });
 });
@@ -1216,6 +1252,18 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         fireEvent.click(slowestRow('3 matmul_c'));
 
         expectPannedClearOfDetails();
+    });
+
+    it('pans a row picked again only as far as it needs', () => {
+        renderWithNodeInColumnBand('3', { withList: true });
+        fireEvent.click(slowestRow('3 matmul_c'));
+        setViewport.mockClear();
+        runBuild.mockClear();
+
+        fireEvent.click(slowestRow('3 matmul_c'));
+
+        expectPannedClearOfDetails();
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     // The list alone no longer spans the pane, so the graph below it takes clicks and drags. #2087
@@ -1774,7 +1822,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
         });
 
         describe('keyboard focus (#2142)', () => {
-            beforeEach(ignoreFocusOnInert);
+            beforeEach(ignoreFocusOnUnfocusable);
 
             // The list open, a row focused, and a build past the spinner delay that has taken focus off it.
             const focusRowThroughBuild = (title: string) => {
@@ -1782,7 +1830,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
                 fireEvent.click(hotOpsSwitch());
                 slowestRow(title).focus();
                 startBuild();
-                dropFocusFromInert();
+                dropFocusFromUnfocusable();
             };
 
             it('puts focus back on the focused row once the build lands', () => {
@@ -1974,15 +2022,19 @@ describe('OperationGraphReactFlow selection with no side column open', () => {
         expectPannedClearOfDetails();
     });
 
-    it('still pans when the selected operation is asked for again', () => {
+    it('still pans when the selected operation is clicked again', () => {
         // The selection doesn't change, so no commit follows to carry the pan.
         renderWithNodeInColumnBand('3');
         emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
         setViewport.mockClear();
+        runBuild.mockClear();
 
-        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+        act(() => {
+            harness.onNodeClick?.(null, nodeById(lastFlowRender().nodes, '3'));
+        });
 
         expectPannedClearOfDetails();
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     it('pans once per selection, not again on a rebuild', () => {
@@ -2215,6 +2267,22 @@ describe('OperationGraphReactFlow critical path rendering', () => {
         expect(nodes.some((node) => hasClass(node, 'op-graph-node-critical-path'))).toBe(false);
         expect(edges.some((edge) => hasClass(edge, 'op-graph-edge-critical-path'))).toBe(false);
         expect(screen.queryByLabelText('Critical path summary')).toBeNull();
+    });
+
+    it('re-creates only the edges on the path, and keeps their shared arrowhead', () => {
+        renderGraph(BRANCHING_OPERATION_LIST, BRANCHING_PERF_ROWS);
+        const before = lastFlowRender().edges;
+
+        enableCriticalPath();
+
+        const after = lastFlowRender().edges;
+        expect(edgeBetween(after, '1', '3')).not.toBe(edgeBetween(before, '1', '3'));
+        expect(edgeBetween(after, '3', '4')).not.toBe(edgeBetween(before, '3', '4'));
+        expect(edgeBetween(after, '1', '2')).toBe(edgeBetween(before, '1', '2'));
+        expect(edgeBetween(after, '2', '4')).toBe(edgeBetween(before, '2', '4'));
+        // A per-edge marker would mean a fresh object per path edge on each toggle; the stylesheet drops it instead. #1902
+        expect(edgeBetween(after, '1', '3').markerEnd).toBe(edgeBetween(before, '1', '3').markerEnd);
+        expect(edgeBetween(after, '3', '4').markerEnd).toBe(edgeBetween(before, '3', '4').markerEnd);
     });
 
     it('does not retraverse the graph when React Flow replaces the edge array', () => {
@@ -2696,6 +2764,27 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         const centreY = (STORE_NODE.height / 2) * PANNED_ZOOM;
         expect(viewport.x + centreX).toBeCloseTo((PANE.width - SIDE_WIDTH) / 2, 5);
         expect(viewport.y + centreY).toBeCloseTo(TOOLBAR_HEIGHT + (PANE.height - TOOLBAR_HEIGHT) / 2, 5);
+    });
+
+    it("centres an already-visible node from the toolbar's Center button, as Recenter does", () => {
+        // Clear of the toolbar and the details, so the minimal reveal leaves it where it is. #2471
+        absolutePositionById.set('3', { x: 400, y: 800 });
+        renderGraph();
+        setViewport.mockClear();
+        emitNodeChanges([{ type: 'select', id: '3', selected: true }]);
+        expect(setViewport).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByLabelText('Recenter on operation 3'));
+        const recentred = firstPan();
+        setViewport.mockClear();
+        runBuild.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Center on operation 3'));
+
+        // Recenter's spec above pins the centring maths; this one pins that Center takes the same path.
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        expect(firstPan()).toEqual(recentred);
+        expect(runBuild).not.toHaveBeenCalled();
     });
 
     it('holds the viewport across a rebuild', () => {
@@ -4403,5 +4492,57 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             expect(withoutBars).toBe(drawnColor('6'));
             expect(listSwatch('6 suffix')?.style.backgroundColor).toBe(withoutBars);
         });
+    });
+
+    describe('keyboard focus on the block buttons (#2466)', () => {
+        beforeEach(ignoreFocusOnUnfocusable);
+
+        it('hands focus from Expand all to Collapse all', () => {
+            renderFolded();
+
+            pressEnterOnBlueprintButton(blockButton(OpGraphBlockAction.EXPAND));
+
+            expect(lastAskedExpandedIds()).toHaveLength(2);
+            expect(blockButton(OpGraphBlockAction.EXPAND)).toBeDisabled();
+            expect(blockButton(OpGraphBlockAction.COLLAPSE)).toHaveFocus();
+        });
+    });
+});
+
+describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => {
+    beforeEach(ignoreFocusOnUnfocusable);
+
+    // Space on the switch, and a build past the spinner delay that has taken focus off it.
+    const toggleThroughSlowBuild = () => {
+        renderGraph();
+        runBuild.mockClear();
+        pressSpaceOn(hideDeallocateSwitch());
+        expect(runBuild).toHaveBeenLastCalledWith(expect.objectContaining({ hideDeallocate: false }));
+        startBuild();
+        expect(hideDeallocateSwitch()).toBeDisabled();
+        dropFocusFromUnfocusable();
+        expect(document.body).toHaveFocus();
+    };
+
+    it('gives focus back when the build ends without a graph', () => {
+        toggleThroughSlowBuild();
+
+        act(() => {
+            harness.setIsBuilding?.(false);
+        });
+
+        expect(hideDeallocateSwitch()).toHaveFocus();
+    });
+
+    it('leaves focus on a node the reader moved to during the build', () => {
+        toggleThroughSlowBuild();
+        const node = renderedNode('3') as HTMLElement;
+        act(() => {
+            node.focus();
+        });
+
+        replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
+
+        expect(node).toHaveFocus();
     });
 });

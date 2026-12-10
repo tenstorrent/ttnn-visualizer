@@ -6,17 +6,22 @@ import { describe, expect, it } from 'vitest';
 import {
     buildGitCommitUrl,
     describeBakedGrids,
+    escapePlotlyText,
     formatDuration,
     formatGridSize,
     formatGridSizes,
     formatNonZeroShareOfTotal,
+    formatOperationIdLabel,
     formatOperationLabel,
+    formatPowerOfTwoBytes,
+    formatPowerOfTwoBytesRange,
     formatShareOfTotal,
     formatShortSha,
     getCoreCountLabel,
     getCoreCountText,
     getOpCountText,
     stripGitRemoteSuffix,
+    toReadableCoreRangeSet,
 } from '../src/functions/formatting';
 
 describe('formatShortSha', () => {
@@ -177,5 +182,50 @@ describe('formatOperationLabel', () => {
         ['missing', undefined],
     ])('returns the label alone when the identifier is %s', (_case, fileIdentifier) => {
         expect(formatOperationLabel('12 ttnn.matmul', fileIdentifier)).toBe('12 ttnn.matmul');
+    });
+});
+
+describe('formatOperationIdLabel', () => {
+    it('leads with the operation id, then the call site on multi-file reports', () => {
+        expect(formatOperationIdLabel(12, 'ttnn.matmul', 'model.py:3')).toBe('12 ttnn.matmul (model.py:3)');
+        expect(formatOperationIdLabel(12, 'ttnn.matmul', undefined)).toBe('12 ttnn.matmul');
+    });
+});
+
+describe('formatPowerOfTwoBytes', () => {
+    it('names each power of two exactly, in binary units', () => {
+        expect(formatPowerOfTwoBytes(0)).toBe('1 B');
+        expect(formatPowerOfTwoBytes(9)).toBe('512 B');
+        expect(formatPowerOfTwoBytes(10)).toBe('1 KiB');
+        expect(formatPowerOfTwoBytes(21)).toBe('2 MiB');
+        expect(formatPowerOfTwoBytesRange(9)).toBe('512 B – 1 KiB');
+    });
+
+    it('stays in TiB past the largest unit', () => {
+        expect(formatPowerOfTwoBytes(50)).toBe('1,024 TiB');
+    });
+});
+
+describe('escapePlotlyText', () => {
+    it('escapes the ampersand first, so an existing entity shows as written', () => {
+        expect(escapePlotlyText('a & <b>&lt;')).toBe('a &amp; &lt;b&gt;&amp;lt;');
+    });
+});
+
+describe('toReadableCoreRangeSet', () => {
+    it.each([
+        ['a single core', [{ start: { x: 2, y: 1 }, end: { x: 2, y: 1 } }], '(2,1)'],
+        ['a range', [{ start: { x: 0, y: 0 }, end: { x: 3, y: 0 } }], '(0,0) – (3,0)'],
+        [
+            'several ranges',
+            [
+                { start: { x: 0, y: 0 }, end: { x: 7, y: 3 } },
+                { start: { x: 0, y: 4 }, end: { x: 0, y: 4 } },
+            ],
+            '(0,0) – (7,3), (0,4)',
+        ],
+        ['no ranges', [], ''],
+    ])('formats %s', (_label, ranges, expected) => {
+        expect(toReadableCoreRangeSet(ranges)).toBe(expected);
     });
 });

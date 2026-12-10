@@ -10,7 +10,7 @@ import {
     BankAllocationFailure,
 } from '../model/AllocationFailure';
 import { Operation } from '../model/APIData';
-import { StringBufferType, StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
+import { StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
 import { formatMemorySize, getMemoryAddress } from './math';
 import assertNever from './assertNever';
 import { getFailedDeviceOperationNames } from './scopeOutcomes';
@@ -28,6 +28,12 @@ const BANK_OUT_OF_MEMORY_PATTERN =
 // statistics, without what remained placeable after subtracting dependencies.
 const BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES_PATTERN =
     /Out of Memory: Not enough space after considering dependencies to allocate (\d+) B (\w+) across (\d+) banks \((\d+) B per bank\), bank size is (\d+) B \(allocated: (\d+) B, free: (\d+) B, largest free block: (\d+) B\)(?:\. After subtracting \d+ dependency range\(s\) and \d+ additional occupied range\(s\), (\d+) B remained placeable across \d+ window\(s\), largest (\d+) B)?/;
+
+// `tt_metal/impl/allocator/algorithms/free_list_opt.cpp`. Only an interleaved L1 buffer has an
+// address limit, so this names no buffer type. Only reports from tt-metal between its #30386
+// (the errors table) and #31987 (the limit equal to the L1 allocator's offset) can carry it.
+const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
+    /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
 
 // `tt_metal/impl/program/program.cpp`
 const CIRCULAR_BUFFERS_BEYOND_L1_PATTERN =
@@ -103,6 +109,19 @@ export const parseAllocationFailure = ({
         };
     }
 
+    const limitMatch = message.match(BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN);
+
+    if (limitMatch) {
+        const [, addressLimit, allocatedAddress] = limitMatch;
+
+        return {
+            ...operation,
+            kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+            addressLimit: Number(addressLimit),
+            allocatedAddress: Number(allocatedAddress),
+        };
+    }
+
     const beyondMatch = message.match(CIRCULAR_BUFFERS_BEYOND_L1_PATTERN);
 
     if (beyondMatch) {
@@ -175,6 +194,8 @@ export const getAllocationFailureSummary = (failure: AllocationFailure, showHex 
 
             return free;
         }
+        case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
+            return `Placed at ${getMemoryAddress(failure.allocatedAddress, showHex)}, below the interleaved L1 address limit at ${getMemoryAddress(failure.addressLimit, showHex)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
             return `Circular buffers on ${failure.coreRange} grow to ${formatBytes(failure.circularBufferRegionEnd)}, beyond the L1 size of ${formatBytes(failure.maxL1Bytes)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_CLASH:
@@ -184,18 +205,11 @@ export const getAllocationFailureSummary = (failure: AllocationFailure, showHex 
     }
 };
 
-// tt-metal clamps only interleaved L1 to an address limit, on both checks, but counts free
-// space past it; the message does not say whether the buffer was sharded.
-const INTERLEAVED_L1_CAVEAT =
-    'An interleaved L1 buffer can use only the part of that free space inside the interleaved region';
-const INTERLEAVED_L1_BLOCK_CAVEAT = 'An interleaved L1 buffer is also limited to the interleaved region.';
-
 const diagnose = (reason: AllocationFailureReason, detail: string): AllocationFailureDiagnosis => ({ reason, detail });
 
 const getBankFailureDiagnosis = (failure: BankAllocationFailure): AllocationFailureDiagnosis | null => {
     const { bytesPerBank, freeBytes: free, largestFreeBlockBytes: largest } = failure;
     const needed = formatBytes(bytesPerBank);
-    const isL1 = failure.bufferType === StringBufferType.L1;
 
     // Ahead of the free figures: no amount of freeing makes room for this.
     if (bytesPerBank > failure.bankSizeBytes) {
@@ -216,38 +230,31 @@ const getBankFailureDiagnosis = (failure: BankAllocationFailure): AllocationFail
         if (failure.kind !== AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES) {
             // The plain error fires only when no free block is large enough; a block that ends
             // up here was outgrown by the request rounded up to the minimum allocation size.
-            // A block below the interleaved limit throws a different error.
+            // A block below the interleaved limit throws BELOW_INTERLEAVED_ADDRESS_LIMIT instead.
             return diagnose(
                 AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
                 `${fits}, but the allocator could not use it; the message does not say why.`,
             );
         }
 
-        const reserved =
+        const detail =
             failure.largestPlaceableBytes === null
                 ? `${fits}, but space reserved by other allocators overlaps it.`
                 : `${fits}, but other allocators' reservations leave a placeable window of at most ${formatBytes(failure.largestPlaceableBytes)}.`;
 
-        return diagnose(
-            AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT,
-            isL1 ? `${reserved} ${INTERLEAVED_L1_BLOCK_CAVEAT}` : reserved,
-        );
+        return diagnose(AllocationFailureReason.FREE_BLOCK_COULD_HOLD_IT, detail);
     }
 
     if (free >= bytesPerBank) {
-        const fragmented = `${formatBytes(free)} free per bank, but no single block holds ${needed}; the largest is ${formatBytes(largest)}.`;
-
         return diagnose(
             AllocationFailureReason.FRAGMENTED,
-            isL1 ? `${fragmented} ${INTERLEAVED_L1_CAVEAT}.` : fragmented,
+            `${formatBytes(free)} free per bank, but no single block holds ${needed}; the largest is ${formatBytes(largest)}.`,
         );
     }
 
-    const shortfall = `Short by ${formatBytes(bytesPerBank - free)} per bank: needs ${needed}, ${formatBytes(free)} free.`;
-
     return diagnose(
         AllocationFailureReason.NOT_ENOUGH_FREE_SPACE,
-        isL1 ? `${shortfall} ${INTERLEAVED_L1_CAVEAT}, so it may be short by more.` : shortfall,
+        `Short by ${formatBytes(bytesPerBank - free)} per bank: needs ${needed}, ${formatBytes(free)} free.`,
     );
 };
 
@@ -263,6 +270,11 @@ export const getAllocationFailureDiagnosis = (
         case AllocationFailureKind.BANK_OUT_OF_MEMORY:
         case AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES:
             return getBankFailureDiagnosis(failure);
+        case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
+            return diagnose(
+                AllocationFailureReason.OUTSIDE_INTERLEAVED_REGION,
+                `A free block could hold it, but the allocator placed it at ${getMemoryAddress(failure.allocatedAddress, showHex)}, ${formatBytes(failure.addressLimit - failure.allocatedAddress)} below the interleaved region, which starts at ${getMemoryAddress(failure.addressLimit, showHex)}: an interleaved L1 buffer may use only the interleaved region.`,
+            );
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
             return diagnose(
                 AllocationFailureReason.BEYOND_END_OF_L1,

@@ -8,10 +8,13 @@ import {
     BUFFERS_BY_OPERATION_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
     PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     PERFORMANCE_REPORT_QUERY_KEY,
     TENSORS_QUERY_KEY,
 } from '../definitions/ReportQueryKeys';
+import { MLIR_QUERY_KEY } from '../definitions/MLIRData';
+import { releaseRunAllocationsWithQueries } from './getRunAllocations';
 
 /**
  * How long a whole-report payload stays cached once nothing reads it. Long enough to
@@ -29,6 +32,7 @@ export const WHOLE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     PERFORMANCE_REPORT_QUERY_KEY,
     PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     TENSORS_QUERY_KEY,
@@ -36,13 +40,22 @@ export const WHOLE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whole payloads that belong to neither report side, so no report switch drops them and
+ * `gcTime` is their only release: an MLIR graph bundle. They take the whole-report lifetime.
+ */
+export const STANDALONE_PAYLOAD_QUERY_KEYS: ReadonlySet<string> = new Set([MLIR_QUERY_KEY]);
+
+/**
  * @description Gives the app's client its whole-report lifetimes. Set as query defaults
  * rather than on each hook, so a test's own client keeps the `gcTime` it chose.
  * `staleTime: Infinity` stays on the hooks: a cached report never goes stale, it is only
- * released sooner.
+ * released sooner. A module cache derived from these queries is released with them; the
+ * returned function stops that, for a test's own client.
  */
-export const applyReportQueryLifetimes = (queryClient: QueryClient) => {
-    for (const key of WHOLE_REPORT_QUERY_KEYS) {
+export const applyReportQueryLifetimes = (queryClient: QueryClient): (() => void) => {
+    for (const key of [...WHOLE_REPORT_QUERY_KEYS, ...STANDALONE_PAYLOAD_QUERY_KEYS]) {
         queryClient.setQueryDefaults([key], { gcTime: WHOLE_REPORT_GC_TIME_MS });
     }
+
+    return releaseRunAllocationsWithQueries(queryClient);
 };

@@ -311,10 +311,14 @@ graph, so these are most likely, not certainly, cached relaunches.
 **A capture written before tt-metal #53041 leaves a failed launch's scope open.** Its
 circular buffers are still listed under that device operation, as the app's view lists
 them: the graph is read in the view's order, which moves each launch's free-all after its
-buffers. That order keeps one snapshot per device operation, so two shapes still leave
-buffers out of the listing: a graph cut off right after a launch's buffers, with no free-all
-to follow, and a launch whose buffers another node splits into two runs, where the second
-run's snapshot replaces the first, as it does in the app. Those are counted in
+buffers, and a scope left open closes at its enclosing scope's end, at the next sibling
+where the capture records `stacking_level`, or at the end of the graph, where it takes the
+buffers it allocated, so a graph cut off right after a launch's buffers lists them too. That
+order keeps one snapshot per device operation, so three shapes still leave buffers out of
+the listing: a failed launch whose buffers a later launch's free-all releases before its
+scope closes; a launch whose buffers another node splits into two runs, where the second
+run's snapshot replaces the first, as it does in the app; and the same split in a graph cut
+off mid-launch, whose second run is never snapshotted. Those are counted in
 `unlisted_circular_buffer_count` rather than listed, once per device section on an older
 mesh capture, and `caveat` says `circular_buffer_count` and `device_operation_count` leave
 them out. For an operation with an error, the failed launch is named in
@@ -487,8 +491,9 @@ The first three apply only to an operation whose `total_percent` is at least 0.5
 move with a signpost range, over which tt-perf-report recomputes `total_percent`, as the
 view's move with its signpost filter. None applies to a signpost or a host operation.
 Whether a row is its program's first call is decided over the whole report, as
-`program_cache` decides it, even when a range is read: the view decides it over the rows it
-shows, so there a program first called before the window reads as first called inside it.
+`program_cache` decides it, even when a range is read. The view decides it over the report it
+loaded, whatever part of it the range slider shows; under a signpost filter that report is
+the window, so there a program first called before the window reads as first called inside it.
 
 `flag_basis.flagged_rows` counts each flag over every row the answer read — the whole
 report or the signpost range for `top_ops`, every row of the operation for
@@ -705,7 +710,7 @@ with no linked operation form one `unlinked` group, counted by why in
 `unlinked_by_reason`: host ops, which the application's stacked table hides by default,
 and rows past the end of the memory report capture. Rows whose operation recorded no stack
 trace, or none naming a frame, form one `no_trace` group, and its count is in the caveat;
-so does a frame at line 0 or past 2³¹, which the application groups as a line of its own.
+so does a frame at line 0 or past 2³¹, as the application files them.
 An operation with several stack traces is filed under its first, where the application's
 operations list keeps its last. The application's table also follows its range slider, so
 its shares match these only over the same rows. Groups with equal device time are ordered
@@ -852,13 +857,15 @@ An error the report could not place on an operation of that id and name has `att
 false; the application shows those at report level. `failed_device_operations` names the
 device operations in the operation's captured graph whose launch did not complete, up to 20,
 and `failed_device_operation_count` counts them all. When the message is one of tt-metal's
-four allocation failures — out of memory, out of memory after considering dependencies,
-circular buffers beyond L1, circular buffers clashing with an L1 buffer —
+five allocation failures — out of memory, out of memory after considering dependencies,
+an interleaved L1 buffer below the interleaved address limit, circular buffers beyond L1,
+circular buffers clashing with an L1 buffer —
 `allocation_failure` carries its figures and `diagnosis` says why it did not fit, with the
 reasons [Allocation failures](allocation-failures.md) describes. Only a message's first
 32,768 characters are read for one, several times the longest real message, and its
 `core_range` is cut like a message. `requested_bytes` is the whole request across
-`num_banks`; the other bank figures are per bank. An unattached error's `operation_id` can
+`num_banks`; the other bank figures are per bank. `address_limit` and `allocated_address`
+are byte addresses. An unattached error's `operation_id` can
 name an unrelated operation, so it is not one to open with `app_link_template`. A report
 that predates the `errors` table says so in its caveat rather than reporting no errors.
 
@@ -1260,9 +1267,7 @@ no move. A move already in a listed round trip starts no other, but a move whose
 feeds two chains that each return is listed in both, and counted once in
 `device_time_total`.
 
-Shard specs are not part of the state, because the memory config parser reads only the
-older `ShardSpec(...)` form and a newer capture's shard spec reads as absent. So a chain
-that reshards to another grid and back under one memory layout is not found, and a chain
+Shard specs are not part of the state. So a chain that reshards to another grid and back under one memory layout is not found, and a chain
 that ends under the same memory layout with another shard grid or shape is listed, though
 it changed the shards. A change of dtype
 is not a move either: `typecast` and `to_dtype` are often a deliberate precision choice.

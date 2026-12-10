@@ -150,6 +150,30 @@ describe('PerfHeuristicFlags', () => {
         expect(screen.getByTestId(TEST_IDS.PERF_UTILISATION_UNKNOWN)).toBeInTheDocument();
     });
 
+    it("says the Low utilisation figure rests on tt-metal's performance model, as the Util unknown note does", () => {
+        // 5 µs of a 100 µs op on every core: 5% performance-model utilisation, low enough to flag.
+        const [row] = annotatePerfHeuristicFlags(
+            [makeRow({ total_percent: 5, bound: null, pm_ideal_ns: 5_000, device_time: 100, cores: 64 })],
+            64,
+        );
+
+        render(<PerfHeuristicFlags row={row} />);
+
+        expect(screen.getByTestId(TEST_IDS.PERF_HEURISTIC_FLAG)).toHaveAttribute(
+            'data-flag',
+            PerfHeuristicFlag.LOW_UTILISATION,
+        );
+
+        const tooltipContent = screen.getByTestId('tooltip-content');
+        expect(tooltipContent).toHaveTextContent(
+            "Performance-model utilisation is below ideal for the assigned core count. It compares the op's time with the ideal time from tt-metal's performance model.",
+        );
+        expect(tooltipContent).toHaveTextContent('Performance-model utilisation: 5');
+        expect(UTILISATION_UNKNOWN_NOTE.description).toBe(
+            "Performance-model utilisation compares the op's time with the ideal time from tt-metal's performance model.",
+        );
+    });
+
     it.each(Object.values(PerfHeuristicFlag))('renders the source of the %s flag', (flag) => {
         const { source } = PERF_HEURISTIC_FLAG_DEFINITIONS[flag];
 

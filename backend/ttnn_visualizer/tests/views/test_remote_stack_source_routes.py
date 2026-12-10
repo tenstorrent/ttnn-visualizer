@@ -408,84 +408,57 @@ def test_stack_source_read_over_ssh_returns_a_found_file(
 UNREACHABLE = UnreachableHostException.for_host(HOST).message
 DROPPED = UnreachableHostException.for_dropped_connection(HOST).message
 
+# The first command gets no answer, so neither route reaches a file: `/read` has to
+# answer these exactly as `/test` does, and one list keeps the two from drifting apart.
+NO_ANSWER_CASES = [
+    pytest.param(
+        NoValidConnectionsError("SSH connection failed: Connection refused"),
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        UNREACHABLE,
+        id="unreachable",
+    ),
+    pytest.param(
+        NoValidConnectionsError("SSH connection failed: Connection timed out"),
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        UNREACHABLE,
+        id="connect-timeout",
+    ),
+    pytest.param(
+        ConnectionDroppedError("SSH connection lost: Broken pipe"),
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        DROPPED,
+        id="dropped",
+    ),
+    pytest.param(
+        AuthenticationException("Permission denied (publickey)"),
+        HTTPStatus.UNPROCESSABLE_ENTITY,
+        SSH_AUTH_FAILURE_MESSAGE,
+        id="auth",
+    ),
+    pytest.param(
+        HostKeyVerificationException("Host key verification failed."),
+        HTTPStatus.UNPROCESSABLE_ENTITY,
+        "Host key verification failed.",
+        id="host-key",
+    ),
+    pytest.param(
+        SSHException("SSH command timed out"),
+        HTTPStatus.INTERNAL_SERVER_ERROR,
+        f"SSH connection error to {HOST}: SSH command timed out",
+        id="timeout",
+    ),
+]
+
 
 # Clients keep an "unavailable" answer until the report is chosen again, so a host
 # that gave no answer is an error, asked again on the next mount, not a missing file.
-@pytest.mark.parametrize(
-    "file_path, execute_command, status, message",
-    [
-        (
-            "/any/path",
-            NoValidConnectionsError("SSH connection failed: Connection refused"),
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            UNREACHABLE,
-        ),
-        (
-            "/any/path",
-            ConnectionDroppedError("SSH connection lost: Broken pipe"),
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            DROPPED,
-        ),
-        (
-            "/any/path",
-            AuthenticationException("Permission denied (publickey)"),
-            HTTPStatus.UNPROCESSABLE_ENTITY,
-            SSH_AUTH_FAILURE_MESSAGE,
-        ),
-        (
-            "/any/path",
-            HostKeyVerificationException("Host key verification failed."),
-            HTTPStatus.UNPROCESSABLE_ENTITY,
-            "Host key verification failed.",
-        ),
-        (
-            "/any/path",
-            SSHException("SSH command timed out: test -f /any/path"),
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            "SSH connection error to worker-01.internal: SSH command timed out",
-        ),
-        # The literal path is missing, and the host goes while its tt-metal roots are listed
-        (
-            "/x/tt-metal/a.py",
-            [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            UNREACHABLE,
-        ),
-        # A root was found, and the host goes while the remapped path is checked
-        (
-            "/x/tt-metal/a.py",
-            [
-                RemoteCommandFailedError(""),
-                "/opt/tt-metal\n",
-                NoValidConnectionsError("lost"),
-            ],
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            UNREACHABLE,
-        ),
-        # Listing the roots fails some other way, as a parse error would
-        (
-            "/x/tt-metal/a.py",
-            [RemoteCommandFailedError(""), RuntimeError("roots listing broke")],
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            "roots listing broke",
-        ),
-    ],
-    ids=[
-        "unreachable",
-        "dropped",
-        "auth",
-        "host-key",
-        "timeout",
-        "lost-listing-roots",
-        "lost-checking-remap",
-        "other-listing-roots",
-    ],
-)
-def test_stack_source_availability_is_an_error_when_the_remote_host_gives_no_answer(
-    app, client, make_report, file_path, execute_command, status, message
+@pytest.mark.parametrize("endpoint", ["test", "read"])
+@pytest.mark.parametrize("execute_command, status, message", NO_ANSWER_CASES)
+def test_stack_source_routes_answer_an_error_when_the_remote_host_gives_no_answer(
+    app, client, make_report, endpoint, execute_command, status, message
 ):
     response = _ask_over_ssh(
-        app, client, make_report, "test", file_path, execute_command
+        app, client, make_report, endpoint, "/any/path", execute_command
     )
 
     assert response.status_code == status
@@ -493,34 +466,91 @@ def test_stack_source_availability_is_an_error_when_the_remote_host_gives_no_ans
     assert "detail" not in response.get_json()
 
 
-def test_stack_source_read_is_an_error_when_the_host_goes_while_roots_are_listed(
-    app, client, make_report
-):
-    execute_command = [
-        RemoteCommandFailedError("cat: /x/tt-metal/a.py: No such file or directory"),
-        NoValidConnectionsError("lost"),
-    ]
+# The literal path is missing, so both routes list the tt-metal roots to remap it.
+# `/test` takes any failed `test -f` as missing; `/read` remaps only once `cat` says so.
+CAT_MISSING = "cat: /x/tt-metal/a.py: No such file or directory"
 
+
+@pytest.mark.parametrize(
+    "endpoint, execute_command, message",
+    [
+        # The host goes while its tt-metal roots are listed
+        pytest.param(
+            "test",
+            [RemoteCommandFailedError(""), NoValidConnectionsError("lost")],
+            UNREACHABLE,
+            id="lost-listing-roots-test",
+        ),
+        pytest.param(
+            "read",
+            [RemoteCommandFailedError(CAT_MISSING), NoValidConnectionsError("lost")],
+            UNREACHABLE,
+            id="lost-listing-roots-read",
+        ),
+        # A root was found, and the host goes while the remapped path is checked or read
+        pytest.param(
+            "test",
+            [
+                RemoteCommandFailedError(""),
+                "/opt/tt-metal\n",
+                NoValidConnectionsError("lost"),
+            ],
+            UNREACHABLE,
+            id="lost-checking-remap-test",
+        ),
+        pytest.param(
+            "read",
+            [
+                RemoteCommandFailedError(CAT_MISSING),
+                "/opt/tt-metal\n",
+                NoValidConnectionsError("lost"),
+            ],
+            UNREACHABLE,
+            id="lost-reading-remap-read",
+        ),
+        # Listing the roots fails some other way, as a parse error would
+        pytest.param(
+            "test",
+            [RemoteCommandFailedError(""), RuntimeError("roots listing broke")],
+            "roots listing broke",
+            id="other-listing-roots-test",
+        ),
+        pytest.param(
+            "read",
+            [
+                RemoteCommandFailedError(CAT_MISSING),
+                RuntimeError("roots listing broke"),
+            ],
+            "roots listing broke",
+            id="other-listing-roots-read",
+        ),
+    ],
+)
+def test_stack_source_routes_answer_an_error_when_a_remap_fails(
+    app, client, make_report, endpoint, execute_command, message
+):
     response = _ask_over_ssh(
-        app, client, make_report, "read", "/x/tt-metal/a.py", execute_command
+        app, client, make_report, endpoint, "/x/tt-metal/a.py", execute_command
     )
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-    assert response.get_json()["error"].startswith(UNREACHABLE)
+    assert response.get_json()["error"].startswith(message)
+    assert "detail" not in response.get_json()
 
 
-# Until #2467: `read_file` maps SSH failures itself, so the handler never sees this one.
-def test_stack_source_read_answers_a_host_lost_mid_read_as_a_failed_read(
+# `cat`'s own "Permission denied" is still a failed read, unlike the rejected key above;
+# `test_ssh_client.py` maps the other exits.
+def test_stack_source_read_is_a_failed_read_when_cat_exits_non_zero(
     app, client, make_report
 ):
-    response = _ask_over_ssh(
-        app,
-        client,
-        make_report,
-        "read",
-        "/any/path",
-        NoValidConnectionsError("lost"),
+    failed = RemoteCommandFailedError(
+        "Command failed: cat: /any/path: Permission denied"
     )
 
-    assert response.status_code == HTTPStatus.BAD_GATEWAY
-    assert response.get_json()["error"] == "Failed to read remote file."
+    response = _ask_over_ssh(app, client, make_report, "read", "/any/path", failed)
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.get_json() == {
+        "error": "Permission denied when reading remote file.",
+        "detail": str(failed),
+    }

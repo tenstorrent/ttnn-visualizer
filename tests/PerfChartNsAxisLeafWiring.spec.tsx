@@ -39,7 +39,7 @@ describe('PerfChart ns-axis leaf wiring', () => {
         expect(plotLayout?.yaxis?.hoverformat).toBe(NS_AXIS_HOVER_FORMAT);
     });
 
-    it('wires x-axis ns formats on Kernel Duration vs Utilization', () => {
+    it('wires x-axis ns formats on Kernel Duration vs Performance-Model Utilization', () => {
         render(
             <TestProviders>
                 <PerfKernelDurationUtilizationChart

@@ -18,7 +18,7 @@ import { SortingOptions } from '../definitions/SortingOptions';
 import isValidNumber from '../functions/isValidNumber';
 import { formatMemorySize } from '../functions/math';
 import { toReadableShape, toReadableType } from '../functions/formatting';
-import { useGetTensorDeallocationReportByOperation, useOperationsList, useTensors } from '../hooks/useAPI';
+import { useGetTensorDeallocationReportByOperation, useOperationRecords, useTensors } from '../hooks/useAPI';
 import useRestoreScrollPosition from '../hooks/useRestoreScrollPosition';
 import useScrollShade from '../hooks/useScrollShade';
 import { Tensor } from '../model/APIData';
@@ -64,7 +64,7 @@ const TensorList = () => {
 
     const location = useLocation();
     const navigate = useNavigate();
-    const { data: operations, isLoading: isOperationsLoading } = useOperationsList();
+    const { data: operations, isLoading: isOperationsLoading } = useOperationRecords();
     const { data: fetchedTensors, error, isLoading: isTensorsLoading } = useTensors();
     const { getListState, updateListState } = useRestoreScrollPosition(ScrollLocations.TENSOR_LIST);
     const { nonDeallocatedTensorList } = useGetTensorDeallocationReportByOperation();

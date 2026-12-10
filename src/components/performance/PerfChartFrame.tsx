@@ -5,30 +5,43 @@
 import classNames from 'classnames';
 import { ReactNode } from 'react';
 import PerfChartHint from './PerfChartHint';
-import { PERF_CHART_TABLE_FILTER_HINT } from '../../definitions/PerformanceCharts';
+import {
+    PERF_CHART_LABELS,
+    PERF_CHART_SOURCES,
+    PERF_CHART_TABLE_FILTER_HINT,
+    PerfChartId,
+} from '../../definitions/PerformanceCharts';
+import { TEST_IDS } from '../../definitions/TestIds';
+import { type PerfChartFrameIds, hasPerfChartSubtitle } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChartFrame.scss';
 
 const NO_HINTS: string[] = [];
 
-interface PerfChartFrameProps {
+export interface PerfChartFrameProps {
+    /** Looks up the title and source line, so the two can't come from different charts. */
+    chartId: PerfChartId;
+    /** The frame's DOM id where it isn't `chartId`, as on each report's Operation Types chart. */
     id?: string;
+    /** The title, subtitle and source line ids from `getPerfChartFrameIds`, for a plot to name and describe itself by. */
+    ids?: PerfChartFrameIds;
     className?: string;
-    title: string;
     subtitle?: ReactNode;
     isClickable: boolean;
     /**
-     * Guidance for in-plot controls the chart draws itself, e.g. the duration bucket buttons.
-     * Plotly anchors annotation hover labels beside the annotation with no way to place them
-     * above it, so per-control tooltips read poorly and the guidance lives here instead.
+     * One line each below the title: guidance for in-plot controls the chart draws itself, e.g. the
+     * duration bucket buttons, or a note on how the plotted data is summarised, e.g. bars that each
+     * cover a run of operations. Plotly anchors annotation hover labels beside the annotation with no
+     * way to place them above it, so per-control tooltips read poorly and the guidance lives here instead.
      */
     hints?: string[];
     children: ReactNode;
 }
 
 function PerfChartFrame({
-    id,
+    chartId,
+    id = chartId,
+    ids,
     className,
-    title,
     subtitle,
     isClickable,
     hints = NO_HINTS,
@@ -43,8 +56,22 @@ function PerfChartFrame({
                 'perf-chart-clickable': isClickable,
             })}
         >
-            <h3>{title}</h3>
-            {subtitle}
+            <h3 id={ids?.titleId}>{PERF_CHART_LABELS[chartId]}</h3>
+            {hasPerfChartSubtitle(subtitle) && (
+                <div
+                    id={ids?.subtitleId}
+                    data-testid={TEST_IDS.PERF_CHART_SUBTITLE}
+                >
+                    {subtitle}
+                </div>
+            )}
+            <p
+                id={ids?.sourceId}
+                className='perf-chart-source'
+                data-testid={TEST_IDS.PERF_CHART_SOURCE}
+            >
+                {PERF_CHART_SOURCES[chartId]}
+            </p>
             {allHints.map((hint) => (
                 <PerfChartHint
                     key={hint}

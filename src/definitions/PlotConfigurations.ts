@@ -2,8 +2,9 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Annotations, Config, Layout } from 'plotly.js';
+import { Annotations, Config, HoverLabel, Layout, LayoutAxis } from 'plotly.js';
 import { cssVar } from '../functions/colour';
+import { MODEL_UTILIZATION_TITLE } from './FigureSources';
 
 export const L1RenderConfiguration: PlotConfiguration = {
     height: 110,
@@ -202,15 +203,25 @@ export const getPerfChartChrome = (): PerfChartChrome => ({
     surface: cssVar('--perf-chart-surface'),
 });
 
+/** Axis colours for a chart drawn on the page surface; fixed range, since these charts do not zoom. */
+export const getPerfChartAxisChrome = (chrome: PerfChartChrome): Partial<LayoutAxis> => ({
+    gridcolor: chrome.line,
+    linecolor: chrome.line,
+    color: chrome.text,
+    fixedrange: true,
+    zeroline: false,
+});
+
+/** Plotly's default hover label is a light surface, which on these pages renders pale grey text on white. */
+export const getPerfChartHoverLabel = (chrome: PerfChartChrome): Partial<HoverLabel> => ({
+    bgcolor: chrome.surface,
+    bordercolor: chrome.line,
+    font: { color: chrome.text },
+});
+
 export const getPerfChartLayout = (): Partial<Layout> => {
     const chrome = getPerfChartChrome();
-    const axisChrome = {
-        gridcolor: chrome.line,
-        linecolor: chrome.line,
-        color: chrome.text,
-        fixedrange: true,
-        zeroline: false,
-    };
+    const axisChrome = getPerfChartAxisChrome(chrome);
 
     return {
         autosize: true,
@@ -273,7 +284,7 @@ export const L1_SMALL_MARKER_COLOR: string = '#FF0000';
 export const L1_START_MARKER_COLOR: string = '#8EF32F';
 
 export const getDeviceUtilizationAxisConfig = (maxValue: number): AxisConfig => ({
-    title: { text: 'Utilization (%)' },
+    title: { text: `${MODEL_UTILIZATION_TITLE} (%)` },
     tickformat: '.0%',
     hoverformat: '.2%',
     range: [0, Math.max(1.1, maxValue * 1.1)], // Using 1.1 because otherwise the top end tick label can get cut off

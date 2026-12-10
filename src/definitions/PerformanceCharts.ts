@@ -2,6 +2,15 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import {
+    DEVICE_PROFILER_TIMING,
+    MODEL_UTILIZATION_FORMULA,
+    MODEL_UTILIZATION_LABEL,
+    MODEL_UTILIZATION_TITLE,
+    OP_METADATA,
+    PERFORMANCE_MODEL,
+} from './FigureSources';
+
 export enum PerfChartId {
     OpDurationHistogram = 'perf-chart-op-duration-histogram',
     OpCountVsRuntime = 'perf-chart-op-count-vs-runtime',
@@ -51,20 +60,70 @@ export interface PerfTablePrefilterOptions<T extends string | number = string | 
     visibleValues?: readonly T[];
 }
 
+const DEVICE_TIME_SOURCE = `Device time from ${DEVICE_PROFILER_TIMING}`;
+const KERNEL_DURATION_SOURCE = `Device kernel duration from ${DEVICE_PROFILER_TIMING}`;
+const CORE_COUNT_SOURCE = `Core count from ${OP_METADATA}`;
+const OP_TYPE_SOURCE = `Op type from ${OP_METADATA}`;
+const IDEAL_TIME_SOURCE = `Ideal time from ${PERFORMANCE_MODEL}`;
+const MODEL_UTILIZATION_SOURCE = `${MODEL_UTILIZATION_LABEL}: ${MODEL_UTILIZATION_FORMULA}`;
+
+const getSourceLine = (...sources: string[]): string => sources.join(' · ');
+
+/** A chart's title, and the line naming the source of every figure it plots. */
+interface PerfChartText {
+    label: string;
+    source: string;
+}
+
+// Matmul and conv each draw these four charts, so both groups read one title and source line per chart.
+const OP_GROUP_CHARTS = {
+    coreCount: {
+        label: `Core Count + ${MODEL_UTILIZATION_TITLE}`,
+        source: getSourceLine(CORE_COUNT_SOURCE, MODEL_UTILIZATION_SOURCE),
+    },
+    deviceTime: {
+        label: 'Device Time + Ideal Time',
+        source: getSourceLine(DEVICE_TIME_SOURCE, IDEAL_TIME_SOURCE),
+    },
+    kernelDuration: {
+        label: `Device Kernel Duration + ${MODEL_UTILIZATION_TITLE}`,
+        source: getSourceLine(KERNEL_DURATION_SOURCE, MODEL_UTILIZATION_SOURCE),
+    },
+    vsKernelDuration: {
+        label: `${MODEL_UTILIZATION_TITLE} vs Device Kernel Duration`,
+        source: getSourceLine(MODEL_UTILIZATION_SOURCE, KERNEL_DURATION_SOURCE),
+    },
+} satisfies Record<string, PerfChartText>;
+
+/** The matmul and conv charts' titles or source lines, each chart mapped to its op-group chart once. */
+const getOpGroupChartText = (text: keyof PerfChartText) => ({
+    [PerfChartId.MatmulCoreCountUtilization]: OP_GROUP_CHARTS.coreCount[text],
+    [PerfChartId.MatmulDeviceTime]: OP_GROUP_CHARTS.deviceTime[text],
+    [PerfChartId.MatmulKernelDurationUtilization]: OP_GROUP_CHARTS.kernelDuration[text],
+    [PerfChartId.MatmulUtilizationVsKernelDuration]: OP_GROUP_CHARTS.vsKernelDuration[text],
+    [PerfChartId.ConvCoreCountUtilization]: OP_GROUP_CHARTS.coreCount[text],
+    [PerfChartId.ConvDeviceTime]: OP_GROUP_CHARTS.deviceTime[text],
+    [PerfChartId.ConvKernelDurationUtilization]: OP_GROUP_CHARTS.kernelDuration[text],
+    [PerfChartId.ConvUtilizationVsKernelDuration]: OP_GROUP_CHARTS.vsKernelDuration[text],
+});
+
 export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
     [PerfChartId.OpDurationHistogram]: 'Op Duration Distribution',
     [PerfChartId.OpCountVsRuntime]: 'Operation Count vs Device Time',
     [PerfChartId.CoreCountKernelRuntime]: 'Core Count + Device Kernel Runtime',
     [PerfChartId.KernelDurationVsCoreCount]: 'Device Kernel Duration vs Core Count',
-    [PerfChartId.MatmulCoreCountUtilization]: 'Core Count + Utilization',
-    [PerfChartId.MatmulDeviceTime]: 'Device Time + Ideal Time',
-    [PerfChartId.MatmulKernelDurationUtilization]: 'Device Kernel Duration + Utilization',
-    [PerfChartId.MatmulUtilizationVsKernelDuration]: 'Utilization vs Device Kernel Duration',
-    [PerfChartId.ConvCoreCountUtilization]: 'Core Count + Utilization',
-    [PerfChartId.ConvDeviceTime]: 'Device Time + Ideal Time',
-    [PerfChartId.ConvKernelDurationUtilization]: 'Device Kernel Duration + Utilization',
-    [PerfChartId.ConvUtilizationVsKernelDuration]: 'Utilization vs Device Kernel Duration',
+    ...getOpGroupChartText('label'),
     [PerfChartId.OperationTypes]: 'Operation Types',
+};
+
+/** The line under each chart's title naming the source of every figure it plots. */
+export const PERF_CHART_SOURCES: Record<PerfChartId, string> = {
+    [PerfChartId.OpDurationHistogram]: getSourceLine(DEVICE_TIME_SOURCE, OP_TYPE_SOURCE),
+    [PerfChartId.OpCountVsRuntime]: getSourceLine(OP_TYPE_SOURCE, DEVICE_TIME_SOURCE),
+    [PerfChartId.CoreCountKernelRuntime]: getSourceLine(CORE_COUNT_SOURCE, KERNEL_DURATION_SOURCE),
+    [PerfChartId.KernelDurationVsCoreCount]: getSourceLine(KERNEL_DURATION_SOURCE, CORE_COUNT_SOURCE),
+    ...getOpGroupChartText('source'),
+    [PerfChartId.OperationTypes]: OP_TYPE_SOURCE,
 };
 
 export interface PerfChartIndexEntry {
@@ -141,3 +200,48 @@ export const CONV_CHART_ENTRIES: PerfChartIndexEntry[] = [
         group: PerfChartGroup.CONV,
     },
 ];
+
+/**
+ * Most bars an operation-indexed bar chart draws, across all its reports, before consecutive
+ * operations share a bar. Plotly lays out one SVG path per bar and its cost grows faster than the
+ * count: 2,000 bars plot in tens of milliseconds, 20,000 in about a second and 100,000 in over
+ * twenty. Two thousand is still about one bar per pixel across a full-width chart. A comparison
+ * shares the budget, so two 1,500-operation reports already draw two operations per bar.
+ */
+export const PERF_CHART_MAX_BAR_COLUMNS = 2000;
+
+/**
+ * Points above which a markers-only scatter draws through WebGL. An SVG scatter adds one DOM
+ * node per point; below this the SVG version is cheap and keeps its exact look.
+ */
+export const PERF_CHART_WEBGL_POINT_THRESHOLD = 5000;
+
+/**
+ * Which value a bar keeps when it covers a run of operations: the one a reader scans the chart for.
+ * Device time keeps the highest, so one slow operation stands out; core count keeps the lowest, so an
+ * operation that ran on few cores does, beside the runtime or utilisation drawn over it.
+ */
+export enum OperationBinSummary {
+    HIGHEST = 'highest',
+    LOWEST = 'lowest',
+}
+
+/**
+ * Which value a line beside the bars keeps once a point covers a run of operations. Always the highest,
+ * whatever its bars keep, so one outlying operation still shows on the line.
+ */
+export const PERF_CHART_LINE_BIN_SUMMARY = OperationBinSummary.HIGHEST;
+
+const NO_OPERATION_BAR_HINTS: string[] = [];
+
+/**
+ * Says so when a chart's bars, and the line drawn over them, each summarise a run of operations rather
+ * than one. The line keeps `PERF_CHART_LINE_BIN_SUMMARY`, which can differ from the bars' summary.
+ */
+export const getOperationBarHints = (operationsPerBar: number, summary: OperationBinSummary): string[] =>
+    operationsPerBar > 1
+        ? [
+              `Each bar shows the ${summary} value of up to ${operationsPerBar.toLocaleString()} consecutive operations`,
+              `The line shows the ${PERF_CHART_LINE_BIN_SUMMARY} value of each bar's operations`,
+          ]
+        : NO_OPERATION_BAR_HINTS;

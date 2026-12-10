@@ -55,7 +55,7 @@ SOURCE_LINES_NOTE = (
     "unlinked_by_reason: host ops, which the app's stacked table hides by default, and "
     "rows past the end of the memory report capture. kind no_trace holds rows whose "
     "operation recorded no stack trace this tool can read, including a frame at line 0 "
-    "or past 2**31, which the app groups as a line. An operation with several stack "
+    "or past 2**31, as the app files them. An operation with several stack "
     "traces is filed under its first, where the app's operations list keeps its last. "
     "The app's table also follows its range slider, so its shares match these only "
     "over the same rows. operation_ids are the memory report database's, in the order "

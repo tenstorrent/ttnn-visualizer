@@ -107,6 +107,54 @@ describe('PerfOpCountVsRuntimeChart', () => {
         expect(getPlotInstances()[0]?.onClick).toBeUndefined();
     });
 
+    it("plots each selected op code's share of ops and of device time per dataset", () => {
+        const withTime = (rawOpCode: string | null, deviceTime: number) =>
+            ({ ...row(rawOpCode as string), raw_op_code: rawOpCode, device_time: deviceTime }) as TypedPerfTableRow;
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[
+                        // A row with no op code still counts towards the denominators.
+                        [withTime('Matmul', 10), withTime('Matmul', 30), withTime('Conv2d', 20), withTime(null, 40)],
+                        [withTime('Conv2d', 10), withTime('Softmax', 30)],
+                    ]}
+                    selectedOpCodes={[matmulMarker, convMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as {
+            customdata: string[];
+            y: number[];
+            marker: { color: string };
+        }[];
+
+        // Op count traces for each dataset, then device time traces for each dataset; Softmax is not selected.
+        expect(traces.map((trace) => [trace.customdata[0], trace.y[0]])).toEqual([
+            ['Matmul', 0.5],
+            ['Conv2d', 0.25],
+            ['Matmul', 0],
+            ['Conv2d', 0.5],
+            ['Matmul', 0.4],
+            ['Conv2d', 0.2],
+            ['Matmul', 0],
+            ['Conv2d', 0.25],
+        ]);
+        expect(traces.map((trace) => trace.marker.color)).toEqual(
+            [
+                matmulMarker,
+                convMarker,
+                matmulMarker,
+                convMarker,
+                matmulMarker,
+                convMarker,
+                matmulMarker,
+                convMarker,
+            ].map((marker) => marker.colour),
+        );
+    });
+
     it('uses the shared chart layout margins rather than a zero margin override', () => {
         render(
             <TestProviders>

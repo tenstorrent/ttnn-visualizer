@@ -5,6 +5,7 @@
 @use '../definitions/variables' as *;
 @use '../definitions/colours' as colours;
 @use '../mixins/perfReportColours' as perf;
+@use '../mixins/sortableHeaderLabel' as sortable-header;
 
 $row-pattern-0: linear-gradient(90deg, transparent 50%, rgb(255 255 255 / 5%) 50%);
 $row-pattern-1: linear-gradient(0deg, transparent 50%, rgb(255 255 255 / 5%) 50%);
@@ -67,8 +68,7 @@ $perf-table-max-height: calc(
         // The floor sits on the table rather than on `.perf-report` so a narrow viewport
         // scrolls the table inside `.perf-table-scroll` instead of the whole
         // document. Without it the table tracks the container, and every width change --
-        // collapsing the navigation rail is one, on demand -- re-runs auto table layout
-        // across every unvirtualised row.
+        // collapsing the navigation rail is one, on demand -- re-runs auto table layout.
         min-width: $perf-table-min-width;
 
         .skeleton-cell {
@@ -171,27 +171,10 @@ $perf-table-max-height: calc(
             }
         }
 
-        .bp6-button {
-            background-color: transparent;
-            width: 100%;
-            padding-left: 2px;
-            padding-right: 2px;
-        }
-
-        .bp6-button-text {
-            display: flex;
-            flex-grow: 1;
-            justify-content: space-between;
-        }
+        @include sortable-header.sortable-header-button;
     }
 
-    .sort-icon {
-        opacity: 0.2;
-
-        &.is-active {
-            opacity: 1;
-        }
-    }
+    @include sortable-header.sort-icon;
 
     tbody {
         tr {
@@ -221,6 +204,17 @@ $perf-table-max-height: calc(
                 }
             }
 
+            // Stands in for the rows outside the virtualised window, so it takes no row styling.
+            &.perf-table-spacer,
+            &.perf-table-spacer:hover {
+                background-color: transparent;
+
+                > td {
+                    padding: 0;
+                    border: none;
+                }
+            }
+
             &:last-child {
                 border-bottom: none;
 
@@ -231,12 +225,13 @@ $perf-table-max-height: calc(
         }
     }
 
-    .perf-tensor-trigger-wrapper {
+    .perf-row-trigger-wrapper {
         display: inline-flex;
+    }
 
-        .perf-tensor-trigger {
-            background-color: transparent;
-        }
+    .perf-tensor-trigger,
+    .perf-counters-trigger {
+        background-color: transparent;
     }
 
     .missing-data {
@@ -261,6 +256,11 @@ $perf-table-max-height: calc(
 
         &.advice {
             border-bottom: none;
+        }
+
+        // On one line, so a second trigger widens the locked column rather than the row.
+        &.row-triggers {
+            white-space: nowrap;
         }
 
         .l1-fullness-attributes {

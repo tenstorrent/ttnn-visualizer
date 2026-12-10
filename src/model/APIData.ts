@@ -51,6 +51,40 @@ export interface Operation {
     error: OperationError | null;
 }
 
+/** A device operation that can have produced a perf row, as `GET /api/operation-summaries` sends it. */
+export interface LinkableDeviceOperationSummary {
+    name: string;
+    // Null for a `function_start` node without a usable id.
+    start_node_id: number | null;
+}
+
+/**
+ * The fields of one operation the app shell reads, from `GET /api/operation-summaries`: no
+ * captured graph or stack trace text, which make up most of the whole operations list. #2460
+ */
+export interface OperationSummary {
+    id: number;
+    name: string;
+    rank: number;
+    /** Frame 0 of the stack trace, as `getCallSiteFrame` reads it; `function` is trimmed. */
+    call_site: { file: string; line: number; function: string } | null;
+    stack_trace_source_file_id: number | null;
+    device_operation_names: string[];
+    linkable_device_operations: {
+        starts: LinkableDeviceOperationSummary[];
+        ends: LinkableDeviceOperationSummary[];
+    };
+    has_error: boolean;
+}
+
+/** The paged envelope `GET /api/operation-summaries` answers with; the server sends one page until #1574. */
+export interface OperationSummariesResponse {
+    operations: OperationSummary[];
+    next_cursor: string | null;
+    has_more: boolean;
+    total_count: number;
+}
+
 /** An error record as the report stores it, flagged with whether an operation shows it. */
 export interface ReportError extends OperationError {
     operation_id: number;
@@ -77,15 +111,16 @@ export interface Tensor {
     device_addresses?: (number | null)[];
     producerOperation?: Operation;
     operationIdentifier?: string;
+    // Either side can be absent: the server sends only the comparisons the report recorded.
     comparison: {
-        global: {
+        global?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;
             matches: number;
             tensor_id: number;
         };
-        local: {
+        local?: {
             actual_pcc: number;
             desired_pcc: number;
             golden_tensor_id: number;
@@ -279,6 +314,33 @@ export interface OperationArgument {
     parsedValue: MemoryConfig | null;
 }
 
+/**
+ * An operation from `GET /api/operation-records`: the whole operations list's fields without the
+ * captured graph or stack trace text, for the views that draw no graph. `call_site` stands in for
+ * the trace, and `operationFileIdentifier` is formatted from it at fetch. #2460
+ */
+export interface OperationRecord {
+    id: number;
+    name: string;
+    rank: number;
+    duration: number;
+    inputs: Tensor[];
+    outputs: Tensor[];
+    arguments: OperationArgument[];
+    call_site: OperationSummary['call_site'];
+    stack_trace_source_file_id: number | null;
+    error: OperationError | null;
+    operationFileIdentifier: string;
+}
+
+/** The paged envelope `GET /api/operation-records` answers with; the server sends one page until #1574. */
+export interface OperationRecordsResponse {
+    operations: OperationRecord[];
+    next_cursor: string | null;
+    has_more: boolean;
+    total_count: number;
+}
+
 export interface OperationDescription extends Operation {
     duration: number;
     arguments: OperationArgument[];
@@ -384,7 +446,6 @@ export interface BaseNode<T extends NodeType, P> {
     params: P;
     inputs: Node[]; // tree specific
     outputs: Node[]; // tree specific
-    operation?: DeviceOperationNode;
     buffer?: BufferNode[];
     allocation?: BufferAllocateNode;
     // How deeply the scope is nested. Absent from most captures, which predate it.

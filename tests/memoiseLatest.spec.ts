@@ -109,4 +109,24 @@ describe('memoiseLatest', () => {
 
         expect(compute).toHaveBeenCalledTimes(2);
     });
+
+    it('exposes the cached arguments, which a throwing call leaves as they were', () => {
+        const memoised = memoiseLatest((rows: number[]) => {
+            if (rows.length === 0) {
+                throw new Error('empty');
+            }
+
+            return rows.length;
+        });
+        const populated = [1];
+
+        expect(memoised.cachedArgs()).toBeNull();
+
+        memoised(populated);
+        expect(() => memoised([])).toThrow('empty');
+        expect(memoised.cachedArgs()?.[0]).toBe(populated);
+
+        memoised.reset();
+        expect(memoised.cachedArgs()).toBeNull();
+    });
 });

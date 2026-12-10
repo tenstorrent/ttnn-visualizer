@@ -16,8 +16,9 @@ import webbrowser
 from http import HTTPStatus
 from os import environ
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import flask
@@ -46,6 +47,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     ReportNotLoadedException,
+    response_forbidden,
 )
 from ttnn_visualizer.instances import create_instance_from_local_paths
 from ttnn_visualizer.settings import (
@@ -80,6 +82,108 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 logger = logging.getLogger(__name__)
 SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
 
+# Methods a page could use to change something on a local install. A cross-site page
+# can send a "simple" POST (form or multipart) without a CORS preflight, so the
+# allowlist has to be enforced on the request itself, not just on what it may read.
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+CROSS_SITE_WRITE_REFUSAL = "Cross-site request refused"
+ALLOWED_ORIGINS_SETTING = "ALLOWED_ORIGINS"
+# A local install reached under a forwarder's own hostname is refused too, so the
+# refusal names the setting that lets it through.
+CROSS_SITE_WRITE_REMEDY = (
+    f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
+    "if it should be allowed to write."
+)
+
+
+def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
+    """The origin a browser says the request came from, or ``None`` if it says none.
+
+    ``Origin`` wins; ``Referer`` stands in where a browser omits it. A ``Referer`` that
+    does not parse to a scheme and host yields an origin that can never be allowed, rather
+    than ``None``, so a malformed header cannot pass for an absent one.
+    """
+    origin = headers.get("Origin")
+    if origin:
+        return origin
+
+    referer = headers.get("Referer")
+    if not referer:
+        return None
+
+    try:
+        parts = urlsplit(referer)
+    except ValueError:
+        # A bracketed authority that is not an IPv6 address (``http://[``) raises.
+        return "null"
+
+    return (
+        f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else "null"
+    )
+
+
+def _build_origin_check(
+    app: flask.Flask,
+) -> Callable[[Optional[str], Mapping[str, Any]], bool]:
+    """The one origin check the socket handshake and HTTP writes both answer to.
+
+    Built in one place so the two gates cannot drift: the docs promise a page refused
+    at one is refused at the other.
+    """
+    return build_socketio_origin_check(
+        app.config[ALLOWED_ORIGINS_SETTING],
+        bind_host=app.config["HOST"],
+    )
+
+
+def _refuse_cross_site_writes(app: flask.Flask) -> None:
+    """Refuse a state-changing request that a browser says came from another site.
+
+    ``flask_cors`` only withholds response headers, so on its own it stops a foreign page
+    *reading* the API but not *writing* to it: a multipart POST from any site the user
+    visits would reach the uploads on their local install (ITSEC-595). The allowed set is
+    the one the socket handshake uses — ``ALLOWED_ORIGINS`` plus the origin the app is
+    served on — so the built SPA, ``--server`` and the Vite dev server keep working.
+
+    A request carrying neither ``Origin`` nor ``Referer`` passes: browsers send one on
+    every cross-site POST, and the CLI, the MCP server and the test client send neither.
+
+    Local mode only. Hosted, the SPA is reached under a proxy's hostname, which
+    self-derivation deliberately does not trust, so enforcing this there would refuse the
+    app's own requests unless every deployment lists that hostname in ``ALLOWED_ORIGINS``.
+    """
+
+    @app.before_request
+    def refuse_cross_site_write():
+        if flask.request.method not in STATE_CHANGING_METHODS:
+            return None
+
+        if is_flag_enabled(app.config["SERVER_MODE"]):
+            return None
+
+        origin = _claimed_origin(flask.request.headers)
+        if origin is None:
+            return None
+
+        # Built per request rather than at registration: the allowlist and host are
+        # read from config, which tests change after the app is created.
+        if _build_origin_check(app)(origin, flask.request.environ):
+            return None
+
+        # The raw headers rather than the derived origin, so a malformed Referer is
+        # not logged as the "null" a sandboxed page sends.
+        logger.warning(
+            "Refused %s %s: Origin %r, Referer %r is not this app or in %s",
+            flask.request.method,
+            flask.request.path,
+            flask.request.headers.get("Origin"),
+            flask.request.headers.get("Referer"),
+            ALLOWED_ORIGINS_SETTING,
+        )
+        return response_forbidden(
+            CROSS_SITE_WRITE_REFUSAL, detail=CROSS_SITE_WRITE_REMEDY
+        )
+
 
 def _get_client_username(server_mode: bool) -> str | None:
     if server_mode:
@@ -101,8 +205,9 @@ def _build_spa_client_config(app: Flask) -> dict:
         "SERVER_MODE": server_mode,
         "BASE_PATH": app.config["BASE_PATH"],
         "MAX_CONTENT_LENGTH": app.config.get("MAX_CONTENT_LENGTH"),
-        "TT_METAL_HOME": app.config["TT_METAL_HOME"],
-        "REPORT_DATA_DIRECTORY": str(app.config["REPORT_DATA_DIRECTORY"]),
+        # Never the path, which shows where the server keeps its data: the SPA only needs
+        # to know whether direct-report mode is on (#2624).
+        "TT_METAL_HOME_SET": bool(app.config["TT_METAL_HOME"]),
         "USERNAME": _get_client_username(server_mode),
         # Recomputed rather than read from ``app.config``: ``from_object`` resolves the
         # ``_EventLoggingActive`` descriptor before ``settings_override`` is applied,
@@ -113,9 +218,11 @@ def _build_spa_client_config(app: Flask) -> dict:
         "USAGE_RECORDING_ACTIVE": is_recording_enabled(server_mode),
     }
 
-    # SSH dialog defaults are local-dev convenience only. Never publish
-    # operator-configured paths/ports under SERVER_MODE (same posture as USERNAME).
+    # The report directory and SSH dialog defaults are local-dev convenience only. Never
+    # publish operator-configured paths/ports under SERVER_MODE (same posture as
+    # USERNAME): the page shell reaches every hosted visitor (ITSEC-595).
     if not server_mode:
+        js_config["REPORT_DATA_DIRECTORY"] = str(app.config["REPORT_DATA_DIRECTORY"])
         js_config["SSH_DEFAULT_PORT"] = app.config["SSH_DEFAULT_PORT"]
         js_config["SSH_DEFAULT_MEMORY_REPORT_PATH"] = app.config[
             "SSH_DEFAULT_MEMORY_REPORT_PATH"
@@ -283,10 +390,7 @@ def extensions(app: flask.Flask):
     if app.config["USE_WEBSOCKETS"]:
         socketio.init_app(
             app,
-            cors_allowed_origins=build_socketio_origin_check(
-                app.config["ALLOWED_ORIGINS"],
-                bind_host=app.config["HOST"],
-            ),
+            cors_allowed_origins=_build_origin_check(app),
         )
 
     # Create app data and report directories
@@ -311,6 +415,7 @@ def middleware(app: flask.Flask):
     :param app: Flask application instance
     :return: None
     """
+    _refuse_cross_site_writes(app)
 
     @app.errorhandler(DatabaseFileNotFoundException)
     @app.errorhandler(ReportNotLoadedException)
@@ -378,7 +483,7 @@ def middleware(app: flask.Flask):
         app.wsgi_app = ProxyFix(app.wsgi_app)
 
     # CORS configuration
-    origins = app.config["ALLOWED_ORIGINS"]
+    origins = app.config[ALLOWED_ORIGINS_SETTING]
 
     CORS(app, origins=origins)
 
@@ -464,7 +569,10 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--host",
         type=str,
-        help="Host to bind to (default: auto-detected based on environment)",
+        help=(
+            "Host to bind to (default: localhost). Without --server, a host other than "
+            "localhost or a loopback address is replaced with localhost"
+        ),
         default=None,
     )
     parser.add_argument(

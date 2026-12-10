@@ -14,7 +14,7 @@ import {
     useGetNPEManifest,
     useL1PressureByOperation,
     useOpToPerfIdFiltered,
-    useOperationsList,
+    useOperationSummaries,
     usePerfComparisonCandidates,
     usePerfMeta,
     usePerfMetas,
@@ -32,12 +32,18 @@ import {
 import { setUpScrollResetMocks } from './helpers/mockScrollReset';
 import { TestProviders } from './helpers/TestProviders';
 
+// jsdom lays nothing out, so render every row of the virtualised perf table.
+vi.mock('@tanstack/react-virtual', () => import('./helpers/virtualizerRendersAllRows'));
+
 vi.mock('../src/hooks/useAPI.tsx', () => ({
     useGetNPEManifest: vi.fn(),
     useL1PressureByOperation: vi.fn(),
     useOpToPerfIdFiltered: vi.fn(),
     useOpToPerfIdForPerfTable: vi.fn(() => []),
-    useOperationsList: vi.fn(),
+    useOperationSummaries: vi.fn(),
+    useOperationDetailQuery: vi.fn(() => ({ data: undefined })),
+    useAllocationFailureDetails: vi.fn(() => ({ data: undefined })),
+    useDramFallbackMap: vi.fn(() => ({ data: undefined })),
     usePerfComparisonCandidates: vi.fn(),
     usePerfMeta: vi.fn(),
     usePerfMetas: vi.fn(),
@@ -91,7 +97,7 @@ beforeEach(() => {
     (usePerfComparisonCandidates as Mock).mockReturnValue({ data: { directory: '/reports', reports: [] } });
     (useGetNPEManifest as Mock).mockReturnValue({ data: [], error: null });
     (useOpToPerfIdFiltered as Mock).mockReturnValue([]);
-    (useOperationsList as Mock).mockReturnValue({ data: [] });
+    (useOperationSummaries as Mock).mockReturnValue({ data: [] });
     (usePerfMeta as Mock).mockReturnValue({ data: null, isLoading: false });
     (usePerfMetas as Mock).mockReturnValue([]);
     (useL1PressureByOperation as Mock).mockReturnValue({ status: L1PressureStatus.Unavailable, data: null });

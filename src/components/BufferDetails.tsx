@@ -5,7 +5,7 @@
 import classNames from 'classnames';
 import { Link } from 'react-router';
 import { useAtomValue } from 'jotai';
-import { OperationDescription, Tensor } from '../model/APIData';
+import { OperationRecord, Tensor } from '../model/APIData';
 import { getMemoryAddress } from '../functions/math';
 import { toReadableShape, toReadableType } from '../functions/formatting';
 import ROUTES from '../definitions/Routes';
@@ -21,7 +21,7 @@ import { showHexAtom } from '../store/app';
 
 interface BufferDetailsProps {
     tensor: Tensor;
-    operations: OperationDescription[];
+    operations: OperationRecord[];
     className?: string;
 }
 
@@ -121,19 +121,21 @@ function BufferDetails({ tensor, operations, className }: BufferDetailsProps) {
 
                     {tensor.comparison ? (
                         <>
-                            <tr>
-                                <th>Matches Locally</th>
-                                <td>
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.actual_pcc}
-                                        label='Actual PCC:'
-                                    />
-                                    <GoldenTensorComparisonIndicator
-                                        value={tensor.comparison.local.desired_pcc}
-                                        label='Desired PCC:'
-                                    />
-                                </td>
-                            </tr>
+                            {tensor.comparison.local ? (
+                                <tr>
+                                    <th>Matches Locally</th>
+                                    <td>
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.actual_pcc}
+                                            label='Actual PCC:'
+                                        />
+                                        <GoldenTensorComparisonIndicator
+                                            value={tensor.comparison.local.desired_pcc}
+                                            label='Desired PCC:'
+                                        />
+                                    </td>
+                                </tr>
+                            ) : null}
 
                             {tensor?.comparison?.global ? (
                                 <tr>

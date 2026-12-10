@@ -4,7 +4,7 @@
 
 import type { Annotations, ClickAnnotationEvent, Layout, LayoutAxis, PlotData, PlotMouseEvent } from 'plotly.js';
 import classNames from 'classnames';
-import { type ReactNode, useMemo } from 'react';
+import { useId, useMemo, useRef } from 'react';
 import Plot from '../../libs/PlotComponent';
 import {
     AxisConfig,
@@ -12,19 +12,20 @@ import {
     PlotConfiguration,
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
-import PerfChartFrame from './PerfChartFrame';
+import PerfChartFrame, { type PerfChartFrameProps } from './PerfChartFrame';
+import { useNearViewport } from '../../hooks/useNearViewport';
+import { getPerfChartFrameIds } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChart.scss';
 
-interface PerfChartSharedProps {
+/** How far outside the viewport a chart starts plotting, so it has plotted by the time it scrolls in. */
+const PLOT_MOUNT_MARGIN_PX = 600;
+
+interface PerfChartSharedProps extends Pick<PerfChartFrameProps, 'chartId' | 'id' | 'subtitle' | 'className'> {
     chartData: Partial<PlotData>[];
-    id?: string;
-    title: string;
-    subtitle?: ReactNode;
-    className?: string;
     onPlotClick?: (event: Readonly<PlotMouseEvent>) => void;
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
-    /** Guidance for in-plot controls this chart draws itself, one line each below the click hint. */
+    /** Lines below the click hint: guidance for in-plot controls, or how the plotted data is summarised. */
     hints?: string[];
 }
 
@@ -97,9 +98,13 @@ function getCartesianLayout(configuration: PlotConfiguration): Partial<Layout> {
 }
 
 function PerfChart(props: PerfChartProps) {
-    const { chartData, id, title, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
+    const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
+    const idPrefix = useId();
+    const ids = getPerfChartFrameIds(idPrefix, subtitle);
+    const plotSlotRef = useRef<HTMLDivElement>(null);
+    const isNearViewport = useNearViewport(plotSlotRef, PLOT_MOUNT_MARGIN_PX);
     // react-plotly.js diffs layout by reference, so a fresh object here redraws every chart on
     // every render of the owning view. Callers must memoize their configuration to benefit.
     //
@@ -123,24 +128,37 @@ function PerfChart(props: PerfChartProps) {
 
     return (
         <PerfChartFrame
+            chartId={chartId}
             id={id}
+            ids={ids}
             className={classNames('chart-container', className, {
                 'legend-instructions': showLegendInstructions,
             })}
-            title={title}
             subtitle={subtitle}
             isClickable={isClickable}
             hints={hints}
         >
-            <Plot
-                className='chart'
-                data={data}
-                layout={layout}
-                config={PerfChartConfig}
-                onClick={onPlotClick}
-                onClickAnnotation={onAnnotationClick}
-                useResizeHandler
-            />
+            {/* Plotly drawing is the Charts tab's cost, so a chart plots only as it nears the viewport.
+                The frame and this fixed-height slot stay, so jump links and the scroll spy still find it. */}
+            <div
+                ref={plotSlotRef}
+                className='perf-chart-plot-slot'
+                role='figure'
+                aria-labelledby={ids.labelledBy}
+                aria-describedby={ids.sourceId}
+            >
+                {isNearViewport && (
+                    <Plot
+                        className='chart'
+                        data={data}
+                        layout={layout}
+                        config={PerfChartConfig}
+                        onClick={onPlotClick}
+                        onClickAnnotation={onAnnotationClick}
+                        useResizeHandler
+                    />
+                )}
+            </div>
         </PerfChartFrame>
     );
 }

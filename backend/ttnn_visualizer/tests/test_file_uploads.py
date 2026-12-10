@@ -12,6 +12,10 @@ in `construct_dest_path` and `extract_uploaded_name`) so a future refactor can't
 silently undo it.
 """
 
+import os
+import subprocess
+import tempfile
+import time
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -188,29 +192,22 @@ def test_construct_dest_path_folder_branch_rejects_absolute_filename(app, tmp_pa
             )
 
 
-def test_construct_dest_path_folder_branch_allows_intermediate_dotdot(app, tmp_path):
-    """`subdir/../file.csv` resolves back into the report dir and must pass.
-
-    The containment check is on the resolved path, not a textual `..` scan,
-    so paths whose `..` segments cancel out before leaving the report folder
-    are still legitimate (e.g. a sibling-subdir reference that ends up at
-    `report_root/file.csv`).
-    """
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "my-report/subdir/../file.csv",
+        "my-report/./file.csv",
+        "my-report/subdir//file.csv",
+        "my-report/subdir/",
+    ],
+)
+def test_construct_dest_path_folder_branch_refuses_dot_and_empty_segments(
+    app, tmp_path, filename
+):
+    """Only plain segments: `mkdir` and a failed upload's cleanup follow a detour."""
     with app.app_context():
-        dest = construct_dest_path(
-            _faux_file("my-report/subdir/../file.csv"),
-            tmp_path,
-            folder_name="my-report",
-        )
-        # `construct_dest_path` returns the un-resolved path so consumers see
-        # the literal sub-path they supplied; the containment guarantee is on
-        # the *resolved* form. The report directory carries a `<timestamp>_`
-        # prefix in SERVER_MODE so we match the resolved parent by suffix
-        # rather than reconstructing the prefix here.
-        resolved = dest.resolve()
-        assert resolved.name == "file.csv"
-        assert resolved.parent.name.endswith("my-report")
-        assert resolved.parent.parent == tmp_path.resolve()
+        with pytest.raises(DataFormatError):
+            construct_dest_path(_faux_file(filename), tmp_path, folder_name="my-report")
 
 
 # ---- extract_uploaded_name: feeds the DB; rebuilt into a read path later ---
@@ -672,9 +669,8 @@ def test_profiler_upload_rejects_traversal_within_folder(app, client, make_repor
     the handler propagates `DataFormatError` from the upload pipeline as the
     expected 422 status, that no file from the batch escapes the profiler
     directory, and that the traversal-bearing `escape.json` is never written.
-    Earlier files in the batch may land on disk before the bad one raises —
-    that non-atomic behaviour is preserved here and is not what this test
-    targets.
+    Every destination is checked before anything is written, so the legitimate
+    first part must not land either.
     """
     instance_id = make_report()
     app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
@@ -700,10 +696,10 @@ def test_profiler_upload_rejects_traversal_within_folder(app, client, make_repor
         as_text=True
     )
 
-    # The legitimate first file may have been written before the bad one
-    # raised (this is the existing non-atomic-upload behaviour and is not
-    # what this fix targets), but nothing must have *escaped* the profiler
-    # directory — the whole point of the containment check.
+    assert not (profiler_root / "evil_report").exists()
+
+    # Nothing must have *escaped* the profiler directory either — the whole
+    # point of the containment check.
     local_root = Path(app.config["LOCAL_DATA_DIRECTORY"]).resolve()
     for path in local_root.rglob("*"):
         if not path.is_file():
@@ -782,16 +778,17 @@ def test_construct_dest_path_rejects_a_report_folder_that_links_outside(
 
     Only the resolved-root check can catch this: the name passes
     `_is_safe_folder_name`, and the file stays inside the (resolved) report folder.
-    Under `SERVER_MODE` the folder carries a `<unix seconds>_` prefix, so the clock
-    is pinned to know which name to plant the link under.
+    Under `SERVER_MODE` the folder carries a `<unix seconds>_<random>_` prefix, so the
+    clock and the random part are pinned to know which name to plant the link under.
     """
     monkeypatch.setattr(file_uploads.time, "time", lambda: 1700000000)
+    monkeypatch.setattr(file_uploads.secrets, "token_hex", lambda nbytes: "cafebabe")
     app.config["SERVER_MODE"] = server_mode
     uploads = tmp_path / "uploads"
     outside = tmp_path / "outside"
     uploads.mkdir()
     outside.mkdir()
-    link_name = "1700000000_report" if server_mode else "report"
+    link_name = "1700000000_cafebabe_report" if server_mode else "report"
     (uploads / link_name).symlink_to(outside, target_is_directory=True)
 
     with app.app_context():
@@ -885,3 +882,443 @@ def test_folder_upload_cannot_climb_through_an_inferred_folder_name(
     assert response.get_json()["status"] == ConnectionTestStates.FAILED.value
     for name in required_files:
         assert not (upload_root.parent / name).exists()
+
+
+# ---- ITSEC-595: a refused or failed upload leaves nothing behind ----------
+
+
+def _upload_folder(client, instance_id, parts):
+    return client.post(
+        "/api/local/upload/profiler",
+        query_string={"instanceId": instance_id},
+        data={"files": [(BytesIO(body), name) for name, body in parts]},
+        content_type="multipart/form-data",
+    )
+
+
+def _profiler_upload_root(app) -> Path:
+    return (
+        Path(app.config["LOCAL_DATA_DIRECTORY"]) / app.config["PROFILER_DIRECTORY_NAME"]
+    )
+
+
+@pytest.fixture
+def upload_app(app, tmp_path, monkeypatch):
+    """Local mode, with the system temp directory moved where a test can watch it."""
+    app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
+    app.config["SERVER_MODE"] = False
+    temp_dir = tmp_path / "system-temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    app.config["TEST_TEMP_DIR"] = temp_dir
+    return app
+
+
+def _temp_files(app) -> set:
+    # `make_report` keeps its own database here too, so compare before and after.
+    return set(app.config["TEST_TEMP_DIR"].iterdir())
+
+
+# Flags any part containing the marker, so a batch can mix clean and flagged parts.
+_FLAGGING_SCANNER = "sh -c '! grep -q FLAGGED \"$0\"'"
+
+
+def test_a_flagged_part_leaves_no_temp_files_and_no_report(upload_app, make_report):
+    upload_app.config["MALWARE_SCANNER"] = _FLAGGING_SCANNER
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    response = _upload_folder(
+        client,
+        instance_id,
+        [
+            ("report/operation_history.json", b"[]"),
+            ("report/db.sqlite", b"FLAGGED"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    # The clean part was scanned first; its temporary copy used to stay behind.
+    assert _temp_files(upload_app) == temp_before
+    assert not (_profiler_upload_root(upload_app) / "report").exists()
+
+
+def test_a_clean_scanned_upload_leaves_no_temp_files(upload_app, make_report):
+    upload_app.config["MALWARE_SCANNER"] = _FLAGGING_SCANNER
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    response = _upload_folder(
+        client,
+        instance_id,
+        [("report/operation_history.json", b"[]"), ("report/db.sqlite", b"sqlite")],
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert _temp_files(upload_app) == temp_before
+    assert (
+        _profiler_upload_root(upload_app) / "report" / "db.sqlite"
+    ).read_bytes() == (b"sqlite")
+
+
+def test_a_missing_scanner_refuses_the_upload_cleanly(upload_app, make_report):
+    # Used to surface as a 500; an upload nobody could scan is refused, not failed.
+    upload_app.config["MALWARE_SCANNER"] = "/nonexistent/malware-scanner"
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"sqlite")])
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _temp_files(upload_app) == temp_before
+    assert not (_profiler_upload_root(upload_app) / "report").exists()
+
+
+def test_a_hung_scanner_times_out_and_refuses_the_upload(
+    upload_app, make_report, monkeypatch, tmp_path
+):
+    """A real wrapper that leaves a child running: the timeout must end both."""
+    pid_file = tmp_path / "scanner-child.pid"
+    upload_app.config["MALWARE_SCANNER"] = (
+        f"sh -c 'sleep 60 & echo $! > {pid_file}; wait'"
+    )
+    monkeypatch.setattr(file_uploads, "MALWARE_SCAN_TIMEOUT_SECONDS", 1)
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    started = time.monotonic()
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"sqlite")])
+    elapsed = time.monotonic() - started
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert elapsed < 10
+    assert _temp_files(upload_app) == temp_before
+    assert not (_profiler_upload_root(upload_app) / "report").exists()
+    assert not _is_running(int(pid_file.read_text()))
+
+
+def _is_running(pid, wait_seconds=5.0):
+    """Whether *pid* is still alive after a short grace for the kernel to reap it."""
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def test_the_scanner_closes_every_descriptor_it_opens(
+    upload_app, make_report, monkeypatch
+):
+    opened = []
+    real_mkstemp = tempfile.mkstemp
+
+    def _recording_mkstemp(*args, **kwargs):
+        descriptor, name = real_mkstemp(*args, **kwargs)
+        opened.append(descriptor)
+        return descriptor, name
+
+    closed = []
+    real_close = os.close
+
+    def _recording_close(descriptor):
+        closed.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(file_uploads.tempfile, "mkstemp", _recording_mkstemp)
+    monkeypatch.setattr(file_uploads.os, "close", _recording_close)
+    upload_app.config["MALWARE_SCANNER"] = "true"
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+
+    response = _upload_folder(
+        client,
+        instance_id,
+        [("report/operation_history.json", b"[]"), ("report/db.sqlite", b"sqlite")],
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert len(opened) == 2
+    assert set(opened) <= set(closed)
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+def test_a_write_that_fails_part_way_removes_what_it_wrote(
+    upload_app, make_report, monkeypatch, malware_scanner
+):
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    writes = {"count": 0}
+
+    if malware_scanner:
+        real_move = file_uploads.shutil.move
+
+        def _failing_move(src, dst):
+            writes["count"] += 1
+            if writes["count"] == 2:
+                # A cross-filesystem move copies before it fails.
+                Path(dst).write_bytes(b"partial")
+                raise OSError(28, "No space left on device")
+            return real_move(src, dst)
+
+        monkeypatch.setattr(file_uploads.shutil, "move", _failing_move)
+    else:
+        from werkzeug.datastructures import FileStorage
+
+        real_save = FileStorage.save
+
+        def _failing_save(self, dst, *args, **kwargs):
+            writes["count"] += 1
+            if writes["count"] == 2:
+                # Bytes on disk before the failure, as a full disk leaves them.
+                Path(dst).write_bytes(b"partial")
+                raise OSError(28, "No space left on device")
+            return real_save(self, dst, *args, **kwargs)
+
+        monkeypatch.setattr(FileStorage, "save", _failing_save)
+
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    response = _upload_folder(
+        client,
+        instance_id,
+        [
+            ("report/operation_history.json", b"[]"),
+            ("report/nested/buffers.json", b"[]"),
+            ("report/db.sqlite", b"sqlite"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    # The partly written part included: it never reached the list of saved paths.
+    assert not (_profiler_upload_root(upload_app) / "report").exists()
+    assert _temp_files(upload_app) == temp_before
+
+
+@pytest.mark.parametrize("server_mode", [False, True])
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [(f"{'r' * 300}/db.sqlite", b"sqlite")],
+        [("report/db.sqlite", b"sqlite"), (f"report/{'x' * 300}.json", b"[]")],
+    ],
+    ids=["folder", "file"],
+)
+def test_an_over_long_name_is_a_clean_400(upload_app, make_report, server_mode, parts):
+    upload_app.config["SERVER_MODE"] = server_mode
+    client = upload_app.test_client()
+
+    response = _upload_folder(client, make_report(), parts)
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.get_data(
+        as_text=True
+    )
+    assert response.get_json()["error"] == (
+        "A file or folder name in the upload is too long."
+    )
+    root = _profiler_upload_root(upload_app)
+    assert not root.exists() or list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [(f"{'r' * 255}/db.sqlite", b"sqlite")],
+        [("report/db.sqlite", b"sqlite"), (f"report/{'x' * 250}.json", b"[]")],
+    ],
+    ids=["folder", "file"],
+)
+def test_a_name_at_the_limit_is_accepted(
+    upload_app, make_report, malware_scanner, parts
+):
+    # The limit is the filesystem's, in bytes, so a 255-byte name must still save.
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    client = upload_app.test_client()
+
+    response = _upload_folder(client, make_report(), parts)
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    for name, _ in parts:
+        assert (_profiler_upload_root(upload_app) / name).exists()
+
+
+# A hosted folder carries a 20-byte prefix (`<10-digit second>_<8 hex>_`), so its name
+# may have 235 bytes of its own. The euro sign is three bytes in UTF-8.
+@pytest.mark.parametrize(
+    ("folder_name", "expected_status"),
+    [
+        ("r" * 235, HTTPStatus.OK),
+        ("r" * 236, HTTPStatus.BAD_REQUEST),
+        ("\u20ac" * 78 + "a", HTTPStatus.OK),
+        ("\u20ac" * 78 + "ab", HTTPStatus.BAD_REQUEST),
+    ],
+    ids=["235", "236", "multi-byte-235", "multi-byte-236"],
+)
+def test_a_hosted_folder_name_leaves_room_for_the_prefix(
+    upload_app, make_report, folder_name, expected_status
+):
+    upload_app.config["SERVER_MODE"] = True
+    client = upload_app.test_client()
+
+    response = _upload_folder(
+        client, make_report(), [(f"{folder_name}/db.sqlite", b"sqlite")]
+    )
+
+    assert response.status_code == expected_status, response.get_data(as_text=True)
+    if expected_status == HTTPStatus.OK:
+        (saved,) = _profiler_upload_root(upload_app).iterdir()
+        assert len(os.fsencode(saved.name)) == 255
+
+
+@pytest.mark.parametrize(
+    ("server_mode", "stem_length", "expected_status"),
+    [
+        (False, 250, HTTPStatus.OK),
+        (False, 251, HTTPStatus.BAD_REQUEST),
+        (True, 230, HTTPStatus.OK),
+        (True, 231, HTTPStatus.BAD_REQUEST),
+    ],
+)
+def test_an_npe_file_name_is_held_to_the_limit(
+    upload_app, make_report, server_mode, stem_length, expected_status
+):
+    upload_app.config["SERVER_MODE"] = server_mode
+    client = upload_app.test_client()
+
+    response = client.post(
+        "/api/local/upload/npe",
+        query_string={"instanceId": make_report()},
+        data={"files": [(BytesIO(b"{}"), f"{'x' * stem_length}.json")]},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == expected_status, response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+def test_a_failed_reupload_part_keeps_the_existing_file_intact(
+    upload_app, make_report, monkeypatch, malware_scanner
+):
+    """A part that fails after writing bytes must not replace the file already there.
+
+    A local re-upload writes into the existing report folder, so a half-written
+    `db.sqlite` would otherwise overwrite a good one and then be discarded with it.
+    """
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    existing = _profiler_upload_root(upload_app) / "report" / "db.sqlite"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"the good copy")
+
+    def _fail_after_writing(dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError(28, "No space left on device")
+
+    if malware_scanner:
+        monkeypatch.setattr(
+            file_uploads.shutil, "move", lambda src, dst: _fail_after_writing(dst)
+        )
+    else:
+        from werkzeug.datastructures import FileStorage
+
+        monkeypatch.setattr(
+            FileStorage, "save", lambda self, dst, *a, **k: _fail_after_writing(dst)
+        )
+
+    client = upload_app.test_client()
+    instance_id = make_report()
+
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"new")])
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert existing.read_bytes() == b"the good copy"
+    assert [path.name for path in existing.parent.iterdir()] == ["db.sqlite"]
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+@pytest.mark.parametrize(
+    ("refused_part", "expected_status"),
+    [
+        ((f"report/{'x' * 300}.json", b"[]"), HTTPStatus.BAD_REQUEST),
+        (("report/../../escape.json", b"[]"), HTTPStatus.UNPROCESSABLE_ENTITY),
+    ],
+    ids=["over-long", "unsafe"],
+)
+def test_a_reupload_with_a_refused_later_part_keeps_every_existing_file(
+    upload_app, make_report, malware_scanner, refused_part, expected_status
+):
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    report = _profiler_upload_root(upload_app) / "report"
+    existing = {
+        report / "db.sqlite": b"the good database",
+        report / "nested" / "buffers.json": b"the good buffers",
+    }
+    for path, body in existing.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    client = upload_app.test_client()
+
+    response = _upload_folder(
+        client,
+        make_report(),
+        [
+            ("report/db.sqlite", b"new database"),
+            ("report/nested/buffers.json", b"new buffers"),
+            refused_part,
+        ],
+    )
+
+    assert response.status_code == expected_status, response.get_data(as_text=True)
+    assert {path: path.read_bytes() for path in existing} == existing
+    assert sorted(path for path in report.rglob("*") if path.is_file()) == sorted(
+        existing
+    )
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "true"])
+def test_a_detour_out_of_the_report_folder_touches_nothing_outside_it(
+    upload_app, make_report, tmp_path, malware_scanner
+):
+    """A sub-path that leaves the report folder and returns is refused outright.
+
+    Otherwise its `mkdir` creates folders wherever the detour passes, and a failed
+    upload's cleanup removes empty ones there, both outside the data directory.
+    """
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    report_root = _profiler_upload_root(upload_app) / "report"
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    detour = (
+        f"{os.path.relpath(victim, report_root)}/new-folder/../.."
+        f"/{os.path.relpath(report_root, tmp_path)}/x.json"
+    )
+    client = upload_app.test_client()
+
+    response = _upload_folder(
+        client,
+        make_report(),
+        [
+            ("report/db.sqlite", b"sqlite"),
+            (f"report/{detour}", b"[]"),
+            ("report/clash", b"a file"),
+            ("report/clash/inner.json", b"[]"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert victim.is_dir()
+    assert list(victim.iterdir()) == []
+    assert not report_root.exists()

@@ -12,7 +12,7 @@ import {
     useGetL1StartMarker,
     useGetTensorDeallocationReportByOperation,
     useOperationDetails,
-    useOperationsList,
+    useOperationRecords,
     usePreviousOperationDetails,
     useTensors,
 } from '../../hooks/useAPI';
@@ -49,7 +49,7 @@ import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { KEEPS_BUFFER_FOCUS_CLASS } from '../../definitions/BufferFocus';
 import MemoryPlotRenderer from './MemoryPlotRenderer';
 import { getMemoryAddress } from '../../functions/math';
-import { formatOperationLabel } from '../../functions/formatting';
+import { formatOperationIdLabel } from '../../functions/formatting';
 import {
     getOperationLateDeallocationAvailability,
     getOperationLateDeallocationCount,
@@ -107,7 +107,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     const [isL1Active, setIsL1Active] = useState(true);
     const [isDramActive, setIsDramActive] = useState(false);
 
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
     const l1start = useGetL1StartMarker();
     const l1end = useGetL1SmallMarker();
     // TEMP (#1291): fetch L1_Small tensors separately while tt-metal does not emit
@@ -124,7 +124,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
 
     const operation = operations?.find((op) => op.id === operationId);
     const operationLabel = operation
-        ? formatOperationLabel(`${operationId} ${operation.name}`, operation.operationFileIdentifier)
+        ? formatOperationIdLabel(operationId, operation.name, operation.operationFileIdentifier)
         : '';
     const {
         lateDeallocationsByOperation,

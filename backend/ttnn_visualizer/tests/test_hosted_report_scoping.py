@@ -24,6 +24,8 @@ from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.utils import UPLOAD_SESSION_KEYS
+from ttnn_visualizer.views import _UPLOAD_KINDS
 
 _SECRET = ["another session's operation history"]
 
@@ -35,8 +37,12 @@ def hosted_app(app):
     return app
 
 
+def _upload_root(app, directory_key) -> Path:
+    return Path(app.config["LOCAL_DATA_DIRECTORY"]) / app.config[directory_key]
+
+
 def _profiler_root(app) -> Path:
-    return app.config["LOCAL_DATA_DIRECTORY"] / app.config["PROFILER_DIRECTORY_NAME"]
+    return _upload_root(app, "PROFILER_DIRECTORY_NAME")
 
 
 def _upload_profiler(client, instance_id, parts, folder_name=None):
@@ -225,6 +231,34 @@ def test_hosted_upload_keeps_every_part_in_one_folder_as_the_clock_ticks(
     ]
 
 
+def test_same_second_hosted_uploads_of_one_name_get_their_own_folders(
+    hosted_app, monkeypatch
+):
+    """The prefix used to be the second alone, so two sessions shared one folder.
+
+    Each session's instance then pointed at a folder the other could overwrite.
+    """
+    monkeypatch.setattr(
+        file_uploads, "time", SimpleNamespace(time=lambda: 1_700_000_000)
+    )
+    first, second = hosted_app.test_client(), hosted_app.test_client()
+
+    first_folder = _upload_profiler(
+        first, "first", [("report/db.sqlite", b"first")]
+    ).get_json()["path"]
+    second_folder = _upload_profiler(
+        second, "second", [("report/db.sqlite", b"second")]
+    ).get_json()["path"]
+
+    assert first_folder != second_folder
+    root = _profiler_root(hosted_app)
+    assert (root / first_folder / "db.sqlite").read_bytes() == b"first"
+    assert (root / second_folder / "db.sqlite").read_bytes() == b"second"
+    assert _stored_instance(hosted_app, "first").profiler_path == str(
+        root / first_folder / "db.sqlite"
+    )
+
+
 # ---- PUT /instance is confined to the session's own reports ----------------
 
 
@@ -299,6 +333,8 @@ def test_hosted_instance_update_refuses_a_name_that_extends_an_own_one(
     monkeypatch.setattr(
         file_uploads, "time", SimpleNamespace(time=lambda: 1_700_000_000)
     )
+    # Pinned so both uploads share a prefix, the case a prefix match would get wrong.
+    monkeypatch.setattr(file_uploads.secrets, "token_hex", lambda nbytes: "cafebabe")
     victim_folder = _upload_victim_report(hosted_app)
     attacker = hosted_app.test_client()
     own_folder = _upload_profiler(
@@ -327,19 +363,18 @@ def test_hosted_instance_update_selects_a_demo(hosted_app):
     assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
 
 
-def _upload_own_profiler(client):
+def _upload_own_profiler(client, instance_id="mine"):
     return _upload_profiler(
-        client, "mine", [("report/db.sqlite", b"sqlite")]
+        client, instance_id, [("report/db.sqlite", b"sqlite")]
     ).get_json()["path"]
 
 
-def _upload_own_performance(client):
-    response = _upload_performance(client, "mine", "perf_run")
+def _upload_own_performance(client, instance_id="mine"):
+    response = _upload_performance(client, instance_id, "perf_run")
     assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
     # Its response carries no folder name; the instance stores the created one.
-    with client.application.app_context():
-        stored = InstanceTable.query.filter_by(instance_id="mine").first()
-        return stored.active_report["performance_name"]
+    stored = _stored_instance(client.application, instance_id)
+    return stored.active_report["performance_name"]
 
 
 _OWN_REPORT_KINDS = pytest.mark.parametrize(
@@ -694,3 +729,483 @@ def test_requests_leaving_a_page_together_share_its_owner_token(monkeypatch, tmp
         HTTPStatus.OK,
         HTTPStatus.OK,
     ]
+
+
+def test_hosted_instance_reports_no_server_paths(hosted_app):
+    # The SPA keys off report names, never these paths, and in hosted mode they would
+    # hand any visitor the server's directory layout (ITSEC-595).
+    client = hosted_app.test_client()
+    folder = _upload_profiler(
+        client, "mine", [("report/db.sqlite", b"sqlite")]
+    ).get_json()["path"]
+    # Every kind set, so redacting only some of them cannot pass as their absence.
+    # Hosted uploads reach all of them: performance and NPE through their own routes.
+    with hosted_app.app_context():
+        row = InstanceTable.query.filter_by(instance_id="mine").first()
+        row.performance_path = "/srv/hosted/performance-reports/run"
+        row.npe_path = "/srv/hosted/npe/trace.json"
+        row.mlir_path = "/srv/hosted/mlir/graph.json"
+        db.session.commit()
+
+    payload = client.get(
+        "/api/instance", query_string={"instanceId": "mine"}
+    ).get_json()
+
+    assert payload["active_report"]["profiler_name"] == folder
+    for key in ("profiler_path", "performance_path", "npe_path", "mlir_path"):
+        assert payload[key] is None, key
+    assert str(_profiler_root(hosted_app)) not in json.dumps(payload)
+    assert "/srv/hosted" not in json.dumps(payload)
+
+
+def test_local_instance_still_reports_its_paths(hosted_app):
+    # Borrowed for its Path-typed upload directory, then switched back to local.
+    hosted_app.config["SERVER_MODE"] = False
+    client = hosted_app.test_client()
+    _upload_profiler(client, "mine", [("report/db.sqlite", b"sqlite")])
+
+    payload = client.get(
+        "/api/instance", query_string={"instanceId": "mine"}
+    ).get_json()
+
+    assert payload["profiler_path"].endswith("db.sqlite")
+
+
+# ---- The session cookie names uploads, never server paths -------------------
+
+# Uploads as v0.115.0 named them, recorded in its cookies by their server paths.
+_V0_115_MEMORY_FOLDER = "1700000000_cafebabe_report"
+_V0_115_PERFORMANCE_FOLDER = "1700000000_cafebabe_perf_run"
+_V0_115_NPE_FILE = "1700000000_cafebabe_trace.json"
+# The server path a v0.115.0 cookie recorded each kind's upload by: a memory report's
+# `db.sqlite`, or the upload itself.
+_V0_115_RECORDED_PATHS = {
+    "profiler_paths": lambda upload: str(upload / "db.sqlite"),
+    "performance_paths": str,
+    "npe_paths": str,
+}
+
+
+def _upload_npe(client, instance_id, file_name="trace.json"):
+    return client.post(
+        "/api/local/upload/npe",
+        query_string={"instanceId": instance_id},
+        data={"files": [(BytesIO(b"{}"), file_name)]},
+        content_type="multipart/form-data",
+    )
+
+
+def _session_sent(app, response) -> dict:
+    """The session the response's cookie carries, decoded."""
+    for header in response.headers.getlist("Set-Cookie"):
+        name, _, value = header.partition("=")
+        if name == app.config["SESSION_COOKIE_NAME"]:
+            return app.session_interface.get_signing_serializer(app).loads(
+                value.split(";", 1)[0]
+            )
+    raise AssertionError("The response sets no session cookie.")
+
+
+def _assert_holds_no_server_path(app, sent_session):
+    recorded = json.dumps({key: sent_session.get(key) for key in UPLOAD_SESSION_KEYS})
+    # Not even a relative path: every recorded upload is a bare name.
+    assert "/" not in recorded, recorded
+    serialised = json.dumps(sent_session)
+    assert Path(app.config["REPORT_DATA_DIRECTORY"]).name not in serialised, serialised
+
+
+def _make_v0_115_uploads(app) -> dict:
+    """Uploads as v0.115.0 left them, and the session lists its cookie recorded them in."""
+    memory = _profiler_root(app) / _V0_115_MEMORY_FOLDER
+    memory.mkdir(parents=True)
+    (memory / "db.sqlite").write_bytes(b"sqlite")
+    performance = (
+        _upload_root(app, "PERFORMANCE_DIRECTORY_NAME") / _V0_115_PERFORMANCE_FOLDER
+    )
+    performance.mkdir(parents=True)
+    (performance / "profile_log_device.csv").write_text("csv,bytes\n")
+    (performance / "ops_perf_results_2026.csv").write_text("op,perf\n")
+    return {
+        "profiler_paths": [str(memory / "db.sqlite")],
+        "performance_paths": [str(performance)],
+        "npe_paths": [str(_upload_root(app, "NPE_DIRECTORY_NAME") / _V0_115_NPE_FILE)],
+    }
+
+
+def _carry_v0_115_cookie(client, recorded_lists):
+    with client.session_transaction() as flask_session:
+        flask_session.permanent = True
+        flask_session.update(recorded_lists)
+
+
+def test_hosted_session_cookie_names_uploads_without_server_paths(hosted_app):
+    """The cookie is signed, not encrypted, and went back out with most responses."""
+    client = hosted_app.test_client()
+
+    responses = [
+        _upload_profiler(client, "mine", [("report/db.sqlite", b"sqlite")]),
+        _upload_performance(client, "mine", "perf_run"),
+        _upload_npe(client, "mine"),
+        client.get("/api/profiler", query_string={"instanceId": "mine"}),
+    ]
+
+    for response in responses:
+        assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+        _assert_holds_no_server_path(hosted_app, _session_sent(hosted_app, response))
+    sent = _session_sent(hosted_app, responses[-1])
+    stored = _stored_instance(hosted_app, "mine")
+    assert sent["profiler_paths"] == [Path(stored.profiler_path).parent.name]
+    assert sent["performance_paths"] == [Path(stored.performance_path).name]
+    assert sent["npe_paths"] == [Path(stored.npe_path).name]
+
+
+def test_a_hosted_npe_upload_records_only_its_file_name(hosted_app):
+    """The multipart filename may carry folders; the file and its record drop them."""
+    client = hosted_app.test_client()
+
+    response = _upload_npe(client, "mine", file_name="a/b/trace.json")
+
+    assert response.get_json()["status"] == ConnectionTestStates.OK.value
+    npe_root = _upload_root(hosted_app, "NPE_DIRECTORY_NAME")
+    saved = Path(_stored_instance(hosted_app, "mine").npe_path)
+    assert saved.parent == npe_root
+    assert [path.name for path in npe_root.iterdir()] == [saved.name]
+    assert saved.name.endswith("_trace.json")
+    assert _session_sent(hosted_app, response)["npe_paths"] == [saved.name]
+
+
+@_OWN_REPORT_KINDS
+def test_hosted_sessions_each_list_only_their_own_uploads(hosted_app, upload, kind):
+    clients = {"first": hosted_app.test_client(), "second": hosted_app.test_client()}
+    folders = {
+        instance_id: upload(client, instance_id)
+        for instance_id, client in clients.items()
+    }
+    for instance_id, client in clients.items():
+        # Cleared, so the listing has only the session's own record to go on.
+        _put_instance(client, instance_id, {f"{kind}_name": ""})
+
+    listed = {
+        instance_id: [
+            report["path"]
+            for report in client.get(
+                f"/api/{kind}", query_string={"instanceId": instance_id}
+            ).get_json()
+        ]
+        for instance_id, client in clients.items()
+    }
+
+    assert listed == {instance_id: [folder] for instance_id, folder in folders.items()}
+
+
+@_OWN_REPORT_KINDS
+def test_hosted_sessions_each_select_only_their_own_uploads(hosted_app, upload, kind):
+    clients = {"first": hosted_app.test_client(), "second": hosted_app.test_client()}
+    folders = {
+        instance_id: upload(client, instance_id)
+        for instance_id, client in clients.items()
+    }
+    first = clients["first"]
+    # Cleared, so selection has only the session's own record to go on.
+    _put_instance(first, "first", {f"{kind}_name": ""})
+    assert not getattr(_stored_instance(hosted_app, "first"), f"{kind}_path")
+
+    others = _put_instance(
+        first, "first", {f"{kind}_name": folders["second"], f"{kind}_location": "local"}
+    )
+    own = _put_instance(
+        first, "first", {f"{kind}_name": folders["first"], f"{kind}_location": "local"}
+    )
+
+    assert others.status_code == HTTPStatus.FORBIDDEN
+    assert own.status_code == HTTPStatus.OK, own.get_data(as_text=True)
+
+
+def test_hosted_session_keeps_only_its_latest_uploads(hosted_app):
+    hosted_app.config["SESSION_MAX_UPLOADED_REPORTS"] = 2
+    client = hosted_app.test_client()
+
+    responses = [
+        _upload_profiler(client, "mine", [(f"report{index}/db.sqlite", b"sqlite")])
+        for index in range(3)
+    ]
+
+    assert _session_sent(hosted_app, responses[-1])["profiler_paths"] == [
+        response.get_json()["path"] for response in responses[1:]
+    ]
+
+
+def test_every_upload_kind_is_kept_in_bounds():
+    """The upload cap and the event log's cookie trim go by `UPLOAD_SESSION_KEYS`."""
+    assert tuple(uploads.session_key for uploads in _UPLOAD_KINDS) == (
+        UPLOAD_SESSION_KEYS
+    )
+
+
+@pytest.mark.parametrize("name", ["..", "link"])
+def test_hosted_listing_ignores_a_recorded_name_not_resolving_into_its_folder(
+    hosted_app, name
+):
+    """Only the server writes the signed cookie, but a name is vetted all the same."""
+    data_directory = hosted_app.config["LOCAL_DATA_DIRECTORY"]
+    elsewhere = data_directory / "elsewhere"
+    elsewhere.mkdir(parents=True)
+    # A memory report wherever each name leads: up a level, or through the link.
+    (elsewhere / "db.sqlite").write_bytes(b"sqlite")
+    (data_directory / "db.sqlite").write_bytes(b"sqlite")
+    root = _profiler_root(hosted_app)
+    root.mkdir(parents=True)
+    (root / "link").symlink_to(elsewhere, target_is_directory=True)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = [name]
+
+    listing = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    update = _put_instance(
+        client, "mine", {"profiler_name": name, "profiler_location": "local"}
+    )
+
+    assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
+    assert name not in [report["path"] for report in listing.get_json()]
+    assert update.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_hosted_listing_ignores_a_recorded_name_it_cannot_resolve(
+    hosted_app, monkeypatch
+):
+    """A recorded name `resolve` raises on is neither listed nor selectable.
+
+    Before Python 3.13 a symlink loop raises RuntimeError, but a link is refused before
+    `resolve` runs, so the error is injected for a plain folder holding a memory report.
+    """
+    upload = _profiler_root(hosted_app) / "report"
+    upload.mkdir(parents=True)
+    (upload / "db.sqlite").write_bytes(b"sqlite")
+    resolve = Path.resolve
+
+    def _resolve_failing_on_the_upload(path, *args, **kwargs):
+        if path == upload:
+            raise RuntimeError(f"Symlink loop from {str(path)!r}")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _resolve_failing_on_the_upload)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = ["report"]
+
+    listing = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    update = _put_instance(
+        client, "mine", {"profiler_name": "report", "profiler_location": "local"}
+    )
+
+    assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
+    assert "report" not in [report["path"] for report in listing.get_json()]
+    assert update.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_hosted_listing_ignores_a_recorded_link_to_another_upload(hosted_app):
+    """A link inside the upload folder would alias a report another session owns."""
+    root = _profiler_root(hosted_app)
+    (root / "victim").mkdir(parents=True)
+    (root / "victim" / "db.sqlite").write_bytes(b"sqlite")
+    (root / "alias").symlink_to(root / "victim", target_is_directory=True)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = ["alias"]
+
+    listing = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    update = _put_instance(
+        client, "mine", {"profiler_name": "alias", "profiler_location": "local"}
+    )
+
+    assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
+    listed = [report["path"] for report in listing.get_json()]
+    assert "alias" not in listed
+    assert "victim" not in listed
+    assert update.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_v0_115_session_cookie_keeps_its_uploads_without_their_paths(hosted_app):
+    """v0.115.0 cookies, which record uploads by server path, outlive the deploy."""
+    recorded_lists = _make_v0_115_uploads(hosted_app)
+    # Outside every upload folder, so it can't be one of this session's uploads.
+    recorded_lists["profiler_paths"].append("/srv/elsewhere/report/db.sqlite")
+    client = hosted_app.test_client()
+    _carry_v0_115_cookie(client, recorded_lists)
+
+    memory = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    performance = client.get("/api/performance", query_string={"instanceId": "mine"})
+
+    assert memory.status_code == HTTPStatus.OK, memory.get_data(as_text=True)
+    assert performance.status_code == HTTPStatus.OK, performance.get_data(as_text=True)
+    assert [report["path"] for report in memory.get_json()] == [_V0_115_MEMORY_FOLDER]
+    assert [report["path"] for report in performance.get_json()] == [
+        _V0_115_PERFORMANCE_FOLDER
+    ]
+    sent = _session_sent(hosted_app, memory)
+    _assert_holds_no_server_path(hosted_app, sent)
+    assert sent["profiler_paths"] == [_V0_115_MEMORY_FOLDER]
+    assert sent["performance_paths"] == [_V0_115_PERFORMANCE_FOLDER]
+    assert sent["npe_paths"] == [_V0_115_NPE_FILE]
+
+
+def test_a_v0_115_session_cookie_still_opens_its_uploads(hosted_app):
+    """The new instance stores no path, so selection has only the cookie to go on."""
+    client = hosted_app.test_client()
+    _carry_v0_115_cookie(client, _make_v0_115_uploads(hosted_app))
+
+    memory = _put_instance(
+        client,
+        "mine",
+        {"profiler_name": _V0_115_MEMORY_FOLDER, "profiler_location": "local"},
+    )
+    performance = _put_instance(
+        client,
+        "mine",
+        {
+            "performance_name": _V0_115_PERFORMANCE_FOLDER,
+            "performance_location": "local",
+        },
+    )
+
+    assert memory.status_code == HTTPStatus.OK, memory.get_data(as_text=True)
+    assert performance.status_code == HTTPStatus.OK, performance.get_data(as_text=True)
+
+
+def test_a_v0_115_session_cookie_over_the_cap_keeps_its_latest_uploads(hosted_app):
+    """Paths become names before the cap applies, so one naming no upload takes no
+    upload's place."""
+    hosted_app.config["SESSION_MAX_UPLOADED_REPORTS"] = 2
+    folders = [f"1700000000_cafebabe_report{index}" for index in range(3)]
+    recorded = [
+        str(_profiler_root(hosted_app) / name / "db.sqlite") for name in folders
+    ]
+    recorded.insert(2, "/srv/elsewhere/report/db.sqlite")
+    client = hosted_app.test_client()
+    _carry_v0_115_cookie(client, {"profiler_paths": recorded})
+
+    response = client.get("/api/profiler", query_string={"instanceId": "mine"})
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert _session_sent(hosted_app, response)["profiler_paths"] == folders[1:]
+
+
+@pytest.mark.parametrize(
+    "uploads", _UPLOAD_KINDS, ids=lambda uploads: uploads.session_key
+)
+@pytest.mark.parametrize(
+    "recorded, kept",
+    [
+        pytest.param(lambda root, as_recorded: "x", [], id="not-a-list"),
+        pytest.param(lambda root, as_recorded: [None, 7, {}], [], id="not-names"),
+        pytest.param(
+            lambda root, as_recorded: ["", ".", "..", as_recorded(root / "..")],
+            [],
+            id="dot-names",
+        ),
+        pytest.param(
+            lambda root, as_recorded: [
+                "kept",
+                as_recorded(root / "old"),
+                as_recorded(Path("/srv/x/run")),
+            ],
+            ["kept", "old"],
+            id="names-and-paths",
+        ),
+    ],
+)
+def test_a_hosted_session_list_keeps_only_what_names_an_upload(
+    hosted_app, uploads, recorded, kept
+):
+    """The rewrite runs before every hosted request, so a slip on any one entry would
+    fail every page."""
+    root = _upload_root(hosted_app, uploads.directory_setting)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session[uploads.session_key] = recorded(
+            root, _V0_115_RECORDED_PATHS[uploads.session_key]
+        )
+
+    response = client.get("/api/profiler", query_string={"instanceId": "mine"})
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert _session_sent(hosted_app, response)[uploads.session_key] == kept
+
+
+def test_a_local_session_cookie_keeps_its_paths(app):
+    """The rewrite is hosted-only: a local install's cookie stays on its own machine."""
+    app.config["SERVER_MODE"] = False
+    recorded = [str(_profiler_root(app) / "report" / "db.sqlite")]
+    client = app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = recorded
+
+    response = client.get("/api/profiler", query_string={"instanceId": "mine"})
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    with client.session_transaction() as flask_session:
+        assert flask_session["profiler_paths"] == recorded
+
+
+def test_the_page_sends_a_v0_115_session_cookie_back_without_its_paths(
+    monkeypatch, tmp_path
+):
+    """Opening the app is the first request most such cookies meet after a deploy.
+
+    A static file is left alone: it reissues the cookie only for a changed session.
+    """
+    monkeypatch.setenv("FLASK_ENV", "production")
+    page_app = create_app(settings_override=base_test_settings(str(tmp_path)))
+    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "index-Da3np4qB.js").write_text("export {};\n")
+    page_app.static_folder = str(tmp_path)
+    client = page_app.test_client()
+    _carry_v0_115_cookie(client, _make_v0_115_uploads(page_app))
+
+    asset = client.get(f"{page_app.static_url_path}/assets/index-Da3np4qB.js")
+    page = client.get(page_app.config["BASE_PATH"])
+
+    assert asset.status_code == page.status_code == HTTPStatus.OK
+    assert "Set-Cookie" not in asset.headers
+    sent = _session_sent(page_app, page)
+    _assert_holds_no_server_path(page_app, sent)
+    assert sent["profiler_paths"] == [_V0_115_MEMORY_FOLDER]
+
+
+def test_a_static_file_sends_no_cookie_for_a_session_of_names(hosted_app, tmp_path):
+    hosted_app.static_folder = str(tmp_path)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "index-Da3np4qB.js").write_text("export {};\n")
+    client = hosted_app.test_client()
+    _upload_own_profiler(client)
+
+    asset = client.get(f"{hosted_app.static_url_path}/assets/index-Da3np4qB.js")
+
+    assert asset.status_code == HTTPStatus.OK
+    assert "Set-Cookie" not in asset.headers
+
+
+def test_a_request_leaves_a_session_of_names_unchanged(hosted_app):
+    """Names need no rewrite, so the session goes back out only as Flask resends it.
+
+    Flask resends a permanent session with every API response
+    (`SESSION_REFRESH_EACH_REQUEST`). With that off, a response carries the cookie
+    only when its request changed the session.
+    """
+    hosted_app.config["SESSION_REFRESH_EACH_REQUEST"] = False
+    client = hosted_app.test_client()
+    _upload_own_profiler(client)
+    _upload_own_performance(client)
+    _upload_npe(client, "mine")
+    # Enrols the instance in the session, which changes it.
+    client.get("/api/instance", query_string={"instanceId": "mine"})
+
+    responses = [
+        client.get("/api/profiler", query_string={"instanceId": "mine"}),
+        client.get("/api/performance", query_string={"instanceId": "mine"}),
+    ]
+
+    for response in responses:
+        assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+        assert "Set-Cookie" not in response.headers

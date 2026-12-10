@@ -42,8 +42,8 @@ export const MAX_TRANSITION_LAG_MS = 120;
  * `onRelease` drops the local copy inside a transition too, so it lands with the last commit
  * rather than briefly showing the previous committed value. `cancel` drops it at once, for a
  * writer whose own update is urgent. A local copy made against other `bounds` is ignored, so it
- * cannot outlive its track when the report or signpost window changes mid-drag. `commit` must be
- * stable, and `bounds` should keep its identity until the track really changes.
+ * cannot outlive its track when the report or signpost window changes mid-drag. `commit` should keep
+ * its identity between data changes, and `bounds` should keep its identity until the track really changes.
  */
 const useTransitionalRange = (
     committed: NumberRange | null,

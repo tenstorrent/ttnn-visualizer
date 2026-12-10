@@ -17,7 +17,7 @@ import { DrilldownTarget, EventLogEvent, FilterSurface } from '../src/definition
 import { Tensor } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
 import { tensorBufferTypeFiltersAtom, tensorListFilterAtom } from '../src/store/app';
-import { useGetTensorDeallocationReportByOperation, useOperationsList, useTensors } from '../src/hooks/useAPI';
+import { useGetTensorDeallocationReportByOperation, useOperationRecords, useTensors } from '../src/hooks/useAPI';
 import { TestProviders } from './helpers/TestProviders';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
@@ -25,7 +25,7 @@ const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 vi.mock('../src/functions/recordEvent', () => ({ default: recordEvent }));
 
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: vi.fn(),
+    useOperationRecords: vi.fn(),
     useTensors: vi.fn(),
     useGetTensorDeallocationReportByOperation: vi.fn(),
 }));
@@ -99,8 +99,8 @@ const memoryTagIn = (row: HTMLElement | undefined) => row?.querySelector('.memor
 
 beforeEach(() => {
     recordEvent.mockClear();
-    vi.mocked(useOperationsList).mockReturnValue({ data: [], isLoading: false } as unknown as ReturnType<
-        typeof useOperationsList
+    vi.mocked(useOperationRecords).mockReturnValue({ data: [], isLoading: false } as unknown as ReturnType<
+        typeof useOperationRecords
     >);
     vi.mocked(useTensors).mockReturnValue({
         data: [DRAM_TENSOR, UNADDRESSED_L1_TENSOR, HOST_TENSOR],

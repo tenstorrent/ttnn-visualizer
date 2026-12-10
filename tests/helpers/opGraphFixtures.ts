@@ -2,7 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { fireEvent } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
+import { OpGraphBlockAction } from '../../src/definitions/OpGraphBlockAction';
 import { type DeviceOperationNode, type Node, NodeType, type OperationDescription } from '../../src/model/APIData';
 
 export const operation = (
@@ -72,6 +73,19 @@ export const pressSpaceOn = (chip: HTMLElement) => {
     fireEvent.keyUp(chip, { key: ' ' });
     fireEvent.click(chip, { detail: 0 });
 };
+
+// A Blueprint button clicks itself on keyup, so unlike `pressEnterOn` this sends no click of its own.
+export const pressEnterOnBlueprintButton = (button: HTMLElement) => {
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    fireEvent.keyUp(button, { key: 'Enter' });
+};
+
+// The toolbar's Expand all or Collapse all, under the default grouping by repeats.
+export const blockButton = (action: OpGraphBlockAction) =>
+    screen.getByRole('button', { name: `${action} all repeats` });
+
+export const hideDeallocateSwitch = () => screen.getByRole('checkbox', { name: 'Hide deallocate ops' });
 
 export const clickWithPointer = (chip: HTMLElement) => {
     fireEvent.mouseDown(chip);

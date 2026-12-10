@@ -13,6 +13,7 @@ import {
     keepPreviousData,
     useQueries,
     useQuery,
+    useQueryClient,
 } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
@@ -26,8 +27,13 @@ import {
     BuffersByOperation,
     DeviceInfo,
     Instance,
+    OperationArgument,
     OperationDescription,
     OperationDetailsData,
+    OperationRecord,
+    OperationRecordsResponse,
+    OperationSummariesResponse,
+    OperationSummary,
     ReportError,
     ReportMetadataResponse,
     ReportSourceFiles,
@@ -41,12 +47,13 @@ import { summariseOperationBuffers } from '../functions/summariseOperationBuffer
 import { withParsedMemoryConfig } from '../functions/parseMemoryConfig';
 import getServerConfig from '../functions/getServerConfig';
 import { PerfTableRow } from '../model/PerfTable';
-import { DeviceOperationMapping, DeviceOperationOrderCandidates } from '../model/DeviceOperationMapping';
+import { DeviceOperationMapping, DeviceOperationOrderCandidates, OpPerfLink } from '../model/DeviceOperationMapping';
 import { matchDeviceOperationOrdersToPerf } from '../functions/deviceOperationMatching';
 import { getDeviceRowOpIds } from '../functions/deviceRowOpIds';
 import { getOpIdByPerfId } from '../functions/enrichPerfRowData';
 import memoiseLatest from '../functions/memoiseLatest';
 import sumLinkedReportDeviceTimeUs from '../functions/linkedReportDeviceTime';
+import getRunAllocations from '../functions/getRunAllocations';
 import {
     PerformanceReportParams,
     getDeviceMetaQueryKey,
@@ -60,7 +67,7 @@ import { OperationHardwareCounters } from '../model/HardwareCounters';
 import { L1PressureResult } from '../model/L1Pressure';
 import { buildL1PressureResult } from '../functions/l1Pressure';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
-import { getDeviceOperationNames, getLinkableDeviceOperations } from '../functions/linkableDeviceOperations';
+import { getDeviceOperationNames } from '../functions/linkableDeviceOperations';
 import { normalizeBufferPagesResponse } from '../functions/normalizeBufferPagesResponse';
 import { filterByOperationRange, isInOperationRange } from '../functions/filterByOperationRange';
 import {
@@ -87,6 +94,7 @@ import { parseReportedGrid, parseSocDescriptorOverride } from '../functions/socD
 import { describeBakedGrids, formatGridSize } from '../functions/formatting';
 import { NPEData, NPEManifestEntry, NpeSummary, NpeWindow } from '../model/NPEModel';
 import { GraphBundle } from '../model/MLIRJsonModel';
+import { MLIR_QUERY_KEY } from '../definitions/MLIRData';
 import { ChipDesign, ClusterModel, ClusterTopology, MeshData, MeshDescriptorResponse } from '../model/ClusterModel';
 import {
     PerRankInput,
@@ -104,6 +112,7 @@ import { fetchMemoryReportData, getMemoryReportRetry, isReportChangedError } fro
 import { ReportLinkRole } from '../definitions/ReportLinks';
 import { ReportKind } from '../definitions/EventLogEvent';
 import {
+    ALLOCATION_FAILURES_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     BUFFER_CHUNKS_QUERY_KEY,
@@ -111,12 +120,15 @@ import {
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
     DEVICE_META_QUERY_KEY,
+    DRAM_FALLBACKS_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_BUFFERS_QUERY_KEY,
     OPERATION_DETAIL_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
+    OPERATION_SUMMARIES_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
     PERFORMANCE_COMPARISON_REPORT_QUERY_KEY,
     PERFORMANCE_REPORT_QUERY_KEYS,
@@ -147,7 +159,10 @@ import validateNpeSummary from '../functions/validateNpeSummary';
 import validateNpeWindow from '../functions/validateNpeWindow';
 import { comparisonReportAxiosError } from '../functions/comparisonReportAxiosError';
 import { getPerformanceIdRange } from '../functions/numericExtent';
-import { getOperationFileIdentifier } from '../functions/stackTraceSource';
+import { formatFrameLabel, getOperationFileIdentifier } from '../functions/stackTraceSource';
+import { toAllocationFailureDetail, toDramFallback } from '../functions/failureResponses';
+import { AllocationFailureDetail, AllocationFailureResponseEntry } from '../model/AllocationFailure';
+import { DramFallback, DramFallbackResponseEntry } from '../model/DramFallback';
 import {
     getSourceFileAvailabilityReportKey,
     resetSourceFileAvailability,
@@ -231,18 +246,28 @@ const fetchOperationDetails = async (reportId: string | null, id: number | null)
     };
 };
 
-const fetchOperations = async (reportId: string | null): Promise<OperationDescription[]> => {
+/** The fields `normaliseOperationTensors` reads and writes, which the full list and records share. */
+type NormalisableOperation = Pick<OperationRecord, 'id' | 'name' | 'operationFileIdentifier' | 'inputs' | 'outputs'> & {
+    arguments: OperationArgument[];
+};
+
+/**
+ * Each operation with its output tensors stamped with the producing operation's label and shared
+ * with the later inputs that read them, and its arguments' memory configs parsed. Every
+ * `operationFileIdentifier` must be set first. The whole list and the records both go through
+ * it, so the two read the same tensors and arguments. #2460
+ */
+const normaliseOperationTensors = <T extends NormalisableOperation>(
+    operations: T[],
+    stampOutput: (operation: T) => Partial<Tensor> = () => ({}),
+): T[] => {
     const tensorList: Map<number, Tensor> = new Map<number, Tensor>();
-    const operationList = await fetchMemoryReportData<OperationDescription[]>(Endpoints.OPERATIONS_LIST, reportId);
 
-    return operationList.map((operation: OperationDescription) => {
-        updateDeviceOperationId(operation.device_operations);
-        operation.operationFileIdentifier = getOperationFileIdentifier(operation.stack_trace);
-
+    return operations.map((operation) => {
         const outputs = operation.outputs.map((tensor) => {
             const tensorWithMetadata = {
                 ...tensor,
-                producerOperation: operation,
+                ...stampOutput(operation),
                 operationIdentifier: [`${operation.id} ${operation.name}`, operation.operationFileIdentifier]
                     .filter(Boolean)
                     .join(' '),
@@ -263,18 +288,83 @@ const fetchOperations = async (reportId: string | null): Promise<OperationDescri
             return { ...tensor, io: 'input' };
         });
 
-        const argumentsWithParsedValues = operation.arguments.map(withParsedMemoryConfig);
-
         return {
             ...operation,
             outputs,
             inputs,
-            arguments: argumentsWithParsedValues,
-            deviceOperationNameList: getDeviceOperationNames(operation.device_operations),
-            processedConnections: processInputsOutputs(operation.device_operations),
-        } as OperationDescription;
+            arguments: operation.arguments.map(withParsedMemoryConfig),
+        };
     });
 };
+
+const fetchOperations = async (reportId: string | null): Promise<OperationDescription[]> => {
+    const operationList = await fetchMemoryReportData<OperationDescription[]>(Endpoints.OPERATIONS_LIST, reportId);
+
+    for (const operation of operationList) {
+        updateDeviceOperationId(operation.device_operations);
+        operation.operationFileIdentifier = getOperationFileIdentifier(operation.stack_trace);
+    }
+
+    return normaliseOperationTensors(operationList, (operation) => ({ producerOperation: operation })).map(
+        (operation) =>
+            ({
+                ...operation,
+                deviceOperationNameList: getDeviceOperationNames(operation.device_operations),
+                processedConnections: processInputsOutputs(operation.device_operations),
+            }) as OperationDescription,
+    );
+};
+
+/**
+ * The operations of a paged envelope the server sends as one page until #1574. A body that is not
+ * an envelope (a truncated or unparsed response) is refused with a clear error, as is a paged one:
+ * its first page read as the whole report would drop every later operation.
+ */
+const readSinglePage = <T,>(endpoint: string, response: unknown): T[] => {
+    const envelope = response as Partial<{ operations: T[]; has_more: boolean; total_count: number }> | null;
+
+    if (!envelope || typeof envelope !== 'object' || !Array.isArray(envelope.operations)) {
+        throw new AxiosError(`${endpoint} sent ${typeof response} where a page of operations was expected`);
+    }
+
+    if (envelope.has_more) {
+        throw new AxiosError(
+            `${endpoint} sent ${envelope.operations.length} of ${envelope.total_count} operations ` +
+                'as a page, which the app does not follow yet',
+        );
+    }
+
+    return envelope.operations;
+};
+
+/**
+ * Every operation's record, read through `readSinglePage` as the summaries are. The label is
+ * formatted from the call site, as
+ * `getOperationFileIdentifier` formats it from the trace's frame 0. #2460
+ */
+const fetchOperationRecords = async (reportId: string | null): Promise<OperationRecord[]> => {
+    const operations = readSinglePage<OperationRecord>(
+        Endpoints.OPERATION_RECORDS,
+        await fetchMemoryReportData<OperationRecordsResponse>(Endpoints.OPERATION_RECORDS, reportId),
+    );
+
+    for (const operation of operations) {
+        operation.operationFileIdentifier = operation.call_site ? formatFrameLabel(operation.call_site) : '';
+    }
+
+    return normaliseOperationTensors(operations);
+};
+
+/** What `useOperationRecords` and `useTensors` both read the records through, so they share one request. */
+const operationRecordsQueryOptions = (activeProfilerReport: ReportFolder | null) => ({
+    queryFn: () =>
+        activeProfilerReport !== null
+            ? fetchOperationRecords(getFolderReportId(activeProfilerReport))
+            : Promise.resolve([] as OperationRecord[]),
+    queryKey: [OPERATION_RECORDS_QUERY_KEY, activeProfilerReport?.path],
+    ...getMemoryReportRetry(),
+    staleTime: Infinity,
+});
 
 const fetchBuffersByOperation = async (
     reportId: string | null,
@@ -311,7 +401,7 @@ const useGetAllBuffers = (bufferType: BufferType | null) => {
 };
 
 export const useGetUniqueDeviceOperationsList = (): string[] => {
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationSummaries();
 
     return useMemo(() => {
         if (!operations || operations.length === 0) {
@@ -321,7 +411,7 @@ export const useGetUniqueDeviceOperationsList = (): string[] => {
         const deviceOperationSet = new Set<string>();
 
         for (const operation of operations) {
-            for (const deviceOperation of operation.deviceOperationNameList) {
+            for (const deviceOperation of operation.device_operation_names) {
                 deviceOperationSet.add(deviceOperation);
             }
         }
@@ -692,6 +782,90 @@ export const useOperationsList = () => {
     });
 };
 
+/**
+ * @description Every operation's tensors, arguments, duration, error and call site: the whole
+ * operations list without captured graphs or stack trace text. Reach for `useOperationsList` only
+ * where a view draws an operation's graph. #2460
+ */
+export const useOperationRecords = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<OperationRecord[], AxiosError>(operationRecordsQueryOptions(activeProfilerReport));
+};
+
+/**
+ * Every operation's summary. The server sends them as one page until #1574, and this reads only
+ * that page, so a paged answer is refused: read as the whole report, its first page would end the
+ * range early, likely leave the reports unlinked, and still record the report as loaded.
+ */
+const fetchOperationSummaries = async (reportId: string | null): Promise<OperationSummary[]> => {
+    return readSinglePage<OperationSummary>(
+        Endpoints.OPERATION_SUMMARIES,
+        await fetchMemoryReportData<OperationSummariesResponse>(Endpoints.OPERATION_SUMMARIES, reportId),
+    );
+};
+
+/**
+ * @description What the app shell reads of every operation: no captured graphs or stack trace
+ * text, so a route that shows no per-op detail never downloads them. Reach for
+ * `useOperationsList` only where a view renders more than these fields. #2460
+ */
+export const useOperationSummaries = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<OperationSummary[], AxiosError>({
+        queryFn: () =>
+            activeProfilerReport !== null
+                ? fetchOperationSummaries(getFolderReportId(activeProfilerReport))
+                : Promise.resolve([]),
+        queryKey: [OPERATION_SUMMARIES_QUERY_KEY, activeProfilerReport?.path],
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
+const fetchAllocationFailureDetails = async (reportId: string | null): Promise<AllocationFailureDetail[]> =>
+    (await fetchMemoryReportData<AllocationFailureResponseEntry[]>(Endpoints.ALLOCATION_FAILURES, reportId)).map(
+        toAllocationFailureDetail,
+    );
+
+/**
+ * @description Every allocation failure in the active memory report, with the device operations
+ * whose launch it stopped. The server parses them, so no captured graph is downloaded. #2460
+ * @param enabled Whether to read them at all: the performance view shows them only on a linked
+ * pair, and the operations list always.
+ */
+export const useAllocationFailureDetails = (enabled: boolean) => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<AllocationFailureDetail[], AxiosError>({
+        queryFn: () => fetchAllocationFailureDetails(getFolderReportId(activeProfilerReport)),
+        queryKey: [ALLOCATION_FAILURES_QUERY_KEY, activeProfilerReport?.path],
+        enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
+const fetchDramFallbacks = async (reportId: string | null): Promise<Map<number, DramFallback>> => {
+    const entries = await fetchMemoryReportData<DramFallbackResponseEntry[]>(Endpoints.DRAM_FALLBACKS, reportId);
+
+    return new Map(entries.map((entry) => [entry.operation_id, toDramFallback(entry)]));
+};
+
+/**
+ * @description Likely DRAM fallbacks in the active memory report, keyed by operation id. The
+ * server infers them, so no operation's tensors or arguments are downloaded. #2460
+ * @param enabled Whether to read them at all: the performance view shows them only on a linked pair.
+ */
+export const useDramFallbackMap = (enabled: boolean) => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<Map<number, DramFallback>, AxiosError>({
+        queryFn: () => fetchDramFallbacks(getFolderReportId(activeProfilerReport)),
+        queryKey: [DRAM_FALLBACKS_QUERY_KEY, activeProfilerReport?.path],
+        enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
 const fetchReportErrors = async (reportId: string | null): Promise<ReportError[]> =>
     fetchMemoryReportData<ReportError[]>(Endpoints.ERRORS, reportId);
 
@@ -707,7 +881,7 @@ export const useReportErrors = () => {
 };
 
 export const useOperationListRange = (): NumberRange | null => {
-    const response = useOperationsList();
+    const response = useOperationSummaries();
 
     return useMemo(
         () => (response?.data?.length ? [response.data?.[0].id, response.data?.[response.data.length - 1].id] : null),
@@ -792,35 +966,44 @@ const fetchMlirJson = async (): Promise<GraphBundle> => {
 export const useMlir = (fileName: string | null) => {
     return useQuery<GraphBundle, AxiosError>({
         queryFn: () => fetchMlirJson(),
-        queryKey: ['fetch-mlir', fileName],
+        queryKey: [MLIR_QUERY_KEY, fileName],
         retry: false,
         staleTime: Infinity,
         enabled: fileName !== null,
     });
 };
 
-export const useOperationDetails = (operationId: number | null) => {
-    const { data: operations } = useOperationsList();
+/**
+ * @description One operation's whole detail from `GET /api/operations/<id>`, without the whole
+ * operations list. A null id resolves to `defaultOperation` without a request. Shares its cache
+ * with `useOperationDetails`, so the Operation Details route reuses what the tensor drawer read.
+ */
+export const useOperationDetailQuery = (operationId: number | null) => {
     // Scope the cache by the active report's path. Operation ids reset per
     // report, so a key of `[..., operationId]` collides across reports and
     // serves the previously-loaded report's payload when the same id is
     // revisited under the new one. See #1674.
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    const reportId = getFolderReportId(activeProfilerReport);
+    const fetchDetails = useCallback(() => fetchOperationDetails(reportId, operationId), [reportId, operationId]);
+
+    return useQuery<OperationDetailsData, AxiosError>({
+        queryFn: () => fetchDetails(),
+        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
+        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
+        staleTime: Infinity,
+    });
+};
+
+export const useOperationDetails = (operationId: number | null) => {
+    const { data: operations } = useOperationRecords();
 
     const operation = useMemo(
         () => operations?.find((_operation) => _operation.id === operationId) || null,
         [operations, operationId],
     );
 
-    const reportId = getFolderReportId(activeProfilerReport);
-    const fetchDetails = useCallback(() => fetchOperationDetails(reportId, operationId), [reportId, operationId]);
-
-    const operationDetails = useQuery<OperationDetailsData, AxiosError>({
-        queryFn: () => fetchDetails(),
-        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
-        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
-        staleTime: Infinity,
-    });
+    const operationDetails = useOperationDetailQuery(operationId);
 
     const buffersSummary = useMemo(
         () => (operationDetails.data ? summariseOperationBuffers(operationDetails.data.buffers) : []),
@@ -849,7 +1032,7 @@ export const useOperationDetails = (operationId: number | null) => {
 
 export const usePreviousOperationDetails = (operationId: number) => {
     // TODO: change to return array and number of previous operations
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
 
     const operation = operations?.find((_operation, index, operationList) => {
         return operationList[index + 1]?.id === operationId;
@@ -859,7 +1042,7 @@ export const usePreviousOperationDetails = (operationId: number) => {
 };
 
 export const usePreviousOperation = (operationId: number) => {
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
 
     const operation = operations?.find((_operation, index, operationList) => {
         return operationList[index + 1]?.id === operationId;
@@ -869,7 +1052,7 @@ export const usePreviousOperation = (operationId: number) => {
 };
 
 export const useNextOperation = (operationId: number) => {
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
 
     const operation = operations?.find((_operation, index, operationList) => {
         return operationList[index - 1]?.id === operationId;
@@ -899,34 +1082,36 @@ export const useGetDeviceOperationsListByOp = () => {
 // instance per virtualised row, so `useMemo` would rebuild both order candidates
 // and rerun the O(rows) match for each. The inputs are shared React Query results.
 // Callers must not mutate the derived values — they share them now.
+// The linkable device operations come from the operation summaries, which the server derives
+// with the port of `getLinkableDeviceOperations`, so the link needs no captured graph (#2460).
 // The agent tools build the same two orders in `device_operation_orders`
 // (`backend/ttnn_visualizer/agent/linking.py`); mirror a change there.
 const getDeviceOperationOrderCandidates = memoiseLatest(
-    (operations?: OperationDescription[]): DeviceOperationOrderCandidates => {
+    (summaries?: OperationSummary[]): DeviceOperationOrderCandidates => {
         const functionStartOperations: DeviceOperationMapping[] = [];
         const functionEndOperations: DeviceOperationMapping[] = [];
 
-        if (!operations) {
+        if (!summaries) {
             return { functionStartOperations, functionEndOperations };
         }
 
-        for (const operation of operations) {
-            const { starts, ends } = getLinkableDeviceOperations(operation.device_operations);
+        for (const summary of summaries) {
+            const { starts, ends } = summary.linkable_device_operations;
 
-            for (const { name, startNodeId } of starts) {
+            for (const { name, start_node_id: startNodeId } of starts) {
                 functionStartOperations.push({
                     name,
-                    id: operation.id,
-                    operationName: operation.name,
+                    id: summary.id,
+                    operationName: summary.name,
                     startNodeId,
                 });
             }
 
-            for (const { name, startNodeId } of ends) {
+            for (const { name, start_node_id: startNodeId } of ends) {
                 functionEndOperations.push({
                     name,
-                    id: operation.id,
-                    operationName: operation.name,
+                    id: summary.id,
+                    operationName: summary.name,
                     startNodeId,
                 });
             }
@@ -938,7 +1123,7 @@ const getDeviceOperationOrderCandidates = memoiseLatest(
 
 const getDeviceOperationListPerf = memoiseLatest(matchDeviceOperationOrdersToPerf);
 
-const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]) =>
+const getOpToPerfIds = memoiseLatest((matched: DeviceOperationMapping[]): OpPerfLink[] =>
     matched.map(({ id, perfData }) => ({ opId: id, perfId: perfData?.id })),
 );
 
@@ -990,6 +1175,7 @@ const reportSideFilter = (kind: SettledReportKind, keepComparisons = false): Que
 const resetDerivedReportCaches = (kind: SettledReportKind) => {
     if (kind === ReportKind.PROFILER) {
         getDeviceOperationOrderCandidates.reset();
+        getRunAllocations.reset();
     }
 
     getDeviceOperationListPerf.reset();
@@ -1065,7 +1251,7 @@ export const refreshLocalComparisonReport = (queryClient: QueryClient, name: str
 };
 
 /**
- * Forgets what is cached of one memory report's operations, metadata and source files, so the
+ * Forgets what is cached of one memory report's operations, their summaries, metadata and source files, so the
  * next read of each asks the server again. All are keyed by folder path alone and never go
  * stale, so a report chosen again would otherwise be answered from an earlier attempt: an error
  * the server has since recovered from, or another location's report with the same folder name,
@@ -1077,15 +1263,19 @@ export const refreshLocalComparisonReport = (queryClient: QueryClient, name: str
  */
 export const resetMemoryReportReads = (queryClient: QueryClient, path: string) =>
     Promise.all([
-        ...[OPERATIONS_QUERY_KEY, REPORT_METADATA_QUERY_KEY, REPORT_SOURCE_FILES_QUERY_KEY].map((key) =>
-            queryClient.resetQueries({ queryKey: [key, path], exact: true }),
-        ),
+        ...[
+            OPERATIONS_QUERY_KEY,
+            OPERATION_SUMMARIES_QUERY_KEY,
+            OPERATION_RECORDS_QUERY_KEY,
+            REPORT_METADATA_QUERY_KEY,
+            REPORT_SOURCE_FILES_QUERY_KEY,
+        ].map((key) => queryClient.resetQueries({ queryKey: [key, path], exact: true })),
         queryClient.resetQueries({ queryKey: getSourceFileAvailabilityReportKey(path) }),
     ]);
 
 export const useGetDeviceOperationListPerf = () => {
-    const { data: operations } = useOperationsList();
-    const deviceOperationOrderCandidates = getDeviceOperationOrderCandidates(operations);
+    const { data: summaries } = useOperationSummaries();
+    const deviceOperationOrderCandidates = getDeviceOperationOrderCandidates(summaries);
     const { data: devices } = useDevices();
     const { data } = useLinkedPerformanceReport();
 
@@ -1108,7 +1298,8 @@ export const useGetDeviceOperationListPerfByOpId = (): Map<number, DeviceOperati
  * @description One entry per matched device operation, pairing its op id with
  * the perf row it matched. An operation that matched no perf row still gets an
  * entry, with `perfId` left `undefined` — consumers filter or coerce it
- * themselves (`RangeSlider` leans on `Number(undefined)` being falsy).
+ * themselves (`mapOperationRangeToPerf` leans on `Number(undefined)` being
+ * falsy, and `indexOpPerfLinks` leaves such entries out of its perf index).
  *
  * The perf ids come from the link-pinned report (`useLinkedPerformanceReport`),
  * not from the rows the performance tab is displaying. A row id survives host-op
@@ -1299,25 +1490,40 @@ export const useBufferChunks = (operationId: number, address?: number | string, 
     });
 };
 
-export const fetchTensors = async (reportId: string | null, bufferType?: BufferType): Promise<Tensor[]> => {
+/**
+ * The report's tensors, each with a producer labelled by that operation's id, name and call site.
+ * The records are read only when some tensor has a producer, through `loadOperationRecords`, so an
+ * L1_Small-only read, whose tensors usually have none (#1291), reads no operations at all.
+ */
+export const fetchTensors = async (
+    reportId: string | null,
+    loadOperationRecords: () => Promise<OperationRecord[]>,
+    bufferType?: BufferType,
+): Promise<Tensor[]> => {
     const tensorList = await fetchMemoryReportData<Tensor[]>(Endpoints.TENSOR_LIST, reportId, {
         maxRedirects: 1,
         params: bufferType !== undefined ? { buffer_type: bufferType } : undefined,
     });
 
-    // Skip the operations fetch + enrichment loop when no tensor has a producer
-    // (e.g. an L1_Small-only fetch). fetchOperations is not cheap on large reports.
     if (!tensorList.some((t) => t.producers.length > 0)) {
         return tensorList;
     }
 
-    const operationsList = await fetchOperations(reportId);
+    // The first operation with each id, as a `find` over the list would pick: a capture that runs
+    // into the next file's id range can repeat an id.
+    const operationById = new Map<number, OperationRecord>();
+
+    for (const operation of await loadOperationRecords()) {
+        if (!operationById.has(operation.id)) {
+            operationById.set(operation.id, operation);
+        }
+    }
 
     for (const tensor of tensorList) {
         if (tensor.producers.length > 0) {
-            const producerId = tensor.producers[0];
-            const operationDetails = operationsList.find((operation) => operation.id === producerId);
-            const outputTensor = operationDetails?.outputs.find((output) => output.id === tensor.id);
+            const outputTensor = operationById
+                .get(tensor.producers[0])
+                ?.outputs.find((output) => output.id === tensor.id);
 
             if (outputTensor) {
                 tensor.operationIdentifier = outputTensor.operationIdentifier;
@@ -1330,9 +1536,16 @@ export const fetchTensors = async (reportId: string | null, bufferType?: BufferT
 
 export const useTensors = (bufferType?: BufferType) => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    const queryClient = useQueryClient();
 
     return useQuery<Tensor[], AxiosError>({
-        queryFn: () => fetchTensors(getFolderReportId(activeProfilerReport), bufferType),
+        // Through the query cache, so a route that also reads the records makes one request.
+        queryFn: () =>
+            fetchTensors(
+                getFolderReportId(activeProfilerReport),
+                () => queryClient.fetchQuery(operationRecordsQueryOptions(activeProfilerReport)),
+                bufferType,
+            ),
         queryKey: [TENSORS_QUERY_KEY, activeProfilerReport?.path, bufferType ?? 'all'],
         ...getMemoryReportRetry(),
         staleTime: Infinity,
@@ -1977,7 +2190,7 @@ const NO_TENSORS_BY_ADDRESS: Map<number, Tensor> = new Map<number, Tensor>();
 export const useCreateTensorsByOperationByIdList = (bufferType: BufferType = BufferType.L1) => {
     // Every operation's buffers, so a buffer that left before the range still clears its address.
     const { data: buffersByOperation, status: buffersStatus } = useBuffers(bufferType, false);
-    const { data: operations, status: operationsStatus } = useOperationsList();
+    const { data: operations, status: operationsStatus } = useOperationRecords();
     const operationRange = useAtomValue(selectedOperationRangeAtom);
 
     const allUniqueBuffersByOperation = useMemo(
@@ -2035,7 +2248,7 @@ export const useCreateTensorsByOperationByIdList = (bufferType: BufferType = Buf
 
 export const useGetTensorDeallocationReportByOperation = () => {
     const { tensorListByOperation, status, operationRange } = useCreateTensorsByOperationByIdList();
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
 
     const operationNamesById = useMemo(() => {
         const namesById = new Map<number, string>();

@@ -317,13 +317,13 @@ class TestSourceLines:
             '  File "/m.py", line 0, in f\n',
             '  File "/m.py", line 2147483648, in f\n',
         ],
-        # Line 0 and lines from 2**31 are where the app answers differently: it groups
-        # them as a line.
+        # Line 0 and lines from 2**31 name no source line, here as in the app's
+        # `call_site` (#2460).
         ids=[
             "missing",
             "frameless",
-            "line-zero-diverges-from-app",
-            "line-2-31-diverges-from-app",
+            "line-zero",
+            "line-2-31",
         ],
     )
     def test_an_operation_without_a_readable_trace_is_its_own_group(

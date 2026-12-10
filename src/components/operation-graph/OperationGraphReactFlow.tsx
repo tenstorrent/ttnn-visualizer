@@ -24,6 +24,7 @@ import {
     memo,
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -33,6 +34,7 @@ import { NodeRelation } from '../../definitions/NodeRelation';
 import { PerfOverlayStatus } from '../../definitions/PerfOverlayStatus';
 import { toReadableShape } from '../../functions/formatting';
 import { buildGraphFilterMatcher } from '../../functions/graphFilterMatcher';
+import isFocusOnPage from '../../functions/isFocusOnPage';
 import type { OperationDescription } from '../../model/APIData';
 import type { PerfOverlaySource } from '../../functions/perfOverlay';
 import { type ReportScope, isSameReportScope } from '../../definitions/ReportScope';
@@ -103,7 +105,7 @@ import {
     type OpGraphSourceOperation,
 } from './opGraphTypes';
 import { fusedActivationOf } from './opGraphFusedActivation';
-import { NODE_ZOOM_VAR, getQuantisedNodeZoom } from './opGraphNodeZoom';
+import { GRAPH_ZOOM_VAR, getQuantisedGraphZoom } from './opGraphZoom';
 import { fanIdOf, fanIdsCovering, weightFanMembersOf } from './opGraphWeightFans';
 import { type MemberBearingNode, summariseMemberDeviceTime } from './opGraphMemberTime';
 import { OpGraphGrouping } from './opGraphTypes';
@@ -130,9 +132,8 @@ const nodeHoldingOperation = (nodes: readonly OpGraphFlowNode[], operationId: nu
     );
 
 const focusToggledNode = (container: HTMLElement | null, nodeId: string, toExpander: boolean) => {
-    const active = document.activeElement;
     // The reader moved focus on while the graph rebuilt.
-    if (active !== null && active !== document.body) {
+    if (!isFocusOnPage()) {
         return;
     }
     // Compared rather than interpolated into a selector, so no id can make the query throw.
@@ -959,9 +960,9 @@ const OperationGraphInner = ({
         [pannableNodeAt, nodeIdByOperationId, panIntoView],
     );
 
-    // What the panel's Recenter button does, and the one mover that acts on an
-    // already-visible target. `panIntoView` is minimal by design and returns no
-    // shift once the node fits, so routing this through it made the button do
+    // What the panel's Recenter and the toolbar's Center buttons do, and the one mover
+    // that acts on an already-visible target. `panIntoView` is minimal by design and
+    // returns no shift once the node fits, so routing them through it made each do
     // nothing in exactly the case it is pressed: while reading that node's panel.
     const centerOperation = useCallback(
         (id: number) => {
@@ -1631,31 +1632,31 @@ const OperationGraphInner = ({
     const isPerfOverlayActive = isPerfOverlayEnabled && isPerfReady;
     const isHotOpsActive = isHotOpsEnabled && isPerfReady;
     const isHotOpsMarkingActive = isHotOpsActive && hotOpsMarking !== null;
+    const isCriticalPathActive = isCriticalPathEnabled && isPerfReady;
 
     // Zoom goes straight to the DOM: it changes every wheel frame, and through
-    // state it would re-render the whole graph per frame to move one bar or badge.
+    // state it would re-render the whole graph per frame to resize one bar, badge or path edge.
     // `OpGraphEdge` can afford `useStore` only because it selects a boolean.
-    const isNodeZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive;
-    useEffect(() => {
+    const isGraphZoomPublished = isPerfOverlayActive || isHotOpsMarkingActive || isCriticalPathActive;
+    // Before paint, or the first frame divides by a missing or stale zoom.
+    useLayoutEffect(() => {
         const container = containerRef.current;
-        if (container === null || !isNodeZoomPublished) {
+        if (container === null || !isGraphZoomPublished) {
             return undefined;
         }
         let lastZoom: number | null = null;
         const writeZoom = (zoom: number) => {
-            const quantised = getQuantisedNodeZoom(zoom);
+            const quantised = getQuantisedGraphZoom(zoom);
             if (quantised !== lastZoom) {
                 lastZoom = quantised;
-                container.style.setProperty(NODE_ZOOM_VAR, String(quantised));
+                container.style.setProperty(GRAPH_ZOOM_VAR, String(quantised));
             }
         };
         writeZoom(flowStore.getState().transform[2]);
         // No selector support in the vanilla store, so every change calls back
         // and the guard above keeps it to one write per zoom bucket.
         return flowStore.subscribe((state) => writeZoom(state.transform[2]));
-    }, [isNodeZoomPublished, flowStore]);
-
-    const isCriticalPathActive = isCriticalPathEnabled && isPerfReady;
+    }, [isGraphZoomPublished, flowStore]);
 
     // The path runs over operations, so an edge rendering into an expanded node has
     // to be presented as reaching the node: `findCriticalPath` drops edges whose
@@ -2041,6 +2042,7 @@ const OperationGraphInner = ({
                 previousOperationId={previousOperationId}
                 nextOperationId={nextOperationId}
                 onGoToOperation={selectOperation}
+                onCenterOperation={centerOperation}
                 hideDeallocate={hideDeallocate}
                 onHideDeallocateChange={handleHideDeallocateChange}
                 isDimUnrelatedEdges={isDimUnrelatedEdges}

@@ -26,7 +26,7 @@ import {
     filterBySignpostAtom,
     pendingReportLoadsAtom,
 } from '../store/app';
-import { resetMemoryReportReads, useOperationsList, usePerformanceReport, useReportMetadata } from './useAPI';
+import { resetMemoryReportReads, useOperationSummaries, usePerformanceReport, useReportMetadata } from './useAPI';
 
 /**
  * Marks a chosen report as pending, so its load event is recorded once its data settles.
@@ -55,7 +55,7 @@ export const useMarkReportLoadPending = () => {
 
 /**
  * Records `report_loaded` or `report_load_failed` for a report chosen inside the visualizer
- * once its data settles: the memory report's operations and metadata, or the performance
+ * once its data settles: the memory report's operation summaries and metadata, or the performance
  * report's rows.
  *
  * Only a report with a pending marker for its own path is recorded, so a restored report,
@@ -72,7 +72,7 @@ const useReportLoadSettlement = () => {
     const activePerformanceFolderName = useAtomValue(activePerformanceReportFolderNameAtom);
     const hasSignpostRange = useAtomValue(filterBySignpostAtom).some((signpost) => signpost !== null);
     const { data: reportMetadata, error: reportMetadataError } = useReportMetadata();
-    const { data: operations, error: operationsError } = useOperationsList();
+    const { data: operationSummaries, error: operationSummariesError } = useOperationSummaries();
     const { data: performanceReport, error: performanceReportError } =
         usePerformanceReport(activePerformanceFolderName);
 
@@ -129,12 +129,12 @@ const useReportLoadSettlement = () => {
         // it. When the path stays put (this report's one retry was answered for another report
         // too, or another tab sharing the instance switched it) the marker stays pending until a
         // report is next chosen: recording a failure would blame this report for the switch.
-        if (isReportChangedError(operationsError) || isReportChangedError(reportMetadataError)) {
+        if (isReportChangedError(operationSummariesError) || isReportChangedError(reportMetadataError)) {
             return;
         }
 
         // The version decides first: a report the server cannot query is the likeliest to be
-        // unsupported, and its operations can fail before its metadata arrives
+        // unsupported, and its operation summaries can fail before its metadata arrives
         if (reportMetadata === undefined && reportMetadataError === null) {
             return;
         }
@@ -150,11 +150,11 @@ const useReportLoadSettlement = () => {
         if (reportMetadata && !isSupportedVersion) {
             // The report still opens, with a warning, but cannot be read reliably
             record = () => recordReportLoadFailed(ReportKind.PROFILER, ReportLoadFailureReason.UNSUPPORTED_VERSION);
-        } else if (operationsError) {
-            record = () => recordReportLoadFailure(ReportKind.PROFILER, operationsError);
+        } else if (operationSummariesError) {
+            record = () => recordReportLoadFailure(ReportKind.PROFILER, operationSummariesError);
         } else if (reportMetadataError && !isLegacyMetadata) {
             record = () => recordReportLoadFailure(ReportKind.PROFILER, reportMetadataError);
-        } else if (operations) {
+        } else if (operationSummaries) {
             record = () => recordReportLoaded(ReportKind.PROFILER, pendingProfiler.source);
         } else {
             return;
@@ -166,8 +166,8 @@ const useReportLoadSettlement = () => {
         activeProfilerPath,
         reportMetadata,
         reportMetadataError,
-        operations,
-        operationsError,
+        operationSummaries,
+        operationSummariesError,
         clearPending,
         settle,
     ]);

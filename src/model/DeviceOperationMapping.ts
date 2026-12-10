@@ -12,9 +12,18 @@ export interface DeviceOperationMapping {
     name: string;
     id: number;
     operationName: string;
-    /** The `function_start` node of the device operation's scope in the operation's captured graph. */
-    startNodeId: number;
+    /**
+     * The `function_start` node of the device operation's scope in the operation's captured graph,
+     * or `null` when that node has no usable id.
+     */
+    startNodeId: number | null;
     perfData?: PerfTableRow;
+}
+
+/** One row of the op<->perf mapping. An op with no matched perf row has no `perfId`. */
+export interface OpPerfLink {
+    opId: number;
+    perfId?: string;
 }
 
 export interface DeviceOperationOrderCandidates {

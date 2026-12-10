@@ -5,6 +5,7 @@
 import { BaseEdge, type EdgeProps, useStore } from '@xyflow/react';
 import { memo } from 'react';
 import type { OpGraphFlowEdge } from './opGraphTypes';
+import { EDGE_OVERVIEW_CLASS } from './opGraphZoom';
 
 // An op feeding the same consumer from two output tensors is 20% of edges on a
 // real report; undisplaced, the twin hides under the first and loses its label.
@@ -46,6 +47,8 @@ const OpGraphEdge = memo(
                 <BaseEdge
                     id={id}
                     path={path}
+                    // Same threshold as the label: below it the stylesheet holds the critical path's width. #1902
+                    className={isLabelLegible ? undefined : EDGE_OVERVIEW_CLASS}
                     markerEnd={markerEnd}
                     style={style}
                 />

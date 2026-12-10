@@ -9,7 +9,9 @@ import parseMemoryConfig, {
     withParsedMemoryConfig,
 } from '../src/functions/parseMemoryConfig';
 import { BufferType, StringBufferType } from '../src/model/BufferType';
+import { ShardSpec } from '../src/model/MemoryConfig';
 import { makeMemoryConfigArgument, makeTensorRepr } from './helpers/operationDescription';
+import { HEIGHT_SHARDED_L1 } from './helpers/deviceOperationArguments';
 
 // The older form, without the nd_shard_spec fields.
 const SHARDED_L1 =
@@ -37,7 +39,7 @@ const EMPTY_VALUES: [string, string | null | undefined][] = [
 describe('parseMemoryConfig', () => {
     const shardedL1 = {
         memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
-        shard_spec: { grid: '[(x=0,y=0) - (x=7,y=7)]', shape: [32, 64], orientation: 'ROW_MAJOR', halo: 0 },
+        shard_spec: { grid: '(0,0) – (7,7)', shape: [32, 64], orientation: 'ROW_MAJOR', halo: 0 },
     };
 
     it('parses a sharded config', () => {
@@ -66,8 +68,32 @@ describe('parseMemoryConfig', () => {
             ),
         ).toMatchObject({
             memory_layout: 'TensorMemoryLayout::BLOCK_SHARDED',
-            shard_spec: { grid: '[(x=0,y=0) - (x=7,y=7)]', shape: [2048, 40], orientation: 'ROW_MAJOR' },
+            shard_spec: { grid: '(0,0) – (7,7)', shape: [2048, 40], orientation: 'ROW_MAJOR' },
         });
+    });
+
+    it('parses the device-side shard spec newer reports print, keeping only the TT-NN fields', () => {
+        expect(parseMemoryConfig(HEIGHT_SHARDED_L1)).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            shard_spec: { grid: '(0,0) – (3,0)', shape: [32, 32], orientation: 'ROW_MAJOR' },
+        });
+    });
+
+    it('reads each range of an older multi-range grid in the same notation as the newer form', () => {
+        const parsed = parseMemoryConfig(
+            'MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=6)], [(x=0,y=7) - (x=5,y=7)]},shape={32, 384},orientation=ShardOrientation::ROW_MAJOR,halo=0))',
+        );
+
+        expect((parsed?.shard_spec as ShardSpec).grid).toBe('(0,0) – (7,6), (0,7) – (5,7)');
+    });
+
+    it('gives a shard spec without a halo no halo, rather than NaN', () => {
+        const parsed = parseMemoryConfig(
+            'MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=0,y=0)]},shape={32, 32},orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,physical_shard_shape=std::nullopt))',
+        );
+
+        expect(parsed?.shard_spec).toMatchObject({ mode: 'PHYSICAL' });
+        expect((parsed?.shard_spec as ShardSpec).halo).toBeUndefined();
     });
 
     it.each([...NOT_A_MEMORY_CONFIG, ...EMPTY_VALUES])('is null for %s', (_label, value) => {

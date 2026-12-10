@@ -31,6 +31,18 @@ export interface BankAllocationFailure extends AllocationFailureOperation {
     largestPlaceableBytes: number | null;
 }
 
+/**
+ * An interleaved L1 buffer whose chosen free block lies below the interleaved region. tt-metal
+ * reports only the two addresses: no size, bank count or buffer type.
+ */
+export interface InterleavedAddressLimitFailure extends AllocationFailureOperation {
+    kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT;
+    /** Where the interleaved region starts; an interleaved L1 buffer may only lie at or above it. */
+    addressLimit: number;
+    /** Where the allocator placed the buffer, below the limit. */
+    allocatedAddress: number;
+}
+
 /** Static circular buffers that grow past the end of L1. */
 export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperation {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
@@ -48,7 +60,11 @@ export interface CircularBuffersClashFailure extends AllocationFailureOperation 
 }
 
 /** An allocation failure read out of an operation's recorded error. */
-export type AllocationFailure = BankAllocationFailure | CircularBuffersBeyondL1Failure | CircularBuffersClashFailure;
+export type AllocationFailure =
+    | BankAllocationFailure
+    | InterleavedAddressLimitFailure
+    | CircularBuffersBeyondL1Failure
+    | CircularBuffersClashFailure;
 
 /** Why an allocation did not fit, and the figures that show it. */
 export interface AllocationFailureDiagnosis {
@@ -72,4 +88,57 @@ export interface AllocationFailureListing extends AllocationFailureDetail {
      * per operation with them unmerged (#2084).
      */
     linkedRowCount: number;
+}
+
+/** A bank failure as `GET /api/allocation-failures` serves it. */
+export interface BankAllocationFailureResponse {
+    kind: BankAllocationFailure['kind'];
+    buffer_type: StringBufferType | null;
+    requested_bytes: number;
+    num_banks: number;
+    bytes_per_bank: number;
+    bank_size_bytes: number;
+    allocated_bytes: number | null;
+    free_bytes: number | null;
+    largest_free_block_bytes: number | null;
+    placeable_bytes: number | null;
+    largest_placeable_bytes: number | null;
+}
+
+/** An interleaved L1 buffer below the interleaved address limit, as the route serves it. */
+export interface InterleavedAddressLimitFailureResponse {
+    kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT;
+    address_limit: number;
+    allocated_address: number;
+}
+
+/** A circular-buffer failure past the end of L1, as the route serves it. */
+export interface CircularBuffersBeyondL1FailureResponse {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
+    core_range: string;
+    circular_buffer_region_end: number;
+    max_l1_bytes: number;
+}
+
+/** A circular-buffer clash with an L1 buffer, as the route serves it. */
+export interface CircularBuffersClashFailureResponse {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
+    core_range: string;
+    circular_buffer_region_end: number;
+    l1_buffer_address: number;
+}
+
+/**
+ * One operation's allocation failure from `GET /api/allocation-failures`: the agent's port of
+ * `getAllocationFailureDetail`, run on the server so the performance view needs no captured graph. #2460
+ */
+export interface AllocationFailureResponseEntry {
+    operation_id: number;
+    operation_name: string;
+    failure:
+        | BankAllocationFailureResponse
+        | InterleavedAddressLimitFailureResponse
+        | CircularBuffersBeyondL1FailureResponse
+        | CircularBuffersClashFailureResponse;
+    failed_device_operations: string[];
 }

@@ -4,6 +4,7 @@
 
 import { MemoryConfig, MemoryKeys, ShardSpec, TensorMemoryLayout } from '../model/MemoryConfig';
 import { BufferType, toBufferType } from '../model/BufferType';
+import { parseMemoryConfigDevice, parseOlderShardSpec } from './parseMemoryConfigDevice';
 
 // Anchored at both ends, like the backend's `re.match` with its `$`, so a tensor argument whose
 // repr merely contains a memory config is not read as one. Older reports namespace the type.
@@ -12,8 +13,8 @@ import { BufferType, toBufferType } from '../model/BufferType';
 const memoryConfigPattern = /^(?:tt::tt_metal::)?MemoryConfig\(([^\n]*)\)\n?$/;
 const bufferTypePattern = /buffer_type=BufferType::([A-Z0-9_]+)/;
 const memoryLayoutPattern = /memory_layout=([A-Za-z_:]+)/;
-const shardSpecPattern =
-    /shard_spec=ShardSpec\((?:grid=\{(\[.*?\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
+const DEVICE_SHARD_SPEC_MARKER = 'shard_spec=ShardSpec{';
+const NO_SHARD_SPEC = 'std::nullopt';
 
 /** What sits inside a raw `MemoryConfig(...)` string, or null if it isn't one, like the backend's `_memory_config_body`. */
 const getMemoryConfigBody = (value: string | null | undefined): string | null =>
@@ -24,19 +25,14 @@ const parseMemoryConfig = (string: string | null | undefined): MemoryConfig | nu
 
     if (capturedString != null) {
         const memoryLayoutMatch = capturedString.match(memoryLayoutPattern);
-        const shardSpecMatch = capturedString.match(shardSpecPattern);
-
         const memoryLayout = memoryLayoutMatch ? memoryLayoutMatch[1] : '';
-        const shardSpec: ShardSpec | string = shardSpecMatch
-            ? {
-                  grid: shardSpecMatch[1],
-                  shape: [parseInt(shardSpecMatch[2], 10), parseInt(shardSpecMatch[3], 10)],
-                  orientation: shardSpecMatch[4],
-                  halo: parseInt(shardSpecMatch[5], 10),
-                  mode: shardSpecMatch[6],
-                  physical_shard_shape: shardSpecMatch[7],
-              }
-            : 'std::nullopt';
+        // Newer reports print the device-side form, `ShardSpec{grid=[...], ...}`; only those need its parser.
+        const shardSpec: ShardSpec | string =
+            parseOlderShardSpec(capturedString) ??
+            (capturedString.includes(DEVICE_SHARD_SPEC_MARKER)
+                ? parseMemoryConfigDevice(string ?? '')?.shard_spec
+                : null) ??
+            NO_SHARD_SPEC;
 
         return {
             memory_layout: memoryLayout as TensorMemoryLayout,
@@ -68,7 +64,7 @@ export const isMemoryConfigValue = (value: string | null | undefined): value is 
 export const getMemoryConfigBufferType = (value: string | null | undefined): BufferType | null =>
     toBufferType(getMemoryConfigBody(value)?.match(bufferTypePattern)?.[1]);
 
-export const MEMORY_CONFIG_HEADERS = {
+export const MEMORY_CONFIG_HEADERS: Record<MemoryKeys, string> = {
     shard_spec: 'ShardSpec',
     memory_layout: 'MemoryLayout',
     grid: 'CoreRangeSet',
@@ -77,6 +73,10 @@ export const MEMORY_CONFIG_HEADERS = {
     halo: 'Halo',
     mode: 'Mode',
     physical_shard_shape: 'PhysicalShardShape',
+    buffer_type: 'BufferType',
+    nd_shard_spec: 'NdShardSpec',
+    shard_shape: 'ShardShape',
+    shard_distribution_strategy: 'ShardDistributionStrategy',
 };
 
 export function getMemoryConfigHeader(key: MemoryKeys) {
