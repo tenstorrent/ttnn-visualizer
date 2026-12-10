@@ -5,19 +5,37 @@
 import '@testing-library/jest-dom/vitest';
 import { describe, expect, it } from 'vitest';
 import { ColumnKeys, Columns } from '../src/definitions/PerfTable';
-import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../src/functions/perfTableColumns';
+import {
+    EligiblePerfColumnsFlags,
+    getEligiblePerfColumns,
+    getFooterColumns,
+    getVisiblePerfColumns,
+} from '../src/functions/perfTableColumns';
+
+// Every flag off, so a case names only the flags it is about.
+const buildFlags = (overrides: Partial<EligiblePerfColumnsFlags> = {}): EligiblePerfColumnsFlags => ({
+    hasOpIds: false,
+    hasL1PressureData: false,
+    hiliteHighDispatch: false,
+    hasNpe: false,
+    hasSubDeviceIds: false,
+    hasMultipleAvailableCoreBudgets: false,
+    hardwareCounterKeys: new Set(),
+    ...overrides,
+});
 
 describe('PerfTable column helpers', () => {
     it('builds eligible columns from feature flags', () => {
-        const eligibleColumns = getEligiblePerfColumns({
-            hasOpIds: true,
-            hasL1PressureData: true,
-            hiliteHighDispatch: true,
-            hasNpe: true,
-            hasSubDeviceIds: true,
-            hasMultipleAvailableCoreBudgets: true,
-            hardwareCounterKeys: new Set(),
-        });
+        const eligibleColumns = getEligiblePerfColumns(
+            buildFlags({
+                hasOpIds: true,
+                hasL1PressureData: true,
+                hiliteHighDispatch: true,
+                hasNpe: true,
+                hasSubDeviceIds: true,
+                hasMultipleAvailableCoreBudgets: true,
+            }),
+        );
 
         expect(eligibleColumns.map((column) => column.key)).toEqual([
             ColumnKeys.Id,
@@ -60,20 +78,30 @@ describe('PerfTable column helpers', () => {
     });
 
     it('includes Flags, Hash, and Cache Hit in eligible columns by default', () => {
-        const eligibleColumns = getEligiblePerfColumns({
-            hasOpIds: false,
-            hasL1PressureData: false,
-            hiliteHighDispatch: false,
-            hasNpe: false,
-            hasSubDeviceIds: false,
-            hasMultipleAvailableCoreBudgets: false,
-            hardwareCounterKeys: new Set(),
-        });
+        const eligibleColumns = getEligiblePerfColumns(buildFlags());
 
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.Flags);
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.Hash);
         expect(eligibleColumns.map((column) => column.key)).toContain(ColumnKeys.CacheHit);
     });
+
+    // tt-perf-report shows Sub Device on a capture with sub-devices, and Available Cores on any
+    // partitioned capture: sub-devices, or more than one worker core budget (#2654).
+    it.each([
+        { hasSubDeviceIds: false, hasMultipleAvailableCoreBudgets: false, offered: false },
+        { hasSubDeviceIds: true, hasMultipleAvailableCoreBudgets: false, offered: true },
+        { hasSubDeviceIds: false, hasMultipleAvailableCoreBudgets: true, offered: true },
+    ])(
+        'offers the sub-device columns only on a partitioned capture (sub-devices: $hasSubDeviceIds, budgets: $hasMultipleAvailableCoreBudgets)',
+        ({ hasSubDeviceIds, hasMultipleAvailableCoreBudgets, offered }) => {
+            const keys = getEligiblePerfColumns(buildFlags({ hasSubDeviceIds, hasMultipleAvailableCoreBudgets })).map(
+                (column) => column.key,
+            );
+
+            expect(keys.includes(ColumnKeys.SUB_DEVICE)).toBe(hasSubDeviceIds);
+            expect(keys.includes(ColumnKeys.AVAILABLE_CORES)).toBe(offered);
+        },
+    );
 
     it('keeps locked columns visible even when hidden', () => {
         const visibleColumns = getVisiblePerfColumns(Columns, [ColumnKeys.OpCode, ColumnKeys.DeviceTime]);
