@@ -777,6 +777,13 @@ def test_local_instance_still_reports_its_paths(hosted_app):
 _V0_115_MEMORY_FOLDER = "1700000000_cafebabe_report"
 _V0_115_PERFORMANCE_FOLDER = "1700000000_cafebabe_perf_run"
 _V0_115_NPE_FILE = "1700000000_cafebabe_trace.json"
+# The server path a v0.115.0 cookie recorded each kind's upload by: a memory report's
+# `db.sqlite`, or the upload itself.
+_V0_115_RECORDED_PATHS = {
+    "profiler_paths": lambda upload: str(upload / "db.sqlite"),
+    "performance_paths": str,
+    "npe_paths": str,
+}
 
 
 def _upload_npe(client, instance_id, file_name="trace.json"):
@@ -935,7 +942,7 @@ def test_every_upload_kind_is_kept_in_bounds():
     )
 
 
-@pytest.mark.parametrize("name", ["..", "link", "loop"])
+@pytest.mark.parametrize("name", ["..", "link"])
 def test_hosted_listing_ignores_a_recorded_name_not_resolving_into_its_folder(
     hosted_app, name
 ):
@@ -943,14 +950,12 @@ def test_hosted_listing_ignores_a_recorded_name_not_resolving_into_its_folder(
     data_directory = hosted_app.config["LOCAL_DATA_DIRECTORY"]
     elsewhere = data_directory / "elsewhere"
     elsewhere.mkdir(parents=True)
-    # A memory report wherever each name leads: up a level, or through the link. The
-    # link to itself leads nowhere.
+    # A memory report wherever each name leads: up a level, or through the link.
     (elsewhere / "db.sqlite").write_bytes(b"sqlite")
     (data_directory / "db.sqlite").write_bytes(b"sqlite")
     root = _profiler_root(hosted_app)
     root.mkdir(parents=True)
     (root / "link").symlink_to(elsewhere, target_is_directory=True)
-    (root / "loop").symlink_to(root / "loop")
     client = hosted_app.test_client()
     with client.session_transaction() as flask_session:
         flask_session["profiler_paths"] = [name]
@@ -962,6 +967,39 @@ def test_hosted_listing_ignores_a_recorded_name_not_resolving_into_its_folder(
 
     assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
     assert name not in [report["path"] for report in listing.get_json()]
+    assert update.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_hosted_listing_ignores_a_recorded_name_it_cannot_resolve(
+    hosted_app, monkeypatch
+):
+    """A recorded name `resolve` raises on is neither listed nor selectable.
+
+    Before Python 3.13 a symlink loop raises RuntimeError, but a link is refused before
+    `resolve` runs, so the error is injected for a plain folder holding a memory report.
+    """
+    upload = _profiler_root(hosted_app) / "report"
+    upload.mkdir(parents=True)
+    (upload / "db.sqlite").write_bytes(b"sqlite")
+    resolve = Path.resolve
+
+    def _resolve_failing_on_the_upload(path, *args, **kwargs):
+        if path == upload:
+            raise RuntimeError(f"Symlink loop from {str(path)!r}")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _resolve_failing_on_the_upload)
+    client = hosted_app.test_client()
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = ["report"]
+
+    listing = client.get("/api/profiler", query_string={"instanceId": "mine"})
+    update = _put_instance(
+        client, "mine", {"profiler_name": "report", "profiler_location": "local"}
+    )
+
+    assert listing.status_code == HTTPStatus.OK, listing.get_data(as_text=True)
+    assert "report" not in [report["path"] for report in listing.get_json()]
     assert update.status_code == HTTPStatus.FORBIDDEN
 
 
@@ -1053,35 +1091,45 @@ def test_a_v0_115_session_cookie_over_the_cap_keeps_its_latest_uploads(hosted_ap
 
 
 @pytest.mark.parametrize(
+    "uploads", _UPLOAD_KINDS, ids=lambda uploads: uploads.session_key
+)
+@pytest.mark.parametrize(
     "recorded, kept",
     [
-        pytest.param(lambda root: "x", [], id="not-a-list"),
-        pytest.param(lambda root: [None, 7, {}], [], id="not-names"),
+        pytest.param(lambda root, as_recorded: "x", [], id="not-a-list"),
+        pytest.param(lambda root, as_recorded: [None, 7, {}], [], id="not-names"),
         pytest.param(
-            lambda root: ["", ".", "..", str(root / ".." / "db.sqlite")],
+            lambda root, as_recorded: ["", ".", "..", as_recorded(root / "..")],
             [],
             id="dot-names",
         ),
         pytest.param(
-            lambda root: ["kept", str(root / "old" / "db.sqlite"), "/srv/x/db.sqlite"],
+            lambda root, as_recorded: [
+                "kept",
+                as_recorded(root / "old"),
+                as_recorded(Path("/srv/x/run")),
+            ],
             ["kept", "old"],
             id="names-and-paths",
         ),
     ],
 )
 def test_a_hosted_session_list_keeps_only_what_names_an_upload(
-    hosted_app, recorded, kept
+    hosted_app, uploads, recorded, kept
 ):
     """The rewrite runs before every hosted request, so a slip on any one entry would
     fail every page."""
+    root = _upload_root(hosted_app, uploads.directory_setting)
     client = hosted_app.test_client()
     with client.session_transaction() as flask_session:
-        flask_session["profiler_paths"] = recorded(_profiler_root(hosted_app))
+        flask_session[uploads.session_key] = recorded(
+            root, _V0_115_RECORDED_PATHS[uploads.session_key]
+        )
 
     response = client.get("/api/profiler", query_string={"instanceId": "mine"})
 
     assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
-    assert _session_sent(hosted_app, response)["profiler_paths"] == kept
+    assert _session_sent(hosted_app, response)[uploads.session_key] == kept
 
 
 def test_a_local_session_cookie_keeps_its_paths(app):
