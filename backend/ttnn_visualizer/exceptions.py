@@ -25,7 +25,7 @@ def error_payload(
     sync_method: Optional[str] = None,
     reason: Optional[str] = None,
 ) -> dict[str, str]:
-    """The body of an error response, for callers that can't use ``jsonify`` too."""
+    """The body ``error_response`` sends, shared with callers without ``jsonify``."""
     payload = {"error": message or status.phrase}
     if detail:
         payload["detail"] = detail
