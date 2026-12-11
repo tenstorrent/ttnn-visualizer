@@ -411,20 +411,21 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
             levels.level_for(peer)
         now[0] = 60.0
         # Only a new peer rolls the window over, and the second window holds none back.
-        for peer in ["b", "d"]:
-            levels.level_for(peer)
-        now[0] = 120.0
+        levels.level_for("b")
+        now[0] = 75.0
+        levels.level_for("d")
+        now[0] = 140.0
         levels.level_for("e")
 
     assert [
         (record.levelno, record.getMessage())
         for record in caplog.records
-        if "in the previous" in record.getMessage()
+        if "more new peers in a" in record.getMessage()
     ] == [
         (
             logging.WARNING,
-            "Refused 2 more new peers in the previous 60 s window; those refusals "
-            "logged at debug level",
+            "Refused 2 more new peers in a 60 s window that ended 15 s ago; those "
+            "refusals logged at debug level",
         )
     ]
 

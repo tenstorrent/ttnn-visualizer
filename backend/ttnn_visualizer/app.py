@@ -351,19 +351,21 @@ class _RefusalLogLevels:
             return logging.DEBUG
         with self._lock:
             now = self._clock()
-            held_back = 0
+            held_back, ended_ago = 0, 0.0
             if now >= self._window_ends:
                 held_back = max(self._first_refusals - self._warnings_per_window, 0)
+                ended_ago = now - self._window_ends
                 self._window_ends = now + self._window_seconds
                 self._first_refusals = 0
             self._first_refusals += 1
             past_cap = self._first_refusals - self._warnings_per_window
         if held_back:
             logger.warning(
-                "Refused %d more new peers in the previous %g s window; those "
-                "refusals logged at debug level",
+                "Refused %d more new peers in a %g s window that ended %.0f s ago; "
+                "those refusals logged at debug level",
                 held_back,
                 self._window_seconds,
+                ended_ago,
             )
         if past_cap == 1:
             logger.warning(
