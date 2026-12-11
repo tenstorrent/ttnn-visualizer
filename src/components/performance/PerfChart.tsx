@@ -13,6 +13,7 @@ import {
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
 import PerfChartFrame, { type PerfChartFrameProps } from './PerfChartFrame';
+import { type PerfChartHintItem } from './PerfChartHint';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import { getPerfChartFrameIds } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChart.scss';
@@ -26,7 +27,7 @@ interface PerfChartSharedProps extends Pick<PerfChartFrameProps, 'chartId' | 'id
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
     /** Lines below the click hint: guidance for in-plot controls, or how the plotted data is summarised. */
-    hints?: string[];
+    hints?: PerfChartHintItem[];
     /** Keyboard-operable equivalents of the in-plot click targets; see PerfChartFrame. */
     controls?: ReactNode;
 }

@@ -700,6 +700,31 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
         expect(getBucketButtons()[1]).toHaveFocus();
     });
 
+    it.each([
+        ['Enter', 'Enter'],
+        ['Space', ' '],
+    ])('adds a bucket when Shift is released before %s', (_name, key) => {
+        renderHistogram([1]);
+
+        const button = getBucketButtons()[1];
+        button.focus();
+        fireEvent.keyDown(button, { key: 'Shift', shiftKey: true });
+        fireEvent.keyDown(button, { key, shiftKey: true });
+        fireEvent.keyUp(button, { key: 'Shift' });
+        fireEvent.keyUp(button, { key });
+
+        expect(getPressedFlags()).toEqual([true, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+    });
+
+    it('describes the bucket group by the hint that names the additive keys', () => {
+        renderHistogram([1]);
+
+        expect(screen.getByRole('group', { name: PERF_DURATION_BUCKET_GROUP_LABEL })).toHaveAccessibleDescription(
+            PERF_DURATION_BUCKET_FILTER_HINT,
+        );
+    });
+
     it('replaces the selection and moves to the table tab with an unshifted Enter', () => {
         renderHistogram([1]);
 

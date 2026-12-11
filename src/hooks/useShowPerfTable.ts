@@ -30,8 +30,10 @@ const isFocusInChartsPanel = (): boolean => {
  * Switching tabs unmounts the Charts panel, so a control there that triggered the switch takes focus
  * with it, leaving keyboard and screen reader users on nothing. Only then does focus move, to the
  * Table tab: it names where the user landed, and the table panel follows it in tab order. A plot,
- * slice or annotation click takes no focus, so a pointer user's focus was never in the panel and is
- * left where it was. Filters that stay on the Charts tab never call this and keep focus on their control.
+ * slice or annotation click takes no focus, so its focus is left where it was. A pointer pick from
+ * an op code picker (whose query input takes focus) or, in some browsers, a click on a bucket button
+ * does focus a control in the panel, so those move focus too; no ring shows for it after a pointer
+ * action. Filters that stay on the Charts tab never call this and keep focus on their control.
  */
 export function useShowPerfTable() {
     const setTab = useSetAtom(perfSelectedTabAtom);

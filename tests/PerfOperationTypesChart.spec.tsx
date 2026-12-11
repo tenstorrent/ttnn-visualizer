@@ -45,6 +45,21 @@ afterEach(() => {
 });
 
 describe('PerfOperationTypesChart', () => {
+    it('leaves out the controls row when the pie has no op codes', () => {
+        const { container } = render(
+            <TestProviders>
+                <PerfOperationTypesChart
+                    reportTitle='active-report'
+                    data={[]}
+                    opCodes={[matmulMarker]}
+                    onOpCodeClick={vi.fn()}
+                />
+            </TestProviders>,
+        );
+
+        expect(container.querySelector('.perf-chart-controls')).not.toBeInTheDocument();
+    });
+
     it('builds the pie trace with flat string customdata per slice', () => {
         render(
             <TestProviders>

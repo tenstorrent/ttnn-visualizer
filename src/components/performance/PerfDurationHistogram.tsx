@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { KeyboardEvent, MouseEvent, useCallback, useMemo, useRef } from 'react';
+import { KeyboardEvent, MouseEvent, useCallback, useId, useMemo, useRef } from 'react';
 import { Button, ButtonGroup, ButtonVariant, Size } from '@blueprintjs/core';
 import { useAtomValue } from 'jotai';
 import { Annotations, ClickAnnotationEvent, PlotData } from 'plotly.js';
@@ -37,10 +37,9 @@ import { usePrefilterPerfTableByDurationBucket } from '../../hooks/usePrefilterP
 import { durationBucketFilterListAtom } from '../../store/app';
 import PerfChart from './PerfChart';
 import PerfChartFrame from './PerfChartFrame';
+import { PerfChartHintItem } from './PerfChartHint';
 import PerfChartOpCodePicker from './PerfChartOpCodePicker';
 import 'styles/components/PerfDurationHistogram.scss';
-
-const CHART_HINTS = [PERF_DURATION_BUCKET_FILTER_HINT];
 
 /** Plotly hovertemplate indexes: [0]=rawOpCode, [1]=bucketTotal, [2]=sampleOpsSummary */
 type DurationHistogramCustomData = [string, number, string];
@@ -290,12 +289,19 @@ function PerfDurationHistogram({
     // keyup instead (useInteractiveAttributes), and that click carries no modifiers. So a shifted
     // key records which button it was pressed on, and only a keyboard click on that same button
     // consumes it: being programmatic, that click reports detail 0 where a pointer click reports at
-    // least 1. Keyup (which Blueprint handles after its click) and blur disarm it, so a shifted key
-    // whose click never comes cannot make a later activation additive.
+    // least 1. The Enter or Space keyup (which Blueprint handles after its click) and blur disarm it,
+    // so a shifted key whose click never comes cannot make a later activation additive. Shift's own
+    // keyup leaves it armed, as Shift may be released before the activation key.
     const shiftKeyButtonIndexRef = useRef<number | null>(null);
 
     const disarmShiftKey = useCallback(() => {
         shiftKeyButtonIndexRef.current = null;
+    }, []);
+
+    const handleBucketKeyUp = useCallback((event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            shiftKeyButtonIndexRef.current = null;
+        }
     }, []);
 
     const handleBucketKeyDown = useCallback((index: number, event: KeyboardEvent<HTMLElement>) => {
@@ -315,12 +321,20 @@ function PerfDurationHistogram({
         [selectBucketAt],
     );
 
+    // The bucket group points at the hint, so a screen reader announces the additive keys on entering it
+    const hintId = useId();
+    const chartHints = useMemo<PerfChartHintItem[]>(
+        () => [{ text: PERF_DURATION_BUCKET_FILTER_HINT, id: hintId }],
+        [hintId],
+    );
+
     const controls = useMemo(
         () => (
             <>
                 <ButtonGroup
                     role='group'
                     aria-label={PERF_DURATION_BUCKET_GROUP_LABEL}
+                    aria-describedby={hintId}
                     variant={ButtonVariant.OUTLINED}
                     size={Size.SMALL}
                 >
@@ -336,7 +350,7 @@ function PerfDurationHistogram({
                                 disabled={totalCount === 0}
                                 onClick={(event) => handleBucketClick(index, event)}
                                 onKeyDown={(event) => handleBucketKeyDown(index, event)}
-                                onKeyUp={disarmShiftKey}
+                                onKeyUp={handleBucketKeyUp}
                                 onBlur={disarmShiftKey}
                             />
                         );
@@ -356,6 +370,8 @@ function PerfDurationHistogram({
             disarmShiftKey,
             handleBucketClick,
             handleBucketKeyDown,
+            handleBucketKeyUp,
+            hintId,
             histogramData.buckets,
             onOpCodeClick,
             pickerOpCodes,
@@ -387,7 +403,7 @@ function PerfDurationHistogram({
                         configuration={configuration}
                         onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
                         onAnnotationClick={handleAnnotationClick}
-                        hints={CHART_HINTS}
+                        hints={chartHints}
                         controls={controls}
                     />
                 </div>
