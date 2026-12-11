@@ -435,6 +435,27 @@ def test_a_connection_peer_that_is_not_an_address_is_refused(
     assert _is_refused(response)
 
 
+@pytest.mark.parametrize(
+    "peer, status",
+    [("192.0.2.10", HTTPStatus.FORBIDDEN), ("127.0.0.1", HTTPStatus.OK)],
+    ids=["another-machine", "this-machine"],
+)
+def test_the_gevent_pywsgi_worker_is_judged_by_remote_addr(
+    local_app, client, peer, status
+):
+    # As gunicorn's PyWSGIHandler.get_environ builds it: no gunicorn.socket key.
+    gevent_pywsgi_environ = {
+        "gunicorn.sock": object(),
+        "RAW_URI": "/api/up",
+        "REMOTE_ADDR": peer,
+        "REMOTE_PORT": "40000",
+    }
+
+    response = client.get("/api/up", environ_base=gevent_pywsgi_environ)
+
+    assert response.status_code == status
+
+
 def test_gunicorn_hands_the_app_the_connection_socket(local_app):
     # The guard relies on this; an upgrade that drops gunicorn.socket must fail here
     # rather than leave the guard on a REMOTE_ADDR that a PROXY line sets.
