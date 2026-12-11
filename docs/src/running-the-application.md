@@ -63,9 +63,11 @@ other address is replaced with `localhost`, and a warning says so. A local-mode 
 some other way, such as `gunicorn` or `flask run` on a wider address, still listens there, but
 the app answers 403 to every request whose connection does not come from a loopback address.
 A request relayed by something on the machine itself, such as the SSH tunnel above or a local
-reverse proxy, arrives from loopback and is served. When working directly
-with the TT-Metal home directory, the remote sync and upload features are disabled, and you
-can see the reports generated on that machine only.
+reverse proxy, arrives from loopback and is served, unless the server rewrites the client
+address (`REMOTE_ADDR`) from a header, as uvicorn does by default for a proxy on `127.0.0.1`
+(`FORWARDED_ALLOW_IPS`); the request is then judged by the client the header names. When
+working directly with the TT-Metal home directory, the remote sync and upload features are
+disabled, and you can see the reports generated on that machine only.
 
 Report deletion is disabled in this mode too: the reports listed belong to the TT-Metal
 checkout, which `ttnn-visualizer` reads but does not manage. The delete control is hidden,
