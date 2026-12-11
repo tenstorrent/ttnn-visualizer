@@ -10,6 +10,9 @@ from pathlib import Path
 import zstd
 from ttnn_visualizer.npe_index import ZSTD_MAGIC
 
+# The first of the sixteen magic numbers a skippable frame may start with.
+ZSTD_SKIPPABLE_MAGIC = (0x184D2A50).to_bytes(4, "little")
+
 
 def listing(directory: Path) -> dict:
     """Each file's size and modification time, to show a reader wrote nothing."""
@@ -29,7 +32,7 @@ def padded_zst(payload: bytes) -> bytes:
     """A `.zst` of `payload` whose file is larger than the JSON it declares, padded by
     a frame zstd skips."""
     padding = b"\x00" * (len(payload) + 64)
-    skippable = (0x184D2A50).to_bytes(4, "little") + len(padding).to_bytes(4, "little")
+    skippable = ZSTD_SKIPPABLE_MAGIC + len(padding).to_bytes(4, "little")
     return zstd.compress(payload) + skippable + padding
 
 

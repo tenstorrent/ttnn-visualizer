@@ -310,7 +310,7 @@ class TraceTooLarge(TraceRefused):
     """A trace past `max_bytes`: `size` bytes of JSON or, where `compressed`, the size
     of a `.zst`'s file, which is bounded too because the whole file is read."""
 
-    def __init__(self, size: int, max_bytes: int, compressed: bool = False) -> None:
+    def __init__(self, size: int, max_bytes: int, *, compressed: bool = False) -> None:
         held = "compressed" if compressed else "of JSON"
         super().__init__(f"{size:,} bytes {held}, past {max_bytes:,}")
         self.size = size
@@ -329,9 +329,9 @@ class TraceChanged(TraceRefused):
     """A trace that grew while it was read, so the bytes read are not all of it."""
 
 
-def _refuse_stored_past(stored: int, compressed: bool, max_bytes: int) -> None:
+def _refuse_stored_past(stored: int, max_bytes: int, *, compressed: bool) -> None:
     if stored > max_bytes:
-        raise TraceTooLarge(stored, max_bytes, compressed)
+        raise TraceTooLarge(stored, max_bytes, compressed=compressed)
 
 
 def _refuse_json_past(size: Optional[int], max_bytes: int) -> None:
@@ -344,7 +344,7 @@ def _refuse_json_past(size: Optional[int], max_bytes: int) -> None:
 def check_trace_size(npe_path: Path, max_bytes: int) -> None:
     """Refuse, without decompressing it, a trace `read_trace_json` would refuse."""
     if is_zstd_trace(npe_path):
-        _refuse_stored_past(npe_path.stat().st_size, True, max_bytes)
+        _refuse_stored_past(npe_path.stat().st_size, max_bytes, compressed=True)
     _refuse_json_past(trace_size(npe_path), max_bytes)
 
 
@@ -360,7 +360,7 @@ def read_trace_json(npe_path: Path, max_bytes: Optional[int] = None) -> bytes:
             data = source.read()
         else:
             stored = os.fstat(source.fileno()).st_size
-            _refuse_stored_past(stored, compressed, max_bytes)
+            _refuse_stored_past(stored, max_bytes, compressed=compressed)
             # Exactly that many: a read asking for more allocates all of it up front.
             data = source.read(stored)
             if source.read(1):

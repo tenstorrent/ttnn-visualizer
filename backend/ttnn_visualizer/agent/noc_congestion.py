@@ -304,6 +304,8 @@ def _too_deep(npe_path: Path) -> ValueError:
 
 def _trace_json(npe_path: Path, compressed: bool) -> bytes:
     """The trace's JSON, through the app's bounded read under this tool's limit."""
+    # Not `looks_like_trace`, which turns an OSError into False: `_from_trace` reports
+    # an unreadable file by its own message.
     with npe_path.open("rb") as source:
         head = source.read(npe_index.TRACE_HEAD_BYTES)
     if not npe_index.starts_as_trace(head, compressed):
