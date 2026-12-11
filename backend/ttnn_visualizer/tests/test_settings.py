@@ -643,8 +643,9 @@ def test_the_hosted_npe_trace_cap_defaults_to_512_mib():
     assert _DEFAULT_MAX_NPE_TRACE_BYTES == 536_870_912
 
 
-def test_env_override_sets_the_npe_trace_cap(monkeypatch):
-    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", "1048576")
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_env_override_sets_the_npe_trace_cap(env_value, monkeypatch):
+    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
 
     config = DefaultConfig()
     config.override_with_env_variables()
@@ -652,11 +653,12 @@ def test_env_override_sets_the_npe_trace_cap(monkeypatch):
     assert config.MAX_NPE_TRACE_BYTES == 1048576
 
 
-@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB"])
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", ""])
 def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
     env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace.
+    # Zero or a negative cap would refuse every trace. An empty one is reported here too,
+    # unlike at import, so an operator expecting it to lift the cap is told it didn't.
     monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
 
     config = DefaultConfig()
@@ -677,6 +679,18 @@ def test_importing_settings_substitutes_the_default_npe_trace_cap(env_value):
 
     assert result.returncode == 0, result.stderr
     assert int(result.stdout.strip()) == _DEFAULT_MAX_NPE_TRACE_BYTES
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_importing_settings_reads_the_npe_trace_cap(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MAX_NPE_TRACE_BYTES)",
+        MAX_NPE_TRACE_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == 1048576
 
 
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
