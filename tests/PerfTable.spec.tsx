@@ -558,6 +558,37 @@ describe('PerfTable column visibility', () => {
         expect(within(comparisonTableRow as HTMLElement).getByText('72')).toBeInTheDocument();
     });
 
+    it('shows the Overlap column after Op-to-Op Gap when an op overlapped (#2240)', () => {
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', overlap: 4321 })]);
+
+        const table = screen.getByRole('table');
+        const headers = Array.from(table.querySelectorAll('thead th')).map((cell) => cell.textContent);
+
+        expect(headers.indexOf('Overlap')).toBe(headers.indexOf('Op-to-Op Gap') + 1);
+        expect(within(table).getByText(/4,?321/)).toBeInTheDocument();
+    });
+
+    // tt-perf-report leaves a measured zero blank, but a zero or a signpost's default must not show the column either
+    it('hides the Overlap column when no op overlapped', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', overlap: null }),
+            baseRow({ id: 2, raw_op_code: 'Matmul', overlap: 0 }),
+            signpostRow(3),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Overlap')).not.toBeInTheDocument();
+    });
+
+    it('shows the Overlap column when only a comparison report overlapped', () => {
+        const comparisonRow = baseRow({ id: 99, raw_op_code: 'Matmul', overlap: 8765 });
+
+        renderTable([matmulRow], { comparisonData: [[comparisonRow]] });
+
+        const comparisonTableRow = screen.getByText(/8,?765/).closest('tr');
+        expect(screen.getByRole('table')).toHaveTextContent('Overlap');
+        expect(comparisonTableRow).toHaveClass('comparison-row');
+    });
+
     it('renders the op category beside OP Code', () => {
         renderTable([baseRow({ id: 1, raw_op_code: 'AllGather', op_category: OperationCategories.CCL })]);
 

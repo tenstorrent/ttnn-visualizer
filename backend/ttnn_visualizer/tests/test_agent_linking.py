@@ -1222,6 +1222,7 @@ class TestOperationDetailLink:
                 "bound": None,
                 "bound_analysis": None,
                 "op_category": None,
+                "overlap": None,
                 "device_time_share_percent": 90.0,
             }
         ]

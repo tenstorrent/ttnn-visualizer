@@ -28,6 +28,8 @@ export interface PerfTableRow {
     available_cores?: string | null;
     op_category?: string | null;
     bound_analysis?: string | null;
+    // Blank unless tt-perf-report measured overlap on a partitioned capture (#2240).
+    overlap?: string | null;
     dram: string;
     dram_percent: string;
     flops: string;
@@ -94,6 +96,7 @@ export interface TypedPerfTableRow extends Omit<
     | 'available_cores'
     | 'op_category'
     | 'bound_analysis'
+    | 'overlap'
     | 'dram'
     | 'dram_percent'
     | 'flops'
@@ -119,6 +122,7 @@ export interface TypedPerfTableRow extends Omit<
     available_cores: number | null;
     op_category: OperationCategories | null;
     bound_analysis: BoundAnalysis | null;
+    overlap: number | null;
     dram: number | null;
     dram_percent: number | null;
     flops: number | null;
@@ -184,6 +188,7 @@ export const signpostRowDefaults = Object.freeze({
     available_cores: null,
     op_category: null,
     bound_analysis: null,
+    overlap: null,
     device_fw_start_cycle: null,
     device_fw_end_cycle: null,
     metal_trace_id: null,

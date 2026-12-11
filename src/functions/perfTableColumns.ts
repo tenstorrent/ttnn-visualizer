@@ -23,6 +23,7 @@ export interface EligiblePerfColumnsFlags {
     hasNpe: boolean;
     hasSubDeviceIds: boolean;
     hasMultipleAvailableCoreBudgets: boolean;
+    hasOverlap: boolean;
     // Empty until the user opts in to the hardware counter columns.
     hardwareCounterKeys: ReadonlySet<ColumnKeys>;
 }
@@ -39,7 +40,10 @@ export function getEligiblePerfColumns(flags: EligiblePerfColumnsFlags): ColumnD
                 (column.key !== ColumnKeys.AVAILABLE_CORES || flags.hasMultipleAvailableCoreBudgets),
         ),
         ...(flags.hiliteHighDispatch ? [{ name: 'Slow', key: ColumnKeys.HighDispatch }] : []),
-        ...Columns.slice(HIGH_DISPATCH_INSERTION_POINT, HARDWARE_COUNTER_INSERTION_POINT),
+        // Overlap is only measured on partitioned captures, so it stays off every other report (#2240).
+        ...Columns.slice(HIGH_DISPATCH_INSERTION_POINT, HARDWARE_COUNTER_INSERTION_POINT).filter(
+            (column) => column.key !== ColumnKeys.OVERLAP || flags.hasOverlap,
+        ),
         ...HardwareCounterColumns.filter((column) => flags.hardwareCounterKeys.has(column.key)),
         ...Columns.slice(HARDWARE_COUNTER_INSERTION_POINT),
         ...(flags.hasNpe ? [{ name: 'NPE', key: ColumnKeys.GlobalCallCount }] : []),
