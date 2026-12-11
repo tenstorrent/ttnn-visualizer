@@ -16,6 +16,7 @@ import json
 import sqlite3
 from io import BytesIO
 from pathlib import Path
+from typing import Sequence, Tuple
 
 import orjson
 import pytest
@@ -23,7 +24,8 @@ import zstd
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable, ReportLocation
-from ttnn_visualizer.npe_index import ZSTD_MAGIC, get_index_path
+from ttnn_visualizer.npe_index import get_index_path
+from ttnn_visualizer.tests.npe_fixtures import unsized_frame
 from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
 
 API = "/api"
@@ -283,7 +285,9 @@ def _upload_memory_report(client, instance_id: str) -> str:
     return Path(_stored_instance(client, instance_id).profiler_path).parent.name
 
 
-def _upload_performance_report(client, instance_id: str) -> str:
+def _upload_performance_report(
+    client, instance_id: str, extra_files: Sequence[Tuple[BytesIO, str]] = ()
+) -> str:
     """Upload a performance report and return the name its listing shows."""
     response = client.post(
         f"{API}/local/upload/performance",
@@ -292,6 +296,7 @@ def _upload_performance_report(client, instance_id: str) -> str:
             "files": [
                 (BytesIO(b"csv,bytes\n"), "perf-run/profile_log_device.csv"),
                 (BytesIO(b"op,perf\n"), "perf-run/ops_perf_results_2026.csv"),
+                *extra_files,
             ]
         },
         content_type="multipart/form-data",
@@ -534,12 +539,6 @@ def test_an_empty_npe_name_clears_the_npe_report(app, client, server_mode):
     assert npe.status_code == 404
 
 
-def _unsized_frame(content: bytes) -> bytes:
-    """One raw block in a frame that declares no content size, as a stream writes."""
-    block = (len(content) << 3 | 0x01).to_bytes(3, "little")
-    return ZSTD_MAGIC + b"\x00\x58" + block + content
-
-
 def _stored_as(file_name: str, payload: bytes) -> bytes:
     return zstd.compress(payload) if file_name.endswith(".zst") else payload
 
@@ -557,19 +556,9 @@ def _npe_upload_folder(app) -> Path:
 def _upload_both_traces(client, instance_id: str, stored: bytes, file_name: str):
     """Upload `stored` as the NPE report, and in a performance report's `npe_viz`."""
     _upload_npe(client, instance_id, stored, file_name)
-    response = client.post(
-        f"{API}/local/upload/performance",
-        query_string={"instanceId": instance_id},
-        data={
-            "files": [
-                (BytesIO(b"csv,bytes\n"), "perf-run/profile_log_device.csv"),
-                (BytesIO(b"op,perf\n"), "perf-run/ops_perf_results_2026.csv"),
-                (BytesIO(stored), f"perf-run/npe_viz/{file_name}"),
-            ]
-        },
-        content_type="multipart/form-data",
+    _upload_performance_report(
+        client, instance_id, [(BytesIO(stored), f"perf-run/npe_viz/{file_name}")]
     )
-    assert response.get_json()["status"] == ConnectionTestStates.OK.value
 
 
 def _read_both_traces(client, instance_id: str, file_name: str) -> list:
@@ -605,7 +594,7 @@ def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kep
 ):
     _serve_hosted(app, max_trace_bytes=1 << 20)
     instance_id = "pytest-npe-unsized"
-    unsized = _unsized_frame(orjson.dumps(_make_npe_object(n_timesteps=2)))
+    unsized = unsized_frame(orjson.dumps(_make_npe_object(n_timesteps=2)))
 
     response = _post_npe(client, instance_id, unsized, "trace.npeviz.zst")
 
@@ -645,7 +634,7 @@ def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_rea
         Path(instance.npe_path),
         Path(instance.performance_path, "npe_viz", file_name),
     ):
-        stored.write_bytes(_unsized_frame(payload))
+        stored.write_bytes(unsized_frame(payload))
 
     for response in _read_both_traces(client, instance_id, file_name):
         assert response.status_code == 422

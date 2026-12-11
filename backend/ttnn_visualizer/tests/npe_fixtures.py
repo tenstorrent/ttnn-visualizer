@@ -7,6 +7,8 @@
 import sqlite3
 from pathlib import Path
 
+from ttnn_visualizer.npe_index import ZSTD_MAGIC
+
 
 def listing(directory: Path) -> dict:
     """Each file's size and modification time, to show a reader wrote nothing."""
@@ -14,6 +16,12 @@ def listing(directory: Path) -> dict:
         path.name: (path.stat().st_size, path.stat().st_mtime_ns)
         for path in directory.iterdir()
     }
+
+
+def unsized_frame(content: bytes) -> bytes:
+    """One raw block in a frame that declares no content size, as a stream writes."""
+    block = (len(content) << 3 | 0x01).to_bytes(3, "little")
+    return ZSTD_MAGIC + b"\x00\x58" + block + content
 
 
 def execute(db_path: Path, statement: str, *parameters) -> None:

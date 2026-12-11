@@ -42,7 +42,7 @@ from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.agent.tool_names import McpToolName
 from ttnn_visualizer.event_logging import McpToolOutcome
 from ttnn_visualizer.tests.mcp_calls import tool_call
-from ttnn_visualizer.tests.npe_fixtures import execute, listing
+from ttnn_visualizer.tests.npe_fixtures import execute, listing, unsized_frame
 from ttnn_visualizer.tests.test_agent_core_spread import THREE_CORES
 from ttnn_visualizer.tests.test_agent_perf_detail import ANSWER_BUDGET_BYTES
 from ttnn_visualizer.tests.test_device_log_columns import (
@@ -98,12 +98,6 @@ _THREE_GIB_FRAME_HEADER = (
 
 
 _SKIPPABLE_FRAME = (0x184D2A50).to_bytes(4, "little") + b"\x04\x00\x00\x00skip"
-
-
-def _unsized_frame(content: bytes) -> bytes:
-    """One raw block in a frame that declares no content size, as a stream writes."""
-    block = (len(content) << 3 | 0x01).to_bytes(3, "little")
-    return npe_index.ZSTD_MAGIC + b"\x00\x58" + block + content
 
 
 def _step(t: int, *rows: object) -> dict:
@@ -1040,7 +1034,7 @@ class TestRefusals:
         "content, why",
         [
             (
-                lambda data: zstd.compress(data) + _unsized_frame(b" "),
+                lambda data: zstd.compress(data) + unsized_frame(b" "),
                 "is not zstd frames that each declare their size",
             ),
             (
