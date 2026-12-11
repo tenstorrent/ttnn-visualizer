@@ -11,6 +11,7 @@ from the database around them, and what each answer says.
 import json
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 from unittest.mock import patch
@@ -381,8 +382,8 @@ class TestErrors:
         assert error["error_message_full_length"] == len(blob)
 
     def test_a_message_is_read_for_a_failure_only_up_to_the_bound(self, tmp_path):
-        """The patterns cost the square of a crafted message's length. The port reads
-        the whole message, as the app does; the tool reads a prefix."""
+        """The port reads the whole message, as the app does; the tool reads a prefix,
+        which bounds what a crafted message costs."""
         padded = "x" * failures.MAX_PARSED_MESSAGE_CHARS + _OUT_OF_MEMORY
         registry, handle = _report(
             tmp_path,
@@ -589,6 +590,32 @@ class TestDramFallbacks:
 
         assert result["fallback_count"] == 3
         assert [entry["operation_id"] for entry in result["fallbacks"]] == [1, 2]
+
+    def test_every_operation_s_crafted_message_is_read_in_linear_time(self, tmp_path):
+        """These reads serve `GET /api/dram-fallbacks` and `GET /api/allocation-failures`.
+        Repeated circular-buffer heads took 0.05 s a message at the bound, so about 1,100
+        operations passed a hosted worker's 60 s timeout. #2195"""
+        head = "Statically allocated circular buffers on core range "
+        crafted = (head * (failures.MAX_PARSED_MESSAGE_CHARS // len(head) + 1))[
+            : failures.MAX_PARSED_MESSAGE_CHARS
+        ]
+        operation_ids = range(1, 201)
+        registry, handle = _report(
+            tmp_path,
+            operations=[
+                (operation_id, "ttnn.conv2d") for operation_id in operation_ids
+            ],
+            errors=[
+                (operation_id, "ttnn.conv2d", "TT_THROW", crafted)
+                for operation_id in operation_ids
+            ],
+        )
+
+        started = time.perf_counter()
+        result = failures.dram_fallbacks(registry, handle)
+
+        assert time.perf_counter() - started < 2
+        assert result["fallback_count"] == 0
 
 
 class TestL1Peak:

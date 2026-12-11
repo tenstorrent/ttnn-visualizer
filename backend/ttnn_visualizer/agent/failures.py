@@ -80,8 +80,8 @@ from ttnn_visualizer.serializers import (
 
 # A message carries tt-metal's header and backtrace; the part a diagnosis reads is first.
 MAX_ERROR_TEXT_CHARS = 1000
-# The failure patterns are unanchored and lazy, so a crafted message costs the square of
-# its length; the longest real one across 141 local captures is 14,248 characters.
+# Defence in depth for the hosted routes, though the patterns parse in linear time; the
+# longest real message across 141 local captures is 14,248 characters.
 MAX_PARSED_MESSAGE_CHARS = 32_768
 # A crash leaves one or two launches open; a graph left with every scope open names all.
 MAX_FAILED_DEVICE_OPERATIONS = 20
