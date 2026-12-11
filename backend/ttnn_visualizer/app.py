@@ -290,8 +290,9 @@ def _refuse_other_machines(app: flask.Flask) -> None:
         if is_flag_enabled(app.config["SERVER_MODE"]) or is_loopback_peer(peer):
             return wsgi_app(environ, start_response)
 
+        # %r escapes control characters, so a crafted path can't forge a log line.
         logger.warning(
-            "Refused %s %s from %s: local mode serves this machine only. %s",
+            "Refused %r %r from %r: local mode serves this machine only. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),
             peer,

@@ -72,6 +72,17 @@ def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
     assert "SERVER_MODE=true" in caplog.text
 
 
+def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog):
+    forged = "WARNING:ttnn_visualizer.app:forged"
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
+        response = _get_from(client, "192.0.2.10", f"/api/up%0A{forged}")
+
+    (record,) = [r for r in caplog.records if r.name == "ttnn_visualizer.app"]
+    assert _is_refused(response)
+    assert "\n" not in record.getMessage()
+    assert f"/api/up\\n{forged}" in record.getMessage()
+
+
 @pytest.mark.parametrize("peer", THIS_MACHINE)
 def test_local_mode_serves_this_machine(local_app, client, peer):
     assert _get_from(client, peer, "/api/up").status_code == HTTPStatus.OK
