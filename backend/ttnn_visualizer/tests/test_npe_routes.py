@@ -857,6 +857,25 @@ def test_the_timeline_refuses_a_filename_that_names_no_file(
 
 
 @pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_the_timeline_refuses_a_filename_that_names_a_folder_inside_npe_viz(
+    app, client, server_mode
+):
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-timeline-subfolder"
+    _upload_both_traces(client, instance_id, b"{}", "trace.json")
+    performance_path = _stored_instance(client, instance_id).performance_path
+    Path(performance_path, "npe_viz", "sub").mkdir()
+
+    response = client.get(
+        f"{API}/performance/npe/timeline",
+        query_string={"instanceId": instance_id, "filename": "sub"},
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
 def test_both_reads_refuse_a_zst_that_does_not_decompress_with_a_422(
     app, client, server_mode
 ):

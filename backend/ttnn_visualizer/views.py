@@ -2128,6 +2128,8 @@ def get_npe_timeline(instance: Instance):
         )
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
+    except IsADirectoryError:
+        return response_bad_request("The filename must name an NPE trace file.")
     except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
     except zstd.Error as error:
