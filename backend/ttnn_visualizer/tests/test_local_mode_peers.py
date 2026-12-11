@@ -153,6 +153,38 @@ def _is_refused(response):
     )
 
 
+def _refusals(caplog, peers):
+    """Each refusal logged, as its level and whichever of *peers* its message names."""
+    refusals = []
+    for record in caplog.records:
+        message = record.getMessage()
+        if OTHER_MACHINE_REFUSAL in message:
+            named = [peer for peer in peers if repr(peer) in message]
+            refusals.append((record.levelno, *named))
+    return refusals
+
+
+def _cap_notices(caplog):
+    """The level of each notice that the warning cap was reached."""
+    return [
+        record.levelno
+        for record in caplog.records
+        if "further refusals log at debug level" in record.getMessage()
+    ]
+
+
+def _levels_with_clock(warnings_per_window):
+    """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
+    now = [0.0]
+    levels = _RefusalLogLevels(
+        peers_remembered=16,
+        warnings_per_window=warnings_per_window,
+        window_seconds=60,
+        clock=lambda: now[0],
+    )
+    return levels, now
+
+
 @pytest.mark.parametrize("peer", OTHER_MACHINES)
 def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
@@ -237,12 +269,7 @@ def test_a_peer_warns_once_then_logs_at_debug(local_app, client, caplog):
         for peer in ["192.0.2.10", "192.0.2.10", "192.0.2.11"]:
             assert _is_refused(_get_from(client, peer, "/api/up"))
 
-    refusals = [
-        (record.levelno, record.args[2])
-        for record in caplog.records
-        if OTHER_MACHINE_REFUSAL in record.getMessage()
-    ]
-    assert refusals == [
+    assert _refusals(caplog, ["192.0.2.10", "192.0.2.11"]) == [
         (logging.WARNING, "192.0.2.10"),
         (logging.DEBUG, "192.0.2.10"),
         (logging.WARNING, "192.0.2.11"),
@@ -259,30 +286,14 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
         for peer in peers:
             assert _is_refused(_get_from(client, peer, "/api/up"))
 
-    refusals = [
-        (record.levelno, record.args[2])
-        for record in caplog.records
-        if OTHER_MACHINE_REFUSAL in record.getMessage()
-    ]
-    notices = [
-        record.levelno
-        for record in caplog.records
-        if "further refusals log at debug level" in record.getMessage()
-    ]
-    assert refusals == [(logging.WARNING, peer) for peer in peers[:cap]] + [
-        (logging.DEBUG, peer) for peer in peers[cap:]
-    ]
-    assert notices == [logging.WARNING]
+    assert _refusals(caplog, peers) == [
+        (logging.WARNING, peer) for peer in peers[:cap]
+    ] + [(logging.DEBUG, peer) for peer in peers[cap:]]
+    assert _cap_notices(caplog) == [logging.WARNING]
 
 
 def test_the_warning_cap_resets_each_window():
-    now = [0.0]
-    levels = _RefusalLogLevels(
-        peers_remembered=16,
-        warnings_per_window=2,
-        window_seconds=60,
-        clock=lambda: now[0],
-    )
+    levels, now = _levels_with_clock(warnings_per_window=2)
 
     first_window = [levels.level_for(peer) for peer in ["a", "b", "c"]]
     now[0] = 59.9
@@ -297,13 +308,7 @@ def test_the_warning_cap_resets_each_window():
 
 
 def test_passing_the_cap_warns_once_per_window(caplog):
-    now = [0.0]
-    levels = _RefusalLogLevels(
-        peers_remembered=16,
-        warnings_per_window=1,
-        window_seconds=60,
-        clock=lambda: now[0],
-    )
+    levels, now = _levels_with_clock(warnings_per_window=1)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b", "c"]:
@@ -322,13 +327,7 @@ def test_passing_the_cap_warns_once_per_window(caplog):
 
 
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
-    now = [0.0]
-    levels = _RefusalLogLevels(
-        peers_remembered=16,
-        warnings_per_window=1,
-        window_seconds=60,
-        clock=lambda: now[0],
-    )
+    levels, now = _levels_with_clock(warnings_per_window=1)
 
     first_window = [levels.level_for(peer) for peer in ["a", "b"]]
     now[0] = 60.0
