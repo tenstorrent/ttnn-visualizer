@@ -17,16 +17,14 @@ import json
 import re
 from http import HTTPStatus
 from pathlib import Path
-from typing import Callable, Dict, List, Sequence, Tuple, TypeVar
+from typing import Dict, List, Sequence, Tuple
 
 import pytest
 from ttnn_visualizer.agent import allocation_failures, dram_fallbacks, failures, l1_peak
 from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
-from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType, InstanceTable
-from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.test_agent_failure_parity import (
     _fallback_operation,
     _graph_readers,
@@ -43,6 +41,7 @@ from ttnn_visualizer.tests.test_agent_failures import (
     _free,
     _ranked_report,
     _retry_rows,
+    _routes_answer,
     _start,
     _tensor_row,
 )
@@ -283,19 +282,6 @@ def _allocation_failures(operations: List[Dict]) -> Dict[int, Dict]:
     return failure_by_operation_id
 
 
-_Read = TypeVar("_Read")
-
-
-def _read_database(
-    report: Tuple[ReportRegistry, str],
-    build: Callable[[DatabaseQueries, RankScope], _Read],
-) -> _Read:
-    """What the tool reads from the database, at the rank the routes default to."""
-    registry, handle = report
-    with profiler_db(registry.get(handle)) as queries:
-        return build(queries, rank_scope(queries, None))
-
-
 def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
     client, report, instance_id
 ):
@@ -312,7 +298,7 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
         capacity_bytes=device["worker_l1_size"],
     )
 
-    read = _read_database(report, failures.report_l1_peak)
+    read = _routes_answer(report, failures.report_l1_peak)
 
     assert read.result == result
     assert read.lifetimes == lifetimes
@@ -344,7 +330,7 @@ def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
         _allocation_failures(operations),
     )
 
-    read = _read_database(report, failures.report_dram_fallbacks)
+    read = _routes_answer(report, failures.report_dram_fallbacks)
 
     assert read.by_operation_id == fallbacks
     assert read.names == {

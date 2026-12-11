@@ -137,7 +137,8 @@ def _routes_answer(
     report: Tuple[ReportRegistry, str],
     build: Callable[[DatabaseQueries, RankScope], _Answer],
 ) -> _Answer:
-    """What a hosted route answers with, at the rank it reads by default."""
+    """What `build` reads from the database, at the rank a hosted route reads by
+    default."""
     registry, handle = report
     with profiler_db(registry.get(handle)) as queries:
         return build(queries, rank_scope(queries, None))
