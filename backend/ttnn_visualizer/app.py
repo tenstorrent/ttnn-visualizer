@@ -284,6 +284,7 @@ def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
     """
     sock = environ.get("gunicorn.socket")
     if sock is None:
+        # gevent_pywsgi stores gunicorn.sock instead and never applies --proxy-protocol.
         return environ.get("REMOTE_ADDR")
     try:
         name = sock.getpeername()
