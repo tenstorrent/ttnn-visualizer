@@ -328,6 +328,33 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
         return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
 
 
+# Hosted serves a trace whole and the browser parses it as one string: Chromium stops
+# near 512 MiB, while Firefox and Safari take more, so raise this to serve those.
+_DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
+
+
+def _require_max_npe_trace_bytes(env_value: str) -> int:
+    """Strict half, for the override loop: a whole number of bytes above zero, else
+    ``ValueError``, which the loop reports before keeping the declared cap."""
+    cap = int(env_value, 10)
+    if cap < 1:
+        raise ValueError(f"cap {cap} is not a positive byte count")
+
+    return cap
+
+
+def _parse_max_npe_trace_bytes(env_value: Optional[str]) -> int:
+    """Lenient half, for the class body: anything unusable is the default, which still
+    caps every trace, so a typo can't lift the cap."""
+    if env_value is None or not env_value.strip():
+        return _DEFAULT_MAX_NPE_TRACE_BYTES
+
+    try:
+        return _require_max_npe_trace_bytes(env_value)
+    except ValueError:
+        return _DEFAULT_MAX_NPE_TRACE_BYTES
+
+
 # Settings whose class body parses more richly than their type. Keyed by name because
 # the rule belongs to the setting: dispatching on ``int`` alone would drop the SSH port
 # range check, and ``MAX_CONTENT_LENGTH`` is an ``int`` whose empty value is not one.
@@ -335,6 +362,7 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SSH_DEFAULT_PORT": require_tcp_port,
     "MAX_CONTENT_LENGTH": _parse_max_content_length,
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
+    "MAX_NPE_TRACE_BYTES": _require_max_npe_trace_bytes,
 }
 
 # Booleans an unreadable value must stop the app over rather than warn about. Registered
@@ -575,6 +603,8 @@ class DefaultConfig(object):
     MALWARE_SCANNER = os.getenv("MALWARE_SCANNER")
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
+    # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
+    MAX_NPE_TRACE_BYTES = _parse_max_npe_trace_bytes(os.getenv("MAX_NPE_TRACE_BYTES"))
 
     # Path Settings
     DB_VERSION = "0.113.0"  # App version when DB schema last changed

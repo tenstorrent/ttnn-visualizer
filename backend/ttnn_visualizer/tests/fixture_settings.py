@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from ttnn_visualizer.settings import (
+    _DEFAULT_MAX_NPE_TRACE_BYTES,
     _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
     DEFAULT_SECRET_KEY,
     MIN_HOSTED_SECRET_KEY_BYTES,
@@ -42,6 +43,7 @@ PINNED_ENV_SETTINGS = frozenset(
         "DEBUG",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
+        "MAX_NPE_TRACE_BYTES",
         "SECRET_KEY",
         "SERVER_MODE",
         "SESSION_MAX_UPLOADED_REPORTS",
@@ -69,9 +71,9 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
     is exported on any machine that profiles TT-Metal. Left to the environment they flip
     the app into direct-report mode, cap request bodies at whatever an operator set, shell
     uploads out to a real malware scanner, publish an operator's SSH defaults, bound the
-    session's stored report list at whatever an operator set, and move every route off
-    ``/api`` — each failing in a way indistinguishable from a real regression. See issue
-    #1869.
+    session's stored report list and hosted NPE traces at whatever an operator set, and
+    move every route off ``/api`` — each failing in a way indistinguishable from a real
+    regression. See issue #1869.
 
     Pinning has to happen through ``settings_override`` rather than by deleting the
     variables: ``Config`` is a process singleton whose class attributes bind at import,
@@ -109,6 +111,7 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         # ``DefaultConfig.SESSION_MAX_UPLOADED_REPORTS``, which is the value this pin
         # exists to displace: it binds at import from the environment.
         "SESSION_MAX_UPLOADED_REPORTS": _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
+        "MAX_NPE_TRACE_BYTES": _DEFAULT_MAX_NPE_TRACE_BYTES,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
         "SSH_DEFAULT_PERFORMANCE_PATH": "",

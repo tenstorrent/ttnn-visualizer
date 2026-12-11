@@ -28,6 +28,7 @@ from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
 )
 from ttnn_visualizer.settings import (
+    _DEFAULT_MAX_NPE_TRACE_BYTES,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -636,6 +637,62 @@ def test_the_session_cap_bounds_the_stored_list(monkeypatch):
     assert len(stored) == cap
 
 
+def test_the_hosted_npe_trace_cap_defaults_to_512_mib():
+    # A literal, not the constant: the default is a policy decision, set by the largest
+    # single string Chromium will parse, and a change to it should fail here.
+    assert _DEFAULT_MAX_NPE_TRACE_BYTES == 536_870_912
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_env_override_sets_the_npe_trace_cap(env_value, monkeypatch):
+    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.MAX_NPE_TRACE_BYTES == 1048576
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
+def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero or a negative cap would refuse every trace. An empty one is reported here too,
+    # unlike at import, so an operator expecting it to lift the cap is told it didn't.
+    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.MAX_NPE_TRACE_BYTES == DefaultConfig.MAX_NPE_TRACE_BYTES
+    assert "MAX_NPE_TRACE_BYTES" in caplog.text
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
+def test_importing_settings_substitutes_the_default_npe_trace_cap(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MAX_NPE_TRACE_BYTES)",
+        MAX_NPE_TRACE_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == _DEFAULT_MAX_NPE_TRACE_BYTES
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_importing_settings_reads_the_npe_trace_cap(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MAX_NPE_TRACE_BYTES)",
+        MAX_NPE_TRACE_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == 1048576
+
+
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
     # Coercion follows the declared type, keeping these strings for gunicorn's argv.
     monkeypatch.setenv("PORT", "9123")
@@ -1134,6 +1191,7 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "LAUNCH_BROWSER_ON_START",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
+        "MAX_NPE_TRACE_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",
