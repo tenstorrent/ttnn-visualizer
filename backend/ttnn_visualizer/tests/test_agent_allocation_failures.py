@@ -89,8 +89,9 @@ _FRAGMENTS = [
     "\u2029",
 ]
 _SEED = 2195
-_ONE_MIB = 1 << 20
-_QUARTER_MIB = _ONE_MIB // 4
+# Large enough for each timed parse to take 10 ms or more, far above a timer's noise.
+_FOUR_MIB = 4 << 20
+_SIXTEEN_MIB = 4 * _FOUR_MIB
 
 _Input = TypeVar("_Input")
 
@@ -131,12 +132,12 @@ def _fastest_seconds(read: Callable[[_Input], object], value: _Input) -> float:
 def _assert_reads_in_linear_time(
     read: Callable[[_Input], object], input_of_size: Callable[[int], _Input]
 ) -> None:
-    """Holds a read to linear time by how it grows from 256 KiB to 1 MiB, which does not
+    """Holds a read to linear time by how it grows from 4 MiB to 16 MiB, which does not
     depend on the runner's speed."""
-    quarter = _fastest_seconds(read, input_of_size(_QUARTER_MIB))
-    whole = _fastest_seconds(read, input_of_size(_ONE_MIB))
+    quarter = _fastest_seconds(read, input_of_size(_FOUR_MIB))
+    whole = _fastest_seconds(read, input_of_size(_SIXTEEN_MIB))
     # Four times the input takes four times as long in linear time, 16 in quadratic.
-    assert whole < 8 * quarter, f"256 KiB in {quarter:.4f} s, 1 MiB in {whole:.4f} s"
+    assert whole < 8 * quarter, f"4 MiB in {quarter:.4f} s, 16 MiB in {whole:.4f} s"
 
 
 class TestCircularBufferPatterns:
@@ -237,7 +238,7 @@ class TestCircularBufferPatterns:
         ],
     )
     def test_a_crafted_message_parses_in_linear_time(self, prefix, unit):
-        assert parse_allocation_failure(_repeated(unit, _ONE_MIB, prefix)) is None
+        assert parse_allocation_failure(_repeated(unit, _SIXTEEN_MIB, prefix)) is None
         _assert_reads_in_linear_time(
             parse_allocation_failure, lambda size: _repeated(unit, size, prefix)
         )
@@ -249,5 +250,5 @@ class TestCircularBufferPatterns:
                 + f"{_CLASH_HEAD}{_CORE_RANGE}{_CLASH_TAIL}"
             )
 
-        assert parse_allocation_failure(message_of_size(_ONE_MIB)) == _CLASH_FAILURE
+        assert parse_allocation_failure(message_of_size(_SIXTEEN_MIB)) == _CLASH_FAILURE
         _assert_reads_in_linear_time(parse_allocation_failure, message_of_size)
