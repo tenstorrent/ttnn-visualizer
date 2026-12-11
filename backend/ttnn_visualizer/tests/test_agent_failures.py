@@ -415,23 +415,26 @@ class TestErrors:
         assert listed["failure"] == error["allocation_failure"]
 
     def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
+        """By the tool and the hosted route alike, which read the whole message."""
         core_range = "{(x=0,y=0) - (x=7,y=7)}" * 100
         message = (
             f"Statically allocated circular buffers on core range {core_range} grow to "
             "1600000 B which is beyond max L1 size of 1499136 B"
         )
-        registry, handle = _report(
+        report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
             errors=[(1, "ttnn.conv2d", "TT_THROW", message)],
         )
 
-        error = failures.errors(registry, handle)["errors"][0]
+        error = failures.errors(*report)["errors"][0]
+        (listed,) = _routes_answer(report, failures.report_allocation_failures)
 
         failure = error["allocation_failure"]
         assert failure["core_range"] == core_range[: failures.MAX_ERROR_TEXT_CHARS]
         assert failure["core_range_full_length"] == len(core_range)
         assert error["diagnosis"]["reason"] == "beyond_end_of_l1"
+        assert listed["failure"] == failure
 
     def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
         self, tmp_path

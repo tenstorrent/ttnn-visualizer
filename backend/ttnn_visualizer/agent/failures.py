@@ -247,16 +247,22 @@ def _graph_for(
         return []
 
 
-def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
-    failure = allocation_failures.parse_allocation_failure(message)
-    if failure is None:
-        return {}
+def _shown_failure(failure: Dict[str, object]) -> Dict[str, object]:
+    """`failure` with its core range cut like a message, as a crafted one can be as long
+    as its message."""
     shown = dict(failure)
     core_range = failure.get("core_range")
     if isinstance(core_range, str):
         shown.update(cut_text("core_range", core_range, MAX_ERROR_TEXT_CHARS))
+    return shown
+
+
+def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
+    failure = allocation_failures.parse_allocation_failure(message)
+    if failure is None:
+        return {}
     return {
-        "allocation_failure": shown,
+        "allocation_failure": _shown_failure(failure),
         "diagnosis": allocation_failures.diagnose(failure),
     }
 
@@ -475,7 +481,7 @@ def report_allocation_failures(
     Uncapped, unlike `errors`: `GET /api/allocation-failures` serves it to the app,
     whose `getAllocationFailureDetail` it restates. Only failed operations' graphs are
     read, behind the `ensure_graph_readable` guard; an unreadable one names no failed
-    device operation, as `errors` reads it.
+    device operation, as `errors` reads it. A core range is cut as `errors` cuts it.
     """
     failures = _attached_failures(queries, scope, _operations(queries, scope))
     if not failures:
@@ -495,7 +501,7 @@ def report_allocation_failures(
             {
                 "operation_id": operation.operation_id,
                 "operation_name": operation.name,
-                "failure": failure,
+                "failure": _shown_failure(failure),
                 "failed_device_operations": failed_device_operation_names(
                     _graph_for(graphs, operation)
                 ),
