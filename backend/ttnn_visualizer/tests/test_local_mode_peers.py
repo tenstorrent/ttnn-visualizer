@@ -32,7 +32,7 @@ from ttnn_visualizer.app import (
     _RefusalLogLevels,
     create_app,
 )
-from ttnn_visualizer.exceptions import error_payload
+from ttnn_visualizer.exceptions import error_payload, error_response
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from werkzeug.test import run_wsgi_app
@@ -207,6 +207,18 @@ def test_the_refusal_body_is_the_shared_error_payload(local_app, client):
         "error": OTHER_MACHINE_REFUSAL,
         "detail": OTHER_MACHINE_REMEDY,
     }
+
+
+def test_error_response_sends_every_field_of_the_shared_payload(app):
+    arguments = (HTTPStatus.CONFLICT, "m", "d", "rsync", "r")
+    expected = {"error": "m", "detail": "d", "syncMethod": "rsync", "reason": "r"}
+
+    with app.app_context():
+        response, status = error_response(*arguments)
+
+    assert error_payload(*arguments) == expected
+    assert response.get_json() == expected
+    assert status == HTTPStatus.CONFLICT
 
 
 def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog):
