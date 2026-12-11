@@ -323,8 +323,8 @@ def _trace_json(npe_path: Path, compressed: bool) -> bytes:
         raise _past_limit(npe_path, f"{refusal.size:,}") from None
     except npe_index.TraceSizeUnknown:
         raise ValueError(
-            f"{npe_path.name} is not zstd frames that each declare their size, so "
-            "the memory its read takes cannot be bounded beforehand"
+            f"{npe_path.name} is not {npe_index.TraceSizeUnknown.REQUIRED}, so the "
+            "memory its read takes cannot be bounded beforehand"
         ) from None
     except npe_index.TraceChanged:
         raise ValueError(

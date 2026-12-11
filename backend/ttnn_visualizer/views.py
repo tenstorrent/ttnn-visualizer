@@ -131,6 +131,7 @@ from ttnn_visualizer.models import (
 from ttnn_visualizer.npe_index import (
     TraceChanged,
     TraceRefused,
+    TraceSizeUnknown,
     TraceTooLarge,
     check_trace_size,
     ensure_index,
@@ -2055,7 +2056,7 @@ def _hosted_npe_trace_cap() -> Optional[int]:
     return current_app.config["MAX_NPE_TRACE_BYTES"]
 
 
-def _refused_npe_trace(refusal: TraceRefused):
+def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
     logger.warning("Refused an NPE trace: %s", refusal)
     if isinstance(refusal, TraceTooLarge):
         held = (
@@ -2072,10 +2073,13 @@ def _refused_npe_trace(refusal: TraceRefused):
         return response_unprocessable_entity(
             "The NPE trace changed while it was read. Open it again."
         )
-    return response_unprocessable_entity(
-        "The NPE trace can't be opened: it isn't zstd frames that each declare "
-        "their decompressed size."
-    )
+    if isinstance(refusal, TraceSizeUnknown):
+        return response_unprocessable_entity(
+            "The NPE trace can't be opened: a .zst trace must be "
+            f"{TraceSizeUnknown.REQUIRED}, and this one either isn't zstd-compressed "
+            "or has a frame that doesn't."
+        )
+    return response_unprocessable_entity("The NPE trace can't be opened.")
 
 
 @api.route("/performance/npe/manifest", methods=["GET"])

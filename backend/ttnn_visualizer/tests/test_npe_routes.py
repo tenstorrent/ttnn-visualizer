@@ -26,7 +26,7 @@ import zstd
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable, ReportLocation
-from ttnn_visualizer.npe_index import TraceChanged, get_index_path
+from ttnn_visualizer.npe_index import TraceChanged, TraceRefused, get_index_path
 from ttnn_visualizer.tests.npe_fixtures import padded_zst, unsized_frame
 from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
 
@@ -612,6 +612,26 @@ def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kep
     _assert_npe_upload_not_kept(app, client, instance_id)
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [orjson.dumps(_make_npe_object(n_timesteps=2)), b""],
+    ids=["plain-json", "empty"],
+)
+def test_a_hosted_zst_upload_that_is_not_zstd_is_refused_and_not_kept(
+    app, client, stored
+):
+    """Its size can't be read from frames it doesn't have, and the message says it
+    may not be zstd at all rather than only that a frame lacks its size."""
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    instance_id = "pytest-npe-not-zstd"
+
+    response = _post_npe(client, instance_id, [(stored, "trace.npeviz.zst")])
+
+    assert response.status_code == 422
+    assert "isn't zstd-compressed" in response.get_json()["error"]
+    _assert_npe_upload_not_kept(app, client, instance_id)
+
+
 def test_a_refused_hosted_npe_upload_leaves_the_earlier_one_served(app, client):
     """Each hosted upload gets its own folder prefix, so the refusal removes only the
     file it saved, even under the same name."""
@@ -720,6 +740,26 @@ def test_a_trace_that_grows_while_it_is_read_is_refused_by_both_hosted_reads(
     for response in _read_both_traces(client, instance_id, "trace.json"):
         assert response.status_code == 422
         assert "changed while it was read" in response.get_json()["error"]
+
+
+def test_a_refusal_the_routes_do_not_name_gets_a_generic_422_from_both_reads(
+    app, client, monkeypatch
+):
+    """A reason the routes don't know is not reported as one they do."""
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    instance_id = "pytest-npe-other-refusal"
+    _upload_both_traces(client, instance_id, payload, "trace.json")
+
+    def refused(npe_path, max_bytes=None):
+        raise TraceRefused("a reason the routes don't name")
+
+    monkeypatch.setattr("ttnn_visualizer.views.read_trace_json", refused)
+    monkeypatch.setattr("ttnn_visualizer.csv_queries.read_trace_json", refused)
+
+    for response in _read_both_traces(client, instance_id, "trace.json"):
+        assert response.status_code == 422
+        assert response.get_json()["error"] == "The NPE trace can't be opened."
 
 
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])

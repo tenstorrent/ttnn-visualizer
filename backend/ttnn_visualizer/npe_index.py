@@ -322,6 +322,8 @@ class TraceSizeUnknown(TraceRefused):
     """A `.zst` trace that is not zstd frames each declaring their size, so the memory
     decompressing it takes can't be bounded beforehand."""
 
+    REQUIRED = "zstd frames that each declare their size"
+
 
 class TraceChanged(TraceRefused):
     """A trace that grew while it was read, so the bytes read are not all of it."""
@@ -334,7 +336,7 @@ def _refuse_stored_past(stored: int, compressed: bool, max_bytes: int) -> None:
 
 def _refuse_json_past(size: Optional[int], max_bytes: int) -> None:
     if size is None:
-        raise TraceSizeUnknown("not zstd frames that each declare their size")
+        raise TraceSizeUnknown(f"not {TraceSizeUnknown.REQUIRED}")
     if size > max_bytes:
         raise TraceTooLarge(size, max_bytes)
 
