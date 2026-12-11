@@ -146,10 +146,10 @@ def test_a_response_with_its_own_headers_is_still_refused_framing(
 def test_the_vite_dev_server_sends_the_same_headers_as_flask():
     # The dev server serves the page shell itself, so its values mustn't drift from these.
     source = _VITE_CONFIG.read_text(encoding="utf-8")
-    declared = re.search(r"server: \{.*?headers: \{([^}]*)\}", source, re.DOTALL)
-
     server_blocks = source.count("server: {")
     assert server_blocks == 1, f"{server_blocks} server blocks in {_VITE_CONFIG.name}"
+
+    declared = re.search(r"server: \{.*?headers: \{([^}]*)\}", source, re.DOTALL)
     assert declared is not None, f"No server.headers in {_VITE_CONFIG.name}"
     pairs = re.findall(r"'([^']+)': (?:\"([^\"]*)\"|'([^']*)')", declared.group(1))
     vite_headers = {name: double or single for name, double, single in pairs}
