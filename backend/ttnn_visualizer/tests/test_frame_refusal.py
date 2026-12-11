@@ -148,9 +148,13 @@ def test_the_vite_dev_server_sends_the_same_headers_as_flask():
     source = _VITE_CONFIG.read_text(encoding="utf-8")
     declared = re.search(r"server: \{.*?headers: \{([^}]*)\}", source, re.DOTALL)
 
+    server_blocks = source.count("server: {")
+    assert server_blocks == 1, f"{server_blocks} server blocks in {_VITE_CONFIG.name}"
     assert declared is not None, f"No server.headers in {_VITE_CONFIG.name}"
     pairs = re.findall(r"'([^']+)': (?:\"([^\"]*)\"|'([^']*)')", declared.group(1))
-    assert {name: double or single for name, double, single in pairs} == {
+    vite_headers = {name: double or single for name, double, single in pairs}
+    assert vite_headers == EXPECTED_FRAME_REFUSAL
+    assert vite_headers == {
         "Content-Security-Policy": FRAME_REFUSAL_POLICY,
         "X-Frame-Options": FRAME_REFUSAL_OPTIONS,
     }
