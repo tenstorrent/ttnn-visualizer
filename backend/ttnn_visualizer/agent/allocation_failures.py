@@ -83,7 +83,10 @@ def _search_core_range(
     message: str, head: re.Pattern[str], tail: re.Pattern[str]
 ) -> Optional[Tuple[str, ...]]:
     """The groups `re.search` finds for `head(.+?)tail`, in linear time: as `.` stops
-    at a newline, a line's later heads can match only if its first one does."""
+    at a newline, a line's later heads can match only if its first one does.
+
+    Mirrored as `getCoreRangeMatch` in `src/functions/parseAllocationFailure.ts`.
+    """
     next_line = 0
     for found in head.finditer(message):
         if found.start() >= next_line:
