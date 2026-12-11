@@ -91,6 +91,9 @@ OTHER_MACHINE_REMEDY = (
 )
 # Peers each worker remembers refusing; only a peer's first refusal logs a warning.
 REFUSED_PEERS_REMEMBERED = 1024
+# First refusals each worker logs as warnings per window; the rest log at debug level.
+REFUSAL_WARNINGS_PER_WINDOW = 20
+REFUSAL_WARNING_WINDOW_SECONDS = 60
 
 # Methods a page could use to change something on a local install. A cross-site page
 # can send a "simple" POST (form or multipart) without a CORS preflight, so the
@@ -318,6 +321,48 @@ class _RecentPeers:
             return True
 
 
+class _RefusalLogLevels:
+    """The level each refusal logs at: a warning for a peer's first, within a cap.
+
+    A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+    """
+
+    def __init__(
+        self,
+        peers_remembered: int,
+        warnings_per_window: int,
+        window_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._recent_peers = _RecentPeers(peers_remembered)
+        self._warnings_per_window = warnings_per_window
+        self._window_seconds = window_seconds
+        self._clock = clock
+        self._window_ends = float("-inf")
+        self._first_refusals = 0
+        self._lock = threading.Lock()
+
+    def level_for(self, peer: Optional[str]) -> int:
+        """Remember *peer* and give its refusal's level, warning once past the cap."""
+        if not self._recent_peers.is_new(peer):
+            return logging.DEBUG
+        with self._lock:
+            now = self._clock()
+            if now >= self._window_ends:
+                self._window_ends = now + self._window_seconds
+                self._first_refusals = 0
+            self._first_refusals += 1
+            past_cap = self._first_refusals - self._warnings_per_window
+        if past_cap == 1:
+            logger.warning(
+                "Refused %d new peers within %d s; further refusals log at debug "
+                "level until that window ends",
+                self._warnings_per_window,
+                self._window_seconds,
+            )
+        return logging.WARNING if past_cap <= 0 else logging.DEBUG
+
+
 def _refuse_other_machines(app: flask.Flask) -> None:
     """Refuse every request that reaches a local-mode app from another machine.
 
@@ -325,7 +370,11 @@ def _refuse_other_machines(app: flask.Flask) -> None:
     (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
     """
     wsgi_app = app.wsgi_app
-    refused_peers = _RecentPeers(REFUSED_PEERS_REMEMBERED)
+    refusal_log_levels = _RefusalLogLevels(
+        REFUSED_PEERS_REMEMBERED,
+        REFUSAL_WARNINGS_PER_WINDOW,
+        REFUSAL_WARNING_WINDOW_SECONDS,
+    )
 
     def serve_this_machine_only(environ, start_response):
         # Read per request, like the cross-site check: tests flip it after creation.
@@ -335,10 +384,9 @@ def _refuse_other_machines(app: flask.Flask) -> None:
         if is_loopback_peer(peer):
             return wsgi_app(environ, start_response)
 
-        # A scan would log every request, so only a peer's first refusal is a warning.
-        log = logger.warning if refused_peers.is_new(peer) else logger.debug
         # %r escapes control characters, so a crafted path can't forge a log line.
-        log(
+        logger.log(
+            refusal_log_levels.level_for(peer),
             "Refused %r %r from %r: %s. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),

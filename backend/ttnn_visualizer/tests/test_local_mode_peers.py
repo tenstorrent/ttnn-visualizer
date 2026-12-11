@@ -26,7 +26,9 @@ from gunicorn.http.wsgi import create as gunicorn_wsgi_environ
 from ttnn_visualizer.app import (
     OTHER_MACHINE_REFUSAL,
     OTHER_MACHINE_REMEDY,
+    REFUSAL_WARNINGS_PER_WINDOW,
     _RecentPeers,
+    _RefusalLogLevels,
     create_app,
 )
 from ttnn_visualizer.exceptions import error_payload
@@ -242,6 +244,78 @@ def test_a_peer_warns_once_then_logs_at_debug(local_app, client, caplog):
         (logging.DEBUG, "192.0.2.10"),
         (logging.WARNING, "192.0.2.11"),
     ]
+
+
+def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
+    local_app, client, caplog
+):
+    # Each address in an IPv6 /64 is a new peer; the requests take well under a window.
+    cap = REFUSAL_WARNINGS_PER_WINDOW
+    peers = [f"2001:db8::{n:x}" for n in range(1, cap + 3)]
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in peers:
+            assert _is_refused(_get_from(client, peer, "/api/up"))
+
+    refusals = [
+        (record.levelno, record.args[2])
+        for record in caplog.records
+        if OTHER_MACHINE_REFUSAL in record.getMessage()
+    ]
+    notices = [
+        record.levelno
+        for record in caplog.records
+        if "further refusals log at debug level" in record.getMessage()
+    ]
+    assert refusals == [(logging.WARNING, peer) for peer in peers[:cap]] + [
+        (logging.DEBUG, peer) for peer in peers[cap:]
+    ]
+    assert notices == [logging.WARNING]
+
+
+def test_the_warning_cap_resets_each_window():
+    now = [0.0]
+    levels = _RefusalLogLevels(
+        peers_remembered=16,
+        warnings_per_window=2,
+        window_seconds=60,
+        clock=lambda: now[0],
+    )
+
+    first_window = [levels.level_for(peer) for peer in ["a", "b", "c"]]
+    now[0] = 59.9
+    first_window.append(levels.level_for("d"))
+    now[0] = 60.0
+    # A peer's repeat refusal doesn't count against the cap.
+    second_window = [levels.level_for(peer) for peer in ["e", "e", "f", "g"]]
+
+    warning, debug = logging.WARNING, logging.DEBUG
+    assert first_window == [warning, warning, debug, debug]
+    assert second_window == [warning, debug, warning, debug]
+
+
+def test_passing_the_cap_warns_once_per_window(caplog):
+    now = [0.0]
+    levels = _RefusalLogLevels(
+        peers_remembered=16,
+        warnings_per_window=1,
+        window_seconds=60,
+        clock=lambda: now[0],
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["a", "b", "c"]:
+            levels.level_for(peer)
+        now[0] = 60.0
+        for peer in ["d", "e", "f"]:
+            levels.level_for(peer)
+
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (
+            logging.WARNING,
+            "Refused 1 new peers within 60 s; further refusals log at debug level "
+            "until that window ends",
+        )
+    ] * 2
 
 
 def test_recent_peers_forgets_the_least_recently_seen():
