@@ -343,16 +343,28 @@ class _RefusalLogLevels:
         self._lock = threading.Lock()
 
     def level_for(self, peer: Optional[str]) -> int:
-        """Remember *peer* and give its refusal's level, warning once past the cap."""
+        """Remember *peer* and give its refusal's level, warning once past the cap.
+
+        The first new peer of a window also warns how many the last window held back.
+        """
         if not self._recent_peers.is_new(peer):
             return logging.DEBUG
         with self._lock:
             now = self._clock()
+            held_back = 0
             if now >= self._window_ends:
+                held_back = max(self._first_refusals - self._warnings_per_window, 0)
                 self._window_ends = now + self._window_seconds
                 self._first_refusals = 0
             self._first_refusals += 1
             past_cap = self._first_refusals - self._warnings_per_window
+        if held_back:
+            logger.warning(
+                "Refused %d more new peers in the previous %g s window; those "
+                "refusals logged at debug level",
+                held_back,
+                self._window_seconds,
+            )
         if past_cap == 1:
             logger.warning(
                 "Refused %d new peers within %g s; further refusals log at debug "

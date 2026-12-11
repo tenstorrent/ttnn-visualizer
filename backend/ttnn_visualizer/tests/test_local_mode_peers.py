@@ -317,13 +317,43 @@ def test_passing_the_cap_warns_once_per_window(caplog):
         for peer in ["d", "e", "f"]:
             levels.level_for(peer)
 
-    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+    assert [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if "further refusals" in record.getMessage()
+    ] == [
         (
             logging.WARNING,
             "Refused 1 new peers within 60 s; further refusals log at debug level "
             "until that window ends",
         )
     ] * 2
+
+
+def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
+    levels, now = _levels_with_clock(warnings_per_window=1)
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["a", "b", "c"]:
+            levels.level_for(peer)
+        now[0] = 60.0
+        # Only a new peer rolls the window over, and the second window holds none back.
+        for peer in ["b", "d"]:
+            levels.level_for(peer)
+        now[0] = 120.0
+        levels.level_for("e")
+
+    assert [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if "in the previous" in record.getMessage()
+    ] == [
+        (
+            logging.WARNING,
+            "Refused 2 more new peers in the previous 60 s window; those refusals "
+            "logged at debug level",
+        )
+    ]
 
 
 def test_a_fractional_window_is_logged_as_given(caplog):
