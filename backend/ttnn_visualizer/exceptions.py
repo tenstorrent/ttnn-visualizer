@@ -18,13 +18,14 @@ if TYPE_CHECKING:
     from ttnn_visualizer.models import HostKeyStatus
 
 
-def error_response(
+def error_payload(
     status: HTTPStatus,
     message: Optional[str] = None,
     detail: Optional[str] = None,
     sync_method: Optional[str] = None,
     reason: Optional[str] = None,
-):
+) -> dict[str, str]:
+    """The body of an error response, for callers that can't use ``jsonify`` too."""
     payload = {"error": message or status.phrase}
     if detail:
         payload["detail"] = detail
@@ -33,7 +34,17 @@ def error_response(
     if reason:
         # A stable code the frontend can match, where `error` is for people.
         payload["reason"] = reason
-    return jsonify(payload), status
+    return payload
+
+
+def error_response(
+    status: HTTPStatus,
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    sync_method: Optional[str] = None,
+    reason: Optional[str] = None,
+):
+    return jsonify(error_payload(status, message, detail, sync_method, reason)), status
 
 
 def response_bad_request(message: Optional[str] = None, detail: Optional[str] = None):

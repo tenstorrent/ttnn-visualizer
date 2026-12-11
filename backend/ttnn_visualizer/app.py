@@ -48,6 +48,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     ReportNotLoadedException,
+    error_payload,
     response_forbidden,
 )
 from ttnn_visualizer.instances import create_instance_from_local_paths
@@ -345,14 +346,13 @@ def _refuse_other_machines(app: flask.Flask) -> None:
             OTHER_MACHINE_REFUSAL,
             OTHER_MACHINE_REMEDY,
         )
-        # error_response's shape by hand: jsonify, and so response_forbidden, needs an
-        # app context, which WSGI middleware runs outside of.
+        # jsonify, and so response_forbidden, needs an app context, which WSGI
+        # middleware runs outside of.
+        body = error_payload(
+            HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY
+        )
         response = flask.Response(
-            json.dumps(
-                {"error": OTHER_MACHINE_REFUSAL, "detail": OTHER_MACHINE_REMEDY}
-            ),
-            status=HTTPStatus.FORBIDDEN,
-            mimetype="application/json",
+            json.dumps(body), status=HTTPStatus.FORBIDDEN, mimetype="application/json"
         )
         return response(environ, start_response)
 

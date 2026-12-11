@@ -23,7 +23,13 @@ import pytest
 from gunicorn.config import Config as GunicornConfig
 from gunicorn.http import RequestParser
 from gunicorn.http.wsgi import create as gunicorn_wsgi_environ
-from ttnn_visualizer.app import OTHER_MACHINE_REFUSAL, _RecentPeers, create_app
+from ttnn_visualizer.app import (
+    OTHER_MACHINE_REFUSAL,
+    OTHER_MACHINE_REMEDY,
+    _RecentPeers,
+    create_app,
+)
+from ttnn_visualizer.exceptions import error_payload
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from werkzeug.test import run_wsgi_app
@@ -150,6 +156,19 @@ def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
     assert _is_refused(response)
     assert "SERVER_MODE=true" in response.get_json()["detail"]
     assert "SERVER_MODE=true" in caplog.text
+
+
+def test_the_refusal_body_is_the_shared_error_payload(local_app, client):
+    response = _get_from(client, "192.0.2.10", "/api/up")
+
+    assert response.mimetype == "application/json"
+    assert response.get_json() == error_payload(
+        HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY
+    )
+    assert response.get_json() == {
+        "error": OTHER_MACHINE_REFUSAL,
+        "detail": OTHER_MACHINE_REMEDY,
+    }
 
 
 def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog):
