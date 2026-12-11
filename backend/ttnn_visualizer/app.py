@@ -94,6 +94,12 @@ CROSS_SITE_WRITE_REMEDY = (
     f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
     "if it should be allowed to write."
 )
+# Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
+# write check. X-Frame-Options still holds where a response sets a CSP of its own.
+FRAME_REFUSAL_HEADERS = {
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+}
 
 
 def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
@@ -183,6 +189,19 @@ def _refuse_cross_site_writes(app: flask.Flask) -> None:
         return response_forbidden(
             CROSS_SITE_WRITE_REFUSAL, detail=CROSS_SITE_WRITE_REMEDY
         )
+
+
+def _refuse_framing(app: flask.Flask) -> None:
+    """Forbid every page from framing any response, local and hosted alike.
+
+    App-wide rather than in ``catch_all``: Flask's static view serves ``index.html`` too.
+    """
+
+    @app.after_request
+    def refuse_framing(response: flask.Response) -> flask.Response:
+        for name, value in FRAME_REFUSAL_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
 
 def _get_client_username(server_mode: bool) -> str | None:
@@ -416,6 +435,7 @@ def middleware(app: flask.Flask):
     :return: None
     """
     _refuse_cross_site_writes(app)
+    _refuse_framing(app)
 
     @app.errorhandler(DatabaseFileNotFoundException)
     @app.errorhandler(ReportNotLoadedException)
