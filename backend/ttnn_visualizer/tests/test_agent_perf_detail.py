@@ -1201,22 +1201,28 @@ class TestByteOrderMark:
         assert columns == perf_csv_columns(registry.get(str(plain["handle"])))
 
     @pytest.mark.parametrize("start", MARKED_STARTS)
-    def test_a_byte_order_mark_moves_no_row_the_tools_read(self, tmp_path, start):
-        """Each row's counters and tensor signature stay at the position its report id
-        names. #2473"""
+    def test_a_byte_order_mark_moves_no_rows_counters(self, tmp_path, start):
+        """Each row's counters stay at the position its report id names. #2473"""
         registry, loaded = self._plain_and_marked(tmp_path, start)
-        handles = [str(answer["handle"]) for answer in loaded]
 
         plain_table, marked_table = (
-            tools.counter_table(registry, handle) for handle in handles
-        )
-        plain_signatures, marked_signatures = (
-            tools._op_signatures(registry, handle) for handle in handles
+            tools.counter_table(registry, str(answer["handle"])) for answer in loaded
         )
 
         assert marked_table.header == plain_table.header
         assert marked_table.row_count == plain_table.row_count == len(signposted_rows())
         assert self._table_cells(marked_table) == self._table_cells(plain_table)
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_moves_no_rows_op_signature(self, tmp_path, start):
+        """Each row's op signature stays at the position its report id names. #2473"""
+        registry, loaded = self._plain_and_marked(tmp_path, start)
+
+        plain_signatures, marked_signatures = (
+            tools._op_signatures(registry, str(answer["handle"])) for answer in loaded
+        )
+
+        assert len(marked_signatures.by_position) == len(signposted_rows())
         assert marked_signatures == plain_signatures
 
 

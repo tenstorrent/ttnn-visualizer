@@ -2,7 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""The smoke performance capture, and the signposted copy of it the range tests share.
+"""The smoke performance capture, the signposted copy of it the range tests share, and
+the byte-order-mark starts and marked-copy writer the mark tests share.
 
 Anchored on this file rather than the working directory, so a test run from
 anywhere but the repo root fails or skips for a reason rather than skipping

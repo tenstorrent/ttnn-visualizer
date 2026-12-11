@@ -3074,8 +3074,8 @@ def _generate_performance_report(
     source: FileSource, options: _PerformanceReportOptions
 ) -> Dict:
     csv_path = Path(source.path)
-    # With universal newlines, as `read_text` read it, so every cell reads as it did
-    # when the whole text was held. #2333
+    # With universal newlines, as `read_text` read it, so a cell's line breaks read as
+    # they did when the whole text was held. #2333
     with open_perf_csv(csv_path, newline=None) as csv_file:
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two

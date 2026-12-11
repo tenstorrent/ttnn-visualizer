@@ -7,6 +7,7 @@ and its stalls per thread (#2372)."""
 
 import codecs
 import csv
+import io
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
@@ -269,10 +270,11 @@ def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start)
     assert past.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path):
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path, start):
     """Decoded as every other read of the CSV decodes it. #2473"""
     plain = write_ops_perf(tmp_path / "plain", smoke_rows())
-    marked = write_marked_copy(plain, tmp_path / "marked", codecs.BOM_UTF8)
+    marked = write_marked_copy(plain, tmp_path / "marked", start)
 
     responses = [
         client.get(RAW_CSV_ROUTE, query_string={"instanceId": _mount(app, path.parent)})
@@ -281,7 +283,7 @@ def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path):
 
     assert [response.status_code for response in responses] == [HTTPStatus.OK] * 2
     assert not responses[1].data.startswith(codecs.BOM_UTF8)
-    assert responses[1].data == responses[0].data
+    assert responses[1].data == start.removeprefix(codecs.BOM_UTF8) + responses[0].data
 
 
 def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch):
@@ -294,16 +296,21 @@ def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch)
     builtin_open = open
 
     def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
-        if "b" not in mode and encoding is None:
+        if "b" not in mode and encoding in (None, "locale"):
             encoding = "cp1252"
         return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
 
     # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
     # that would not reach it.
     monkeypatch.setattr("builtins.open", open_on_cp1252)
+    monkeypatch.setattr("io.open", open_on_cp1252)
+    # 3.10's `Path.open` calls the `io.open` its accessor bound at import, so the
+    # encoding it asks `io.text_encoding` for is patched instead.
+    monkeypatch.setattr("io.text_encoding", lambda encoding, *_: encoding or "cp1252")
 
-    with open(csv_path) as misread:
-        assert misread.read() == text.encode("utf-8").decode("cp1252")
+    for open_text in (open, io.open, Path.open):
+        with open_text(csv_path) as misread:
+            assert misread.read() == text.encode("utf-8").decode("cp1252")
     assert OpsPerformanceQueries.get_raw_csv(instance) == text
 
 
