@@ -173,13 +173,13 @@ def _cap_notices(caplog):
     ]
 
 
-def _levels_with_clock(warnings_per_window):
+def _levels_with_clock(warnings_per_window, window_seconds=60.0):
     """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
     levels = _RefusalLogLevels(
         peers_remembered=16,
         warnings_per_window=warnings_per_window,
-        window_seconds=60,
+        window_seconds=window_seconds,
         clock=lambda: now[0],
     )
     return levels, now
@@ -324,6 +324,16 @@ def test_passing_the_cap_warns_once_per_window(caplog):
             "until that window ends",
         )
     ] * 2
+
+
+def test_a_fractional_window_is_logged_as_given(caplog):
+    levels, _ = _levels_with_clock(warnings_per_window=1, window_seconds=0.5)
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["a", "b"]:
+            levels.level_for(peer)
+
+    assert "Refused 1 new peers within 0.5 s;" in caplog.text
 
 
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
