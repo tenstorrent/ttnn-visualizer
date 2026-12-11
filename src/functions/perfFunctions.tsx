@@ -582,7 +582,8 @@ const finiteOrZero = (value: number | null): number => (value !== null && Number
  * An op-to-op gap as a total counts it. A partitioned capture keeps a negative gap where an op
  * started before its predecessor finished; that is overlap, not time between ops, so like
  * tt-perf-report's `visible_gap` a total counts it as 0 (#2655). Mirrored as
- * `counted_op_to_op_gap` in `backend/ttnn_visualizer/agent/tools.py`.
+ * `_counted_op_to_op_gap` in `backend/ttnn_visualizer/agent/tools.py`, which returns None for a
+ * blank instead, so `diff_reports` can tell a group with no gap from one with a gap of 0.
  */
 export const countedOpToOpGap = (gap: number | null): number =>
     gap !== null && Number.isFinite(gap) && gap > 0 ? gap : 0;

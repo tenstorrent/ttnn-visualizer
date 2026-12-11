@@ -339,6 +339,23 @@ class TestThresholds:
         (change,) = result["changes"]
         assert change["delta"] == -4.0
 
+    def test_a_blank_gap_leaves_the_group_unmeasured_rather_than_at_zero(
+        self, tmp_path
+    ):
+        """A negative gap counts as 0, but a blank one is no figure at all. #2655"""
+        before = [_row(op_code="Matmul", op_to_op_gap="")]
+        after = [_row(op_code="Matmul", op_to_op_gap="5.0")]
+
+        result = _diff(
+            _registry(tmp_path),
+            {"report-1": before, "report-2": after},
+            by="op_to_op_gap",
+        )
+
+        assert result["changes"] == []
+        assert [group["op_code"] for group in result["unmeasured"]] == ["Matmul"]
+        assert result["unmeasured"][0]["measured_before"] == 0
+
     def test_total_percent_is_floored_in_percentage_points(self, tmp_path):
         before = [_row(op_code="Matmul", total_percent="2.0")]
         after = [_row(op_code="Matmul", total_percent="2.15")]

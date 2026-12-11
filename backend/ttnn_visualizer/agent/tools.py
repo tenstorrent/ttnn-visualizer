@@ -186,23 +186,25 @@ def countable_device_time(row: Dict) -> Optional[float]:
     return value if value is not None and value > 0 else None
 
 
-def counted_op_to_op_gap(row: Dict) -> Optional[float]:
+def _counted_op_to_op_gap(row: Dict) -> Optional[float]:
     """A row's op-to-op gap as a total counts it, or None where it is blank.
 
     A partitioned capture keeps a negative gap where an op started before its
     predecessor finished. That is overlap, not time between ops, so like
     tt-perf-report's `visible_gap` a total counts it as 0 (#2655). Mirrors
-    `countedOpToOpGap` in `src/functions/perfFunctions.tsx`.
+    `countedOpToOpGap` in `src/functions/perfFunctions.tsx`, except on a blank:
+    None here, so `diff_reports` lists a group with no gap as unmeasured rather
+    than as a move from 0; the app's 0 only ever adds to a sum.
     """
     value = metric_number(row, "op_to_op_gap")
     return None if value is None else max(value, 0.0)
 
 
-def summed_metric(row: Dict, metric: str) -> Optional[float]:
+def _summed_metric(row: Dict, metric: str) -> Optional[float]:
     """A row's metric as a report-level total adds it: `metric_number`, except that a
-    negative op-to-op gap counts as 0 (`counted_op_to_op_gap`)."""
+    negative op-to-op gap counts as 0 (`_counted_op_to_op_gap`)."""
     if metric == "op_to_op_gap":
-        return counted_op_to_op_gap(row)
+        return _counted_op_to_op_gap(row)
     return metric_number(row, metric)
 
 
@@ -864,7 +866,7 @@ def top_ops(
     valued.sort(key=lambda entry: entry[0], reverse=True)
     ranked = [row for _, row in valued[:count]]
 
-    total: float = sum(summed_metric(row, by) or 0.0 for _, row in valued)
+    total: float = sum(_summed_metric(row, by) or 0.0 for _, row in valued)
     empty = empty_detail_fields(registry, handle, groups)
     flag_inputs = read_flag_inputs(registry, handle, groups)
     ignored = bool(report.get("signpost_range_ignored"))
@@ -1280,7 +1282,7 @@ def _diff_totals(
         return report_diff.capture_totals(
             rows,
             _DIFF_METRICS,
-            summed_metric,
+            _summed_metric,
             key_of,
             frozenset(_sub_devices(rows)),
             bool(report.get(_DEGRADED_KEY)),
@@ -2366,7 +2368,7 @@ class _Share:
     def add_row(self, row: Dict) -> None:
         self.count += 1
         self.device_time += countable_device_time(row) or 0.0
-        self.op_to_op_gap += counted_op_to_op_gap(row) or 0.0
+        self.op_to_op_gap += _counted_op_to_op_gap(row) or 0.0
         self.total_percent += metric_number(row, "total_percent") or 0.0
 
     def add(self, other: "_Share") -> None:

@@ -4491,6 +4491,23 @@ class TestProjectRow:
         assert projected["op_category"] is None
 
 
+class TestCountedOpToOpGap:
+    """A gap as a total counts it: tt-perf-report's `visible_gap`, and the app's
+    `countedOpToOpGap`, except that a blank is None here. #2655"""
+
+    @pytest.mark.parametrize("gap", ["", None, "abc", "nan"])
+    def test_a_blank_or_unreadable_gap_is_none_so_a_diff_can_call_it_unmeasured(
+        self, gap
+    ):
+        assert tools._counted_op_to_op_gap({"op_to_op_gap": gap}) is None
+
+    @pytest.mark.parametrize("gap, counted", [("-3", 0.0), ("0", 0.0), ("2.5", 2.5)])
+    def test_a_negative_gap_counts_as_zero_and_a_positive_one_as_itself(
+        self, gap, counted
+    ):
+        assert tools._counted_op_to_op_gap({"op_to_op_gap": gap}) == counted
+
+
 class TestCountableDeviceTime:
     """Restates `isCountableDeviceTime`'s cases (`tests/durationBuckets.spec.ts`), on
     the cell as `enrichRowData` reads it with `parseFloat`: a share counted any other
