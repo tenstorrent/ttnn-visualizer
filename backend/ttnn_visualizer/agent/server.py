@@ -1008,10 +1008,12 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
             "title": "Likely DRAM fallbacks",
             "description": (
                 "Operations that likely fell back from L1 to DRAM, in operation "
-                "order. Inferred, since tt-metal records no fallback: either the "
+                "order. Inferred, since tt-metal records no fallback: the "
                 "operation's memory config arguments asked for L1 and its outputs "
                 "landed in DRAM, or it ran just after a same-named operation failed "
-                "to allocate L1. Reads every operation's arguments and tensors."
+                "to allocate L1, or it is a ttnn.split given no memory config whose "
+                "L1 input should have kept its outputs in L1. Reads every "
+                "operation's arguments and tensors."
             ),
             "schema": _HANDLE_LIMIT_RANK_SCHEMA,
             "handler": lambda arguments: app_links.with_operation_link_template(
