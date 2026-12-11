@@ -20,6 +20,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    gunicorn_bind_address,
     is_loopback_host,
     is_running_in_container,
     parse_bool,
@@ -649,7 +650,7 @@ class DefaultConfig(object):
 
     ALLOWED_ORIGINS = _AllowedOrigins()
 
-    GUNICORN_BIND = f"{HOST}:{PORT}"
+    GUNICORN_BIND = gunicorn_bind_address(HOST, PORT)
     GUNICORN_APP_MODULE = os.getenv(
         "GUNICORN_APP_MODULE", "ttnn_visualizer.app:create_app()"
     )
@@ -793,7 +794,7 @@ class DefaultConfig(object):
         db_file_path = str(Path(self.APP_DATA_DIRECTORY) / f"ttnn_{self.DB_VERSION}.db")
         self.SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_file_path}"
 
-        self.GUNICORN_BIND = f"{self.HOST}:{self.PORT}"
+        self.GUNICORN_BIND = gunicorn_bind_address(self.HOST, self.PORT)
         self.SESSION_COOKIE_SECURE = self.SERVER_MODE
         self.MAX_CONTENT_LENGTH = get_effective_max_content_length(
             self.SERVER_MODE,

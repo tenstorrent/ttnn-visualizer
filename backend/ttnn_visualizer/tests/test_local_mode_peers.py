@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""A local-mode app serves this machine only, whichever server started it (#2621).
+
+``main()`` rebinds a wide ``HOST`` to loopback, but ``gunicorn`` run directly and
+``flask run`` listen wherever they are told, so the app refuses the peer instead. The
+test client calls the app the way those servers do, with ``REMOTE_ADDR`` as the peer.
+"""
+
+import logging
+import shutil
+import tempfile
+from http import HTTPStatus
+
+import flask
+import pytest
+from ttnn_visualizer.app import OTHER_MACHINE_REFUSAL, create_app
+from ttnn_visualizer.tests.fixture_settings import base_test_settings
+
+OTHER_MACHINES = ["192.0.2.10", "2001:db8::1", "::ffff:192.0.2.10", ""]
+THIS_MACHINE = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
+SOCKET_HANDSHAKE = {"EIO": "4", "transport": "polling"}
+
+
+@pytest.fixture
+def local_app(app):
+    app.config["SERVER_MODE"] = False
+    return app
+
+
+@pytest.fixture
+def proxied_local_app():
+    """Local mode without websockets, where ``ProxyFix`` rewrites ``remote_addr``."""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        app = create_app(
+            settings_override=base_test_settings(
+                tmpdir, SERVER_MODE=False, USE_WEBSOCKETS=False
+            )
+        )
+
+        @app.route("/remote-addr")
+        def remote_addr():
+            return flask.request.remote_addr or ""
+
+        yield app
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _get_from(client, peer, path, **kwargs):
+    return client.get(path, environ_base={"REMOTE_ADDR": peer}, **kwargs)
+
+
+def _is_refused(response):
+    body = response.get_json(silent=True) or {}
+    return (
+        response.status_code == HTTPStatus.FORBIDDEN
+        and body.get("error") == OTHER_MACHINE_REFUSAL
+    )
+
+
+@pytest.mark.parametrize("peer", OTHER_MACHINES)
+def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
+        response = _get_from(client, peer, "/api/up")
+
+    assert _is_refused(response)
+    assert "--server" in response.get_json()["detail"]
+    assert "--server" in caplog.text
+
+
+@pytest.mark.parametrize("peer", THIS_MACHINE)
+def test_local_mode_serves_this_machine(local_app, client, peer):
+    assert _get_from(client, peer, "/api/up").status_code == HTTPStatus.OK
+
+
+def test_server_mode_serves_another_machine(app, client):
+    assert app.config["SERVER_MODE"] is True
+
+    assert _get_from(client, "192.0.2.10", "/api/up").status_code == HTTPStatus.OK
+
+
+def test_local_mode_refuses_the_socket_handshake_to_another_machine(local_app, client):
+    # socket.io's middleware answers before Flask, out of a before_request hook's reach.
+    refused = _get_from(
+        client, "192.0.2.10", "/socket.io/", query_string=SOCKET_HANDSHAKE
+    )
+    opened = _get_from(
+        client, "127.0.0.1", "/socket.io/", query_string=SOCKET_HANDSHAKE
+    )
+
+    assert _is_refused(refused)
+    assert opened.status_code == HTTPStatus.OK
+
+
+def test_a_forwarded_header_cannot_pass_another_machine_off_as_this_one(
+    proxied_local_app,
+):
+    client = proxied_local_app.test_client()
+    forwarded = _get_from(
+        client,
+        "127.0.0.1",
+        "/remote-addr",
+        headers={"X-Forwarded-For": "192.0.2.10"},
+    )
+    spoofed = _get_from(
+        client,
+        "192.0.2.10",
+        "/remote-addr",
+        headers={"X-Forwarded-For": "127.0.0.1"},
+    )
+
+    # ProxyFix is in the chain, so the route sees the header rather than the peer.
+    assert forwarded.get_data(as_text=True) == "192.0.2.10"
+    assert _is_refused(spoofed)

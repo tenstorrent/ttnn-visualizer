@@ -72,6 +72,7 @@ from ttnn_visualizer.usage_metrics import (
 from ttnn_visualizer.utils import (
     find_gunicorn_path,
     is_flag_enabled,
+    is_loopback_peer,
     migrate_old_data_directory,
     str_to_bool,
 )
@@ -93,6 +94,10 @@ ALLOWED_ORIGINS_SETTING = "ALLOWED_ORIGINS"
 CROSS_SITE_WRITE_REMEDY = (
     f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
     "if it should be allowed to write."
+)
+OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
+OTHER_MACHINE_REMEDY = (
+    "Start the app with --server (and set SECRET_KEY) to serve the network."
 )
 
 
@@ -183,6 +188,39 @@ def _refuse_cross_site_writes(app: flask.Flask) -> None:
         return response_forbidden(
             CROSS_SITE_WRITE_REFUSAL, detail=CROSS_SITE_WRITE_REMEDY
         )
+
+
+def _refuse_other_machines(app: flask.Flask) -> None:
+    """Refuse every request that reaches a local-mode app from another machine.
+
+    Covers servers ``main()`` did not start, which bind wherever they were told
+    (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
+    """
+    wsgi_app = app.wsgi_app
+
+    def serve_this_machine_only(environ, start_response):
+        peer = environ.get("REMOTE_ADDR")
+        # Read per request, like the cross-site check: tests flip it after creation.
+        if is_flag_enabled(app.config["SERVER_MODE"]) or is_loopback_peer(peer):
+            return wsgi_app(environ, start_response)
+
+        logger.warning(
+            "Refused %s %s from %s: local mode serves this machine only. Pass --server "
+            "(and set SECRET_KEY) to serve the network.",
+            environ.get("REQUEST_METHOD"),
+            environ.get("PATH_INFO"),
+            peer,
+        )
+        response = flask.Response(
+            json.dumps(
+                {"error": OTHER_MACHINE_REFUSAL, "detail": OTHER_MACHINE_REMEDY}
+            ),
+            status=HTTPStatus.FORBIDDEN,
+            mimetype="application/json",
+        )
+        return response(environ, start_response)
+
+    app.wsgi_app = serve_this_machine_only
 
 
 def _get_client_username(server_mode: bool) -> str | None:
@@ -329,6 +367,9 @@ def create_app(settings_override=None):
     app.register_blueprint(api, url_prefix=f"{app.config['BASE_PATH']}api")
 
     extensions(app)
+    # Outermost, so socket.io is covered and REMOTE_ADDR is still the TCP peer that
+    # ProxyFix would otherwise rewrite from X-Forwarded-For.
+    _refuse_other_machines(app)
 
     if flask_env == "production":
 

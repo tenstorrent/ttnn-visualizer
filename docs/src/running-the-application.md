@@ -59,7 +59,9 @@ ssh -L 8000:localhost:8000 <remote-machine>
 then open [http://localhost:8000](http://localhost:8000) locally. Without `--server` the
 visualizer runs in local mode, which serves that machine's files without authentication, so
 it only ever listens on the machine's loopback interface: a `--host` or `HOST` naming any
-other address is replaced with `localhost`, and a warning says so. When working directly
+other address is replaced with `localhost`, and a warning says so. A local-mode server started
+some other way, such as `gunicorn` or `flask run` on a wider address, answers every request
+from another machine with a 403. When working directly
 with the TT-Metal home directory, the remote sync and upload features are disabled, and you
 can see the reports generated on that machine only.
 

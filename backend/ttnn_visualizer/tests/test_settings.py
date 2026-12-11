@@ -12,14 +12,18 @@ truthy string ``"false"`` inverts a security setting.
 """
 
 import ast
+import ipaddress
 import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from gunicorn.config import Config as GunicornConfig
+from gunicorn.sock import close_sockets, create_sockets
 from ttnn_visualizer import app as app_module
 from ttnn_visualizer import event_logging
 from ttnn_visualizer.app import _print_environment, create_app
@@ -59,6 +63,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    is_loopback_host,
     parse_bool,
 )
 
@@ -1553,6 +1558,96 @@ def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
 
     assert config.HOST == host
     assert "--server" not in caplog.text
+
+
+# Every host ``is_loopback_host`` keeps. The zero-led spellings of ``::1`` used to reach
+# gunicorn unbracketed, which it read as host ``0`` (every interface) on port 0 (#2621).
+KEPT_LOOPBACK_HOSTS = [
+    "localhost",
+    "LOCALHOST",
+    "127.0.0.1",
+    "127.0.0.2",
+    "::1",
+    "0:0::1",
+    "0:0:0:0:0:0:0:1",
+    "0000:0000::1",
+]
+
+
+def _local_mode_config(monkeypatch, host, port):
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", host)
+    monkeypatch.setenv("PORT", port)
+
+    config = DevelopmentConfig()
+    config.override_with_env_variables()
+    return config
+
+
+def _gunicorn_bind(bind):
+    """Gunicorn's own settings for ``-b <bind>``, which ``main()`` passes it."""
+    gunicorn_config = GunicornConfig()
+    gunicorn_config.set("bind", [bind])
+    return gunicorn_config
+
+
+def _ipv6_loopback_available():
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("host", KEPT_LOOPBACK_HOSTS)
+def test_gunicorn_binds_loopback_for_every_host_local_mode_keeps(monkeypatch, host):
+    config = _local_mode_config(monkeypatch, host, "8000")
+
+    ((bound_host, bound_port),) = _gunicorn_bind(config.GUNICORN_BIND).address
+
+    assert config.HOST == host
+    assert is_loopback_host(bound_host), config.GUNICORN_BIND
+    assert bound_port == 8000
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1", "0:0::1"])
+def test_gunicorn_listens_on_loopback_for_a_kept_host(monkeypatch, host):
+    if ":" in host and not _ipv6_loopback_available():
+        pytest.skip("this machine has no IPv6 loopback")
+
+    gunicorn_config = _gunicorn_bind(
+        _local_mode_config(monkeypatch, host, "0").GUNICORN_BIND
+    )
+    # Checked before binding, so a regression fails here instead of opening a wide port.
+    ((bound_host, _),) = gunicorn_config.address
+    assert is_loopback_host(bound_host)
+
+    listeners = create_sockets(gunicorn_config, logging.getLogger("gunicorn.error"))
+    try:
+        (listener,) = listeners
+        assert ipaddress.ip_address(listener.getsockname()[0]).is_loopback
+    finally:
+        close_sockets(listeners, unlink=False)
+
+
+def test_the_cli_hands_gunicorn_a_bracketed_ipv6_host(monkeypatch):
+    from argparse import Namespace
+
+    from ttnn_visualizer.app import _config_after_cli_env
+    from ttnn_visualizer.settings import Config
+
+    monkeypatch.setattr(Config, "_instance", None)
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", "localhost")
+    monkeypatch.setenv("PORT", "8000")
+
+    args = Namespace(host="0:0::1", server=False, port=None)
+    config = _config_after_cli_env(args)
+
+    assert config.SERVER_MODE is False
+    assert config.GUNICORN_BIND == "[0:0::1]:8000"
 
 
 def test_an_explicit_host_without_server_still_binds_loopback(monkeypatch):

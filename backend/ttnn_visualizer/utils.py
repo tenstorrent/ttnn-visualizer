@@ -971,6 +971,36 @@ def is_loopback_host(hostname: Optional[str]) -> bool:
         return False
 
 
+def is_loopback_peer(address: Optional[str]) -> bool:
+    """Whether a connection's peer address, as a WSGI server reports it, is this machine.
+
+    Addresses only, never names; an IPv4-mapped address counts as the IPv4 one it carries,
+    which is how a dual-stack listener reports a client on 127.0.0.1.
+    """
+    if not address:
+        return False
+    try:
+        peer = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped is not None:
+        return peer.ipv4_mapped.is_loopback
+    return peer.is_loopback
+
+
+def gunicorn_bind_address(host: str, port: str) -> str:
+    """``host:port`` as gunicorn's ``--bind`` reads it, with an IPv6 literal bracketed.
+
+    Gunicorn splits an unbracketed value at its colons, so ``0:0::1:8000`` binds ``0``,
+    every IPv4 interface, on a random port.
+    """
+    try:
+        is_ipv6 = ipaddress.ip_address(host).version == 6
+    except ValueError:
+        is_ipv6 = False
+    return f"[{host}]:{port}" if is_ipv6 else f"{host}:{port}"
+
+
 def is_running_in_container():
     """
     Detect if running inside a container (Docker, Podman, Kubernetes, etc.).
