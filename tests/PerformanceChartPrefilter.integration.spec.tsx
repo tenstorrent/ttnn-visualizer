@@ -272,6 +272,9 @@ describe('Performance chart prefilter integration', () => {
             expect(screen.getByRole('tab', { name: 'Table', selected: true })).toBeInTheDocument();
         });
 
+        // The control that was activated unmounts with the Charts panel, so focus must land somewhere named
+        expect(screen.getByRole('tab', { name: 'Table', selected: true })).toHaveFocus();
+
         const table = screen.getByRole('table');
         expect(within(table).getAllByText('Conv2d').length).toBeGreaterThan(0);
         expect(within(table).queryByText('Matmul')).not.toBeInTheDocument();
@@ -313,6 +316,9 @@ describe('Performance chart prefilter integration', () => {
         await waitFor(() => {
             expect(screen.getByRole('tab', { name: 'Table', selected: true })).toBeInTheDocument();
         });
+
+        // The control that was activated unmounts with the Charts panel, so focus must land somewhere named
+        expect(screen.getByRole('tab', { name: 'Table', selected: true })).toHaveFocus();
 
         const table = screen.getByRole('table');
         expect(within(table).getAllByText('Matmul').length).toBeGreaterThan(0);

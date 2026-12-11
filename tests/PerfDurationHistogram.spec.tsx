@@ -679,10 +679,13 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
     ])('adds a bucket with shift+%s and stays on the charts tab', (_name, key) => {
         renderHistogram([1]);
 
+        getBucketButtons()[1].focus();
         pressKey(getBucketButtons()[1], key, true);
 
         expect(getPressedFlags()).toEqual([true, true]);
         expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+        // Staying on the Charts tab, the control keeps focus for the next bucket
+        expect(getBucketButtons()[1]).toHaveFocus();
     });
 
     it('replaces the selection and moves to the table tab with an unshifted Enter', () => {
