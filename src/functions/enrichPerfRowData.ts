@@ -114,6 +114,7 @@ export const enrichRowData = (
             available_cores: parseNullableInteger(row.available_cores),
             op_category: parseEnumValue(OPERATION_CATEGORY_VALUES, row.op_category),
             bound_analysis: parseEnumValue(BOUND_ANALYSIS_VALUES, row.bound_analysis),
+            overlap: row.overlap ? parseFloat(row.overlap) : null,
             dram: row.dram ? parseFloat(row.dram) : null,
             dram_percent: row.dram_percent ? parseFloat(row.dram_percent) : null,
             flops: row.flops ? parseFloat(row.flops) : null,

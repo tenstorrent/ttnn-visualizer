@@ -30,6 +30,7 @@ const PLACEHOLDER: TypedPerfTableRow = {
     available_cores: null,
     op_category: null,
     bound_analysis: null,
+    overlap: null,
     device_fw_start_cycle: null,
     device_fw_end_cycle: null,
     metal_trace_id: null,
