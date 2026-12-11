@@ -51,6 +51,16 @@ _CLASH_TAIL = (
     ". L1 buffer allocated at 600256 and static circular buffer region ends at 621824"
 )
 _CORE_RANGE = "[(x=0,y=0) - (x=7,y=7)]"
+_CLASH_FAILURE = {
+    "kind": AllocationFailureKind.CIRCULAR_BUFFERS_CLASH.value,
+    "core_range": _CORE_RANGE,
+    "l1_buffer_address": 600256,
+    "circular_buffer_region_end": 621824,
+}
+_HEADS_AND_TAILS = [
+    pytest.param(_BEYOND_L1_HEAD, _BEYOND_L1_TAIL, id="beyond L1"),
+    pytest.param(_CLASH_HEAD, _CLASH_TAIL, id="clash"),
+]
 
 # Heads, tails and their pieces, with `\n`, which `.` stops at, `\r` and U+2028, which only
 # JavaScript's `.` stops at, and a digit only Python's `\d` reads.
@@ -143,49 +153,49 @@ class TestCircularBufferPatterns:
             None,
         }
 
+    @pytest.mark.parametrize(("head", "tail"), _HEADS_AND_TAILS)
     @pytest.mark.parametrize(
-        ("message", "core_range"),
+        ("message_template", "core_range_template"),
         [
             pytest.param(
-                f"{_BEYOND_L1_HEAD}a {_BEYOND_L1_HEAD}b{_BEYOND_L1_TAIL}",
-                f"a {_BEYOND_L1_HEAD}b",
+                "{head}a {head}b{tail}",
+                "a {head}b",
                 id="the first head holds the second in its core range",
             ),
             pytest.param(
-                f"{_BEYOND_L1_HEAD}a\n{_BEYOND_L1_HEAD}b{_BEYOND_L1_TAIL}",
+                "{head}a\n{head}b{tail}",
                 "b",
                 id="a line break ends the first head's core range",
             ),
             pytest.param(
-                f"{_BEYOND_L1_HEAD}a{_BEYOND_L1_TAIL}{_BEYOND_L1_TAIL}",
-                "a",
-                id="the first tail ends the core range",
+                "{head}a{tail}{tail}", "a", id="the first tail ends the core range"
             ),
             pytest.param(
-                f"{_BEYOND_L1_HEAD}{_BEYOND_L1_TAIL}{_BEYOND_L1_TAIL}",
-                _BEYOND_L1_TAIL,
-                id="a core range is never empty",
+                "{head}{tail}{tail}", "{tail}", id="a core range is never empty"
             ),
         ],
     )
     def test_a_core_range_ends_where_the_lazy_pattern_ended_it(
-        self, message, core_range
+        self, head, tail, message_template, core_range_template
     ):
-        failure = parse_allocation_failure(message)
-
-        assert _kind_and_groups(message) == _as_the_lazy_patterns_read(message)
-        assert failure is not None and failure["core_range"] == core_range
-
-    @pytest.mark.parametrize("terminator", ["\r", "\u2028", "\u2029"])
-    def test_only_a_newline_ends_a_core_range(self, terminator):
-        """Python's `.` reads these as ordinary characters, where JavaScript's stops, so the
-        app's copy reads this message's core range as `b`."""
-        message = f"{_BEYOND_L1_HEAD}a{terminator}{_BEYOND_L1_HEAD}b{_BEYOND_L1_TAIL}"
+        message = message_template.format(head=head, tail=tail)
         failure = parse_allocation_failure(message)
 
         assert _kind_and_groups(message) == _as_the_lazy_patterns_read(message)
         assert failure is not None
-        assert failure["core_range"] == f"a{terminator}{_BEYOND_L1_HEAD}b"
+        assert failure["core_range"] == core_range_template.format(head=head, tail=tail)
+
+    @pytest.mark.parametrize(("head", "tail"), _HEADS_AND_TAILS)
+    @pytest.mark.parametrize("terminator", ["\r", "\u2028", "\u2029"])
+    def test_only_a_newline_ends_a_core_range(self, head, tail, terminator):
+        """Python's `.` reads these as ordinary characters, where JavaScript's stops, so the
+        app's copy reads this message's core range as `b`."""
+        message = f"{head}a{terminator}{head}b{tail}"
+        failure = parse_allocation_failure(message)
+
+        assert _kind_and_groups(message) == _as_the_lazy_patterns_read(message)
+        assert failure is not None
+        assert failure["core_range"] == f"a{terminator}{head}b"
 
     @pytest.mark.parametrize(
         "separator",
@@ -200,12 +210,7 @@ class TestCircularBufferPatterns:
         )
 
         assert _kind_and_groups(message) == _as_the_lazy_patterns_read(message)
-        assert parse_allocation_failure(message) == {
-            "kind": AllocationFailureKind.CIRCULAR_BUFFERS_CLASH.value,
-            "core_range": _CORE_RANGE,
-            "l1_buffer_address": 600256,
-            "circular_buffer_region_end": 621824,
-        }
+        assert parse_allocation_failure(message) == _CLASH_FAILURE
 
     @pytest.mark.parametrize(
         ("prefix", "unit"),
@@ -243,10 +248,5 @@ class TestCircularBufferPatterns:
                 + f"{_CLASH_HEAD}{_CORE_RANGE}{_CLASH_TAIL}"
             )
 
-        assert parse_allocation_failure(message_of_size(_ONE_MIB)) == {
-            "kind": AllocationFailureKind.CIRCULAR_BUFFERS_CLASH.value,
-            "core_range": _CORE_RANGE,
-            "l1_buffer_address": 600256,
-            "circular_buffer_region_end": 621824,
-        }
+        assert parse_allocation_failure(message_of_size(_ONE_MIB)) == _CLASH_FAILURE
         _assert_reads_in_linear_time(parse_allocation_failure, message_of_size)
