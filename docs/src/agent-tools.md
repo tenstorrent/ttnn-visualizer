@@ -110,7 +110,7 @@ another rank's operation under the same id.
 | `operation_provenance` | What one operation was called with, and where in the model code it came from. |
 | `op_configurations` | Each operation's distinct argument combinations, grouped as tt-metal's model tracer groups the calls behind its sweeps: how many calls used each and, with a linked performance report, their device time, and one configuration's arguments by its `config_digest` — for checking a sweep's coverage against a real run, or reproducing one configuration. |
 | `errors` | The errors the run recorded, including an operation that started and never completed: which operation, the device operations whose launch failed, and for an allocation failure its figures and why it did not fit. |
-| `dram_fallbacks` | Operations that likely fell back from L1 to DRAM, inferred from their memory config arguments and from retries after an L1 allocation failure. |
+| `dram_fallbacks` | Operations that likely fell back from L1 to DRAM, inferred from their memory config arguments, from retries after an L1 allocation failure, and from a `ttnn.split` given no memory config whose L1 input should have kept its outputs in L1. |
 | `l1_peak` | The run's L1 peak per bank, split into circular buffers, intra-operation tensors, persistent tensors and stale ones, with the operation holding it and the operations closest to it. |
 | `late_deallocations` | Tensors still allocated after their last use, by Buffer Summary's late-deallocation rule (L1, as the app shows it, or DRAM), grouped by the call site of that use: how many holds each has, how they ended, and the bytes per bank they held over the operations held. |
 | `noc_congestion` | How congested the NoC links were in a tt-npe trace: the trace's own run summary, the highest demand any single link reached and when, bursts of congested timesteps ranked by peak, and the links with the highest mean demand. |
@@ -883,8 +883,11 @@ that predates the `errors` table says so in its caveat rather than reporting no 
 **`dram_fallbacks` is inferred.** tt-metal records nothing when an operation falls back
 from L1 to DRAM. An operation counts when its memory config arguments all ask for L1 while
 every output it allocated itself is in DRAM, or when it runs within three operations of a
-same-named one that failed to allocate L1 and its outputs are in DRAM. An output that may
-be a view of a DRAM input is left out. `operation_detail` carries the same `dram_fallback`
+same-named one that failed to allocate L1 and its outputs are in DRAM, or when it is a
+`ttnn.split` given no memory config, with an L1 input, whose outputs are in DRAM: split's
+output follows its input by default, so DRAM means it downgraded. A sharded input captured
+with tt-metal from 2026-06-27 to 2026-07-10, when DRAM was split's default for one, can be a
+false positive. An output that may be a view of a DRAM input is left out. `operation_detail` carries the same `dram_fallback`
 for its operation.
 
 **`l1_peak` is the figure for an out-of-memory question.** It replays every operation's

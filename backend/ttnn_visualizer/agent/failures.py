@@ -157,8 +157,13 @@ DRAM_FALLBACKS_NOTE = (
     "L1, yet every output it allocated itself is in DRAM. retry_after_failure: an "
     "operation of the same name ran within "
     f"{fallback_rules.RETRY_WINDOW_OPERATIONS} operations of one that failed to "
-    "allocate L1, with its outputs in DRAM. An output that may be a view of a DRAM "
-    "input is not counted."
+    "allocate L1, with its outputs in DRAM. implicit_request: an operation whose "
+    "output follows its input by default (only "
+    f"{', '.join(sorted(fallback_rules.INPUT_MIRRORING_OPERATIONS))}) was given no "
+    "memory config "
+    "and an L1 input, yet its outputs are in DRAM; a sharded input captured with "
+    "tt-metal from 2026-06-27 to 2026-07-10 defaulted to DRAM and may be a false "
+    "positive. An output that may be a view of a DRAM input is not counted."
 )
 L1_PEAK_NOTE = (
     "Replays each operation's captured graph against the post-op buffers snapshot, so "
