@@ -805,6 +805,22 @@ def test_both_reads_pass_a_trace_through_without_parsing_it(
 
 
 @pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_both_reads_refuse_a_zst_that_does_not_decompress_with_a_422(
+    app, client, server_mode
+):
+    """Cut short, so its frame still declares its size and only decompressing fails."""
+    payload = orjson.dumps(_make_npe_object(n_timesteps=3))
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-corrupt-zst"
+    file_name = "trace.npeviz.zst"
+    _upload_both_traces(client, instance_id, zstd.compress(payload)[:-8], file_name)
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 422
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
 def test_both_reads_send_the_stored_trace_with_nosniff(app, client, server_mode):
     """Neither read checks that the stored bytes are JSON, so the browser is told not
     to guess another type for them."""

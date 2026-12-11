@@ -2128,6 +2128,9 @@ def get_npe_timeline(instance: Instance):
         return Response(orjson.dumps({}), mimetype="application/json")
     except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
+    except zstd.Error as error:
+        logger.error("Error reading NPE file: %s", error)
+        return response_unprocessable_entity()
 
     return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
