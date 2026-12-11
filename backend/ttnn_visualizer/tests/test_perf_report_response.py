@@ -84,6 +84,15 @@ def _only(directory, suffix):
     return path
 
 
+def _stored(directory):
+    """The cache's files, its size ledger aside."""
+    return [
+        path
+        for path in directory.iterdir()
+        if path.name != perf_report_cache.SIZE_LEDGER_NAME
+    ]
+
+
 class TestEncoding:
     def test_a_client_naming_neither_gets_json(self, client, instance_id):
         response = _get(client, instance_id)
@@ -344,19 +353,17 @@ class TestStoredEntries:
     ):
         perf_report_cache.write_entry(tmp_path, "key", b"{}")
         _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
-        evict = perf_report_cache._evict_to_budget
+        swap_in = perf_report_cache._swap_in
 
-        def _another_worker_evicts(directory, incoming_bytes, keep):
-            evict(directory, incoming_bytes, keep)
+        def _another_worker_evicts(directory, path, data):
+            swap_in(directory, path, data)
             (directory / f"key{perf_report_cache.ENTRY_SUFFIX}").unlink()
 
-        monkeypatch.setattr(
-            perf_report_cache, "_evict_to_budget", _another_worker_evicts
-        )
+        monkeypatch.setattr(perf_report_cache, "_swap_in", _another_worker_evicts)
 
         perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
 
-        assert list(tmp_path.iterdir()) == []
+        assert _stored(tmp_path) == []
 
     def test_a_gzip_hit_keeps_its_entry_recently_used(
         self, client, instance_id, cache_directory
@@ -375,7 +382,7 @@ class TestStoredEntries:
 
         perf_report_cache.discard_entry(tmp_path, "key")
 
-        assert list(tmp_path.iterdir()) == []
+        assert _stored(tmp_path) == []
 
     def test_replacing_a_gzip_body_evicts_nothing_at_a_full_cache(
         self, tmp_path, monkeypatch
@@ -384,7 +391,7 @@ class TestStoredEntries:
         no room from other entries."""
         perf_report_cache.write_entry(tmp_path, "older", b'{"a":1}')
         perf_report_cache.write_entry(tmp_path, "newer", b'{"b":2}')
-        full = sum(path.stat().st_size for path in tmp_path.iterdir())
+        full = sum(path.stat().st_size for path in _stored(tmp_path))
         monkeypatch.setattr(
             perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", full
         )

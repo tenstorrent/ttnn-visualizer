@@ -23,12 +23,27 @@ import time
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import orjson
 import zstd
 from ttnn_visualizer.event_logging import get_application_version
 from ttnn_visualizer.file_source import FileSource
+
+try:
+    import fcntl
+except ImportError:  # Windows, where every write scans the cache as before #2648.
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +91,29 @@ _TEMPORARY_SUFFIX = ".tmp"
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
 # older than any write could take is swept with the evictions.
 STALE_TEMPORARY_SECONDS = 60 * 60
+
+# The cache's total size, kept so a write needn't stat every entry (#2648): 89 ms
+# at 30,000 entries. One file every writer shares, workers and the children that
+# store large reports alike, read and rewritten under its `flock`. A `.lock` like
+# the build locks, so the scan never counts or sweeps it.
+SIZE_LEDGER_NAME = "cache-size.lock"
+
+# Left by a write that scanned without the ledger because another writer held it
+# too long: that write's bytes are missing from it, so its next holder rescans.
+SIZE_LEDGER_STALE_NAME = "cache-size.stale"
+
+# A full scan corrects the ledger at least this often, for bytes it can't see: a
+# writer killed between its swap and its update, or entries removed by hand.
+WRITES_BETWEEN_SCANS = 256
+
+# A scan that has to evict leaves the cache at this share of its budget, not just
+# under it: a full cache would otherwise pass its limit, and scan, on every write.
+EVICTION_LOW_WATER_FRACTION = 0.9
+
+# The ledger is held for one write and at most one scan, so a wait past this is a
+# stuck holder: the write then scans unlocked, as it would without `fcntl`.
+SIZE_LEDGER_POLL_SECONDS = 0.01
+MAX_SIZE_LEDGER_WAIT_SECONDS = 10
 
 # Its release decides the report rows and derived values, such as which
 # `op_category` names exist.
@@ -361,17 +399,147 @@ def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
         return
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        # Room is made first, so a disk filled by stale temporary files or old
-        # entries frees space before this write needs it. A file this write
-        # replaces is already counted, so only what it adds needs room.
-        added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
-        _evict_to_budget(directory, incoming_bytes=added_bytes, keep=key)
-        for path, data in files:
-            _swap_in(directory, path, data)
+        with _size_ledger(directory) as ledger:
+            # A file this write replaces is already counted, so only what it adds
+            # needs room. Measured under the ledger, so a writer replacing the
+            # same file meanwhile can't make the ledger count its bytes twice.
+            added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
+            if ledger is None:
+                _evict_to_budget(
+                    directory,
+                    incoming_bytes=added_bytes,
+                    keep=key,
+                    target_bytes=MAX_PERFORMANCE_REPORT_CACHE_BYTES,
+                )
+                for path, data in files:
+                    _swap_in(directory, path, data)
+            else:
+                _store_counted(directory, key, files, added_bytes, ledger)
     except OSError:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
         )
+
+
+def _store_counted(
+    directory: Path,
+    key: str,
+    files: List[Tuple[Path, bytes]],
+    added_bytes: int,
+    ledger: int,
+) -> None:
+    """`_store`'s write while it holds the size ledger, scanning only when needed.
+
+    The files are swapped in under the ledger too, so another writer's eviction
+    can't land between this total and this write.
+    """
+    try:
+        counted = _read_ledger(ledger)
+        stale = _consume_stale_mark(directory)
+        if (
+            counted is None
+            or stale
+            or counted[1] >= WRITES_BETWEEN_SCANS
+            or counted[0] + added_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES
+        ):
+            # Room is made, and stale temporary files swept, before this write
+            # needs the space they hold.
+            total = _evict_to_budget(
+                directory,
+                incoming_bytes=added_bytes,
+                keep=key,
+                target_bytes=int(
+                    MAX_PERFORMANCE_REPORT_CACHE_BYTES * EVICTION_LOW_WATER_FRACTION
+                ),
+            )
+            writes = 0
+        else:
+            total, writes = counted[0] + added_bytes, counted[1]
+        for path, data in files:
+            _swap_in(directory, path, data)
+        _write_ledger(ledger, f"{total} {writes + 1}".encode())
+    except OSError:
+        # Part of the write may have landed, and a full disk may be full of stale
+        # temporary files: the next write scans.
+        _write_ledger(ledger, b"")
+        raise
+
+
+@contextlib.contextmanager
+def _size_ledger(directory: Path) -> Iterator[Optional[int]]:
+    """The size ledger's descriptor, held against every other writer; else None.
+
+    None without `fcntl`, when the ledger can't be opened, or when another writer
+    holds it past `MAX_SIZE_LEDGER_WAIT_SECONDS`. Polled with a non-blocking `flock`
+    and a sleep, both cooperative under gevent. A writer storing a built report
+    already holds its build lock, and nothing holding the ledger takes one, so the
+    two can't deadlock.
+    """
+    if fcntl is None:
+        yield None
+        return
+    try:
+        descriptor = os.open(
+            directory / SIZE_LEDGER_NAME, os.O_CREAT | os.O_RDWR, 0o644
+        )
+    except OSError:
+        yield None
+        return
+    try:
+        if _take_ledger(descriptor):
+            yield descriptor
+            return
+        try:
+            yield None
+        finally:
+            # Marked once the write has landed, so the scan the mark asks for
+            # counts it.
+            with contextlib.suppress(OSError):
+                (directory / SIZE_LEDGER_STALE_NAME).touch()
+    finally:
+        os.close(descriptor)
+
+
+def _consume_stale_mark(directory: Path) -> bool:
+    """Whether a write since the ledger was last held left it short. Removed before
+    the scan it calls for, so a mark left during that scan asks for another."""
+    try:
+        (directory / SIZE_LEDGER_STALE_NAME).unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _take_ledger(descriptor: int) -> bool:
+    assert fcntl is not None
+    deadline = time.monotonic() + MAX_SIZE_LEDGER_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                logger.warning(
+                    "Another writer held the performance report cache size ledger "
+                    "too long; scanning the cache instead"
+                )
+                return False
+            time.sleep(SIZE_LEDGER_POLL_SECONDS)
+
+
+def _read_ledger(descriptor: int) -> Optional[Tuple[int, int]]:
+    """The cache's counted bytes and writes since its last scan, or None if unset."""
+    try:
+        total, writes = os.pread(descriptor, 64, 0).split()
+        counted = int(total), int(writes)
+    except ValueError:
+        return None
+    return counted if min(counted) >= 0 else None
+
+
+def _write_ledger(descriptor: int, contents: bytes) -> None:
+    os.ftruncate(descriptor, 0)
+    os.pwrite(descriptor, contents, 0)
 
 
 def _size_of(path: Path) -> int:
@@ -398,9 +566,15 @@ def _swap_in(directory: Path, path: Path, data: bytes) -> None:
         raise
 
 
-def _evict_to_budget(directory: Path, incoming_bytes: int, keep: str) -> None:
-    # An entry's frame and gzip body are counted and evicted together, as recently
-    # used as the later of the two.
+def _evict_to_budget(
+    directory: Path, incoming_bytes: int, keep: str, target_bytes: int
+) -> int:
+    """Scan the cache and, if it would pass its budget, evict to `target_bytes`.
+
+    Returns its size once the incoming write lands. An entry's frame and gzip body
+    are counted and evicted together, as recently used as the later of the two.
+    Stale temporary files are swept on the way.
+    """
     entries: Dict[str, Tuple[float, int, List[Path]]] = {}
     now = time.time()
     for path in directory.iterdir():
@@ -420,14 +594,17 @@ def _evict_to_budget(directory: Path, incoming_bytes: int, keep: str) -> None:
             path.unlink(missing_ok=True)
 
     total = incoming_bytes + sum(size for _, size, _ in entries.values())
+    if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+        return total
     evictable = [entry for key, entry in entries.items() if key != keep]
     for _, size, paths in sorted(evictable, key=lambda entry: entry[0]):
-        if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+        if total <= target_bytes:
             break
         # Another worker may have evicted it first, which serves the same end.
         for path in paths:
             path.unlink(missing_ok=True)
         total -= size
+    return total
 
 
 def _key_of(name: str) -> Optional[str]:
