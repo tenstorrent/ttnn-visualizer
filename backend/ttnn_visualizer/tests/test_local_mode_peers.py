@@ -92,14 +92,21 @@ class _ConnectionSocket:
         return self.peer
 
 
+@contextmanager
+def _loopback_pair():
+    """The client and server ends of a real TCP connection from 127.0.0.1."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        with socket.create_connection(listener.getsockname()) as client_end:
+            server_end, _ = listener.accept()
+            with server_end:
+                yield client_end, server_end
+
+
 @pytest.fixture
 def loopback_connection():
     """The server end of a real TCP connection from 127.0.0.1."""
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        with socket.create_connection(listener.getsockname()):
-            server_end, _ = listener.accept()
-            with server_end:
-                yield server_end
+    with _loopback_pair() as (_, server_end):
+        yield server_end
 
 
 @contextmanager
@@ -111,22 +118,18 @@ def _gunicorn_request(raw_request, **gunicorn_settings):
     gunicorn_config = GunicornConfig()
     for name, value in gunicorn_settings.items():
         gunicorn_config.set(name, value)
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        with socket.create_connection(listener.getsockname()) as client_end:
-            server_end, client_address = listener.accept()
-            with server_end:
-                client_end.sendall(raw_request)
-                request = next(
-                    RequestParser(gunicorn_config, server_end, client_address)
-                )
-                _, environ = gunicorn_wsgi_environ(
-                    request,
-                    server_end,
-                    client_address,
-                    listener.getsockname(),
-                    gunicorn_config,
-                )
-                yield environ, server_end
+    with _loopback_pair() as (client_end, server_end):
+        client_end.sendall(raw_request)
+        client_address = server_end.getpeername()
+        request = next(RequestParser(gunicorn_config, server_end, client_address))
+        _, environ = gunicorn_wsgi_environ(
+            request,
+            server_end,
+            client_address,
+            server_end.getsockname(),
+            gunicorn_config,
+        )
+        yield environ, server_end
 
 
 def _stored_instance(app, instance_id):
