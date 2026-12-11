@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import OrderedDict
 from http import HTTPStatus
 from os import environ
 from pathlib import Path
@@ -87,6 +88,8 @@ OTHER_MACHINE_REMEDY = (
     "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
     "to serve the network."
 )
+# Peers each worker remembers refusing; only a peer's first refusal logs a warning.
+REFUSED_PEERS_REMEMBERED = 1024
 
 # Methods a page could use to change something on a local install. A cross-site page
 # can send a "simple" POST (form or multipart) without a CORS preflight, so the
@@ -294,6 +297,26 @@ def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
     return name[0] if isinstance(name, tuple) else None
 
 
+class _RecentPeers:
+    """The peers seen most recently, at most *size* of them, oldest forgotten first."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._seen: "OrderedDict[Optional[str], None]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def is_new(self, peer: Optional[str]) -> bool:
+        """Remember *peer*, and say whether it was forgotten or never seen."""
+        with self._lock:
+            if peer in self._seen:
+                self._seen.move_to_end(peer)
+                return False
+            self._seen[peer] = None
+            if len(self._seen) > self._size:
+                self._seen.popitem(last=False)
+            return True
+
+
 def _refuse_other_machines(app: flask.Flask) -> None:
     """Refuse every request that reaches a local-mode app from another machine.
 
@@ -301,6 +324,7 @@ def _refuse_other_machines(app: flask.Flask) -> None:
     (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
     """
     wsgi_app = app.wsgi_app
+    refused_peers = _RecentPeers(REFUSED_PEERS_REMEMBERED)
 
     def serve_this_machine_only(environ, start_response):
         # Read per request, like the cross-site check: tests flip it after creation.
@@ -310,14 +334,19 @@ def _refuse_other_machines(app: flask.Flask) -> None:
         if is_loopback_peer(peer):
             return wsgi_app(environ, start_response)
 
+        # A scan would log every request, so only a peer's first refusal is a warning.
+        log = logger.warning if refused_peers.is_new(peer) else logger.debug
         # %r escapes control characters, so a crafted path can't forge a log line.
-        logger.warning(
-            "Refused %r %r from %r: local mode serves this machine only. %s",
+        log(
+            "Refused %r %r from %r: %s. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),
             peer,
+            OTHER_MACHINE_REFUSAL,
             OTHER_MACHINE_REMEDY,
         )
+        # error_response's shape by hand: jsonify, and so response_forbidden, needs an
+        # app context, which WSGI middleware runs outside of.
         response = flask.Response(
             json.dumps(
                 {"error": OTHER_MACHINE_REFUSAL, "detail": OTHER_MACHINE_REMEDY}

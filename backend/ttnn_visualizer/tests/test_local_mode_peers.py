@@ -19,7 +19,7 @@ from http import HTTPStatus
 
 import flask
 import pytest
-from ttnn_visualizer.app import OTHER_MACHINE_REFUSAL, create_app
+from ttnn_visualizer.app import OTHER_MACHINE_REFUSAL, _RecentPeers, create_app
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 
 OTHER_MACHINES = ["192.0.2.10", "2001:db8::1", "::ffff:192.0.2.10", ""]
@@ -114,6 +114,33 @@ def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog
 @pytest.mark.parametrize("peer", THIS_MACHINE)
 def test_local_mode_serves_this_machine(local_app, client, peer):
     assert _get_from(client, peer, "/api/up").status_code == HTTPStatus.OK
+
+
+def test_a_peer_warns_once_then_logs_at_debug(local_app, client, caplog):
+    # A scan of a wide-bound server would otherwise write a warning per request.
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["192.0.2.10", "192.0.2.10", "192.0.2.11"]:
+            assert _is_refused(_get_from(client, peer, "/api/up"))
+
+    refusals = [
+        (record.levelno, record.args[2])
+        for record in caplog.records
+        if OTHER_MACHINE_REFUSAL in record.getMessage()
+    ]
+    assert refusals == [
+        (logging.WARNING, "192.0.2.10"),
+        (logging.DEBUG, "192.0.2.10"),
+        (logging.WARNING, "192.0.2.11"),
+    ]
+
+
+def test_recent_peers_forgets_the_least_recently_seen():
+    peers = _RecentPeers(2)
+
+    seen = [peers.is_new(peer) for peer in ["a", "b", "a", "c", "a", "b"]]
+
+    # "c" pushes out "b", the peer seen least recently, so "b" is new again.
+    assert seen == [True, True, False, True, False, True]
 
 
 def test_server_mode_serves_another_machine(app, client):
