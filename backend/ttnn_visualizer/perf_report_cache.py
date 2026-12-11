@@ -98,6 +98,10 @@ STALE_TEMPORARY_SECONDS = 60 * 60
 # the build locks, so the scan never counts or sweeps it.
 SIZE_LEDGER_NAME = "cache-size.lock"
 
+# Left by a write that scanned without the ledger because another writer held it
+# too long: that write's bytes are missing from it, so its next holder rescans.
+SIZE_LEDGER_STALE_NAME = "cache-size.stale"
+
 # A full scan corrects the ledger at least this often, for bytes it can't see: a
 # writer killed between its swap and its update, or entries removed by hand.
 WRITES_BETWEEN_SCANS = 256
@@ -395,10 +399,11 @@ def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
         return
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        # A file this write replaces is already counted, so only what it adds
-        # needs room.
-        added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
         with _size_ledger(directory) as ledger:
+            # A file this write replaces is already counted, so only what it adds
+            # needs room. Measured under the ledger, so a writer replacing the
+            # same file meanwhile can't make the ledger count its bytes twice.
+            added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
             if ledger is None:
                 _evict_to_budget(
                     directory,
@@ -430,8 +435,10 @@ def _store_counted(
     """
     try:
         counted = _read_ledger(ledger)
+        stale = _consume_stale_mark(directory)
         if (
             counted is None
+            or stale
             or counted[1] >= WRITES_BETWEEN_SCANS
             or counted[0] + added_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES
         ):
@@ -479,9 +486,28 @@ def _size_ledger(directory: Path) -> Iterator[Optional[int]]:
         yield None
         return
     try:
-        yield descriptor if _take_ledger(descriptor) else None
+        if _take_ledger(descriptor):
+            yield descriptor
+            return
+        try:
+            yield None
+        finally:
+            # Marked once the write has landed, so the scan the mark asks for
+            # counts it.
+            with contextlib.suppress(OSError):
+                (directory / SIZE_LEDGER_STALE_NAME).touch()
     finally:
         os.close(descriptor)
+
+
+def _consume_stale_mark(directory: Path) -> bool:
+    """Whether a write since the ledger was last held left it short. Removed before
+    the scan it calls for, so a mark left during that scan asks for another."""
+    try:
+        (directory / SIZE_LEDGER_STALE_NAME).unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _take_ledger(descriptor: int) -> bool:

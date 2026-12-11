@@ -871,6 +871,39 @@ def test_a_ledger_held_too_long_falls_back_to_a_scan(
     assert len(_entries(cache_directory)) == 2
     assert _ledger(cache_directory) == counted
     assert "held the performance report cache size ledger too long" in caplog.text
+    stale_mark = cache_directory / perf_report_cache.SIZE_LEDGER_STALE_NAME
+    assert stale_mark.exists()
+
+    # The ledger misses that write's bytes, so its next holder rescans.
+    _report_json(cache_directory, instance, group_by="third")
+
+    assert len(scans) == 2
+    assert not stale_mark.exists()
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 1)
+
+
+@_needs_fcntl
+def test_a_replacement_is_measured_under_the_ledger(cache_directory, monkeypatch):
+    """Two writers repairing one gzip body count it once, whichever lands first."""
+    perf_report_cache.write_entry(cache_directory, "key", b'{"report": []}')
+    body_path = cache_directory / f"key{perf_report_cache.GZIP_SUFFIX}"
+    body = body_path.read_bytes()
+    body_path.unlink()
+    # Still counted: a body removed outside the cache waits for the next scan.
+    counted_bytes = _ledger(cache_directory)[0]
+    take_ledger = perf_report_cache._take_ledger
+    other_writers = [lambda: perf_report_cache.write_gzip(cache_directory, "key", body)]
+
+    def _another_writer_lands_first(descriptor):
+        if other_writers:
+            other_writers.pop()()
+        return take_ledger(descriptor)
+
+    monkeypatch.setattr(perf_report_cache, "_take_ledger", _another_writer_lands_first)
+
+    perf_report_cache.write_gzip(cache_directory, "key", body)
+
+    assert _ledger(cache_directory)[0] == counted_bytes + len(body)
 
 
 def test_without_fcntl_every_write_scans(cache_directory, tmp_path, monkeypatch):
