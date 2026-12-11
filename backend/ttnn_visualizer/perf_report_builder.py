@@ -152,8 +152,12 @@ class _Flight:
 
 
 class _SharedFailure:
-    """The kinds of failure a build records for its other workers' waiters (#2651):
-    each is what any build of the key would raise, not a fault of this request."""
+    """The kinds of failure a child build records for other workers' waiters (#2651).
+
+    Shared only with workers already waiting on that build, whether or not another
+    build would fail alike: a `DataFormatError` may wrap a passing `MemoryError` or
+    full disk. A request that arrives later builds again.
+    """
 
     BUILD_FAILED = "build_failed"
     DATA_FORMAT = "data_format"
@@ -341,7 +345,7 @@ def _build_once_across_workers(
                     flight.lock_path = build_lock_path(directory, key)
                     flight.building = True
                 try:
-                    return _build_in_child(source, options, directory, key)
+                    return _build_sharing_failure(source, options, directory, key)
                 finally:
                     if flight is not None:
                         flight.building = False
@@ -355,6 +359,27 @@ def _build_once_across_workers(
             raise _PrebuildYielded("this worker's build slot is busy")
         with slots:
             pass
+
+
+def _build_sharing_failure(
+    source: FileSource, options: Any, directory: Path, key: str
+) -> ReportFrame:
+    """A child build of `key` whose failure is recorded for other workers' waiters.
+
+    Only a child build's: an inline one fails in milliseconds, cheaper to repeat
+    than to keep on disk, and a worker runs one child at a time, which bounds how
+    fast records are written. Called holding the lock, so a waiter reads a record
+    only once it is whole. Only a success clears one, so a request that takes the
+    lock and leaves without building keeps it for those still waiting.
+    """
+    try:
+        report = _build_in_child(source, options, directory, key)
+    except _SHARED_FAILURES as error:
+        if fcntl is not None:
+            write_failure(directory, key, *_failure_kind(error))
+        raise
+    clear_failure(directory, key)
+    return report
 
 
 def _cancel_prebuilds(lock_path: Optional[Path] = None) -> bool:
@@ -394,11 +419,11 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     well past that is a stuck worker: this request fails rather than build beside
     it. The holder writes its `holder_tag` into the file, and the wait restarts
     whenever that changes, so builds one after another, of other keys in the same
-    stripe or retries of this one, never fail it. A build that fails records its
-    error beside the cache entry, where the stripe's next holder can't overwrite
-    it, and a worker that was already waiting for `key` raises it without building
-    (see `_raise_shared_failure`). Where the directory can't be written or there is
-    no `fcntl`, it builds unlocked and records nothing.
+    stripe or retries of this one, never fail it. A child build that fails records
+    its error beside the cache entry, where the stripe's next holder can't
+    overwrite it, and a worker that was already waiting for `key` raises it without
+    building (see `_raise_shared_failure`). Where the directory can't be written or
+    there is no `fcntl`, it builds unlocked.
 
     The lock is one of `BUILD_LOCK_STRIPES` files, never removed.
     """
@@ -418,15 +443,8 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     try:
         _wait_for_lock(descriptor, lock_path, key, waiting_since_ns)
         _raise_shared_failure(directory, key, waiting_since_ns)
-        # Any record left is from before this wait began, so no one still waiting
-        # wants it: each queued behind this build gets its entry or its failure.
-        clear_failure(directory, key)
         _write_lock_file(descriptor, holder_tag(key))
-        try:
-            yield
-        except _SHARED_FAILURES as error:
-            write_failure(directory, key, *_failure_kind(error))
-            raise
+        yield
     finally:
         os.close(descriptor)
 

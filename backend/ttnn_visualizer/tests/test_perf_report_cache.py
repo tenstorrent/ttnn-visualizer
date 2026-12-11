@@ -658,14 +658,7 @@ def test_writing_a_failure_sweeps_expired_records_at_most_once_an_interval(
     """Failures alone, with no report ever stored, can't pile records up. #2651"""
     monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
 
-    def _expired(key):
-        perf_report_cache.write_failure(cache_directory, key, "data_format", "bad")
-        _age(
-            cache_directory / f"{key}{perf_report_cache.FAILURE_SUFFIX}",
-            seconds=perf_report_cache.FAILURE_RECORD_SECONDS + 60,
-        )
-
-    _expired("first")
+    _expired_failure(cache_directory, "first")
     perf_report_cache.write_failure(cache_directory, "second", "data_format", "bad")
     assert perf_report_cache.read_failure(cache_directory, "first") is not None
 
@@ -675,9 +668,58 @@ def test_writing_a_failure_sweeps_expired_records_at_most_once_an_interval(
     assert perf_report_cache.read_failure(cache_directory, "second") is not None
 
     # Within the interval, a new expired record waits for the next sweep.
-    _expired("fourth")
+    _expired_failure(cache_directory, "fourth")
     perf_report_cache.write_failure(cache_directory, "fifth", "data_format", "bad")
     assert perf_report_cache.read_failure(cache_directory, "fourth") is not None
+
+
+def test_a_failure_sweep_removes_only_expired_records(cache_directory, monkeypatch):
+    """Not entries, gzip bodies, build locks or the size ledger, however old: a lock
+    file removed lets another worker lock a new inode at the same path."""
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", 0.0)
+    _expired_failure(cache_directory, "expired")
+    kept = [
+        cache_directory / f"old{perf_report_cache.ENTRY_SUFFIX}",
+        cache_directory / f"old{perf_report_cache.GZIP_SUFFIX}",
+        cache_directory / "build-00.lock",
+        cache_directory / perf_report_cache.SIZE_LEDGER_NAME,
+    ]
+    for path in kept:
+        path.write_bytes(b"x")
+        _age(path, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
+    perf_report_cache.write_failure(cache_directory, "new", "data_format", "bad")
+
+    assert perf_report_cache.read_failure(cache_directory, "expired") is None
+    assert perf_report_cache.read_failure(cache_directory, "new") is not None
+    assert all(path.exists() for path in kept)
+
+
+def test_a_failure_sweep_removes_at_most_its_cap(cache_directory, monkeypatch):
+    """A backlog goes over several sweeps, never in one long pass."""
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", 0.0)
+    monkeypatch.setattr(perf_report_cache, "MAX_FAILURE_RECORDS_SWEPT", 2)
+    for index in range(3):
+        _expired_failure(cache_directory, f"expired-{index}")
+
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
+    perf_report_cache.write_failure(cache_directory, "new", "data_format", "bad")
+
+    remaining = [
+        index
+        for index in range(3)
+        if perf_report_cache.read_failure(cache_directory, f"expired-{index}")
+    ]
+    assert len(remaining) == 1
+
+
+def _expired_failure(cache_directory, key):
+    perf_report_cache.write_failure(cache_directory, key, "data_format", "bad")
+    _age(
+        cache_directory / f"{key}{perf_report_cache.FAILURE_SUFFIX}",
+        seconds=perf_report_cache.FAILURE_RECORD_SECONDS + 60,
+    )
 
 
 def test_a_failure_record_round_trips(cache_directory):
@@ -1377,6 +1419,28 @@ def test_removing_a_report_keeps_the_ledger_matching_the_stored_bytes(
     perf_report_cache.remove_report_entries(cache_directory, deleted)
 
     assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 2)
+
+
+def test_removing_a_report_removes_its_failure_records_outside_the_ledger(
+    cache_directory, tmp_path
+):
+    """They name its signposts, and no request for it can read them again. #2651"""
+    deleted, kept = tmp_path / "deleted", tmp_path / "kept"
+    perf_report_cache.write_entry(cache_directory, _report_key(kept), b'{"a": 1}')
+    deleted_key, kept_key = _report_key(deleted), _report_key(kept, "second")
+    for key in (deleted_key, kept_key):
+        perf_report_cache.write_failure(
+            cache_directory, key, "invalid_signpost_range", "x"
+        )
+    has_ledger = perf_report_cache.fcntl is not None
+    ledger_before = _ledger(cache_directory) if has_ledger else None
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert perf_report_cache.read_failure(cache_directory, deleted_key) is None
+    assert perf_report_cache.read_failure(cache_directory, kept_key) is not None
+    if has_ledger:
+        assert _ledger(cache_directory) == ledger_before
 
 
 def test_removing_a_report_leaves_temporary_files_to_the_sweep(

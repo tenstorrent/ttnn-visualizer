@@ -91,8 +91,9 @@ GZIP_LEVEL = 6
 ENTRY_SUFFIX = ".json.zst"
 GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
-# A failed build's record, which other workers' requests waiting on that build read
-# instead of building it again (#2651). Never an entry: not counted or evicted.
+# A failed child build's record, which other workers' requests waiting on that
+# build read instead of building it again (#2651). Never an entry: not counted or
+# evicted, though removed with its report's entries.
 FAILURE_SUFFIX = ".failure.json"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
@@ -108,6 +109,10 @@ FAILURE_RECORD_SECONDS = 10 * 60
 # Records are swept by each worker at most this often, whenever it writes one, so
 # a run of failures and no stored reports can't pile them up. #2651
 FAILURE_SWEEP_INTERVAL_SECONDS = 60
+
+# Unlinks one sweep makes at most, so a backlog after a burst is cleared over
+# several sweeps rather than in one pass that stalls the worker's loop.
+MAX_FAILURE_RECORDS_SWEPT = 256
 _last_failure_sweep = -float("inf")
 
 # The cache's total size, kept so a write needn't stat every entry (#2648): 89 ms
@@ -249,13 +254,17 @@ def _sweep_failures(directory: Path) -> None:
         return
     _last_failure_sweep = now
     oldest = time.time() - FAILURE_RECORD_SECONDS
+    swept = 0
     try:
         with os.scandir(directory) as paths:
             for path in paths:
+                if swept >= MAX_FAILURE_RECORDS_SWEPT:
+                    break
                 if path.name.endswith(FAILURE_SUFFIX):
                     with contextlib.suppress(FileNotFoundError):
                         if path.stat().st_mtime < oldest:
                             os.unlink(path.path)
+                            swept += 1
     except OSError:
         logger.warning("Could not sweep failure records", exc_info=True)
 
@@ -484,9 +493,10 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
     """Remove every entry of the report that was in `report_directory`, resolved.
 
     Its entries can never be served again, since every key covers its CSV, so they
-    would only hold space until evicted. Never raises: a delete that removed the
-    report has succeeded whatever happens to its entries. Temporary files are left
-    to the stale sweep, as a write may still be swapping one in. #2650
+    would only hold space until evicted. Its failure records go too, as they
+    name its signposts (#2651). Never raises: a delete that removed the report has
+    succeeded whatever happens to its entries. Temporary files are left to the
+    stale sweep, as a write may still be swapping one in. #2650
     """
     prefix = report_prefix(report_directory)
     removed_files = 0
@@ -494,14 +504,8 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
         if not directory.is_dir():
             return
         with _size_ledger(directory) as ledger:
-            removed_bytes = 0
             try:
-                for path in directory.glob(f"{prefix}-*"):
-                    if _key_of(path.name) is None:
-                        continue
-                    removed_bytes += _size_of(path)
-                    path.unlink(missing_ok=True)
-                    removed_files += 1
+                removed_files, removed_bytes = _remove_report_files(directory, prefix)
             except OSError:
                 # Some may be gone and some not: the next write scans.
                 if ledger is not None:
@@ -527,6 +531,23 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
             removed_files,
             report_directory,
         )
+
+
+def _remove_report_files(directory: Path, prefix: str) -> Tuple[int, int]:
+    """Unlink the entries and failure records whose names start with `prefix`.
+
+    Returns how many files went and the entries' bytes, which the ledger counts and
+    records are not. Raises `OSError` partway, having removed some.
+    """
+    removed_files = removed_bytes = 0
+    for path in directory.glob(f"{prefix}-*"):
+        if _key_of(path.name) is not None:
+            removed_bytes += _size_of(path)
+        elif not path.name.endswith(FAILURE_SUFFIX):
+            continue
+        path.unlink(missing_ok=True)
+        removed_files += 1
+    return removed_files, removed_bytes
 
 
 def _gzip_path(directory: Path, key: str) -> Path:

@@ -1262,26 +1262,65 @@ class TestSharedFailure:
         assert "took longer than 300 s" in str(results["error"])
         assert calls == []
 
-    def test_a_failure_outlives_another_report_taking_the_lock(self, tmp_path):
+    def test_a_failure_outlives_another_report_taking_the_lock(
+        self, tmp_path, monkeypatch, in_child
+    ):
         """The next holder of a lock file shared by another report doesn't erase the
         record a waiter for the failed one still needs. #2651"""
         directory = tmp_path / "cache"
         (failing, sharing), _ = _keys_by_stripe(directory, 2)
+        self._builds_failing(monkeypatch, failing)
         waiting_since_ns = time.time_ns()
         with pytest.raises(PerformanceReportBuildFailed):
-            with perf_report_builder._cross_worker_lock(directory, failing):
-                raise PerformanceReportBuildFailed("took longer than 300 s")
+            self._worker(tmp_path, failing)()
         # Another worker's build of `sharing` takes the lock file next.
         with perf_report_builder._cross_worker_lock(directory, sharing):
             pass
 
-        with pytest.raises(PerformanceReportBuildFailed, match="took longer") as error:
+        with pytest.raises(PerformanceReportBuildFailed) as error:
             perf_report_builder._raise_shared_failure(
                 directory, failing, waiting_since_ns
             )
         assert str(error.value) == (
-            "The performance report could not be built: it took longer than 300 s"
+            "The performance report could not be built: it exited with 1"
         )
+
+    def test_a_request_that_leaves_without_building_keeps_the_record(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        """One that takes the lock but not a build slot, busy in its worker, mustn't
+        clear the failure that workers still waiting are owed."""
+        directory = tmp_path / "cache"
+        self._builds_failing(monkeypatch, "key")
+        waiting_since_ns = time.time_ns()
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._worker(tmp_path)()
+
+        with perf_report_builder._cross_worker_lock(directory, "key"):
+            pass
+
+        with pytest.raises(PerformanceReportBuildFailed, match="exited with 1"):
+            perf_report_builder._raise_shared_failure(
+                directory, "key", waiting_since_ns
+            )
+
+    def test_an_inline_build_s_failure_is_not_recorded(self, tmp_path):
+        """It fails in milliseconds, so a record would cost more than a repeat, and
+        requests could write them as fast as they are refused."""
+
+        def _unreadable():
+            raise DataFormatError("The performance report could not be read")
+
+        with pytest.raises(DataFormatError):
+            perf_report_builder._build_once_across_workers(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                _unreadable,
+            )
+
+        assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
 
     def test_a_successful_build_leaves_no_failure_record(
         self, tmp_path, monkeypatch, in_child
@@ -1296,13 +1335,26 @@ class TestSharedFailure:
         assert calls == ["key"]
         assert perf_report_cache.read_failure(directory, "key") is None
 
-    def test_a_prebuild_that_gives_way_records_no_failure(self, tmp_path):
+    def test_a_prebuild_that_gives_way_records_no_failure(self, tmp_path, monkeypatch):
+        def _yielded(source, options, directory, key):
+            raise perf_report_builder._PrebuildYielded("a request needed it")
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _yielded)
         directory = tmp_path / "cache"
         with pytest.raises(perf_report_builder._PrebuildYielded):
-            with perf_report_builder._cross_worker_lock(directory, "key"):
-                raise perf_report_builder._PrebuildYielded("a request needed it")
+            perf_report_builder._build_sharing_failure(
+                _source(tmp_path), LINKED_VIEW_OPTIONS, directory, "key"
+            )
 
         assert perf_report_cache.read_failure(directory, "key") is None
+
+    def test_a_record_outlasts_any_build_s_hold_on_the_lock(self):
+        """A waiter whose holder tag couldn't be written reads it only once it takes
+        the lock itself, after up to one more build."""
+        assert (
+            perf_report_cache.FAILURE_RECORD_SECONDS
+            > perf_report_builder.MAX_LOCK_WAIT_SECONDS
+        )
 
     def test_an_unknown_kind_of_failure_is_not_shared(self, tmp_path):
         """A record from another version's vocabulary builds rather than fails."""
