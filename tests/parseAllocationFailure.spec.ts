@@ -230,8 +230,11 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
-// Large enough that a parse whose cost grows with the square of the length runs past the test's timeout.
-const WORST_CASE_MESSAGE_LENGTH = 4 * 2 ** 20;
+// Small enough that a parse whose cost grows with the square of the length fails these cases in well under a second.
+const WORST_CASE_MESSAGE_LENGTH = 16 * 2 ** 10;
+// Enough reads that a timed sample takes about a millisecond, well above the timer's noise.
+const READS_PER_SAMPLE = 50;
+const TIMED_SAMPLES = 5;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
 
@@ -283,8 +286,35 @@ const getCraftedMessages = (count: number): string[] => {
     );
 };
 
-const getRepeated = (unit: string, prefix = ''): string =>
-    prefix + unit.repeat(Math.floor(WORST_CASE_MESSAGE_LENGTH / unit.length));
+const getRepeated = (unit: string, length: number, prefix = ''): string =>
+    prefix + unit.repeat(Math.floor(length / unit.length));
+
+// The fastest of a few samples, since a busy runner only ever slows one down.
+const getFastestSampleMs = (message: string): number => {
+    const error = operationError(message);
+    let fastest = Infinity;
+
+    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
+        const start = performance.now();
+
+        for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
+            parseAllocationFailure(error);
+        }
+
+        fastest = Math.min(fastest, performance.now() - start);
+    }
+
+    return fastest;
+};
+
+// Holds the parse to linear time by how it grows from a quarter of the length to all of it, whatever the runner's speed.
+const expectLinearTime = (getMessage: (length: number) => string): void => {
+    const quarterMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
+    const wholeMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH));
+
+    // Four times the input takes four times as long in linear time, 16 in quadratic.
+    expect(wholeMs, `a quarter in ${quarterMs} ms, the whole in ${wholeMs} ms`).toBeLessThan(8 * quarterMs);
+};
 
 // The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
 describe('parseAllocationFailure on crafted circular-buffer messages', () => {
@@ -351,14 +381,17 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         ['clash near misses', '', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `],
         ['lines that each hold a head', '', `${BEYOND_L1_HEAD}x\n`],
         ['digits after an out-of-memory prefix', 'Out of Memory: Not enough space to allocate ', '1'],
-    ])('finds nothing in a long message of repeated %s', (_unit, prefix, unit) => {
-        expect(parseAllocationFailure(operationError(getRepeated(unit, prefix)))).toBeNull();
+    ])('finds nothing in a long message of repeated %s, in linear time', (_unit, prefix, unit) => {
+        expect(parseAllocationFailure(operationError(getRepeated(unit, WORST_CASE_MESSAGE_LENGTH, prefix)))).toBeNull();
+        expectLinearTime((length) => getRepeated(unit, length, prefix));
     });
 
-    it('finds a clash on the line after a long run of near misses', () => {
-        const message = `${getRepeated(`${CLASH_HEAD}x. L1 buffer allocated at 1 and static `)}\n${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+    it('finds a clash on the line after a long run of near misses, in linear time', () => {
+        const getMessage = (length: number): string =>
+            `${getRepeated(`${CLASH_HEAD}x. L1 buffer allocated at 1 and static `, length)}\n${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
-        expect(getKindAndGroups(message)).toEqual(CLASH_KIND_AND_GROUPS);
+        expect(getKindAndGroups(getMessage(WORST_CASE_MESSAGE_LENGTH))).toEqual(CLASH_KIND_AND_GROUPS);
+        expectLinearTime(getMessage);
     });
 
     // The head and line-terminator patterns are global and shared, so no parse may leave a `lastIndex` for the next.
