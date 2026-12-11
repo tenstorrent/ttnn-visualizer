@@ -192,7 +192,7 @@ def _refuse_cross_site_writes(app: flask.Flask) -> None:
 
 
 def _refuse_framing(app: flask.Flask) -> None:
-    """Forbid every page from framing any response, local and hosted alike.
+    """Refuse framing on every response the Flask app serves, local and hosted alike.
 
     App-wide rather than in ``catch_all``: Flask's static view serves ``index.html`` too.
     """
