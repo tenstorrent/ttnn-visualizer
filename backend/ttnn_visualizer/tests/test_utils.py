@@ -1306,13 +1306,17 @@ def test_parse_memory_config_reads_an_interleaved_newer_config_as_unsharded():
     }
 
 
-@pytest.mark.parametrize("hostname", ["localhost", "LOCALHOST", "127.0.0.1", "::1"])
+@pytest.mark.parametrize(
+    "hostname", ["localhost", "LOCALHOST", "127.0.0.1", "::1", "::ffff:127.0.0.1"]
+)
 def test_is_loopback_host_accepts_names_for_this_machine(hostname):
+    # The IPv4-mapped form counts on every Python release, as it does for a peer.
     assert is_loopback_host(hostname) is True
 
 
 @pytest.mark.parametrize(
-    "hostname", [None, "", "0.0.0.0", "::", "192.0.2.1", "example.test"]
+    "hostname",
+    [None, "", "0.0.0.0", "::", "192.0.2.1", "::ffff:192.0.2.1", "example.test"],
 )
 def test_is_loopback_host_refuses_anything_reachable_from_elsewhere(hostname):
     # The wildcard addresses listen everywhere, and a name may resolve anywhere.
@@ -1320,7 +1324,7 @@ def test_is_loopback_host_refuses_anything_reachable_from_elsewhere(hostname):
 
 
 @pytest.mark.parametrize(
-    "address", ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
+    "address", ["127.0.0.1", "127.0.0.2", "::1", "::1%lo0", "::ffff:127.0.0.1"]
 )
 def test_is_loopback_peer_accepts_this_machine(address):
     # A dual-stack listener reports an IPv4 client in its IPv4-mapped form.
@@ -1336,6 +1340,7 @@ def test_is_loopback_peer_accepts_this_machine(address):
         "<local>",
         "192.0.2.10",
         "2001:db8::1",
+        "fe80::1%en0",
         "::ffff:192.0.2.10",
     ],
 )

@@ -1484,10 +1484,11 @@ def test_config_cache_wins_over_later_environment_changes(monkeypatch):
     assert isinstance(config, ProductionConfig)
 
 
-def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch):
-    # ``main()`` must not hand-patch ``SERVER_MODE`` / ``HOST``; the override loop is
-    # the single mechanism. Reset the singleton so a prior ``Config()`` cannot poison
-    # the assertion. Prefill env keys the SUT may write so monkeypatch restores them.
+def _cli_config(monkeypatch, *, host, server):
+    """The config ``main()`` builds for ``--host``/``--server`` over a local-mode env.
+
+    A fresh singleton; the env the CLI writes is prefilled so monkeypatch restores it.
+    """
     from argparse import Namespace
 
     from ttnn_visualizer.app import _config_after_cli_env
@@ -1499,8 +1500,13 @@ def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch)
     monkeypatch.setenv("HOST", "localhost")
     monkeypatch.setenv("PORT", "8000")
 
-    args = Namespace(host=None, server=True, port=None)
-    config = _config_after_cli_env(args)
+    return _config_after_cli_env(Namespace(host=host, server=server, port=None))
+
+
+def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch):
+    # ``main()`` must not hand-patch ``SERVER_MODE`` / ``HOST``; the override loop is
+    # the single mechanism.
+    config = _cli_config(monkeypatch, host=None, server=True)
 
     assert config.SERVER_MODE is True
     assert config.HOST == "0.0.0.0"
@@ -1511,53 +1517,11 @@ def test_an_explicit_host_does_not_suppress_server_mode(monkeypatch):
     # ``--server`` is documented as enabling server mode, and naming an interface still
     # binds a reachable socket. If ``--host`` won outright, ``--server --host <addr>``
     # would leave every ``@local_only`` endpoint open on it.
-    from argparse import Namespace
-
-    from ttnn_visualizer.app import _config_after_cli_env
-    from ttnn_visualizer.settings import Config
-
-    monkeypatch.setattr(Config, "_instance", None)
-    monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", "localhost")
-    monkeypatch.setenv("PORT", "8000")
-
-    args = Namespace(host="192.0.2.10", server=True, port=None)
-    config = _config_after_cli_env(args)
+    config = _cli_config(monkeypatch, host="192.0.2.10", server=True)
 
     assert config.SERVER_MODE is True
     assert config.HOST == "192.0.2.10"
     assert config.GUNICORN_BIND == "192.0.2.10:8000"
-
-
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.10", "example.test", ""])
-def test_local_mode_binds_loopback_whatever_host_asks_for(monkeypatch, caplog, host):
-    # ITSEC-595: local mode takes filesystem paths from unauthenticated callers, so a
-    # reachable interface lets the network read files as this user.
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", host)
-    monkeypatch.setenv("PORT", "8000")
-
-    config = DevelopmentConfig()
-    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
-        config.override_with_env_variables()
-
-    assert config.HOST == "localhost"
-    assert config.GUNICORN_BIND == "localhost:8000"
-    assert "--server" in caplog.text
-
-
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "127.0.0.2", "::1"])
-def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", host)
-
-    config = DevelopmentConfig()
-    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
-        config.override_with_env_variables()
-
-    assert config.HOST == host
-    assert "--server" not in caplog.text
 
 
 # One host per form ``is_loopback_host`` keeps. The zero-led spellings of ``::1`` used to
@@ -1572,11 +1536,8 @@ KEPT_LOOPBACK_HOSTS = [
     "0:0:0:0:0:0:0:1",
     "0000:0000::1",
     "::1%lo0",
-] + [
-    # IPv4-mapped loopback counts only where this interpreter's ipaddress says so.
-    host
-    for host in ("::ffff:127.0.0.1", "::ffff:7f00:1")
-    if is_loopback_host(host)
+    "::ffff:127.0.0.1",
+    "::ffff:7f00:1",
 ]
 
 
@@ -1588,6 +1549,27 @@ def _local_mode_config(monkeypatch, host, port):
     config = DevelopmentConfig()
     config.override_with_env_variables()
     return config
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.10", "example.test", ""])
+def test_local_mode_binds_loopback_whatever_host_asks_for(monkeypatch, caplog, host):
+    # ITSEC-595: local mode takes filesystem paths from unauthenticated callers, so a
+    # reachable interface lets the network read files as this user.
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
+        config = _local_mode_config(monkeypatch, host, "8000")
+
+    assert config.HOST == "localhost"
+    assert config.GUNICORN_BIND == "localhost:8000"
+    assert "--server" in caplog.text
+
+
+@pytest.mark.parametrize("host", KEPT_LOOPBACK_HOSTS)
+def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
+        config = _local_mode_config(monkeypatch, host, "8000")
+
+    assert config.HOST == host
+    assert "--server" not in caplog.text
 
 
 def _gunicorn_bind(bind):
@@ -1638,19 +1620,7 @@ def test_gunicorn_listens_on_loopback_for_a_kept_host(monkeypatch, host):
 
 
 def test_the_cli_hands_gunicorn_a_bracketed_ipv6_host(monkeypatch):
-    from argparse import Namespace
-
-    from ttnn_visualizer.app import _config_after_cli_env
-    from ttnn_visualizer.settings import Config
-
-    monkeypatch.setattr(Config, "_instance", None)
-    monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", "localhost")
-    monkeypatch.setenv("PORT", "8000")
-
-    args = Namespace(host="0:0::1", server=False, port=None)
-    config = _config_after_cli_env(args)
+    config = _cli_config(monkeypatch, host="0:0::1", server=False)
 
     assert config.SERVER_MODE is False
     assert config.GUNICORN_BIND == "[0:0::1]:8000"
@@ -1659,19 +1629,7 @@ def test_the_cli_hands_gunicorn_a_bracketed_ipv6_host(monkeypatch):
 def test_an_explicit_host_without_server_still_binds_loopback(monkeypatch):
     # ``--host`` alone leaves ``SERVER_MODE`` off, so it must not open local mode to
     # the network the way ``--server --host`` legitimately does.
-    from argparse import Namespace
-
-    from ttnn_visualizer.app import _config_after_cli_env
-    from ttnn_visualizer.settings import Config
-
-    monkeypatch.setattr(Config, "_instance", None)
-    monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", "localhost")
-    monkeypatch.setenv("PORT", "8000")
-
-    args = Namespace(host="0.0.0.0", server=False, port=None)
-    config = _config_after_cli_env(args)
+    config = _cli_config(monkeypatch, host="0.0.0.0", server=False)
 
     assert config.SERVER_MODE is False
     assert config.HOST == "localhost"

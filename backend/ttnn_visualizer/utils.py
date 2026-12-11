@@ -965,27 +965,32 @@ def is_loopback_host(hostname: Optional[str]) -> bool:
         return False
     if hostname.lower() == "localhost":
         return True
-    try:
-        return ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        return False
+    return _is_loopback_ip(hostname)
 
 
 def is_loopback_peer(address: Optional[str]) -> bool:
     """Whether a connection's peer address, as a WSGI server reports it, is this machine.
 
-    Addresses only, never names; an IPv4-mapped address counts as the IPv4 one it carries,
-    which is how a dual-stack listener reports a client on 127.0.0.1.
+    Addresses only, never names. A dual-stack listener reports a client on 127.0.0.1
+    in its IPv4-mapped form.
     """
     if not address:
         return False
+    return _is_loopback_ip(address)
+
+
+def _is_loopback_ip(text: str) -> bool:
+    """Whether *text* is a loopback IP literal, an IPv4-mapped one counting as the IPv4.
+
+    Unwrapped by hand: only some Python releases count ``::ffff:127.0.0.1`` as loopback.
+    """
     try:
-        peer = ipaddress.ip_address(address)
+        address = ipaddress.ip_address(text)
     except ValueError:
         return False
-    if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped is not None:
-        return peer.ipv4_mapped.is_loopback
-    return peer.is_loopback
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
 
 
 def gunicorn_bind_address(host: str, port: str) -> str:
