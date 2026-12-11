@@ -89,9 +89,11 @@ _FRAGMENTS = [
     "\u2029",
 ]
 _SEED = 2195
-# Large enough for each timed parse to take 10 ms or more, far above a timer's noise.
-_FOUR_MIB = 4 << 20
-_SIXTEEN_MIB = 4 * _FOUR_MIB
+# Small enough that a read whose cost grows with the square of the length fails each
+# check in two minutes or less, not hours.
+_WORST_CASE_LENGTH = 64 << 10
+# Enough reads that a timed sample takes about a millisecond, well above a timer's noise.
+_READS_PER_SAMPLE = 25
 
 _Input = TypeVar("_Input")
 
@@ -125,19 +127,19 @@ def _repeated(unit: str, size: int, prefix: str = "") -> str:
 
 
 def _fastest_seconds(read: Callable[[_Input], object], value: _Input) -> float:
-    """The fastest of a few reads, since a busy runner only ever slows one down."""
-    return min(timeit.repeat(lambda: read(value), number=1, repeat=5))
+    """The fastest of a few samples, since a busy runner only ever slows one down."""
+    return min(timeit.repeat(lambda: read(value), number=_READS_PER_SAMPLE, repeat=5))
 
 
 def _assert_reads_in_linear_time(
     read: Callable[[_Input], object], input_of_size: Callable[[int], _Input]
 ) -> None:
-    """Holds a read to linear time by how it grows from 4 MiB to 16 MiB, which does not
-    depend on the runner's speed."""
-    quarter = _fastest_seconds(read, input_of_size(_FOUR_MIB))
-    whole = _fastest_seconds(read, input_of_size(_SIXTEEN_MIB))
+    """Holds a read to linear time by how it grows from a quarter of the length to all
+    of it, which does not depend on the runner's speed."""
+    quarter = _fastest_seconds(read, input_of_size(_WORST_CASE_LENGTH // 4))
+    whole = _fastest_seconds(read, input_of_size(_WORST_CASE_LENGTH))
     # Four times the input takes four times as long in linear time, 16 in quadratic.
-    assert whole < 8 * quarter, f"4 MiB in {quarter:.4f} s, 16 MiB in {whole:.4f} s"
+    assert whole < 8 * quarter, f"a quarter in {quarter:.4f} s, all in {whole:.4f} s"
 
 
 class TestCircularBufferPatterns:
@@ -238,7 +240,9 @@ class TestCircularBufferPatterns:
         ],
     )
     def test_a_crafted_message_parses_in_linear_time(self, prefix, unit):
-        assert parse_allocation_failure(_repeated(unit, _SIXTEEN_MIB, prefix)) is None
+        message = _repeated(unit, _WORST_CASE_LENGTH, prefix)
+
+        assert parse_allocation_failure(message) is None
         _assert_reads_in_linear_time(
             parse_allocation_failure, lambda size: _repeated(unit, size, prefix)
         )
@@ -250,5 +254,7 @@ class TestCircularBufferPatterns:
                 + f"{_CLASH_HEAD}{_CORE_RANGE}{_CLASH_TAIL}"
             )
 
-        assert parse_allocation_failure(message_of_size(_SIXTEEN_MIB)) == _CLASH_FAILURE
+        message = message_of_size(_WORST_CASE_LENGTH)
+
+        assert parse_allocation_failure(message) == _CLASH_FAILURE
         _assert_reads_in_linear_time(parse_allocation_failure, message_of_size)
