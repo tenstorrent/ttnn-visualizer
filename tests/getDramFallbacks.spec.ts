@@ -478,6 +478,65 @@ describe('getDramFallbacks — retry after an L1 allocation failure', () => {
     });
 });
 
+describe('getDramFallbacks — implicit request (#2096)', () => {
+    const l1Input = makeTensor({ id: 10, address: INPUT_ADDRESS, buffer_type: BufferType.L1 });
+
+    /** A `ttnn.split` given no memory config, an L1 input and a DRAM output, unless overridden. */
+    const implicitSplit = (overrides: Partial<OperationDescription> = {}): OperationDescription =>
+        makeOperation({ id: 5, name: 'ttnn.split', inputs: [l1Input], outputs: [dramOutput], ...overrides });
+
+    it('flags a split that should have followed its L1 input', () => {
+        expect(getDramFallbacks([implicitSplit()], NO_FAILURES).get(5)).toEqual({
+            signal: DramFallbackSignal.IMPLICIT_REQUEST,
+            operationId: 5,
+            dramOutputCount: 1,
+            outputCount: 1,
+        });
+    });
+
+    it('counts an L1_SMALL input as L1', () => {
+        const input = makeTensor({ ...l1Input, buffer_type: BufferType.L1_SMALL });
+
+        expect(getDramFallbacks([implicitSplit({ inputs: [input] })], NO_FAILURES).size).toBe(1);
+    });
+
+    // An L1 intermediate config says nothing about the output, so it leaves the request implicit.
+    it('ignores an intermediate memory config', () => {
+        const argument = { ...makeMemoryConfigArgument(StringBufferType.L1), name: 'intermediate_memory_config' };
+
+        expect(getDramFallbacks([implicitSplit({ arguments: [argument] })], NO_FAILURES).get(5)?.signal).toBe(
+            DramFallbackSignal.IMPLICIT_REQUEST,
+        );
+    });
+
+    it.each([
+        ['a DRAM input', { inputs: [dramInput] }],
+        ['no input', { inputs: [] }],
+        ['an output kept in L1', { outputs: [dramOutput, l1Output] }],
+        ['a DRAM memory config', { arguments: [makeMemoryConfigArgument(StringBufferType.DRAM)] }],
+        // conv2d and concat default to DRAM: the ops #2096 measured a general rule misfiring on.
+        ['an op whose default output is DRAM', { name: 'ttnn.conv2d' }],
+        ['ttnn.concat', { name: 'ttnn.concat' }],
+    ])('ignores a split-like op with %s', (_, overrides) => {
+        expect(getDramFallbacks([implicitSplit(overrides)], NO_FAILURES).size).toBe(0);
+    });
+
+    it('leaves an explicit L1 request to the argument mismatch', () => {
+        const explicit = implicitSplit({ arguments: [makeMemoryConfigArgument(StringBufferType.L1)] });
+
+        expect(getDramFallbacks([explicit], NO_FAILURES).get(5)?.signal).toBe(DramFallbackSignal.ARGUMENT_MISMATCH);
+    });
+
+    it('is outranked by a retry after an L1 failure', () => {
+        const fallbacks = getDramFallbacks(
+            [implicitSplit({ id: 4, outputs: [] }), implicitSplit()],
+            new Map([[4, makeAllocationFailure({ operationId: 4 })]]),
+        );
+
+        expect(fallbacks.get(5)?.signal).toBe(DramFallbackSignal.RETRY_AFTER_FAILURE);
+    });
+});
+
 describe('getDramFallbackSummary', () => {
     it('states the request against the outputs', () => {
         const view = makeTensor({ id: 13, address: INPUT_ADDRESS, buffer_type: BufferType.DRAM });
@@ -497,6 +556,19 @@ describe('getDramFallbackSummary', () => {
 
         expect(getDramFallbackSummary(fallbacks.get(413)!)).toBe(
             'Retries operation 412 (ttnn.linear), which failed to allocate L1; 1 of 1 outputs in DRAM.',
+        );
+    });
+
+    it('says the output should have followed its L1 input', () => {
+        const split = makeOperation({
+            name: 'ttnn.split',
+            inputs: [makeTensor({ id: 10, address: INPUT_ADDRESS, buffer_type: BufferType.L1 })],
+            outputs: [dramOutput],
+        });
+        const [fallback] = getDramFallbacks([split], NO_FAILURES).values();
+
+        expect(getDramFallbackSummary(fallback)).toBe(
+            'No memory config given, so the output should have followed its L1 input; 1 of 1 outputs in DRAM.',
         );
     });
 });
