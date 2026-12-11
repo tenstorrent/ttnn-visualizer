@@ -9,7 +9,7 @@ A port of `src/functions/parseAllocationFailure.ts`; mirror a change there.
 
 import re
 from enum import Enum
-from typing import Dict, Optional, Pattern, Tuple
+from typing import Dict, Optional, Tuple
 
 from ttnn_visualizer.models import L1_BUFFER_TYPES, BufferType
 
@@ -80,7 +80,7 @@ _CIRCULAR_BUFFERS_CLASH = (
 
 
 def _search_core_range(
-    message: str, head: Pattern[str], tail: Pattern[str]
+    message: str, head: re.Pattern[str], tail: re.Pattern[str]
 ) -> Optional[Tuple[str, ...]]:
     """The groups `re.search` finds for `head(.+?)tail`, in linear time: as `.` stops
     at a newline, a line's later heads can match only if its first one does."""
