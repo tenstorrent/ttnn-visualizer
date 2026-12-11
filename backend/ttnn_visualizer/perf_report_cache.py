@@ -91,10 +91,29 @@ GZIP_LEVEL = 6
 ENTRY_SUFFIX = ".json.zst"
 GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
+# A failed child build's record, which other workers' requests waiting on that
+# build read instead of building it again (#2651). Never an entry: not counted or
+# evicted, though removed with its report's entries.
+FAILURE_SUFFIX = ".failure.json"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
 # older than any write could take is swept with the evictions.
 STALE_TEMPORARY_SECONDS = 60 * 60
+
+# A failure record is read only by workers that were already waiting when it was
+# written, and they read it as soon as the lock's holder changes. Longer than a
+# build holds the lock (MAX_LOCK_WAIT_SECONDS, 360 s), so a waiter whose holder
+# tag couldn't be written still finds it once it takes the lock itself.
+FAILURE_RECORD_SECONDS = 10 * 60
+
+# Records are swept by each worker at most this often, whenever it writes one, so
+# a run of failures and no stored reports can't pile them up. #2651
+FAILURE_SWEEP_INTERVAL_SECONDS = 60
+
+# Unlinks one sweep makes at most, so a backlog after a burst is cleared over
+# several sweeps rather than in one pass that stalls the worker's loop.
+MAX_FAILURE_RECORDS_SWEPT = 256
+_last_failure_sweep = -float("inf")
 
 # The cache's total size, kept so a write needn't stat every entry (#2648): 89 ms
 # at 30,000 entries. One file every writer shares, workers and the children that
@@ -201,6 +220,76 @@ def entry_key(source: FileSource, options: Any) -> str:
 
 def _entry_path(directory: Path, key: str) -> Path:
     return directory / f"{key}{ENTRY_SUFFIX}"
+
+
+class FailureRecord(NamedTuple):
+    """How a build of a key failed: the error's kind and message, and when."""
+
+    kind: str
+    message: str
+    failed_ns: int
+
+
+def _failure_path(directory: Path, key: str) -> Path:
+    return directory / f"{key}{FAILURE_SUFFIX}"
+
+
+def write_failure(directory: Path, key: str, kind: str, message: str) -> None:
+    """Record that a build of `key` failed. A directory that can't be written costs
+    only the record: the build's own error is raised either way."""
+    record = {"kind": kind, "message": message, "failed_ns": time.time_ns()}
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        _swap_in(directory, _failure_path(directory, key), orjson.dumps(record))
+    except OSError:
+        logger.warning("Could not record the failed build of %s", key, exc_info=True)
+    _sweep_failures(directory)
+
+
+def _sweep_failures(directory: Path) -> None:
+    """Remove expired failure records, unless this worker did so lately."""
+    global _last_failure_sweep
+    now = time.monotonic()
+    if now - _last_failure_sweep < FAILURE_SWEEP_INTERVAL_SECONDS:
+        return
+    _last_failure_sweep = now
+    oldest = time.time() - FAILURE_RECORD_SECONDS
+    swept = 0
+    try:
+        with os.scandir(directory) as paths:
+            for path in paths:
+                if swept >= MAX_FAILURE_RECORDS_SWEPT:
+                    break
+                if path.name.endswith(FAILURE_SUFFIX):
+                    with contextlib.suppress(FileNotFoundError):
+                        if path.stat().st_mtime < oldest:
+                            os.unlink(path.path)
+                            swept += 1
+    except OSError:
+        logger.warning("Could not sweep failure records", exc_info=True)
+
+
+def read_failure(directory: Path, key: str) -> Optional[FailureRecord]:
+    """The record of a failed build of `key`, or None if there is none to read."""
+    try:
+        record = orjson.loads(_failure_path(directory, key).read_bytes())
+        failure = FailureRecord(record["kind"], record["message"], record["failed_ns"])
+    except (OSError, orjson.JSONDecodeError, KeyError, TypeError):
+        return None
+    if not (
+        isinstance(failure.kind, str)
+        and isinstance(failure.message, str)
+        and isinstance(failure.failed_ns, int)
+    ):
+        return None
+    return failure
+
+
+def clear_failure(directory: Path, key: str) -> None:
+    try:
+        _failure_path(directory, key).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove the failure record of %s", key, exc_info=True)
 
 
 def read_entry(directory: Path, key: str) -> Optional[bytes]:
@@ -404,9 +493,10 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
     """Remove every entry of the report that was in `report_directory`, resolved.
 
     Its entries can never be served again, since every key covers its CSV, so they
-    would only hold space until evicted. Never raises: a delete that removed the
-    report has succeeded whatever happens to its entries. Temporary files are left
-    to the stale sweep, as a write may still be swapping one in. #2650
+    would only hold space until evicted. Its failure records go too, as they
+    name its signposts (#2651). Never raises: a delete that removed the report has
+    succeeded whatever happens to its entries. Temporary files are left to the
+    stale sweep, as a write may still be swapping one in. #2650
     """
     prefix = report_prefix(report_directory)
     removed_files = 0
@@ -414,14 +504,8 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
         if not directory.is_dir():
             return
         with _size_ledger(directory) as ledger:
-            removed_bytes = 0
             try:
-                for path in directory.glob(f"{prefix}-*"):
-                    if _key_of(path.name) is None:
-                        continue
-                    removed_bytes += _size_of(path)
-                    path.unlink(missing_ok=True)
-                    removed_files += 1
+                removed_files, removed_bytes = _remove_report_files(directory, prefix)
             except OSError:
                 # Some may be gone and some not: the next write scans.
                 if ledger is not None:
@@ -447,6 +531,23 @@ def remove_report_entries(directory: Path, report_directory: Path) -> None:
             removed_files,
             report_directory,
         )
+
+
+def _remove_report_files(directory: Path, prefix: str) -> Tuple[int, int]:
+    """Unlink the entries and failure records whose names start with `prefix`.
+
+    Returns how many files went and the entries' bytes, which the ledger counts and
+    records are not. Raises `OSError` partway, having removed some.
+    """
+    removed_files = removed_bytes = 0
+    for path in directory.glob(f"{prefix}-*"):
+        if _key_of(path.name) is not None:
+            removed_bytes += _size_of(path)
+        elif not path.name.endswith(FAILURE_SUFFIX):
+            continue
+        path.unlink(missing_ok=True)
+        removed_files += 1
+    return removed_files, removed_bytes
 
 
 def _gzip_path(directory: Path, key: str) -> Path:
@@ -660,10 +761,7 @@ def _evict_to_budget(
             used, size, paths = entries.get(key, (0.0, 0, []))
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
-        elif (
-            path.name.endswith(_TEMPORARY_SUFFIX)
-            and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
-        ):
+        elif now - stat.st_mtime > _sweep_age(path.name):
             path.unlink(missing_ok=True)
 
     total = incoming_bytes + sum(size for _, size, _ in entries.values())
@@ -678,6 +776,16 @@ def _evict_to_budget(
             path.unlink(missing_ok=True)
         total -= size
     return total
+
+
+def _sweep_age(name: str) -> float:
+    """How old a file that isn't an entry gets before a scan removes it; never, for
+    one such as a build lock or the size ledger."""
+    if name.endswith(_TEMPORARY_SUFFIX):
+        return STALE_TEMPORARY_SECONDS
+    if name.endswith(FAILURE_SUFFIX):
+        return FAILURE_RECORD_SECONDS
+    return float("inf")
 
 
 def _key_of(name: str) -> Optional[str]:

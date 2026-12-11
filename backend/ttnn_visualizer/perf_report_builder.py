@@ -15,6 +15,7 @@ crosses a pipe.
 
 One build runs per key at a time: concurrent requests for it, in this worker or
 another sharing the cache directory, wait for its entry instead of building again.
+One that fails fails them all with its error, through a record beside the entry.
 """
 
 import argparse
@@ -42,10 +43,13 @@ from ttnn_visualizer.exceptions import (
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
+    clear_failure,
     compress_report,
     entry_key,
     read_entry,
+    read_failure,
     write_entry,
+    write_failure,
 )
 
 try:
@@ -89,9 +93,6 @@ _PAST_DEADLINE_EXIT_CODE = 124
 _CANCELLED_EXIT_CODE = 125
 _CANCEL_FILE_NAME = "cancel"
 CANCEL_POLL_SECONDS = 0.1
-
-# Marks a lock file's contents as a failed build's error rather than a holder's tag.
-_FAILED = "failed"
 
 # A child's workspace goes on the cache's disk only with this much free per CSV
 # byte, plus the margin, for tt-perf-report's temporary CSVs and the frame; with
@@ -148,6 +149,44 @@ class _Flight:
     lock_path: Optional[Path] = None
     report: Optional[ReportFrame] = None
     error: Optional[BaseException] = None
+
+
+class _SharedFailure:
+    """The kinds of failure a child build records for other workers' waiters (#2651).
+
+    Shared only with workers already waiting on that build, whether or not another
+    build would fail alike: a `DataFormatError` may wrap a passing `MemoryError` or
+    full disk. A request that arrives later builds again.
+    """
+
+    BUILD_FAILED = "build_failed"
+    DATA_FORMAT = "data_format"
+    INVALID_SIGNPOST_RANGE = "invalid_signpost_range"
+
+
+_SHARED_FAILURES = (PerformanceReportBuildFailed, DataFormatError, InvalidSignpostRange)
+
+
+def _failure_kind(error: Exception) -> Tuple[str, str]:
+    """A shared failure's kind and the message that raises it again."""
+    if isinstance(error, PerformanceReportBuildFailed):
+        # Its message is built from the reason, so the reason is what's kept.
+        return _SharedFailure.BUILD_FAILED, error.reason
+    if isinstance(error, InvalidSignpostRange):
+        return _SharedFailure.INVALID_SIGNPOST_RANGE, str(error)
+    # Its subclasses are shared as it: the route answers each with a 422 and its
+    # message alike, as it does when a child reports one.
+    return _SharedFailure.DATA_FORMAT, str(error)
+
+
+def _failure_from_record(kind: str, message: str) -> Optional[Exception]:
+    if kind == _SharedFailure.BUILD_FAILED:
+        return PerformanceReportBuildFailed(message)
+    if kind == _SharedFailure.INVALID_SIGNPOST_RANGE:
+        return InvalidSignpostRange(message)
+    if kind == _SharedFailure.DATA_FORMAT:
+        return DataFormatError(message)
+    return None
 
 
 class _PrebuildYielded(Exception):
@@ -306,7 +345,7 @@ def _build_once_across_workers(
                     flight.lock_path = build_lock_path(directory, key)
                     flight.building = True
                 try:
-                    return _build_in_child(source, options, directory, key)
+                    return _build_sharing_failure(source, options, directory, key)
                 finally:
                     if flight is not None:
                         flight.building = False
@@ -320,6 +359,27 @@ def _build_once_across_workers(
             raise _PrebuildYielded("this worker's build slot is busy")
         with slots:
             pass
+
+
+def _build_sharing_failure(
+    source: FileSource, options: Any, directory: Path, key: str
+) -> ReportFrame:
+    """A child build of `key` whose failure is recorded for other workers' waiters.
+
+    Only a child build's: an inline one fails in milliseconds, cheaper to repeat
+    than to keep on disk, and a worker runs one child at a time, which bounds how
+    fast records are written. Called holding the lock, so a waiter reads a record
+    only once it is whole. Only a success clears one, so a request that takes the
+    lock and leaves without building keeps it for those still waiting.
+    """
+    try:
+        report = _build_in_child(source, options, directory, key)
+    except _SHARED_FAILURES as error:
+        if fcntl is not None:
+            write_failure(directory, key, *_failure_kind(error))
+        raise
+    clear_failure(directory, key)
+    return report
 
 
 def _cancel_prebuilds(lock_path: Optional[Path] = None) -> bool:
@@ -359,10 +419,11 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
     well past that is a stuck worker: this request fails rather than build beside
     it. The holder writes its `holder_tag` into the file, and the wait restarts
     whenever that changes, so builds one after another, of other keys in the same
-    stripe or retries of this one, never fail it. A build that fails leaves its
-    error there instead, which a worker that was already waiting for `key` raises
-    without building (see `_raise_shared_failure`). Where the directory can't be
-    written or there is no `fcntl`, it builds unlocked.
+    stripe or retries of this one, never fail it. A child build that fails records
+    its error beside the cache entry, where the stripe's next holder can't
+    overwrite it, and a worker that was already waiting for `key` raises it without
+    building (see `_raise_shared_failure`). Where the directory can't be written or
+    there is no `fcntl`, it builds unlocked.
 
     The lock is one of `BUILD_LOCK_STRIPES` files, never removed.
     """
@@ -380,24 +441,24 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
 
     waiting_since_ns = time.time_ns()
     try:
-        _wait_for_lock(descriptor, lock_path, key)
-        _raise_shared_failure(key, _lock_holder(descriptor), waiting_since_ns)
+        _wait_for_lock(descriptor, lock_path, key, waiting_since_ns)
+        _raise_shared_failure(directory, key, waiting_since_ns)
         _write_lock_file(descriptor, holder_tag(key))
-        try:
-            yield
-        except PerformanceReportBuildFailed as error:
-            _write_lock_file(descriptor, _failure_record(key, error.reason))
-            raise
+        yield
     finally:
         os.close(descriptor)
 
 
-def _wait_for_lock(descriptor: int, lock_path: Path, key: str) -> None:
+def _wait_for_lock(
+    descriptor: int, lock_path: Path, key: str, waiting_since_ns: int
+) -> None:
     """Take the lock file, restarting the wait whenever its holder changes.
 
     A request doesn't wait for this worker's own prebuild of a report sharing the
     lock file, which may be minutes from its deadline: it stops it, as it would one
-    holding its build slot.
+    holding its build slot. Nor does it wait through another report's build after
+    the build of `key` it waited on failed: a holder change is when that build
+    ended, so it raises the failure then (#2651).
     """
     flight = _flights_by_key.get(key)
     is_request = flight is None or not flight.background
@@ -411,6 +472,7 @@ def _wait_for_lock(descriptor: int, lock_path: Path, key: str) -> None:
         except BlockingIOError:
             current = _lock_holder(descriptor)
             if holder is None or current != holder:
+                _raise_shared_failure(lock_path.parent, key, waiting_since_ns)
                 holder = current
                 deadline = time.monotonic() + MAX_LOCK_WAIT_SECONDS
                 if is_request:
@@ -430,26 +492,26 @@ def _write_lock_file(descriptor: int, contents: bytes) -> None:
         pass
 
 
-def _failure_record(key: str, reason: str) -> bytes:
-    return f"{key} {_FAILED} {time.time_ns()} {reason}".encode()
-
-
-def _raise_shared_failure(key: str, contents: str, waiting_since_ns: int) -> None:
+def _raise_shared_failure(directory: Path, key: str, waiting_since_ns: int) -> None:
     """Raise the error a build of `key` failed with while this worker waited for it.
 
     Workers waiting on that build would each build it again, each waiting through
     the others' retries: with N workers a hung report took N times its deadline to
-    fail. They fail with its error at once instead. A request that arrives after
-    the failure builds afresh, so a transient one isn't repeated.
+    fail, and a CSV that can't be read was read N times. They fail with its error at
+    once instead. A request that arrives after the failure builds afresh, so a
+    transient one isn't repeated.
     """
-    failed_key, marker, failed_ns, reason = (contents.split(" ", 3) + [""] * 4)[:4]
-    if failed_key != key or marker != _FAILED or not failed_ns.isdigit():
+    record = read_failure(directory, key)
+    if record is None:
         return
     # One dated later than now is from before the wall clock stepped back: it
     # would otherwise fail every request for `key` until the clock caught up.
-    if waiting_since_ns <= int(failed_ns) <= time.time_ns():
+    if not waiting_since_ns <= record.failed_ns <= time.time_ns():
+        return
+    error = _failure_from_record(record.kind, record.message)
+    if error is not None:
         logger.error("Not building %s again: it failed while this worker waited", key)
-        raise PerformanceReportBuildFailed(reason)
+        raise error
 
 
 def holder_tag(key: str) -> bytes:

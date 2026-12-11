@@ -24,7 +24,11 @@ from ttnn_visualizer.csv_queries import (
     LINKED_VIEW_OPTIONS,
     OpsPerformanceReportQueries,
 )
-from ttnn_visualizer.exceptions import PerformanceReportBuildFailed
+from ttnn_visualizer.exceptions import (
+    DataFormatError,
+    InvalidSignpostRange,
+    PerformanceReportBuildFailed,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.instances import update_instance
@@ -1133,11 +1137,9 @@ class TestSharedFailure:
         """One left before the wall clock stepped back would fail every request."""
         calls = self._builds_failing(monkeypatch, failing=None)
         directory = tmp_path / "cache"
-        directory.mkdir()
+        perf_report_cache.write_failure(directory, "key", "build_failed", "hung")
         future_ns = time.time_ns() + 120 * 1_000_000_000
-        perf_report_builder.build_lock_path(directory, "key").write_bytes(
-            f"key failed {future_ns} exited with 1".encode()
-        )
+        _date_failure(directory, "key", future_ns)
 
         report = self._worker(tmp_path)()
 
@@ -1164,6 +1166,210 @@ class TestSharedFailure:
                 self._worker(tmp_path)()
 
         assert failing_builds == ["key", "key"]
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            DataFormatError("The performance report could not be read"),
+            InvalidSignpostRange("No signpost named 'end'"),
+        ],
+    )
+    def test_workers_waiting_on_a_build_share_its_error_whatever_its_kind(
+        self, tmp_path, monkeypatch, in_child, error
+    ):
+        """An unreadable CSV or a bad range is read once, not once per worker. #2651"""
+        calls = []
+
+        def _build_in_child(source, options, directory, key):
+            calls.append(key)
+            time.sleep(2 * SETTLE_SECONDS)
+            raise error
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        first, first_results = _in_thread(self._worker(tmp_path))
+        time.sleep(SETTLE_SECONDS)
+        waiters = [_in_thread(self._worker(tmp_path)) for _ in range(2)]
+        first.join(BACKGROUND_DEADLINE_SECONDS)
+        for thread, _ in waiters:
+            thread.join(BACKGROUND_DEADLINE_SECONDS)
+
+        assert calls == ["key"]
+        assert first_results["error"] is error
+        for _, results in waiters:
+            assert type(results["error"]) is type(error)
+            assert str(results["error"]) == str(error)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            DataFormatError("The performance report could not be read"),
+            InvalidSignpostRange("No signpost named 'end'"),
+        ],
+    )
+    def test_a_request_after_a_shared_error_builds_again(
+        self, tmp_path, monkeypatch, in_child, error
+    ):
+        """A recorded error is never sticky: a CSV fixed in place, or a build that
+        failed for a passing reason, is built again on the next request."""
+        outcomes = [error, None]
+        calls = []
+
+        def _build_in_child(source, options, directory, key):
+            calls.append(key)
+            failure = outcomes.pop(0)
+            if failure is not None:
+                raise failure
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.write_entry(directory, key, b"{}"), key
+            )
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        with pytest.raises(type(error)):
+            self._worker(tmp_path)()
+        report = self._worker(tmp_path)()
+
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert calls == ["key", "key"]
+        assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
+
+    def test_a_waiter_does_not_wait_through_another_report_after_a_failure(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        """Its build ended when the holder changed: it fails then, not after the
+        next report's build, or with that build's lock timeout. #2651"""
+        directory = tmp_path / "cache"
+        (failing, sharing), _ = _keys_by_stripe(directory, 2)
+        calls = self._builds_failing(monkeypatch, failing=None)
+        directory.mkdir()
+        # Another worker's build of `failing` holds the stripe.
+        descriptor = _hold_lock(directory, failing)
+        try:
+            waiter, results = _in_thread(self._worker(tmp_path, failing))
+            time.sleep(SETTLE_SECONDS)
+            # It fails, and a build of `sharing` takes the stripe and keeps it.
+            perf_report_cache.write_failure(
+                directory, failing, "build_failed", "took longer than 300 s"
+            )
+            _write_holder(descriptor, sharing)
+            waiter.join(BACKGROUND_DEADLINE_SECONDS)
+
+            assert not waiter.is_alive()
+        finally:
+            os.close(descriptor)
+        assert isinstance(results["error"], PerformanceReportBuildFailed)
+        assert "took longer than 300 s" in str(results["error"])
+        assert calls == []
+
+    def test_a_failure_outlives_another_report_taking_the_lock(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        """The next holder of a lock file shared by another report doesn't erase the
+        record a waiter for the failed one still needs. #2651"""
+        directory = tmp_path / "cache"
+        (failing, sharing), _ = _keys_by_stripe(directory, 2)
+        self._builds_failing(monkeypatch, failing)
+        waiting_since_ns = time.time_ns()
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._worker(tmp_path, failing)()
+        # Another worker's build of `sharing` takes the lock file next.
+        with perf_report_builder._cross_worker_lock(directory, sharing):
+            pass
+
+        with pytest.raises(PerformanceReportBuildFailed) as error:
+            perf_report_builder._raise_shared_failure(
+                directory, failing, waiting_since_ns
+            )
+        assert str(error.value) == (
+            "The performance report could not be built: it exited with 1"
+        )
+
+    def test_a_request_that_leaves_without_building_keeps_the_record(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        """One that takes the lock but not a build slot, busy in its worker, mustn't
+        clear the failure that workers still waiting are owed."""
+        directory = tmp_path / "cache"
+        self._builds_failing(monkeypatch, "key")
+        waiting_since_ns = time.time_ns()
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._worker(tmp_path)()
+
+        with perf_report_builder._cross_worker_lock(directory, "key"):
+            pass
+
+        with pytest.raises(PerformanceReportBuildFailed, match="exited with 1"):
+            perf_report_builder._raise_shared_failure(
+                directory, "key", waiting_since_ns
+            )
+
+    def test_an_inline_build_s_failure_is_not_recorded(self, tmp_path):
+        """It fails in milliseconds, so a record would cost more than a repeat, and
+        requests could write them as fast as they are refused."""
+
+        def _unreadable():
+            raise DataFormatError("The performance report could not be read")
+
+        with pytest.raises(DataFormatError):
+            perf_report_builder._build_once_across_workers(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                _unreadable,
+            )
+
+        assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
+
+    def test_a_successful_build_leaves_no_failure_record(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        directory = tmp_path / "cache"
+        calls = self._builds_failing(monkeypatch, failing=None)
+        perf_report_cache.write_failure(directory, "key", "build_failed", "hung")
+        _date_failure(directory, "key", time.time_ns() - 1_000_000_000)
+
+        self._worker(tmp_path)()
+
+        assert calls == ["key"]
+        assert perf_report_cache.read_failure(directory, "key") is None
+
+    def test_a_prebuild_that_gives_way_records_no_failure(self, tmp_path, monkeypatch):
+        def _yielded(source, options, directory, key):
+            raise perf_report_builder._PrebuildYielded("a request needed it")
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _yielded)
+        directory = tmp_path / "cache"
+        with pytest.raises(perf_report_builder._PrebuildYielded):
+            perf_report_builder._build_sharing_failure(
+                _source(tmp_path), LINKED_VIEW_OPTIONS, directory, "key"
+            )
+
+        assert perf_report_cache.read_failure(directory, "key") is None
+
+    def test_a_record_outlasts_any_build_s_hold_on_the_lock(self):
+        """A waiter whose holder tag couldn't be written reads it only once it takes
+        the lock itself, after up to one more build."""
+        assert (
+            perf_report_cache.FAILURE_RECORD_SECONDS
+            > perf_report_builder.MAX_LOCK_WAIT_SECONDS
+        )
+
+    def test_an_unknown_kind_of_failure_is_not_shared(self, tmp_path):
+        """A record from another version's vocabulary builds rather than fails."""
+        directory = tmp_path / "cache"
+        waiting_since_ns = time.time_ns()
+        perf_report_cache.write_failure(directory, "key", "from_the_future", "?")
+
+        perf_report_builder._raise_shared_failure(directory, "key", waiting_since_ns)
+
+
+def _date_failure(directory, key, failed_ns):
+    """Re-date `key`'s failure record, keeping its kind and message."""
+    path = directory / f"{key}{perf_report_cache.FAILURE_SUFFIX}"
+    record = orjson.loads(path.read_bytes())
+    path.write_bytes(orjson.dumps({**record, "failed_ns": failed_ns}))
 
 
 def _fake_children(monkeypatch, behaviours):
