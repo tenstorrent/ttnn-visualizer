@@ -95,7 +95,7 @@ CROSS_SITE_WRITE_REMEDY = (
     "if it should be allowed to write."
 )
 # Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
-# write check.
+# write check. server.headers in vite.config.ts must send the same values.
 FRAME_REFUSAL_POLICY = "frame-ancestors 'none'"
 FRAME_REFUSAL_OPTIONS = "DENY"
 
