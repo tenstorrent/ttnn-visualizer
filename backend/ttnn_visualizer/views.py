@@ -141,6 +141,7 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
+    remove_report_entries,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
@@ -1841,7 +1842,12 @@ def delete_performance_report(performance_name, instance: Instance):
         update_instance(instance_id=instance_id, performance_name="")
 
     if path.exists() and path.is_dir():
+        # Resolved while it exists, as its report's cache keys were (#2650).
+        report_directory = path.resolve()
         shutil.rmtree(path)
+        remove_report_entries(
+            performance_report_cache_directory(current_app.config), report_directory
+        )
     else:
         return response_not_found(f"Report does not exist: {path}")
 

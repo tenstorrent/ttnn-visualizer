@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -13,12 +14,14 @@ import pytest
 import zstd
 from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.csv_queries import (
+    LINKED_VIEW_OPTIONS,
     REPORT_ROW_ID_OFFSET,
     DegradedPerformanceReport,
     OpsPerformanceReportQueries,
 )
 from ttnn_visualizer.exceptions import PerformanceSourceChanged
 from ttnn_visualizer.extensions import db
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance, InstanceTable
 
 # Kernels before multigrain timestamps (Linux 6.13) stamp ctime from the coarse
@@ -1226,3 +1229,101 @@ def test_the_header_check_rejects_an_all_zero_block_header_at_once():
     padded = frame[:blocks] + bytes(3) + frame[blocks:]
 
     assert perf_report_cache.frame_content_size(padded) is None
+
+
+# Removing a deleted report's entries (#2650).
+
+
+def _report_key(report_directory: Path, group_by=None) -> str:
+    source = FileSource(str(report_directory / "ops_perf_results.csv"), 1, 1, 1, 1)
+    return perf_report_cache.entry_key(
+        source, dataclasses.replace(LINKED_VIEW_OPTIONS, group_by=group_by)
+    )
+
+
+def _cached_files(cache_directory):
+    return sorted(
+        path.name
+        for path in cache_directory.iterdir()
+        if perf_report_cache._key_of(path.name) is not None
+    )
+
+
+def test_entry_keys_are_prefixed_by_the_report_folder(tmp_path):
+    first = _report_key(tmp_path / "a")
+    other_view = _report_key(tmp_path / "a", group_by="second")
+    other_report = _report_key(tmp_path / "b")
+
+    prefix = perf_report_cache.report_prefix(tmp_path / "a")
+    assert first.startswith(f"{prefix}-")
+    assert other_view.startswith(f"{prefix}-")
+    assert first != other_view
+    assert not other_report.startswith(f"{prefix}-")
+
+
+def test_removing_a_report_removes_both_encodings_and_only_its_entries(
+    cache_directory, tmp_path
+):
+    deleted, kept = tmp_path / "deleted", tmp_path / "kept"
+    for key in (_report_key(deleted), _report_key(deleted, "second")):
+        perf_report_cache.write_entry(cache_directory, key, b'{"report": []}')
+    kept_key = _report_key(kept)
+    perf_report_cache.write_entry(cache_directory, kept_key, b'{"report": []}')
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert _cached_files(cache_directory) == [
+        f"{kept_key}{perf_report_cache.GZIP_SUFFIX}",
+        f"{kept_key}{perf_report_cache.ENTRY_SUFFIX}",
+    ]
+
+
+@_needs_fcntl
+def test_removing_a_report_keeps_the_ledger_matching_the_stored_bytes(
+    cache_directory, tmp_path
+):
+    deleted, kept = tmp_path / "deleted", tmp_path / "kept"
+    perf_report_cache.write_entry(cache_directory, _report_key(deleted), b"{}" * 500)
+    perf_report_cache.write_entry(cache_directory, _report_key(kept), b'{"a": 1}')
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 2)
+
+
+def test_removing_a_report_leaves_temporary_files_to_the_sweep(
+    cache_directory, tmp_path
+):
+    key = _report_key(tmp_path / "deleted")
+    perf_report_cache.write_entry(cache_directory, key, b"{}")
+    temporary = cache_directory / f"{key}{perf_report_cache.ENTRY_SUFFIX}.abc.tmp"
+    temporary.write_bytes(b"partial")
+
+    perf_report_cache.remove_report_entries(cache_directory, tmp_path / "deleted")
+
+    assert _cached_files(cache_directory) == []
+    assert temporary.exists()
+
+
+@_needs_fcntl
+def test_a_failed_removal_logs_and_leaves_the_ledger_to_be_rebuilt(
+    cache_directory, tmp_path, monkeypatch, caplog
+):
+    deleted = tmp_path / "deleted"
+    perf_report_cache.write_entry(cache_directory, _report_key(deleted), b"{}")
+
+    def _refuse(self, missing_ok=False):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert "Could not remove the performance report cache entries" in caplog.text
+    assert (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).read_bytes() == b""
+
+
+def test_removing_from_a_missing_cache_directory_is_a_no_op(tmp_path):
+    perf_report_cache.remove_report_entries(tmp_path / "absent", tmp_path / "report")
+
+    assert not (tmp_path / "absent").exists()
