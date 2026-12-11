@@ -37,6 +37,7 @@ from ttnn_visualizer.csv_queries import (
     OpsPerformanceQueries,
     OpsPerformanceReportQueries,
 )
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.decorators import (
     hosted_instance_owner_required,
     local_only,
@@ -1972,7 +1973,7 @@ def get_performance_counters(perf_id, instance: Instance):
 
     try:
         path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-        with open(path, newline="") as csv_file:
+        with open_perf_csv(path) as csv_file:
             header, row = hardware_counters.read_row(csv_file, position)
     except FileNotFoundError:
         return response_not_found("No performance results file found.")

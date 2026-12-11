@@ -6,6 +6,7 @@
 and its stalls per thread (#2372)."""
 
 import csv
+import io
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
+    OpsPerformanceQueries,
     OpsPerformanceReportQueries,
 )
 from ttnn_visualizer.extensions import db
@@ -36,7 +38,14 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
     write_counter_capture,
     write_device_log,
 )
-from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
+from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
+    MARKED_STARTS,
+    after_mark,
+    smoke_rows,
+    write_marked_copy,
+    write_ops_perf,
+)
 from ttnn_visualizer.tests.stall_capture import (
     CB_RESERVE_BACK,
     CB_WAIT_FRONT,
@@ -55,6 +64,7 @@ from ttnn_visualizer.tests.stall_capture import (
 )
 
 ROUTE = "/api/performance/counters"
+RAW_CSV_ROUTE = "/api/performance/perf-results/raw"
 _STALLS_MODEL = (
     Path(__file__).resolve().parents[4] / "src" / "model" / "PipelineStalls.ts"
 )
@@ -240,6 +250,69 @@ def test_a_blank_line_shifts_no_later_rows_counters_for_the_panel_or_the_agent(
         body = _get(client, instance_id, position + REPORT_ROW_ID_OFFSET).get_json()
         assert _units(body)["fpu"]["avg"] == average
         assert table.reader(position)("FPU Util", CounterStat.AVG) == average
+
+
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start):
+    """tt-perf-report's pandas read reads past the mark, so each id still names the row
+    it names without it. #2473"""
+    plain = write_counter_capture(tmp_path / "plain")
+    marked = write_counter_capture(tmp_path / "marked")
+    write_marked_copy(plain, marked.parent, start)
+    plain_id, marked_id = _mount(app, plain.parent), _mount(app, marked.parent)
+    row_count = len(counter_rows())
+
+    for position in range(row_count):
+        response = _get(client, marked_id, position + REPORT_ROW_ID_OFFSET)
+        assert response.status_code == HTTPStatus.OK
+        expected = _get(client, plain_id, position + REPORT_ROW_ID_OFFSET).get_json()
+        assert response.get_json() == expected
+    past = _get(client, marked_id, row_count + REPORT_ROW_ID_OFFSET)
+    assert past.status_code == HTTPStatus.NOT_FOUND
+
+
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path, start):
+    """Decoded as every other read of the CSV decodes it. #2473"""
+    plain = write_ops_perf(tmp_path / "plain", smoke_rows())
+    marked = write_marked_copy(plain, tmp_path / "marked", start)
+
+    responses = [
+        client.get(RAW_CSV_ROUTE, query_string={"instanceId": _mount(app, path.parent)})
+        for path in (plain, marked)
+    ]
+
+    assert [response.status_code for response in responses] == [HTTPStatus.OK] * 2
+    assert not responses[1].data.startswith(BYTE_ORDER_MARK)
+    assert responses[1].data == after_mark(start) + responses[0].data
+
+
+def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch):
+    """`open` decodes in the locale's encoding unless given one, and a cp1252 locale
+    would read a capture's UTF-8 `µ` as `Âµ`. #2473"""
+    text = "OP CODE,DURATION [µs]\nMatmul,12.5\n"
+    csv_path = tmp_path / "ops_perf_results.csv"
+    csv_path.write_bytes(text.encode("utf-8"))
+    instance = Instance(instance_id="cp1252", performance_path=str(tmp_path))
+    builtin_open = open
+
+    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
+
+    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
+    # that would not reach it.
+    monkeypatch.setattr("builtins.open", open_on_cp1252)
+    monkeypatch.setattr("io.open", open_on_cp1252)
+    # 3.10's `Path.open` calls the `io.open` its accessor bound at import, so the
+    # encoding it asks `io.text_encoding` for is patched instead.
+    monkeypatch.setattr("io.text_encoding", lambda encoding, *_: encoding or "cp1252")
+
+    for open_text in (open, io.open, Path.open):
+        with open_text(csv_path) as misread:
+            assert misread.read() == text.encode("utf-8").decode("cp1252")
+    assert OpsPerformanceQueries.get_raw_csv(instance) == text
 
 
 def test_a_label_this_version_does_not_know_is_listed_under_other(client, counted):

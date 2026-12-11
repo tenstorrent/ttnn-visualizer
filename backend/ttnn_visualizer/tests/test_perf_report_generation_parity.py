@@ -45,7 +45,14 @@ from ttnn_visualizer.csv_queries import (
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
-from ttnn_visualizer.tests.smoke_capture import signposted_rows, smoke_rows
+from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
+    MARKED_STARTS,
+    after_mark,
+    signposted_rows,
+    smoke_rows,
+    write_marked_copy,
+)
 
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[3]
@@ -228,6 +235,34 @@ def test_generation_matches_golden(tmp_path):
     for key, expected in committed.items():
         # Compared as text, not parsed, so key order and number formatting count.
         assert generated[key] == expected, f"{key} no longer matches the golden"
+
+
+@pytest.mark.parametrize("options_name", ["route", "agent"])
+@pytest.mark.parametrize(
+    "case, answer",
+    [
+        pytest.param("smoke", "report", id="smoke"),
+        # Small enough for the report's own line count to decide: it refuses a
+        # header-only CSV and skips the stacked report of one row.
+        pytest.param("one-row", "report", id="one-row"),
+        pytest.param("header-only", "error", id="header-only"),
+    ],
+)
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_changes_no_report(
+    tmp_path, start, case, answer, options_name
+):
+    """pandas reads past the mark, and so must the report's own reads of the CSV. #2473"""
+    unmarked = tmp_path / "unmarked" / "ops_perf_results.csv"
+    unmarked.parent.mkdir()
+    unmarked.write_bytes(after_mark(start) + _CASES[case]().encode())
+    marked = write_marked_copy(unmarked, tmp_path / "marked", BYTE_ORDER_MARK)
+
+    unmarked_report, marked_report = (
+        _generated(path, _OPTIONS[options_name]) for path in (unmarked, marked)
+    )
+    assert answer in unmarked_report
+    assert marked_report == unmarked_report
 
 
 def _digest(csv_path: Path, options: Dict[str, object]) -> str:

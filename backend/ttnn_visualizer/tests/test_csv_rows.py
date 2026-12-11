@@ -9,7 +9,13 @@ import io
 
 import pandas as pd
 import pytest
-from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
+from ttnn_visualizer.csv_rows import (
+    PERF_CSV_ENCODING,
+    is_blank_cell,
+    is_blank_line,
+    pandas_rows,
+)
+from ttnn_visualizer.tests.smoke_capture import MARKED_STARTS
 
 HEADER = "a,b,c\n"
 BEFORE = "1,p,10\n"
@@ -139,6 +145,19 @@ def test_the_header_is_the_first_line_pandas_does_not_skip():
     text = "\n \t \n" + HEADER + BEFORE
 
     assert _rows(text) == _pandas_rows(text) == [["a", "b", "c"], ["1", "p", "10"]]
+
+
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_is_no_part_of_the_header(start):
+    data = start + (HEADER + BEFORE).encode()
+    source = io.TextIOWrapper(io.BytesIO(data), PERF_CSV_ENCODING, newline="")
+    frame = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+
+    assert (
+        list(pandas_rows(source))
+        == [list(frame.columns), *frame.values.tolist()]
+        == [["a", "b", "c"], ["1", "p", "10"]]
+    )
 
 
 def test_a_csv_of_blank_lines_has_no_rows():
