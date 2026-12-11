@@ -805,6 +805,43 @@ def test_both_reads_pass_a_trace_through_without_parsing_it(
 
 
 @pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_the_timeline_answers_an_absent_trace_with_an_empty_object(
+    app, client, server_mode
+):
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-timeline-absent"
+    _upload_both_traces(client, instance_id, b"{}", "trace.json")
+
+    response = client.get(
+        f"{API}/performance/npe/timeline",
+        query_string={"instanceId": instance_id, "filename": "absent.json"},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == {}
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+@pytest.mark.parametrize("filename", [".", "..", "npe_viz/.."])
+def test_the_timeline_refuses_a_filename_that_names_no_file(
+    app, client, server_mode, filename
+):
+    """Each names a folder once only its last part is kept."""
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-timeline-folder"
+    _upload_both_traces(client, instance_id, b"{}", "trace.json")
+
+    response = client.get(
+        f"{API}/performance/npe/timeline",
+        query_string={"instanceId": instance_id, "filename": filename},
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
 def test_both_reads_refuse_a_zst_that_does_not_decompress_with_a_422(
     app, client, server_mode
 ):

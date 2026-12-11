@@ -2119,6 +2119,8 @@ def get_npe_timeline(instance: Instance):
         return Response(orjson.dumps({}), mimetype="application/json")
 
     filename = Path(filename).name
+    if filename in ("", ".."):
+        return response_bad_request("The filename must name an NPE trace file.")
 
     try:
         content = NPEQueries.get_npe_timeline(
