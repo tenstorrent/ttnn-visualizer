@@ -9,6 +9,9 @@ outlives the worker that built it and is shared by every worker of the data
 directory. Its key names everything the bytes depend on, so a rewritten CSV, an
 upgraded tt-perf-report or visualizer, or another view never reads a stale entry.
 Both encodings are sent to the browser as they are stored. #2333
+
+Every entry's name starts with a hash of its report's folder, so deleting a report
+finds and removes its entries without an index to keep in step. #2650
 """
 
 import contextlib
@@ -33,6 +36,7 @@ from typing import (
     NamedTuple,
     Optional,
     Tuple,
+    Union,
 )
 
 import orjson
@@ -176,17 +180,37 @@ _BUILDING_CODE = {
 }
 
 
+# Hex characters of a report folder's hash that start each of its entries' names:
+# 64 bits, so two folders sharing one is negligible.
+REPORT_PREFIX_LENGTH = 16
+
+
+def report_prefix(report_directory: Union[str, Path]) -> str:
+    """What every entry of the report in `report_directory`, resolved, starts with.
+
+    Not resolved here: a deleted report's folder is gone by the time its entries are.
+    """
+    return hashlib.sha256(str(report_directory).encode()).hexdigest()[
+        :REPORT_PREFIX_LENGTH
+    ]
+
+
 def entry_key(source: FileSource, options: Any) -> str:
-    """The entry name for a report of `source` built with `options`, a dataclass."""
+    """The entry name for a report of `source` built with `options`, a dataclass.
+
+    Prefixed by the CSV's folder, the report's, so `remove_report_entries` can find
+    every view of a deleted report. #2650
+    """
     identity = {
         "format": CACHE_FORMAT_VERSION,
         "source": dataclasses.astuple(source),
         "code": _BUILDING_CODE,
         "options": dataclasses.asdict(options),
     }
-    return hashlib.sha256(
+    digest = hashlib.sha256(
         orjson.dumps(identity, option=orjson.OPT_SORT_KEYS)
     ).hexdigest()
+    return f"{report_prefix(Path(source.path).parent)}-{digest}"
 
 
 def _entry_path(directory: Path, key: str) -> Path:
@@ -454,6 +478,55 @@ def write_gzip(directory: Path, key: str, body: bytes) -> None:
         # Another worker evicted the frame meanwhile; the body would be an orphan.
         with contextlib.suppress(OSError):
             _gzip_path(directory, key).unlink()
+
+
+def remove_report_entries(directory: Path, report_directory: Path) -> None:
+    """Remove every entry of the report that was in `report_directory`, resolved.
+
+    Its entries can never be served again, since every key covers its CSV, so they
+    would only hold space until evicted. Never raises: a delete that removed the
+    report has succeeded whatever happens to its entries. Temporary files are left
+    to the stale sweep, as a write may still be swapping one in. #2650
+    """
+    prefix = report_prefix(report_directory)
+    removed_files = 0
+    try:
+        if not directory.is_dir():
+            return
+        with _size_ledger(directory) as ledger:
+            removed_bytes = 0
+            try:
+                for path in directory.glob(f"{prefix}-*"):
+                    if _key_of(path.name) is None:
+                        continue
+                    removed_bytes += _size_of(path)
+                    path.unlink(missing_ok=True)
+                    removed_files += 1
+            except OSError:
+                # Some may be gone and some not: the next write scans.
+                if ledger is not None:
+                    _write_ledger(ledger, b"")
+                raise
+            if ledger is not None and removed_files:
+                counted = _read_ledger(ledger)
+                if counted is not None:
+                    total, writes = counted
+                    _write_ledger(
+                        ledger, f"{max(0, total - removed_bytes)} {writes}".encode()
+                    )
+    except OSError:
+        logger.warning(
+            "Could not remove the performance report cache entries of %s",
+            report_directory,
+            exc_info=True,
+        )
+        return
+    if removed_files:
+        logger.info(
+            "Removed %d performance report cache files of %s",
+            removed_files,
+            report_directory,
+        )
 
 
 def _gzip_path(directory: Path, key: str) -> Path:
