@@ -26,7 +26,7 @@ import { TEST_IDS } from '../../definitions/TestIds';
 import isValidNumber from '../../functions/isValidNumber';
 import { getRepeatCacheOutcome } from '../../functions/enrichPerfRowData';
 import { formatPercentage, formatSize } from '../../functions/math';
-import { formatCell, isHostOp } from '../../functions/perfFunctions';
+import { countedOpToOpGap, formatCell, isHostOp } from '../../functions/perfFunctions';
 import { getEligiblePerfColumns, getFooterColumns, getVisiblePerfColumns } from '../../functions/perfTableColumns';
 import { getHardwareCounterKeys } from '../../functions/hardwareCounters';
 import { isMissingPerfRow } from '../../functions/normalisePerformanceData';
@@ -1138,7 +1138,7 @@ const computeFooterTotals = (data: TypedPerfTableRow[], hideHostOps: boolean): P
 
     for (const row of rows) {
         deviceTimeSum += row.device_time || 0;
-        opToOpGapSum += row.op_to_op_gap || 0;
+        opToOpGapSum += countedOpToOpGap(row.op_to_op_gap);
 
         if (isHostOp(row.bound)) {
             hostOpsCount++;

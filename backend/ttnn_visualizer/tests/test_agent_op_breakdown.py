@@ -140,6 +140,21 @@ class TestOpBreakdown:
 
         assert (group["op_to_op_gap"], group["total_percent"]) == (2.0, 3.0)
 
+    def test_a_negative_gap_counts_as_zero(self, tmp_path):
+        """Overlap on a partitioned capture, not time between ops. #2655"""
+        rows = [
+            _row(op_code="A", op_to_op_gap="-5"),
+            _row(op_code="A", op_to_op_gap="10"),
+            _row(op_code="B", op_to_op_gap="10"),
+        ]
+
+        result = _breakdown(tmp_path, rows)
+        groups = _by_key(result)
+
+        assert result["op_to_op_gap_total"] == 20.0
+        assert groups["A"]["op_to_op_gap"] == 10.0
+        assert groups["A"]["op_to_op_gap_share_percent"] == 50.0
+
     def test_each_share_is_of_its_own_total(self, tmp_path):
         """Device time against device time, gap against gap: one op can hold most of
         the device time and little of the dispatch gap."""
