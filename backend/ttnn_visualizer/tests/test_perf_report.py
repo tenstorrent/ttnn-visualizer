@@ -71,13 +71,10 @@ LATER_TABLE_COLUMNS = [
     "Available Cores",
     "Op Category",
     "Bound Analysis",
+    "Overlap",
 ]
 
 REPORT_HEADER = _csv_header(REPORT_TABLE_COLUMNS)
-
-# Labels tt-perf-report writes that the report deliberately does not read yet.
-# Overlap is new in 1.5.0; whether to show it is #2240.
-UNREAD_CSV_LABELS = frozenset({"Overlap"})
 
 
 @contextlib.contextmanager
@@ -262,6 +259,7 @@ class TestPerfReportKernelDurationSchemaCompatibility(unittest.TestCase):
             "108",
             "Compute",
             "full",
+            "12.5",
             "useful advice",
             "Matmul",
         ]
@@ -313,6 +311,7 @@ class TestPerfReportKernelDurationSchemaCompatibility(unittest.TestCase):
             "available_cores": "108",
             "op_category": "Compute",
             "bound_analysis": "full",
+            "overlap": "12.5",
             "advice": ["useful advice"],
             "raw_op_code": "Matmul",
             "op_type": "tt_dnn_device",
@@ -450,16 +449,9 @@ class TestPerfReportCsvLabels(unittest.TestCase):
         read = set(OpsPerformanceReportQueries.REPORT_COLUMN_HEADERS.values())
 
         self.assertEqual(
-            set(perf_report.report_csv_column_labels) - read - UNREAD_CSV_LABELS,
+            set(perf_report.report_csv_column_labels) - read,
             set(),
         )
-
-    def test_an_unread_label_is_still_unread(self):
-        # Reading one of these is the decision its issue tracks: remove it from
-        # UNREAD_CSV_LABELS then, so the check above covers it again.
-        read = set(OpsPerformanceReportQueries.REPORT_COLUMN_HEADERS.values())
-
-        self.assertEqual(UNREAD_CSV_LABELS & read, set())
 
 
 class TestPerfReportCsvEscaping(unittest.TestCase):

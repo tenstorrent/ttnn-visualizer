@@ -183,6 +183,7 @@ const PerformanceTable = ({
                 hasMultipleAvailableCoreBudgets:
                     new Set(rowsForColumnEligibility.map((row) => row.available_cores).filter((value) => value != null))
                         .size > 1,
+                hasOverlap: rowsForColumnEligibility.some((row) => (row.overlap ?? 0) > 0),
                 hardwareCounterKeys,
             }),
         [

@@ -23,6 +23,7 @@ export interface EligiblePerfColumnsFlags {
     hasNpe: boolean;
     hasSubDeviceIds: boolean;
     hasMultipleAvailableCoreBudgets: boolean;
+    hasOverlap: boolean;
     // Empty until the user opts in to the hardware counter columns.
     hardwareCounterKeys: ReadonlySet<ColumnKeys>;
 }
@@ -33,7 +34,9 @@ export function getEligiblePerfColumns(flags: EligiblePerfColumnsFlags): ColumnD
     // the assembled list, so where a column sits in `Columns` cannot take it out of the check.
     const isEligible = (column: ColumnDefinition) =>
         (column.key !== ColumnKeys.SUB_DEVICE || flags.hasSubDeviceIds) &&
-        (column.key !== ColumnKeys.AVAILABLE_CORES || flags.hasSubDeviceIds || flags.hasMultipleAvailableCoreBudgets);
+        (column.key !== ColumnKeys.AVAILABLE_CORES || flags.hasSubDeviceIds || flags.hasMultipleAvailableCoreBudgets) &&
+        // Overlap is only measured on partitioned captures, so it stays off every other report (#2240).
+        (column.key !== ColumnKeys.OVERLAP || flags.hasOverlap);
 
     return [
         ...Columns.slice(0, OP_ID_INSERTION_POINT),

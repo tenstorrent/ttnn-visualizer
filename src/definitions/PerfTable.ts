@@ -101,6 +101,7 @@ export enum ColumnKeys {
     HighDispatch = 'high_dispatch',
     GlobalCallCount = 'global_call_count',
     SUB_DEVICE = 'sub_device_id',
+    OVERLAP = 'overlap',
     Hash = 'hash',
     CacheHit = 'cache_hit',
     L1Fullness = 'l1_fullness_percent',
@@ -148,6 +149,10 @@ export const Columns: ColumnDefinition[] = [
     { name: 'Layout', key: ColumnKeys.Layout, sortable: true, filterable: true },
     { name: 'Device Time', key: ColumnKeys.DeviceTime, unit: 'µs', decimals: 0, sortable: true },
     { name: 'Op-to-Op Gap', key: ColumnKeys.OpToOpGap, colour: 'red', unit: 'µs', decimals: 0, sortable: true },
+    // Device time other ops on the same device had already covered; shown only on partitioned
+    // captures where tt-perf-report measured some (#2240). No footer total: merged devices' rows
+    // each take one device's timing, so their overlap does not add up.
+    { name: 'Overlap', key: ColumnKeys.OVERLAP, unit: 'µs', decimals: 0, sortable: true },
     { name: 'Cores', key: ColumnKeys.Cores, colour: 'green', sortable: true },
     { name: 'Available Cores', key: ColumnKeys.AVAILABLE_CORES, sortable: true },
     { name: 'FW Start Cycle', key: ColumnKeys.DEVICE_FW_START_CYCLE, sortable: true },
@@ -231,6 +236,7 @@ export const comparisonKeys: ReadonlySet<ColumnKeys> = new Set([
     ColumnKeys.OpCategory,
     ColumnKeys.Flags,
     ColumnKeys.OpToOpGap,
+    ColumnKeys.OVERLAP,
     ColumnKeys.TotalPercent,
     ColumnKeys.DeviceKernelDuration,
     ColumnKeys.BriscKernelDuration,
