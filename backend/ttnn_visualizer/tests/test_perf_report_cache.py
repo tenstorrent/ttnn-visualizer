@@ -630,6 +630,66 @@ def test_a_stale_temporary_file_is_swept_with_evictions(
     assert fresh.exists()
 
 
+def test_a_stale_failure_record_is_swept_and_a_fresh_one_kept(
+    cache_directory, tmp_path, monkeypatch
+):
+    """Nothing still waits on a build that failed an hour ago. #2651"""
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    perf_report_cache.write_failure(cache_directory, "stale", "build_failed", "hung")
+    perf_report_cache.write_failure(cache_directory, "fresh", "build_failed", "hung")
+    _age(
+        cache_directory / f"stale{perf_report_cache.FAILURE_SUFFIX}",
+        seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60,
+    )
+
+    _report_json(cache_directory, instance)
+
+    assert perf_report_cache.read_failure(cache_directory, "stale") is None
+    assert perf_report_cache.read_failure(cache_directory, "fresh") is not None
+
+
+def test_a_failure_record_round_trips(cache_directory):
+    before_ns = time.time_ns()
+    perf_report_cache.write_failure(cache_directory, "key", "data_format", "bad CSV")
+
+    record = perf_report_cache.read_failure(cache_directory, "key")
+
+    assert (record.kind, record.message) == ("data_format", "bad CSV")
+    assert before_ns <= record.failed_ns <= time.time_ns()
+    perf_report_cache.clear_failure(cache_directory, "key")
+    assert perf_report_cache.read_failure(cache_directory, "key") is None
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"not json",
+        b'{"kind": "data_format", "message": "bad CSV"}',
+        b'{"kind": "data_format", "message": 1, "failed_ns": 1}',
+        b"[]",
+    ],
+)
+def test_an_unreadable_failure_record_is_none(cache_directory, contents):
+    cache_directory.mkdir()
+    (cache_directory / f"key{perf_report_cache.FAILURE_SUFFIX}").write_bytes(contents)
+
+    assert perf_report_cache.read_failure(cache_directory, "key") is None
+
+
+def test_a_failure_record_that_cannot_be_written_is_logged(
+    cache_directory, monkeypatch, caplog
+):
+    def _disk_full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(perf_report_cache.tempfile, "mkstemp", _disk_full)
+    perf_report_cache.write_failure(cache_directory, "key", "build_failed", "hung")
+
+    assert perf_report_cache.read_failure(cache_directory, "key") is None
+    assert "Could not record the failed build of key" in caplog.text
+
+
 def test_a_build_lock_is_never_swept(cache_directory, tmp_path, monkeypatch):
     """Removing one a worker is about to lock would let another lock a new inode
     at the same path."""

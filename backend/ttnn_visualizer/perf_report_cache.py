@@ -87,9 +87,13 @@ GZIP_LEVEL = 6
 ENTRY_SUFFIX = ".json.zst"
 GZIP_SUFFIX = ".json.gz"
 _TEMPORARY_SUFFIX = ".tmp"
+# A failed build's record, which other workers' requests waiting on that build read
+# instead of building it again (#2651). Never an entry: not counted or evicted.
+FAILURE_SUFFIX = ".failure.json"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
-# older than any write could take is swept with the evictions.
+# older than any write could take is swept with the evictions. So is a failure
+# record, which only a build of its key waiting since before it was written reads.
 STALE_TEMPORARY_SECONDS = 60 * 60
 
 # The cache's total size, kept so a write needn't stat every entry (#2648): 89 ms
@@ -177,6 +181,52 @@ def entry_key(source: FileSource, options: Any) -> str:
 
 def _entry_path(directory: Path, key: str) -> Path:
     return directory / f"{key}{ENTRY_SUFFIX}"
+
+
+class FailureRecord(NamedTuple):
+    """How a build of a key failed: the error's kind and message, and when."""
+
+    kind: str
+    message: str
+    failed_ns: int
+
+
+def _failure_path(directory: Path, key: str) -> Path:
+    return directory / f"{key}{FAILURE_SUFFIX}"
+
+
+def write_failure(directory: Path, key: str, kind: str, message: str) -> None:
+    """Record that a build of `key` failed. A directory that can't be written costs
+    only the record: the build's own error is raised either way."""
+    record = {"kind": kind, "message": message, "failed_ns": time.time_ns()}
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        _swap_in(directory, _failure_path(directory, key), orjson.dumps(record))
+    except OSError:
+        logger.warning("Could not record the failed build of %s", key, exc_info=True)
+
+
+def read_failure(directory: Path, key: str) -> Optional[FailureRecord]:
+    """The record of a failed build of `key`, or None if there is none to read."""
+    try:
+        record = orjson.loads(_failure_path(directory, key).read_bytes())
+        failure = FailureRecord(record["kind"], record["message"], record["failed_ns"])
+    except (OSError, orjson.JSONDecodeError, KeyError, TypeError):
+        return None
+    if not (
+        isinstance(failure.kind, str)
+        and isinstance(failure.message, str)
+        and isinstance(failure.failed_ns, int)
+    ):
+        return None
+    return failure
+
+
+def clear_failure(directory: Path, key: str) -> None:
+    try:
+        _failure_path(directory, key).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove the failure record of %s", key, exc_info=True)
 
 
 def read_entry(directory: Path, key: str) -> Optional[bytes]:
@@ -588,7 +638,7 @@ def _evict_to_budget(
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
         elif (
-            path.name.endswith(_TEMPORARY_SUFFIX)
+            path.name.endswith((_TEMPORARY_SUFFIX, FAILURE_SUFFIX))
             and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
         ):
             path.unlink(missing_ok=True)
