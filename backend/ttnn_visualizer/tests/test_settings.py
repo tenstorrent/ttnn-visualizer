@@ -656,7 +656,7 @@ def test_env_override_sets_the_npe_trace_cap(monkeypatch):
 def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
     env_value, monkeypatch, caplog
 ):
-    # Zero would refuse every trace and a negative one would read past the file's end.
+    # Zero or a negative cap would refuse every trace.
     monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
 
     config = DefaultConfig()

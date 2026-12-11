@@ -328,8 +328,8 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
         return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
 
 
-# Hosted serves a trace whole and the browser parses it as one string, which Chromium
-# can't hold past about 512 MiB, so no larger trace can open there.
+# Hosted serves a trace whole and the browser parses it as one string: Chromium stops
+# near 512 MiB, while Firefox and Safari take more, so raise this to serve those.
 _DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
 
 
@@ -603,7 +603,7 @@ class DefaultConfig(object):
     MALWARE_SCANNER = os.getenv("MALWARE_SCANNER")
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
-    # Bytes of JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
+    # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
     MAX_NPE_TRACE_BYTES = _parse_max_npe_trace_bytes(os.getenv("MAX_NPE_TRACE_BYTES"))
 
     # Path Settings

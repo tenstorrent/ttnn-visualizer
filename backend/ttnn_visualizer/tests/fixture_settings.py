@@ -72,8 +72,8 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
     the app into direct-report mode, cap request bodies at whatever an operator set, shell
     uploads out to a real malware scanner, publish an operator's SSH defaults, bound the
     session's stored report list and hosted NPE traces at whatever an operator set, and
-    move every route off ``/api`` — each failing in a way indistinguishable from a real regression. See issue
-    #1869.
+    move every route off ``/api`` — each failing in a way indistinguishable from a real
+    regression. See issue #1869.
 
     Pinning has to happen through ``settings_override`` rather than by deleting the
     variables: ``Config`` is a process singleton whose class attributes bind at import,
