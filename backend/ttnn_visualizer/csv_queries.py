@@ -1172,7 +1172,8 @@ class NPEQueries:
 
     @staticmethod
     def get_npe_manifest(instance: Instance, max_bytes: Optional[int] = None):
-        """The parsed manifest, refused unread where its file is past `max_bytes`."""
+        """The parsed manifest, refused past `max_bytes`: unread where its file is past
+        it, and by the bytes read where it grew past it since."""
         if not instance.performance_path:
             raise PerformanceReportNotLoadedException()
         file_path = Path(
@@ -1180,12 +1181,17 @@ class NPEQueries:
             NPEQueries.NPE_FOLDER,
             NPEQueries.MANIFEST_FILE,
         )
-        with open(file_path, "r") as f:
-            if max_bytes is not None:
-                size = os.fstat(f.fileno()).st_size
-                if size > max_bytes:
-                    raise NPEManifestTooLarge(size, max_bytes)
-            return json.load(f)
+        if max_bytes is None:
+            with open(file_path, "r") as f:
+                return json.load(f)
+        with open(file_path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size > max_bytes:
+                raise NPEManifestTooLarge(size, max_bytes)
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise NPEManifestTooLarge(len(data), max_bytes)
+        return json.loads(data)
 
     @staticmethod
     def get_npe_timeline(

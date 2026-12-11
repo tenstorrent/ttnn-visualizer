@@ -15,17 +15,21 @@ manifest past its own limit before parsing it.
 """
 
 import json
+import os
 import sqlite3
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Sequence, Tuple
 
 import orjson
 import pytest
 import zstd
+from ttnn_visualizer.csv_queries import NPEQueries
 from ttnn_visualizer.enums import ConnectionTestStates
+from ttnn_visualizer.exceptions import NPEManifestTooLarge
 from ttnn_visualizer.extensions import db
-from ttnn_visualizer.models import InstanceTable, ReportLocation
+from ttnn_visualizer.models import Instance, InstanceTable, ReportLocation
 from ttnn_visualizer.npe_index import TraceChanged, TraceRefused, get_index_path
 from ttnn_visualizer.tests.npe_fixtures import padded_zst, unsized_frame
 from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
@@ -863,6 +867,27 @@ def test_a_hosted_npe_manifest_past_its_limit_is_refused_unparsed(
     assert response.status_code == 413
     error = response.get_json()["error"]
     assert f"NPE manifest is larger than {limit:,} bytes" in error
+
+
+def test_a_manifest_that_grew_past_the_limit_after_its_size_was_read_is_refused(
+    tmp_path, monkeypatch
+):
+    """The limit holds on the bytes read, not only on the size first seen."""
+    manifest = tmp_path / NPEQueries.NPE_FOLDER / NPEQueries.MANIFEST_FILE
+    manifest.parent.mkdir()
+    manifest.write_bytes(_NPE_MANIFEST)
+    instance = Instance(
+        instance_id="pytest-npe-manifest-grew", performance_path=str(tmp_path)
+    )
+
+    with monkeypatch.context() as patched:
+        # As if the first 16 bytes were all of it when its size was read.
+        patched.setattr(os, "fstat", lambda fd: SimpleNamespace(st_size=16))
+        with pytest.raises(NPEManifestTooLarge):
+            NPEQueries.get_npe_manifest(instance, len(_NPE_MANIFEST) - 1)
+        manifest_read = NPEQueries.get_npe_manifest(instance, len(_NPE_MANIFEST))
+
+    assert manifest_read == json.loads(_NPE_MANIFEST)
 
 
 def test_a_hosted_npe_manifest_at_its_limit_is_served(app, client, monkeypatch):
