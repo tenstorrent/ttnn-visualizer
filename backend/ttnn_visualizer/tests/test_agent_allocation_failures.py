@@ -62,8 +62,8 @@ _HEADS_AND_TAILS = [
     pytest.param(_CLASH_HEAD, _CLASH_TAIL, id="clash"),
 ]
 
-# Heads, tails and their pieces, with `\n`, which `.` stops at, `\r` and U+2028, which only
-# JavaScript's `.` stops at, and a digit only Python's `\d` reads.
+# Heads, tails and their pieces, with `\n`, which `.` stops at, `\r`, U+2028 and U+2029,
+# which only JavaScript's `.` stops at, and a digit only Python's `\d` reads.
 _FRAGMENTS = [
     _BEYOND_L1_HEAD,
     _BEYOND_L1_TAIL,
@@ -86,6 +86,7 @@ _FRAGMENTS = [
     "\n",
     "\r",
     "\u2028",
+    "\u2029",
 ]
 _SEED = 2195
 _ONE_MIB = 1 << 20
