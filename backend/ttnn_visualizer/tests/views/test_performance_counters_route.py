@@ -19,6 +19,7 @@ from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
+    OpsPerformanceQueries,
     OpsPerformanceReportQueries,
 )
 from ttnn_visualizer.extensions import db
@@ -37,7 +38,12 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
     write_counter_capture,
     write_device_log,
 )
-from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
+from ttnn_visualizer.tests.smoke_capture import (
+    MARKED_STARTS,
+    smoke_rows,
+    write_marked_copy,
+    write_ops_perf,
+)
 from ttnn_visualizer.tests.stall_capture import (
     CB_RESERVE_BACK,
     CB_WAIT_FRONT,
@@ -54,7 +60,6 @@ from ttnn_visualizer.tests.stall_capture import (
     stall_rows,
     write_stall_capture,
 )
-from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
 
 ROUTE = "/api/performance/counters"
 RAW_CSV_ROUTE = "/api/performance/perf-results/raw"
@@ -251,7 +256,7 @@ def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start)
     it names without it. #2473"""
     plain = write_counter_capture(tmp_path / "plain")
     marked = write_counter_capture(tmp_path / "marked")
-    marked.write_bytes(start + plain.read_bytes())
+    write_marked_copy(plain, marked.parent, start)
     plain_id, marked_id = _mount(app, plain.parent), _mount(app, marked.parent)
     row_count = len(counter_rows())
 
@@ -267,8 +272,7 @@ def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start)
 def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path):
     """Decoded as every other read of the CSV decodes it. #2473"""
     plain = write_ops_perf(tmp_path / "plain", smoke_rows())
-    marked = write_ops_perf(tmp_path / "marked", smoke_rows())
-    marked.write_bytes(codecs.BOM_UTF8 + plain.read_bytes())
+    marked = write_marked_copy(plain, tmp_path / "marked", codecs.BOM_UTF8)
 
     responses = [
         client.get(RAW_CSV_ROUTE, query_string={"instanceId": _mount(app, path.parent)})
@@ -278,6 +282,29 @@ def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path):
     assert [response.status_code for response in responses] == [HTTPStatus.OK] * 2
     assert not responses[1].data.startswith(codecs.BOM_UTF8)
     assert responses[1].data == responses[0].data
+
+
+def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch):
+    """`open` decodes in the locale's encoding unless given one, and a cp1252 locale
+    would read a capture's UTF-8 `µ` as `Âµ`. #2473"""
+    text = "OP CODE,DURATION [µs]\nMatmul,12.5\n"
+    csv_path = tmp_path / "ops_perf_results.csv"
+    csv_path.write_bytes(text.encode("utf-8"))
+    instance = Instance(instance_id="cp1252", performance_path=str(tmp_path))
+    builtin_open = open
+
+    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
+
+    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
+    # that would not reach it.
+    monkeypatch.setattr("builtins.open", open_on_cp1252)
+
+    with open(csv_path) as misread:
+        assert misread.read() == text.encode("utf-8").decode("cp1252")
+    assert OpsPerformanceQueries.get_raw_csv(instance) == text
 
 
 def test_a_label_this_version_does_not_know_is_listed_under_other(client, counted):

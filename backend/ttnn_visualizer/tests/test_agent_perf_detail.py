@@ -31,13 +31,14 @@ from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph
 from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
 from ttnn_visualizer.tests.smoke_capture import (
+    MARKED_STARTS,
     signposted_rows,
     smoke_rows,
+    write_marked_copy,
     write_ops_perf,
 )
 from ttnn_visualizer.tests.test_agent_linking import _graph, _write_profiler
 from ttnn_visualizer.tests.test_agent_tools import _perf_report
-from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
 from ttnn_visualizer.tests.test_device_log_columns import (
     MODERN_HEADER,
     write_device_log,
@@ -1160,14 +1161,14 @@ class TestProgramCacheInventory:
         with pytest.raises(UnicodeDecodeError):
             tools.program_cache(registry, handle)
 
+
+class TestByteOrderMark:
     @staticmethod
     def _plain_and_marked(tmp_path, start):
         """A signposted counter capture, and a copy of it starting with `start`, each
         loaded as the server loads it."""
         plain = write_ops_perf(tmp_path / "plain", counter_rows(signposted_rows()))
-        marked = tmp_path / "marked" / plain.name
-        marked.parent.mkdir()
-        marked.write_bytes(start + plain.read_bytes())
+        marked = write_marked_copy(plain, tmp_path / "marked", start)
         registry = ReportRegistry()
         return registry, [
             tools.with_signposts(

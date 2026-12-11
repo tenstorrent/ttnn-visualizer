@@ -5,7 +5,6 @@
 """Reading the performance CSV's rows as tt-perf-report's `pandas.read_csv` counts
 them, pinned against pandas itself. #2388"""
 
-import codecs
 import io
 
 import pandas as pd
@@ -16,16 +15,11 @@ from ttnn_visualizer.csv_rows import (
     is_blank_line,
     pandas_rows,
 )
+from ttnn_visualizer.tests.smoke_capture import MARKED_STARTS
 
 HEADER = "a,b,c\n"
 BEFORE = "1,p,10\n"
 AFTER = "2,q,20\n"
-# How a CSV re-saved as Excel's "CSV UTF-8" starts: with the byte-order mark pandas
-# reads past, alone or before a line pandas skips. #2473
-MARKED_STARTS = [
-    pytest.param(codecs.BOM_UTF8, id="byte-order-mark"),
-    pytest.param(codecs.BOM_UTF8 + b" \t \n", id="byte-order-mark-then-blank-line"),
-]
 
 
 def _rows(text):

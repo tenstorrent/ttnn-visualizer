@@ -46,8 +46,12 @@ from ttnn_visualizer.csv_queries import (
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
-from ttnn_visualizer.tests.smoke_capture import signposted_rows, smoke_rows
-from ttnn_visualizer.tests.test_csv_rows import MARKED_STARTS
+from ttnn_visualizer.tests.smoke_capture import (
+    MARKED_STARTS,
+    signposted_rows,
+    smoke_rows,
+    write_marked_copy,
+)
 
 GOLDEN_PATH = (
     Path(__file__).resolve().parents[3]
@@ -248,20 +252,16 @@ def test_a_byte_order_mark_changes_no_report(
     tmp_path, start, case, answer, options_name
 ):
     """pandas reads past the mark, and so must the report's own reads of the CSV. #2473"""
-    text = _CASES[case]().encode()
-    contents = {
-        "unmarked": start.removeprefix(codecs.BOM_UTF8) + text,
-        "marked": start + text,
-    }
-    reports = {}
-    for name, content in contents.items():
-        csv_path = tmp_path / name / "ops_perf_results.csv"
-        csv_path.parent.mkdir()
-        csv_path.write_bytes(content)
-        reports[name] = _generated(csv_path, _OPTIONS[options_name])
+    unmarked = tmp_path / "unmarked" / "ops_perf_results.csv"
+    unmarked.parent.mkdir()
+    unmarked.write_bytes(start.removeprefix(codecs.BOM_UTF8) + _CASES[case]().encode())
+    marked = write_marked_copy(unmarked, tmp_path / "marked", codecs.BOM_UTF8)
 
-    assert answer in reports["unmarked"]
-    assert reports["marked"] == reports["unmarked"]
+    unmarked_report, marked_report = (
+        _generated(path, _OPTIONS[options_name]) for path in (unmarked, marked)
+    )
+    assert answer in unmarked_report
+    assert marked_report == unmarked_report
 
 
 def _digest(csv_path: Path, options: Dict[str, object]) -> str:

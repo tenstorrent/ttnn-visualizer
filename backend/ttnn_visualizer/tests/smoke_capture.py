@@ -10,6 +10,7 @@ silently. The HTTP route's signpost tests and the agent tools' read the same
 window, so its positions are stated once here.
 """
 
+import codecs
 import csv
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -32,6 +33,13 @@ SMOKE_CAPTURE = SMOKE_CAPTURE_DIR / "ops_perf_results.csv"
 SIGNPOST_START_POSITION = 4
 SIGNPOST_END_POSITION = 13
 SIGNPOSTED_WINDOW_IDS = range(7, 15)
+
+# How a CSV re-saved as Excel's "CSV UTF-8" starts: with the byte-order mark pandas
+# reads past, alone or before a line pandas skips. #2473
+MARKED_STARTS = [
+    pytest.param(codecs.BOM_UTF8, id="byte-order-mark"),
+    pytest.param(codecs.BOM_UTF8 + b" \t \n", id="byte-order-mark-then-blank-line"),
+]
 
 
 def smoke_rows() -> List[Dict[str, str]]:
@@ -72,6 +80,15 @@ def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
         writer = csv.DictWriter(out, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
+    return destination
+
+
+def write_marked_copy(csv_path: Path, directory: Path, start: bytes) -> Path:
+    """Copy `csv_path` into `directory` under its own name, with `start` before its
+    first byte, creating the directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / csv_path.name
+    destination.write_bytes(start + csv_path.read_bytes())
     return destination
 
 
