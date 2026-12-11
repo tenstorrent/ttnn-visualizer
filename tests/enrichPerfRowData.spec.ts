@@ -56,6 +56,18 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(unrecognised.bound_analysis).toBeNull();
     });
 
+    it('parses the overlap tt-perf-report 1.5.0 measures on partitioned captures (#2240)', () => {
+        const [measured, blank, missing] = enrichRowData(
+            [makeRawPerfRow({ overlap: '3.5' }), makeRawPerfRow({ overlap: '' }), makeRawPerfRow()],
+            [],
+            null,
+        );
+
+        expect(measured.overlap).toBe(3.5);
+        expect(blank.overlap).toBeNull();
+        expect(missing.overlap).toBeNull();
+    });
+
     it('maps empty optional numeric columns to null', () => {
         const [row] = enrichRowData(
             [

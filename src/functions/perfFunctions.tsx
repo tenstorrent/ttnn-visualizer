@@ -578,6 +578,16 @@ export const getOpToOpGapColour = (value: number): CellColour => {
 // device_time is parseFloat'd, so a missing value arrives as NaN rather than null.
 const finiteOrZero = (value: number | null): number => (value !== null && Number.isFinite(value) ? value : 0);
 
+/**
+ * An op-to-op gap as a total counts it. A partitioned capture keeps a negative gap where an op
+ * started before its predecessor finished; that is overlap, not time between ops, so like
+ * tt-perf-report's `visible_gap` a total counts it as 0 (#2655). Mirrored as
+ * `_counted_op_to_op_gap` in `backend/ttnn_visualizer/agent/tools.py`, which returns None for a
+ * blank instead, so `diff_reports` can tell a group with no gap from one with a gap of 0.
+ */
+export const countedOpToOpGap = (gap: number | null): number =>
+    gap !== null && Number.isFinite(gap) && gap > 0 ? gap : 0;
+
 export const calcHighDispatchOps = (rows: TypedPerfTableRow[]) => {
     // One pass: the overhead tracing could remove from flagged rows, against the total of device
     // times plus Op-to-Op Gaps across every row.
@@ -589,7 +599,7 @@ export const calcHighDispatchOps = (rows: TypedPerfTableRow[]) => {
         const deviceTime = finiteOrZero(opData.device_time);
         const opToOpGap = finiteOrZero(opData.op_to_op_gap);
 
-        totalDuration += deviceTime + opToOpGap;
+        totalDuration += deviceTime + countedOpToOpGap(opData.op_to_op_gap);
 
         if (opData.high_dispatch) {
             hasHighDispatchOps = true;

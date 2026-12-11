@@ -526,7 +526,8 @@ describe('PerfTable OP column', () => {
 });
 
 describe('PerfTable column visibility', () => {
-    it('renders the Sub Device column from the row value', () => {
+    // One row, one budget: Available Cores is shown only because the capture has a sub-device.
+    it('renders Sub Device and Available Cores on a capture with a sub-device', () => {
         renderTable([
             baseRow({
                 id: 1,
@@ -543,6 +544,52 @@ describe('PerfTable column visibility', () => {
         expect(within(table).getByText('108')).toBeInTheDocument();
     });
 
+    it('hides Available Cores when every op has the same budget and no sub-device (#2654)', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: 64 }),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Available Cores')).not.toBeInTheDocument();
+    });
+
+    it('shows Available Cores when ops have different budgets', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: 48 }),
+        ]);
+
+        expect(within(screen.getByRole('table')).getByText('Available Cores')).toBeInTheDocument();
+    });
+
+    it('shows Available Cores when only a comparison report has a different budget', () => {
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 })], {
+            comparisonData: [[baseRow({ id: 99, raw_op_code: 'Matmul', available_cores: 48 })]],
+        });
+
+        expect(within(screen.getByRole('table')).getByText('Available Cores')).toBeInTheDocument();
+    });
+
+    it('does not count a blank budget as a second budget', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: null }),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Available Cores')).not.toBeInTheDocument();
+    });
+
+    it('does not count an empty sub-device id as a sub-device', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', sub_device_id: '', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', sub_device_id: '', available_cores: 64 }),
+        ]);
+
+        const table = screen.getByRole('table');
+        expect(within(table).queryByText('Sub Device')).not.toBeInTheDocument();
+        expect(within(table).queryByText('Available Cores')).not.toBeInTheDocument();
+    });
+
     it('renders the Sub Device value on comparison rows', () => {
         const comparisonRow = baseRow({
             id: 99,
@@ -556,6 +603,37 @@ describe('PerfTable column visibility', () => {
         const comparisonTableRow = screen.getByText('comparison-subdevice').closest('tr');
         expect(comparisonTableRow).toHaveClass('comparison-row');
         expect(within(comparisonTableRow as HTMLElement).getByText('72')).toBeInTheDocument();
+    });
+
+    it('shows the Overlap column after Op-to-Op Gap when an op overlapped (#2240)', () => {
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', overlap: 4321 })]);
+
+        const table = screen.getByRole('table');
+        const headers = Array.from(table.querySelectorAll('thead th')).map((cell) => cell.textContent);
+
+        expect(headers.indexOf('Overlap')).toBe(headers.indexOf('Op-to-Op Gap') + 1);
+        expect(within(table).getByText(/4,?321/)).toBeInTheDocument();
+    });
+
+    // tt-perf-report leaves a measured zero blank, but a zero or a signpost's default must not show the column either
+    it('hides the Overlap column when no op overlapped', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', overlap: null }),
+            baseRow({ id: 2, raw_op_code: 'Matmul', overlap: 0 }),
+            signpostRow(3),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Overlap')).not.toBeInTheDocument();
+    });
+
+    it('shows the Overlap column when only a comparison report overlapped', () => {
+        const comparisonRow = baseRow({ id: 99, raw_op_code: 'Matmul', overlap: 8765 });
+
+        renderTable([matmulRow], { comparisonData: [[comparisonRow]] });
+
+        const comparisonTableRow = screen.getByText(/8,?765/).closest('tr');
+        expect(screen.getByRole('table')).toHaveTextContent('Overlap');
+        expect(comparisonTableRow).toHaveClass('comparison-row');
     });
 
     it('renders the op category beside OP Code', () => {
@@ -817,6 +895,18 @@ describe('PerfTable column visibility', () => {
         );
 
         expect(Number(opCodeFooter?.getAttribute('colspan'))).toBe(5);
+    });
+
+    it('counts a negative op-to-op gap as 0 in the footer total (#2655)', () => {
+        // A partitioned capture keeps the gap negative where an op started before its predecessor finished.
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', op_to_op_gap: 7 }),
+            baseRow({ id: 2, raw_op_code: 'Add', op_to_op_gap: -4 }),
+        ]);
+
+        const footer = screen.getByRole('table').querySelector('tfoot')!;
+
+        expect(within(footer).getByText('7 µs')).toBeInTheDocument();
     });
 });
 

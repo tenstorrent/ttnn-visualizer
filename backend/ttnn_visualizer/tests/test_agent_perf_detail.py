@@ -688,6 +688,7 @@ class TestTopOpsInclude:
             "bound",
             "bound_analysis",
             "op_category",
+            "overlap",
             "device",
             "sub_device_id",
             "op_type",
