@@ -1200,6 +1200,68 @@ class TestSharedFailure:
             assert type(results["error"]) is type(error)
             assert str(results["error"]) == str(error)
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            DataFormatError("The performance report could not be read"),
+            InvalidSignpostRange("No signpost named 'end'"),
+        ],
+    )
+    def test_a_request_after_a_shared_error_builds_again(
+        self, tmp_path, monkeypatch, in_child, error
+    ):
+        """A recorded error is never sticky: a CSV fixed in place, or a build that
+        failed for a passing reason, is built again on the next request."""
+        outcomes = [error, None]
+        calls = []
+
+        def _build_in_child(source, options, directory, key):
+            calls.append(key)
+            failure = outcomes.pop(0)
+            if failure is not None:
+                raise failure
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.write_entry(directory, key, b"{}"), key
+            )
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        with pytest.raises(type(error)):
+            self._worker(tmp_path)()
+        report = self._worker(tmp_path)()
+
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert calls == ["key", "key"]
+        assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
+
+    def test_a_waiter_does_not_wait_through_another_report_after_a_failure(
+        self, tmp_path, monkeypatch, in_child
+    ):
+        """Its build ended when the holder changed: it fails then, not after the
+        next report's build, or with that build's lock timeout. #2651"""
+        directory = tmp_path / "cache"
+        (failing, sharing), _ = _keys_by_stripe(directory, 2)
+        calls = self._builds_failing(monkeypatch, failing=None)
+        directory.mkdir()
+        # Another worker's build of `failing` holds the stripe.
+        descriptor = _hold_lock(directory, failing)
+        try:
+            waiter, results = _in_thread(self._worker(tmp_path, failing))
+            time.sleep(SETTLE_SECONDS)
+            # It fails, and a build of `sharing` takes the stripe and keeps it.
+            perf_report_cache.write_failure(
+                directory, failing, "build_failed", "took longer than 300 s"
+            )
+            _write_holder(descriptor, sharing)
+            waiter.join(BACKGROUND_DEADLINE_SECONDS)
+
+            assert not waiter.is_alive()
+        finally:
+            os.close(descriptor)
+        assert isinstance(results["error"], PerformanceReportBuildFailed)
+        assert "took longer than 300 s" in str(results["error"])
+        assert calls == []
+
     def test_a_failure_outlives_another_report_taking_the_lock(self, tmp_path):
         """The next holder of a lock file shared by another report doesn't erase the
         record a waiter for the failed one still needs. #2651"""

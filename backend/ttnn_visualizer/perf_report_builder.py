@@ -416,7 +416,7 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
 
     waiting_since_ns = time.time_ns()
     try:
-        _wait_for_lock(descriptor, lock_path, key)
+        _wait_for_lock(descriptor, lock_path, key, waiting_since_ns)
         _raise_shared_failure(directory, key, waiting_since_ns)
         # Any record left is from before this wait began, so no one still waiting
         # wants it: each queued behind this build gets its entry or its failure.
@@ -431,12 +431,16 @@ def _cross_worker_lock(directory: Path, key: str) -> Iterator[None]:
         os.close(descriptor)
 
 
-def _wait_for_lock(descriptor: int, lock_path: Path, key: str) -> None:
+def _wait_for_lock(
+    descriptor: int, lock_path: Path, key: str, waiting_since_ns: int
+) -> None:
     """Take the lock file, restarting the wait whenever its holder changes.
 
     A request doesn't wait for this worker's own prebuild of a report sharing the
     lock file, which may be minutes from its deadline: it stops it, as it would one
-    holding its build slot.
+    holding its build slot. Nor does it wait through another report's build after
+    the build of `key` it waited on failed: a holder change is when that build
+    ended, so it raises the failure then (#2651).
     """
     flight = _flights_by_key.get(key)
     is_request = flight is None or not flight.background
@@ -450,6 +454,7 @@ def _wait_for_lock(descriptor: int, lock_path: Path, key: str) -> None:
         except BlockingIOError:
             current = _lock_holder(descriptor)
             if holder is None or current != holder:
+                _raise_shared_failure(lock_path.parent, key, waiting_since_ns)
                 holder = current
                 deadline = time.monotonic() + MAX_LOCK_WAIT_SECONDS
                 if is_request:

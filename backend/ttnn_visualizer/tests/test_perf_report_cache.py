@@ -640,13 +640,41 @@ def test_a_stale_failure_record_is_swept_and_a_fresh_one_kept(
     perf_report_cache.write_failure(cache_directory, "fresh", "build_failed", "hung")
     _age(
         cache_directory / f"stale{perf_report_cache.FAILURE_SUFFIX}",
-        seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60,
+        seconds=perf_report_cache.FAILURE_RECORD_SECONDS + 60,
     )
 
     _report_json(cache_directory, instance)
 
     assert perf_report_cache.read_failure(cache_directory, "stale") is None
     assert perf_report_cache.read_failure(cache_directory, "fresh") is not None
+
+
+def test_writing_a_failure_sweeps_expired_records_at_most_once_an_interval(
+    cache_directory, monkeypatch
+):
+    """Failures alone, with no report ever stored, can't pile records up. #2651"""
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
+
+    def _expired(key):
+        perf_report_cache.write_failure(cache_directory, key, "data_format", "bad")
+        _age(
+            cache_directory / f"{key}{perf_report_cache.FAILURE_SUFFIX}",
+            seconds=perf_report_cache.FAILURE_RECORD_SECONDS + 60,
+        )
+
+    _expired("first")
+    perf_report_cache.write_failure(cache_directory, "second", "data_format", "bad")
+    assert perf_report_cache.read_failure(cache_directory, "first") is not None
+
+    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
+    perf_report_cache.write_failure(cache_directory, "third", "data_format", "bad")
+    assert perf_report_cache.read_failure(cache_directory, "first") is None
+    assert perf_report_cache.read_failure(cache_directory, "second") is not None
+
+    # Within the interval, a new expired record waits for the next sweep.
+    _expired("fourth")
+    perf_report_cache.write_failure(cache_directory, "fifth", "data_format", "bad")
+    assert perf_report_cache.read_failure(cache_directory, "fourth") is not None
 
 
 def test_a_failure_record_round_trips(cache_directory):

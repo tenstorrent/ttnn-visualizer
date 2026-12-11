@@ -92,9 +92,19 @@ _TEMPORARY_SUFFIX = ".tmp"
 FAILURE_SUFFIX = ".failure.json"
 
 # A worker killed mid-write (past GUNICORN_TIMEOUT) leaves its temporary file; one
-# older than any write could take is swept with the evictions. So is a failure
-# record, which only a build of its key waiting since before it was written reads.
+# older than any write could take is swept with the evictions.
 STALE_TEMPORARY_SECONDS = 60 * 60
+
+# A failure record is read only by workers that were already waiting when it was
+# written, and they read it as soon as the lock's holder changes. Longer than a
+# build holds the lock (MAX_LOCK_WAIT_SECONDS, 360 s), so a waiter whose holder
+# tag couldn't be written still finds it once it takes the lock itself.
+FAILURE_RECORD_SECONDS = 10 * 60
+
+# Records are swept by each worker at most this often, whenever it writes one, so
+# a run of failures and no stored reports can't pile them up. #2651
+FAILURE_SWEEP_INTERVAL_SECONDS = 60
+_last_failure_sweep = -float("inf")
 
 # The cache's total size, kept so a write needn't stat every entry (#2648): 89 ms
 # at 30,000 entries. One file every writer shares, workers and the children that
@@ -204,6 +214,26 @@ def write_failure(directory: Path, key: str, kind: str, message: str) -> None:
         _swap_in(directory, _failure_path(directory, key), orjson.dumps(record))
     except OSError:
         logger.warning("Could not record the failed build of %s", key, exc_info=True)
+    _sweep_failures(directory)
+
+
+def _sweep_failures(directory: Path) -> None:
+    """Remove expired failure records, unless this worker did so lately."""
+    global _last_failure_sweep
+    now = time.monotonic()
+    if now - _last_failure_sweep < FAILURE_SWEEP_INTERVAL_SECONDS:
+        return
+    _last_failure_sweep = now
+    oldest = time.time() - FAILURE_RECORD_SECONDS
+    try:
+        with os.scandir(directory) as paths:
+            for path in paths:
+                if path.name.endswith(FAILURE_SUFFIX):
+                    with contextlib.suppress(FileNotFoundError):
+                        if path.stat().st_mtime < oldest:
+                            os.unlink(path.path)
+    except OSError:
+        logger.warning("Could not sweep failure records", exc_info=True)
 
 
 def read_failure(directory: Path, key: str) -> Optional[FailureRecord]:
@@ -637,10 +667,7 @@ def _evict_to_budget(
             used, size, paths = entries.get(key, (0.0, 0, []))
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
-        elif (
-            path.name.endswith((_TEMPORARY_SUFFIX, FAILURE_SUFFIX))
-            and now - stat.st_mtime > STALE_TEMPORARY_SECONDS
-        ):
+        elif now - stat.st_mtime > _sweep_age(path.name):
             path.unlink(missing_ok=True)
 
     total = incoming_bytes + sum(size for _, size, _ in entries.values())
@@ -655,6 +682,16 @@ def _evict_to_budget(
             path.unlink(missing_ok=True)
         total -= size
     return total
+
+
+def _sweep_age(name: str) -> float:
+    """How old a file that isn't an entry gets before a scan removes it; never, for
+    one such as a build lock or the size ledger."""
+    if name.endswith(_TEMPORARY_SUFFIX):
+        return STALE_TEMPORARY_SECONDS
+    if name.endswith(FAILURE_SUFFIX):
+        return FAILURE_RECORD_SECONDS
+    return float("inf")
 
 
 def _key_of(name: str) -> Optional[str]:
