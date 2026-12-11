@@ -386,9 +386,12 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         expectLinearTime((length) => getRepeated(unit, length, prefix));
     });
 
-    it('finds a clash on the line after a long run of near misses, in linear time', () => {
+    it.each([
+        ['on the line after a long run of near misses', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `, '\n'],
+        ['after a long run of lines that each hold a beyond-L1 head', `${BEYOND_L1_HEAD}x\n`, ''],
+    ])('finds a clash %s, in linear time', (_place, unit, separator) => {
         const getMessage = (length: number): string =>
-            `${getRepeated(`${CLASH_HEAD}x. L1 buffer allocated at 1 and static `, length)}\n${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+            `${getRepeated(unit, length)}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
         expect(getKindAndGroups(getMessage(WORST_CASE_MESSAGE_LENGTH))).toEqual(CLASH_KIND_AND_GROUPS);
         expectLinearTime(getMessage);
