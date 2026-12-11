@@ -131,4 +131,6 @@ def test_a_response_with_its_own_headers_is_still_refused_framing(
     assert sorted(response.headers.getlist("Content-Security-Policy")) == sorted(
         [own_policy, EXPECTED_FRAME_REFUSAL["Content-Security-Policy"]]
     )
-    assert response.headers.getlist("X-Frame-Options") == ["DENY"]
+    assert response.headers.getlist("X-Frame-Options") == [
+        EXPECTED_FRAME_REFUSAL["X-Frame-Options"]
+    ]
