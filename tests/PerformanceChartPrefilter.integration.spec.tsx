@@ -24,7 +24,7 @@ import {
 } from '../src/hooks/useAPI';
 import { L1PressureStatus } from '../src/model/L1Pressure';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { PERF_CHART_OP_CODE_PICKER_LABEL, PerfChartId } from '../src/definitions/PerformanceCharts';
+import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
 import { PERF_DURATION_BUCKET_GROUP_LABEL } from '../src/definitions/PerfDurationHistogram';
 import {
     activePerformanceReportAtom,
@@ -141,6 +141,8 @@ describe('Performance chart prefilter integration', () => {
         expect(screen.queryByTestId(TEST_IDS.PERF_TABLE_SKELETON)).not.toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Charts', selected: false })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Table', selected: true })).toBeInTheDocument();
+        // A plot click takes no focus, so there was none in the Charts panel to rescue
+        expect(screen.getByRole('tab', { name: 'Table', selected: true })).not.toHaveFocus();
     });
 
     it('clicking an operation types pie slice switches to table tab and filters rows', async () => {
@@ -261,9 +263,15 @@ describe('Performance chart prefilter integration', () => {
             return frame as HTMLElement;
         });
 
-        fireEvent.click(within(opCountChart).getByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL }));
+        fireEvent.click(
+            within(opCountChart).getByRole('button', {
+                name: getPerfChartOpCodePickerName(PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]),
+            }),
+        );
 
         const input = await screen.findByRole('combobox');
+        // A keyboard user types in the picker's query input, which Blueprint portals out of the Charts panel
+        input.focus();
         fireEvent.change(input, { target: { value: 'conv' } });
         fireEvent.keyDown(input, { key: 'Enter' });
         fireEvent.keyUp(input, { key: 'Enter' });
@@ -311,6 +319,8 @@ describe('Performance chart prefilter integration', () => {
             expect(getBucketButtons()).toHaveLength(3);
         });
 
+        // A keyboard user activates the button it has focused
+        getBucketButtons()[0].focus();
         fireEvent.click(getBucketButtons()[0]);
 
         await waitFor(() => {

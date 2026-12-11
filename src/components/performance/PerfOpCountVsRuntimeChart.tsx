@@ -8,7 +8,7 @@ import { useAtomValue } from 'jotai';
 import { Marker } from '../../definitions/PerfTable';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PlotConfiguration } from '../../definitions/PlotConfigurations';
-import { OnOpCodeClick, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
@@ -118,12 +118,14 @@ function PerfOpCountVsRuntimeChart({
         [],
     );
 
+    // Without an op code to offer the picker draws nothing, and an empty controls row would still take space.
     const controls = useMemo(
         () =>
-            onOpCodeClick ? (
+            onOpCodeClick && filteredOpCodes.length > 0 ? (
                 <PerfChartOpCodePicker
                     opCodes={filteredOpCodes}
                     onOpCodeClick={onOpCodeClick}
+                    chartName={PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]}
                 />
             ) : undefined,
         [filteredOpCodes, onOpCodeClick],

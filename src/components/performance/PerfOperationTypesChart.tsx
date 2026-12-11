@@ -6,7 +6,7 @@ import type { PlotData } from 'plotly.js';
 import { useMemo } from 'react';
 import { Marker } from '../../definitions/PerfTable';
 import { TypedPerfTableRow } from '../../model/PerfTable';
-import { OnOpCodeClick, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import { PerfPieChartLayout } from '../../definitions/PlotConfigurations';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
@@ -65,15 +65,21 @@ function PerfOperationTypesChart({
         [groupedRows, opCodeList, colourByOpCode],
     );
 
+    // Each report has its own pie, so the picker names the report as well as the chart.
     const controls = useMemo(
         () =>
-            onOpCodeClick ? (
+            onOpCodeClick && opCodeList.length > 0 ? (
                 <PerfChartOpCodePicker
                     opCodes={opCodeList}
                     onOpCodeClick={onOpCodeClick}
+                    chartName={
+                        reportTitle
+                            ? `${PERF_CHART_LABELS[PerfChartId.OperationTypes]} (${reportTitle})`
+                            : PERF_CHART_LABELS[PerfChartId.OperationTypes]
+                    }
                 />
             ) : undefined,
-        [opCodeList, onOpCodeClick],
+        [opCodeList, onOpCodeClick, reportTitle],
     );
 
     return (

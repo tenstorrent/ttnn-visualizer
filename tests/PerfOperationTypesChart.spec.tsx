@@ -13,8 +13,11 @@ import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { PerfPieChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { PERF_CHART_OP_CODE_PICKER_LABEL } from '../src/definitions/PerformanceCharts';
+import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
+
+// Each pie names its report, so the pickers on a comparison view can be told apart
+const PICKER_NAME = getPerfChartOpCodePickerName(`${PERF_CHART_LABELS[PerfChartId.OperationTypes]} (active-report)`);
 
 const matmulMarker = { opCode: 'Matmul', colour: MarkerColours[0] };
 const convMarker = { opCode: 'Conv2d', colour: MarkerColours[1] };
@@ -30,11 +33,11 @@ const row = (rawOpCode: string, id: number): TypedPerfTableRow =>
         id,
     }) as unknown as TypedPerfTableRow;
 
-const openOpCodePicker = () => fireEvent.click(screen.getByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL }));
+const openOpCodePicker = () => fireEvent.click(screen.getByRole('button', { name: PICKER_NAME }));
 
 const getPickerOptionText = async () => (await screen.findAllByRole('option')).map((option) => option.textContent);
 
-const queryOpCodePicker = () => screen.queryByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL });
+const queryOpCodePicker = () => screen.queryByRole('button', { name: PICKER_NAME });
 
 afterEach(() => {
     cleanup();

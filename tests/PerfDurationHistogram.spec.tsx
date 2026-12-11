@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
+import { Classes } from '@blueprintjs/core';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useAtomValue } from 'jotai';
 import { Annotations } from 'plotly.js';
@@ -27,10 +28,10 @@ import {
 import { OpType, PerfTabIds } from '../src/definitions/Performance';
 import {
     PERF_CHART_LABELS,
-    PERF_CHART_OP_CODE_PICKER_LABEL,
     PERF_CHART_SOURCES,
     PERF_CHART_TABLE_FILTER_HINT,
     PerfChartId,
+    getPerfChartOpCodePickerName,
 } from '../src/definitions/PerformanceCharts';
 import { PERF_CHART_TRANSPARENT } from '../src/definitions/PlotConfigurations';
 import { formatDurationBucketRange } from '../src/functions/formatDurationBucketRange';
@@ -52,6 +53,7 @@ type HistogramTrace = {
 };
 
 const HISTOGRAM_TITLE = PERF_CHART_LABELS[PerfChartId.OpDurationHistogram];
+const HISTOGRAM_PICKER_NAME = getPerfChartOpCodePickerName(HISTOGRAM_TITLE);
 
 const getHintText = () => screen.queryAllByTestId(TEST_IDS.PERF_CHART_HINT).map((hint) => hint.textContent);
 
@@ -633,10 +635,19 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
         });
     });
 
-    it('marks buckets already held in the filter as pressed', () => {
+    it('marks buckets already held in the filter as pressed and active', () => {
         renderHistogram([1]);
 
         expect(getPressedFlags()).toEqual([true, false]);
+        expect(getBucketButtons().map((button) => button.classList.contains(Classes.ACTIVE))).toEqual([true, false]);
+    });
+
+    // The filter is cross-report, so it can hold a decade the active report leaves empty
+    it('still reads a selected bucket as pressed when its column is empty here', () => {
+        renderHistogram([10], gappedRows);
+
+        expect(getPressedFlags()).toEqual([false, true, false, false]);
+        expect(getBucketButtons()[1]).toBeDisabled();
     });
 
     it('filters to the activated bucket and moves to the table tab', () => {
@@ -648,19 +659,20 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
         expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
     });
 
-    it('adds a bucket with shift and stays on the charts tab', () => {
+    // A pointer click reports detail 1 or more, which is what keeps these off the keyboard-click path
+    it('adds a bucket with a pointer shift-click and stays on the charts tab', () => {
         renderHistogram([1]);
 
-        fireEvent.click(getBucketButtons()[1], { shiftKey: true });
+        fireEvent.click(getBucketButtons()[1], { shiftKey: true, detail: 1 });
 
         expect(getPressedFlags()).toEqual([true, true]);
         expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
     });
 
-    it('removes a selected bucket with shift and stays on the charts tab', () => {
+    it('removes a selected bucket with a pointer shift-click and stays on the charts tab', () => {
         renderHistogram([1, 10]);
 
-        fireEvent.click(getBucketButtons()[0], { shiftKey: true });
+        fireEvent.click(getBucketButtons()[0], { shiftKey: true, detail: 1 });
 
         expect(getPressedFlags()).toEqual([false, true]);
         expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
@@ -693,6 +705,41 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
 
         pressKey(getBucketButtons()[1], 'Enter', false);
 
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('does not carry a shifted key press over to a keyboard click on another button', () => {
+        renderHistogram([1]);
+
+        // An assistive technology can activate a button with a detail 0 click and no key events
+        fireEvent.keyDown(getBucketButtons()[0], { key: 'Enter', shiftKey: true });
+        fireEvent.click(getBucketButtons()[1], { detail: 0 });
+
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('disarms a shifted key press when focus leaves its button', () => {
+        renderHistogram([1]);
+
+        fireEvent.keyDown(getBucketButtons()[1], { key: 'Enter', shiftKey: true });
+        fireEvent.blur(getBucketButtons()[1]);
+        fireEvent.click(getBucketButtons()[1], { detail: 0 });
+
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('lets the keyboard click consume a shifted key press, so the next one replaces', () => {
+        renderHistogram([1]);
+
+        pressKey(getBucketButtons()[1], 'Enter', true);
+        expect(getPressedFlags()).toEqual([true, true]);
+
+        fireEvent.click(getBucketButtons()[1], { detail: 0 });
+
+        // Reselecting a bucket of a two-bucket selection replaces it with that bucket alone
         expect(getPressedFlags()).toEqual([false, true]);
         expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
     });
@@ -743,7 +790,7 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
 
         renderHistogram([], manyOpCodeRows, onOpCodeClick);
 
-        fireEvent.click(screen.getByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL }));
+        fireEvent.click(screen.getByRole('button', { name: HISTOGRAM_PICKER_NAME }));
 
         const options = await screen.findAllByRole('option');
         const optionText = options.map((option) => option.textContent);
@@ -760,6 +807,6 @@ describe('PerfDurationHistogram keyboard bucket controls', () => {
     it('renders no op code picker when op codes are not clickable', () => {
         renderHistogram();
 
-        expect(screen.queryByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: HISTOGRAM_PICKER_NAME })).not.toBeInTheDocument();
     });
 });
