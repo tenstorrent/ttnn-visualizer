@@ -592,9 +592,8 @@ class TestDramFallbacks:
         assert [entry["operation_id"] for entry in result["fallbacks"]] == [1, 2]
 
     def test_every_operation_s_crafted_message_is_read_in_linear_time(self, tmp_path):
-        """These reads serve `GET /api/dram-fallbacks` and `GET /api/allocation-failures`.
-        Repeated circular-buffer heads took 0.05 s a message at the bound, so about 1,100
-        operations passed a hosted worker's 60 s timeout. #2195"""
+        """These reads serve `GET /api/dram-fallbacks` and `GET /api/allocation-failures`,
+        so crafted messages at the bound must be read in linear time. #2195"""
         head = "Statically allocated circular buffers on core range "
         crafted = (head * (failures.MAX_PARSED_MESSAGE_CHARS // len(head) + 1))[
             : failures.MAX_PARSED_MESSAGE_CHARS
