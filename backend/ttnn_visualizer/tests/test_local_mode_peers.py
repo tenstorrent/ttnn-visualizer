@@ -336,6 +336,13 @@ def test_server_mode_serves_another_machine(app, client):
     assert _get_from(client, "192.0.2.10", "/api/up").status_code == HTTPStatus.OK
 
 
+def test_server_mode_as_the_string_false_keeps_the_guard_on(app, client):
+    # Overrides skip the settings parse, so the flag can arrive as a string.
+    app.config["SERVER_MODE"] = "false"
+
+    assert _is_refused(_get_from(client, "192.0.2.10", "/api/up"))
+
+
 def test_local_mode_refuses_the_socket_handshake_to_another_machine(local_app, client):
     # socket.io's middleware answers before Flask, out of a before_request hook's reach.
     refused = _get_from(
