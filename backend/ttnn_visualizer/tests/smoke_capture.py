@@ -35,11 +35,13 @@ SIGNPOST_START_POSITION = 4
 SIGNPOST_END_POSITION = 13
 SIGNPOSTED_WINDOW_IDS = range(7, 15)
 
+BYTE_ORDER_MARK = codecs.BOM_UTF8
+
 # How a CSV re-saved as Excel's "CSV UTF-8" starts: with the byte-order mark pandas
 # reads past, alone or before a line pandas skips. #2473
 MARKED_STARTS = [
-    pytest.param(codecs.BOM_UTF8, id="byte-order-mark"),
-    pytest.param(codecs.BOM_UTF8 + b" \t \n", id="byte-order-mark-then-blank-line"),
+    pytest.param(BYTE_ORDER_MARK, id="byte-order-mark"),
+    pytest.param(BYTE_ORDER_MARK + b" \t \n", id="byte-order-mark-then-blank-line"),
 ]
 
 
@@ -82,6 +84,11 @@ def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
         writer.writeheader()
         writer.writerows(rows)
     return destination
+
+
+def after_mark(start: bytes) -> bytes:
+    """What one of `MARKED_STARTS` holds after its byte-order mark."""
+    return start.removeprefix(BYTE_ORDER_MARK)
 
 
 def write_marked_copy(csv_path: Path, directory: Path, start: bytes) -> Path:

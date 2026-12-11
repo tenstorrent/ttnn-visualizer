@@ -26,7 +26,6 @@ them. Write the digests before the change, then compare after it:
         uv run pytest -k local_captures <this file>
 """
 
-import codecs
 import csv
 import hashlib
 import io
@@ -47,7 +46,9 @@ from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
 from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
     MARKED_STARTS,
+    after_mark,
     signposted_rows,
     smoke_rows,
     write_marked_copy,
@@ -254,8 +255,8 @@ def test_a_byte_order_mark_changes_no_report(
     """pandas reads past the mark, and so must the report's own reads of the CSV. #2473"""
     unmarked = tmp_path / "unmarked" / "ops_perf_results.csv"
     unmarked.parent.mkdir()
-    unmarked.write_bytes(start.removeprefix(codecs.BOM_UTF8) + _CASES[case]().encode())
-    marked = write_marked_copy(unmarked, tmp_path / "marked", codecs.BOM_UTF8)
+    unmarked.write_bytes(after_mark(start) + _CASES[case]().encode())
+    marked = write_marked_copy(unmarked, tmp_path / "marked", BYTE_ORDER_MARK)
 
     unmarked_report, marked_report = (
         _generated(path, _OPTIONS[options_name]) for path in (unmarked, marked)

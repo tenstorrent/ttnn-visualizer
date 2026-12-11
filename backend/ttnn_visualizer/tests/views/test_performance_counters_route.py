@@ -5,7 +5,6 @@
 """`GET /api/performance/counters/<perf_id>`: one row's every counter label (#2371)
 and its stalls per thread (#2372)."""
 
-import codecs
 import csv
 import io
 from http import HTTPStatus
@@ -40,7 +39,9 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
     write_device_log,
 )
 from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
     MARKED_STARTS,
+    after_mark,
     smoke_rows,
     write_marked_copy,
     write_ops_perf,
@@ -282,8 +283,8 @@ def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path, 
     ]
 
     assert [response.status_code for response in responses] == [HTTPStatus.OK] * 2
-    assert not responses[1].data.startswith(codecs.BOM_UTF8)
-    assert responses[1].data == start.removeprefix(codecs.BOM_UTF8) + responses[0].data
+    assert not responses[1].data.startswith(BYTE_ORDER_MARK)
+    assert responses[1].data == after_mark(start) + responses[0].data
 
 
 def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch):
