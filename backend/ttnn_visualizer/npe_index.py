@@ -302,29 +302,48 @@ def declared_content_size(source: BinaryIO) -> Optional[int]:
     return total
 
 
-class TraceTooLarge(ValueError):
-    """A trace holding more JSON than its reader allows."""
+class TraceRefused(ValueError):
+    """Why `read_trace_json` won't read a trace under the bound it was given."""
 
 
-class TraceSizeUnknown(ValueError):
+class TraceTooLarge(TraceRefused):
+    """A trace past `max_bytes`: `size` bytes of JSON or, where `compressed`, the size
+    of a `.zst`'s file, which is bounded too because the whole file is read."""
+
+    def __init__(self, size: int, max_bytes: int, compressed: bool = False) -> None:
+        held = "compressed" if compressed else "of JSON"
+        super().__init__(f"{size:,} bytes {held}, past {max_bytes:,}")
+        self.size = size
+        self.max_bytes = max_bytes
+        self.compressed = compressed
+
+
+class TraceSizeUnknown(TraceRefused):
     """A `.zst` trace that is not zstd frames each declaring their size, so the memory
     decompressing it takes can't be bounded beforehand."""
 
 
-def _refuse_past(size: Optional[int], max_bytes: int) -> None:
+class TraceChanged(TraceRefused):
+    """A trace that grew while it was read, so the bytes read are not all of it."""
+
+
+def _refuse_stored_past(stored: int, compressed: bool, max_bytes: int) -> None:
+    if stored > max_bytes:
+        raise TraceTooLarge(stored, max_bytes, compressed)
+
+
+def _refuse_json_past(size: Optional[int], max_bytes: int) -> None:
     if size is None:
         raise TraceSizeUnknown("not zstd frames that each declare their size")
     if size > max_bytes:
-        raise TraceTooLarge(f"{size:,} bytes, past {max_bytes:,}")
+        raise TraceTooLarge(size, max_bytes)
 
 
 def check_trace_size(npe_path: Path, max_bytes: int) -> None:
-    """Refuse, without decompressing it, a trace `read_trace_json` would refuse: by the
-    file's size, and a `.zst` by its frames' declared sizes too."""
-    with npe_path.open("rb") as source:
-        _refuse_past(os.fstat(source.fileno()).st_size, max_bytes)
-        if is_zstd_trace(npe_path):
-            _refuse_past(declared_content_size(source), max_bytes)
+    """Refuse, without decompressing it, a trace `read_trace_json` would refuse."""
+    if is_zstd_trace(npe_path):
+        _refuse_stored_past(npe_path.stat().st_size, True, max_bytes)
+    _refuse_json_past(trace_size(npe_path), max_bytes)
 
 
 def read_trace_json(npe_path: Path, max_bytes: Optional[int] = None) -> bytes:
@@ -333,19 +352,23 @@ def read_trace_json(npe_path: Path, max_bytes: Optional[int] = None) -> bytes:
     Bounded by the bytes read rather than an earlier look at the file. A `.zst` is
     bounded by its declared sizes, which are all zstd allocates for decompressing it.
     """
+    compressed = is_zstd_trace(npe_path)
     with npe_path.open("rb") as source:
         if max_bytes is None:
             data = source.read()
         else:
             stored = os.fstat(source.fileno()).st_size
-            _refuse_past(stored, max_bytes)
+            _refuse_stored_past(stored, compressed, max_bytes)
             # Exactly that many: a read asking for more allocates all of it up front.
             data = source.read(stored)
-    if not is_zstd_trace(npe_path):
-        return data
-    if max_bytes is not None:
-        _refuse_past(declared_content_size(io.BytesIO(data)), max_bytes)
-    return zstd.uncompress(data)
+            if source.read(1):
+                raise TraceChanged("it grew while it was read")
+    if compressed:
+        if max_bytes is not None:
+            _refuse_json_past(declared_content_size(io.BytesIO(data)), max_bytes)
+        # Rebound, so the compressed bytes are gone before the caller makes the text.
+        data = zstd.uncompress(data)
+    return data
 
 
 def _read_only(db_path: Path) -> sqlite3.Connection:

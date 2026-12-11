@@ -7,6 +7,7 @@
 import sqlite3
 from pathlib import Path
 
+import zstd
 from ttnn_visualizer.npe_index import ZSTD_MAGIC
 
 
@@ -22,6 +23,14 @@ def unsized_frame(content: bytes) -> bytes:
     """One raw block in a frame that declares no content size, as a stream writes."""
     block = (len(content) << 3 | 0x01).to_bytes(3, "little")
     return ZSTD_MAGIC + b"\x00\x58" + block + content
+
+
+def padded_zst(payload: bytes) -> bytes:
+    """A `.zst` of `payload` whose file is larger than the JSON it declares, padded by
+    a frame zstd skips."""
+    padding = b"\x00" * (len(payload) + 64)
+    skippable = (0x184D2A50).to_bytes(4, "little") + len(padding).to_bytes(4, "little")
+    return zstd.compress(payload) + skippable + padding
 
 
 def execute(db_path: Path, statement: str, *parameters) -> None:

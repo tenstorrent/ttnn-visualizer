@@ -9,7 +9,6 @@ Read through the app's index when it is built and current, else from the trace i
 timestep at a time, never by building an index: the tools write nothing beside a report.
 """
 
-import io
 import json
 import logging
 import multiprocessing
@@ -304,44 +303,34 @@ def _too_deep(npe_path: Path) -> ValueError:
 
 
 def _trace_json(npe_path: Path, compressed: bool) -> bytes:
-    """The trace's JSON, read through one descriptor so the bytes bounded are those read."""
+    """The trace's JSON, through the app's bounded read under this tool's limit."""
     with npe_path.open("rb") as source:
-        if not npe_index.starts_as_trace(
-            source.read(npe_index.TRACE_HEAD_BYTES), compressed
-        ):
+        head = source.read(npe_index.TRACE_HEAD_BYTES)
+    if not npe_index.starts_as_trace(head, compressed):
+        raise ValueError(
+            f"{npe_path.name} does not start as a tt-npe trace does: a zstd frame "
+            "for .zst, a JSON object otherwise"
+        )
+    try:
+        return npe_index.read_trace_json(npe_path, MAX_TRACE_JSON_BYTES)
+    except npe_index.TraceTooLarge as refusal:
+        if refusal.compressed:
             raise ValueError(
-                f"{npe_path.name} does not start as a tt-npe trace does: a zstd frame "
-                "for .zst, a JSON object otherwise"
-            )
-        stored = os.fstat(source.fileno()).st_size
-        if stored > MAX_TRACE_JSON_BYTES:
-            if compressed:
-                raise ValueError(
-                    f"{npe_path.name} is {stored:,} bytes, past the "
-                    f"{MAX_TRACE_JSON_BYTES:,} this tool reads; open it in the app, "
-                    "whose index this tool then reads"
-                )
-            raise _past_limit(npe_path, f"{stored:,}")
-        source.seek(0)
-        # Exactly its size, which a read past the limit would allocate for and copy.
-        data = source.read(stored)
-        if source.read(1):
-            raise ValueError(
-                f"{npe_path.name} grew while it was read; call load_report again to "
-                "read it as it is now"
-            )
-    if compressed:
-        size = npe_index.declared_content_size(io.BytesIO(data))
-        if size is None:
-            raise ValueError(
-                f"{npe_path.name} is not zstd frames that each declare their size, so "
-                "the memory its read takes cannot be bounded beforehand"
-            )
-        if size > MAX_TRACE_JSON_BYTES:
-            raise _past_limit(npe_path, f"{size:,}")
-        # Rebound, so the compressed bytes are gone before the text is made.
-        data = zstd.uncompress(data)
-    return data
+                f"{npe_path.name} is {refusal.size:,} bytes, past the "
+                f"{MAX_TRACE_JSON_BYTES:,} this tool reads; open it in the app, "
+                "whose index this tool then reads"
+            ) from None
+        raise _past_limit(npe_path, f"{refusal.size:,}") from None
+    except npe_index.TraceSizeUnknown:
+        raise ValueError(
+            f"{npe_path.name} is not zstd frames that each declare their size, so "
+            "the memory its read takes cannot be bounded beforehand"
+        ) from None
+    except npe_index.TraceChanged:
+        raise ValueError(
+            f"{npe_path.name} grew while it was read; call load_report again to "
+            "read it as it is now"
+        ) from None
 
 
 def _from_trace(npe_path: Path) -> _NocRead:

@@ -20,6 +20,8 @@ import threading
 import time
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable, Optional, Tuple
 
 import orjson
 import pytest
@@ -29,14 +31,20 @@ from ttnn_visualizer.npe_index import (
     INDEX_READ_ERRORS,
     INDEX_VERSION,
     ZSTD_MAGIC,
+    TraceChanged,
+    TraceRefused,
+    TraceSizeUnknown,
+    TraceTooLarge,
     _as_int,
     _transfer_count,
+    check_trace_size,
     ensure_index,
     fresh_index,
     get_index_path,
     indexed_link_demand,
     looks_like_trace,
     read_summary,
+    read_trace_json,
     read_window,
     streamed_link_demand,
     trace_link_demand,
@@ -44,7 +52,12 @@ from ttnn_visualizer.npe_index import (
     trace_text,
     truncate,
 )
-from ttnn_visualizer.tests.npe_fixtures import execute, listing
+from ttnn_visualizer.tests.npe_fixtures import (
+    execute,
+    listing,
+    padded_zst,
+    unsized_frame,
+)
 
 
 def _make_npe_object(n_transfers: int = 3, n_timesteps: int = 4) -> dict:
@@ -793,6 +806,93 @@ def test_trace_size_of_a_missing_file_raises(tmp_path, name):
     # `noc_congestion` refuses on an OSError; a None would let it read the file.
     with pytest.raises(OSError):
         trace_size(tmp_path / name)
+
+
+def _refusal(
+    read: Callable[[Path, int], object], path: Path, max_bytes: int
+) -> Optional[Tuple[type, tuple]]:
+    try:
+        read(path, max_bytes)
+    except TraceRefused as refusal:
+        if isinstance(refusal, TraceTooLarge):
+            return TraceTooLarge, (refusal.size, refusal.max_bytes, refusal.compressed)
+        return type(refusal), ()
+    return None
+
+
+_PAYLOAD = orjson.dumps(_make_npe_object())
+_PACKED = zstd.compress(_PAYLOAD)
+_PADDED = padded_zst(_PAYLOAD)
+_JSON_PAST = (TraceTooLarge, (len(_PAYLOAD), len(_PAYLOAD) - 1, False))
+
+
+@pytest.mark.parametrize(
+    "name, stored, max_bytes, refused",
+    [
+        ("trace.json", _PAYLOAD, len(_PAYLOAD) - 1, _JSON_PAST),
+        ("trace.json", _PAYLOAD, len(_PAYLOAD), None),
+        ("trace.zst", _PACKED, len(_PAYLOAD) - 1, _JSON_PAST),
+        ("trace.zst", _PACKED, len(_PAYLOAD), None),
+        (
+            "trace.zst",
+            _PADDED,
+            len(_PADDED) - 1,
+            (TraceTooLarge, (len(_PADDED), len(_PADDED) - 1, True)),
+        ),
+        ("trace.zst", unsized_frame(_PAYLOAD), 1 << 20, (TraceSizeUnknown, ())),
+    ],
+    ids=[
+        "json-past",
+        "json-at",
+        "zst-json-past",
+        "zst-json-at",
+        "zst-file-past",
+        "zst-unsized",
+    ],
+)
+def test_the_upload_check_refuses_what_the_bounded_read_refuses(
+    tmp_path, name, stored, max_bytes, refused
+):
+    path = tmp_path / name
+    path.write_bytes(stored)
+
+    assert _refusal(read_trace_json, path, max_bytes) == refused
+    assert _refusal(check_trace_size, path, max_bytes) == refused
+
+
+def test_a_zst_larger_on_disk_than_the_cap_is_refused_though_its_json_fits(tmp_path):
+    """Its whole file is read before its frames are, so the file is bounded first."""
+    path = tmp_path / "trace.npeviz.zst"
+    path.write_bytes(padded_zst(_PAYLOAD))
+    stored = path.stat().st_size
+    assert trace_size(path) == len(_PAYLOAD) < stored - 1
+
+    with pytest.raises(TraceTooLarge) as refused:
+        read_trace_json(path, stored - 1)
+
+    assert (refused.value.size, refused.value.compressed) == (stored, True)
+    assert read_trace_json(path, stored) == _PAYLOAD
+    assert read_trace_json(path, None) == _PAYLOAD
+
+
+def test_an_unbounded_read_decompresses_a_zst_whose_frames_declare_no_size(tmp_path):
+    path = tmp_path / "trace.npeviz.zst"
+    path.write_bytes(unsized_frame(_PAYLOAD))
+
+    assert read_trace_json(path, None) == _PAYLOAD
+    with pytest.raises(TraceSizeUnknown):
+        read_trace_json(path, 1 << 30)
+
+
+def test_a_trace_that_grows_while_it_is_read_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "trace.json"
+    path.write_bytes(_PAYLOAD)
+    # As if the first 16 bytes were all of it when its size was read.
+    monkeypatch.setattr(os, "fstat", lambda fd: SimpleNamespace(st_size=16))
+
+    with pytest.raises(TraceChanged):
+        read_trace_json(path, 1 << 20)
+    assert read_trace_json(path, None) == _PAYLOAD
 
 
 def test_transfer_count_counts_each_id_once():

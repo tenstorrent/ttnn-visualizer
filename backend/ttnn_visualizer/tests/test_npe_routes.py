@@ -24,8 +24,8 @@ import zstd
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable, ReportLocation
-from ttnn_visualizer.npe_index import get_index_path
-from ttnn_visualizer.tests.npe_fixtures import unsized_frame
+from ttnn_visualizer.npe_index import TraceChanged, get_index_path
+from ttnn_visualizer.tests.npe_fixtures import padded_zst, unsized_frame
 from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
 
 API = "/api"
@@ -604,6 +604,24 @@ def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kep
     assert _stored_instance(client, instance_id).npe_path is None
 
 
+def test_a_hosted_zst_larger_on_disk_than_the_cap_is_refused_by_its_file_size(
+    app, client
+):
+    """Its JSON fits, so the refusal names the file's size rather than the JSON's."""
+    stored = padded_zst(orjson.dumps(_make_npe_object(n_timesteps=2)))
+    _serve_hosted(app, max_trace_bytes=len(stored) - 1)
+    instance_id = "pytest-npe-zst-file-past-cap"
+
+    response = _post_npe(client, instance_id, stored, "trace.npeviz.zst")
+
+    assert response.status_code == 413
+    error = response.get_json()["error"]
+    assert f"compressed file of more than {len(stored) - 1:,} bytes" in error
+    assert "of JSON" not in error
+    assert list(_npe_upload_folder(app).iterdir()) == []
+    assert _stored_instance(client, instance_id).npe_path is None
+
+
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
 def test_a_stored_trace_past_the_hosted_cap_is_refused_by_both_reads(
     app, client, file_name
@@ -639,6 +657,25 @@ def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_rea
     for response in _read_both_traces(client, instance_id, file_name):
         assert response.status_code == 422
         assert "declare" in response.get_json()["error"]
+
+
+def test_a_trace_that_grows_while_it_is_read_is_refused_by_both_hosted_reads(
+    app, client, monkeypatch
+):
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    instance_id = "pytest-npe-grew"
+    _upload_both_traces(client, instance_id, payload, "trace.json")
+
+    def grown(npe_path, max_bytes=None):
+        raise TraceChanged("it grew while it was read")
+
+    monkeypatch.setattr("ttnn_visualizer.views.read_trace_json", grown)
+    monkeypatch.setattr("ttnn_visualizer.csv_queries.read_trace_json", grown)
+
+    for response in _read_both_traces(client, instance_id, "trace.json"):
+        assert response.status_code == 422
+        assert "changed while it was read" in response.get_json()["error"]
 
 
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])

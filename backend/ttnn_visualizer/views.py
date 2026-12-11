@@ -128,7 +128,8 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
-    TraceSizeUnknown,
+    TraceChanged,
+    TraceRefused,
     TraceTooLarge,
     check_trace_size,
     ensure_index,
@@ -2048,18 +2049,26 @@ def _hosted_npe_trace_cap() -> Optional[int]:
     return current_app.config["MAX_NPE_TRACE_BYTES"]
 
 
-def _refused_npe_trace(refusal: ValueError):
+def _refused_npe_trace(refusal: TraceRefused):
     logger.warning("Refused an NPE trace: %s", refusal)
-    if isinstance(refusal, TraceSizeUnknown):
-        return response_unprocessable_entity(
-            "The NPE trace can't be opened: it isn't zstd frames that each declare "
-            "their decompressed size."
+    if isinstance(refusal, TraceTooLarge):
+        held = (
+            f"is a compressed file of more than {refusal.max_bytes:,} bytes"
+            if refusal.compressed
+            else f"holds more than {refusal.max_bytes:,} bytes of JSON"
         )
-    return error_response(
-        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-        f"The NPE trace holds more than {current_app.config['MAX_NPE_TRACE_BYTES']:,} "
-        "bytes of JSON, the most this server opens. Open it in a local install of "
-        "TT-NN Visualizer instead.",
+        return error_response(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"The NPE trace {held}, the most this server opens. Open it in a local "
+            "install of TT-NN Visualizer instead.",
+        )
+    if isinstance(refusal, TraceChanged):
+        return response_unprocessable_entity(
+            "The NPE trace changed while it was read. Open it again."
+        )
+    return response_unprocessable_entity(
+        "The NPE trace can't be opened: it isn't zstd frames that each declare "
+        "their decompressed size."
     )
 
 
@@ -2090,7 +2099,7 @@ def get_npe_timeline(instance: Instance):
         )
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
-    except (TraceTooLarge, TraceSizeUnknown) as refusal:
+    except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
 
     return Response(content, mimetype="application/json")
@@ -2312,7 +2321,7 @@ def create_npe_files():
         try:
             for path in paths:
                 check_trace_size(path, max_trace_bytes)
-        except (TraceTooLarge, TraceSizeUnknown) as refusal:
+        except TraceRefused as refusal:
             discard_uploaded_files(paths)
             return _refused_npe_trace(refusal)
 
@@ -3528,7 +3537,7 @@ def get_npe_data(instance: Instance):
     try:
         # The rule `npe_index` reads the same file by, so /npe and the index agree.
         npe_data = read_trace_json(npe_path, _hosted_npe_trace_cap())
-    except (TraceTooLarge, TraceSizeUnknown) as refusal:
+    except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
     except Exception as e:
         logger.error(f"Error reading NPE file: {e}")
