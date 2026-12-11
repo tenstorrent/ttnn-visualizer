@@ -37,7 +37,8 @@ window.clearTimeout = ((handle?: number) => {
     originalClearTimeout(handle);
 }) as typeof window.clearTimeout;
 
-// Hooks registered here run after the spec's own `afterAll`, so its teardown still has working timers.
+// Hooks registered here run after the spec's own `afterAll` (`sequence.hooks: 'stack'` in vitest.config.ts),
+// so its teardown still has working timers.
 afterAll(() => {
     pendingTimeouts.forEach((handle) => originalClearTimeout(handle));
     pendingTimeouts.clear();
