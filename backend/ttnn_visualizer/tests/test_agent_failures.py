@@ -31,6 +31,10 @@ from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
 from ttnn_visualizer.tests.memory_report_db import load_memory_report
 from ttnn_visualizer.tests.test_agent_allocation_failures import (
     _BEYOND_L1_HEAD,
+    _BEYOND_L1_TAIL,
+    _CLASH_HEAD,
+    _CLASH_TAIL,
+    _CORE_RANGE,
     _assert_reads_in_linear_time,
 )
 
@@ -398,10 +402,26 @@ class TestErrors:
         assert len(error["error_message"]) == failures.MAX_ERROR_TEXT_CHARS
         assert error["error_message_full_length"] == len(blob)
 
-    def test_a_failure_past_32_kib_is_found(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("message", "kind"),
+        [
+            pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
+            pytest.param(
+                f"{_BEYOND_L1_HEAD}{_CORE_RANGE}{_BEYOND_L1_TAIL}",
+                "circular_buffers_beyond_l1",
+                id="circular buffers beyond L1",
+            ),
+            pytest.param(
+                f"{_CLASH_HEAD}{_CORE_RANGE}{_CLASH_TAIL}",
+                "circular_buffers_clash",
+                id="circular buffers clash",
+            ),
+        ],
+    )
+    def test_a_failure_past_32_kib_is_found(self, tmp_path, message, kind):
         """A message is read whole, as the app reads it, by the tool and the hosted
         route alike. #2195"""
-        padded = "x" * 32_768 + _OUT_OF_MEMORY
+        padded = "x" * 32_768 + message
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
@@ -411,7 +431,7 @@ class TestErrors:
         (error,) = failures.errors(*report)["errors"]
         (listed,) = _routes_answer(report, failures.report_allocation_failures)
 
-        assert error["allocation_failure"]["kind"] == "bank_out_of_memory"
+        assert error["allocation_failure"]["kind"] == kind
         assert listed["failure"] == error["allocation_failure"]
 
     def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
