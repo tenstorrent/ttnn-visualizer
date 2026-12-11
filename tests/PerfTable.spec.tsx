@@ -526,7 +526,8 @@ describe('PerfTable OP column', () => {
 });
 
 describe('PerfTable column visibility', () => {
-    it('renders the Sub Device column from the row value', () => {
+    // One row, one budget: Available Cores is shown only because the capture has a sub-device.
+    it('renders Sub Device and Available Cores on a capture with a sub-device', () => {
         renderTable([
             baseRow({
                 id: 1,
@@ -541,6 +542,52 @@ describe('PerfTable column visibility', () => {
         expect(within(table).getByText('subdevice-7')).toBeInTheDocument();
         expect(within(table).getByText('Available Cores')).toBeInTheDocument();
         expect(within(table).getByText('108')).toBeInTheDocument();
+    });
+
+    it('hides Available Cores when every op has the same budget and no sub-device (#2654)', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: 64 }),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Available Cores')).not.toBeInTheDocument();
+    });
+
+    it('shows Available Cores when ops have different budgets', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: 48 }),
+        ]);
+
+        expect(within(screen.getByRole('table')).getByText('Available Cores')).toBeInTheDocument();
+    });
+
+    it('shows Available Cores when only a comparison report has a different budget', () => {
+        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 })], {
+            comparisonData: [[baseRow({ id: 99, raw_op_code: 'Matmul', available_cores: 48 })]],
+        });
+
+        expect(within(screen.getByRole('table')).getByText('Available Cores')).toBeInTheDocument();
+    });
+
+    it('does not count a blank budget as a second budget', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', available_cores: null }),
+        ]);
+
+        expect(within(screen.getByRole('table')).queryByText('Available Cores')).not.toBeInTheDocument();
+    });
+
+    it('does not count an empty sub-device id as a sub-device', () => {
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', sub_device_id: '', available_cores: 64 }),
+            baseRow({ id: 2, raw_op_code: 'Add', sub_device_id: '', available_cores: 64 }),
+        ]);
+
+        const table = screen.getByRole('table');
+        expect(within(table).queryByText('Sub Device')).not.toBeInTheDocument();
+        expect(within(table).queryByText('Available Cores')).not.toBeInTheDocument();
     });
 
     it('renders the Sub Device value on comparison rows', () => {
