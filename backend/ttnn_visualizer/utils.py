@@ -965,10 +965,45 @@ def is_loopback_host(hostname: Optional[str]) -> bool:
         return False
     if hostname.lower() == "localhost":
         return True
+    return _is_loopback_ip(hostname)
+
+
+def is_loopback_peer(address: Optional[str]) -> bool:
+    """Whether a connection's peer address, as a WSGI server reports it, is this machine.
+
+    Addresses only, never names. A dual-stack listener reports a client on 127.0.0.1
+    in its IPv4-mapped form.
+    """
+    if not address:
+        return False
+    return _is_loopback_ip(address)
+
+
+def _is_loopback_ip(text: str) -> bool:
+    """Whether *text* is a loopback IP literal, an IPv4-mapped one counting as the IPv4.
+
+    Unwrapped by hand: only some Python releases count ``::ffff:127.0.0.1`` as loopback.
+    """
     try:
-        return ipaddress.ip_address(hostname).is_loopback
+        address = ipaddress.ip_address(text)
     except ValueError:
         return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def gunicorn_bind_address(host: str, port: str) -> str:
+    """``host:port`` as gunicorn's ``--bind`` reads it, with an IPv6 literal bracketed.
+
+    Gunicorn splits an unbracketed value at its colons, so ``0:0::1:8000`` binds ``0``,
+    every IPv4 interface, on a random port.
+    """
+    try:
+        is_ipv6 = ipaddress.ip_address(host).version == 6
+    except ValueError:
+        is_ipv6 = False
+    return f"[{host}]:{port}" if is_ipv6 else f"{host}:{port}"
 
 
 def is_running_in_container():

@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -20,7 +21,9 @@ from ttnn_visualizer.utils import (
     get_mlir_path,
     get_npe_path,
     get_report_data_directory,
+    gunicorn_bind_address,
     is_loopback_host,
+    is_loopback_peer,
     is_running_in_container,
     is_valid_profiler_ranked_entry,
     parse_bool,
@@ -1304,14 +1307,71 @@ def test_parse_memory_config_reads_an_interleaved_newer_config_as_unsharded():
     }
 
 
-@pytest.mark.parametrize("hostname", ["localhost", "LOCALHOST", "127.0.0.1", "::1"])
+@pytest.mark.parametrize(
+    "hostname", ["localhost", "LOCALHOST", "127.0.0.1", "::1", "::ffff:127.0.0.1"]
+)
 def test_is_loopback_host_accepts_names_for_this_machine(hostname):
+    # The IPv4-mapped form counts on every Python release, as it does for a peer.
     assert is_loopback_host(hostname) is True
 
 
 @pytest.mark.parametrize(
-    "hostname", [None, "", "0.0.0.0", "::", "192.0.2.1", "example.test"]
+    "hostname",
+    [None, "", "0.0.0.0", "::", "192.0.2.1", "::ffff:192.0.2.1", "example.test"],
 )
 def test_is_loopback_host_refuses_anything_reachable_from_elsewhere(hostname):
     # The wildcard addresses listen everywhere, and a name may resolve anywhere.
     assert is_loopback_host(hostname) is False
+
+
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "127.0.0.2", "::1", "::1%lo0", "::ffff:127.0.0.1"]
+)
+def test_is_loopback_peer_accepts_this_machine(address):
+    # A dual-stack listener reports an IPv4 client in its IPv4-mapped form.
+    assert is_loopback_peer(address) is True
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        None,
+        "",
+        "localhost",
+        "<local>",
+        "192.0.2.10",
+        "2001:db8::1",
+        "fe80::1%en0",
+        "::ffff:192.0.2.10",
+    ],
+)
+def test_is_loopback_peer_refuses_anything_else(address):
+    # Servers report the peer as an address; a unix socket reports none, or "<local>".
+    assert is_loopback_peer(address) is False
+
+
+@pytest.mark.parametrize("check", [is_loopback_host, is_loopback_peer])
+def test_ipv4_mapped_loopback_counts_whatever_ipaddress_says(monkeypatch, check):
+    # Older patch releases' ipaddress reads only ::1 as IPv6 loopback.
+    monkeypatch.setattr(
+        ipaddress.IPv6Address, "is_loopback", property(lambda self: self._ip == 1)
+    )
+
+    assert check("::1") is True
+    assert check("::ffff:127.0.0.1") is True
+    assert check("::ffff:192.0.2.1") is False
+
+
+@pytest.mark.parametrize(
+    "host, expected",
+    [
+        ("localhost", "localhost:8000"),
+        ("127.0.0.1", "127.0.0.1:8000"),
+        ("0.0.0.0", "0.0.0.0:8000"),
+        ("::1", "[::1]:8000"),
+        ("0:0::1", "[0:0::1]:8000"),
+        ("::", "[::]:8000"),
+    ],
+)
+def test_gunicorn_bind_address_brackets_an_ipv6_literal(host, expected):
+    assert gunicorn_bind_address(host, "8000") == expected

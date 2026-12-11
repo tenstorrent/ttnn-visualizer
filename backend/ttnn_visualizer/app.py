@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import OrderedDict
 from http import HTTPStatus
 from os import environ
 from pathlib import Path
@@ -47,6 +48,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     ReportNotLoadedException,
+    error_payload,
     response_forbidden,
 )
 from ttnn_visualizer.instances import create_instance_from_local_paths
@@ -72,6 +74,7 @@ from ttnn_visualizer.usage_metrics import (
 from ttnn_visualizer.utils import (
     find_gunicorn_path,
     is_flag_enabled,
+    is_loopback_peer,
     migrate_old_data_directory,
     str_to_bool,
 )
@@ -81,6 +84,16 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 logger = logging.getLogger(__name__)
 SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
+OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
+OTHER_MACHINE_REMEDY = (
+    "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
+    "to serve the network."
+)
+# Peers each worker remembers refusing; only a peer's first refusal logs a warning.
+REFUSED_PEERS_REMEMBERED = 1024
+# First refusals each worker logs as warnings per window; the rest log at debug level.
+REFUSAL_WARNINGS_PER_WINDOW = 20
+REFUSAL_WARNING_WINDOW_SECONDS = 60
 
 # Methods a page could use to change something on a local install. A cross-site page
 # can send a "simple" POST (form or multipart) without a CORS preflight, so the
@@ -270,6 +283,144 @@ def _is_dev_debug_requested() -> bool:
     return str_to_bool(os.environ.get("DEBUG", "false"))
 
 
+def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
+    """The address the connection comes from, or ``None`` when it can't be read.
+
+    gunicorn's ``--proxy-protocol`` sets ``REMOTE_ADDR`` from a header the client writes,
+    so ask gunicorn's socket, and read ``REMOTE_ADDR`` under any other server.
+    """
+    sock = environ.get("gunicorn.socket")
+    if sock is None:
+        # gevent_pywsgi stores gunicorn.sock instead and never applies --proxy-protocol.
+        return environ.get("REMOTE_ADDR")
+    try:
+        name = sock.getpeername()
+    except OSError:
+        return None
+    # A unix socket's peer is a path, often empty, never an address.
+    return name[0] if isinstance(name, tuple) else None
+
+
+class _RecentPeers:
+    """The peers seen most recently, at most *size* of them, oldest forgotten first."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._seen: "OrderedDict[Optional[str], None]" = OrderedDict()
+        self._lock = threading.Lock()
+
+    def is_new(self, peer: Optional[str]) -> bool:
+        """Remember *peer*, and say whether it was forgotten or never seen."""
+        with self._lock:
+            if peer in self._seen:
+                self._seen.move_to_end(peer)
+                return False
+            self._seen[peer] = None
+            if len(self._seen) > self._size:
+                self._seen.popitem(last=False)
+            return True
+
+
+class _RefusalLogLevels:
+    """The level each refusal logs at: a warning for a peer's first, within a cap.
+
+    A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+    """
+
+    def __init__(
+        self,
+        peers_remembered: int,
+        warnings_per_window: int,
+        window_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._recent_peers = _RecentPeers(peers_remembered)
+        self._warnings_per_window = warnings_per_window
+        self._window_seconds = window_seconds
+        self._clock = clock
+        self._window_ends = float("-inf")
+        self._first_refusals = 0
+        self._lock = threading.Lock()
+
+    def level_for(self, peer: Optional[str]) -> int:
+        """Remember *peer* and give its refusal's level, warning once past the cap.
+
+        The first new peer of a window also warns how many the last window held back.
+        """
+        if not self._recent_peers.is_new(peer):
+            return logging.DEBUG
+        with self._lock:
+            now = self._clock()
+            held_back, ended_ago = 0, 0.0
+            if now >= self._window_ends:
+                held_back = max(self._first_refusals - self._warnings_per_window, 0)
+                ended_ago = now - self._window_ends
+                self._window_ends = now + self._window_seconds
+                self._first_refusals = 0
+            self._first_refusals += 1
+            past_cap = self._first_refusals - self._warnings_per_window
+        if held_back:
+            logger.warning(
+                "Refused %d more new peers in a %g s window that ended %.0f s ago; "
+                "those refusals logged at debug level",
+                held_back,
+                self._window_seconds,
+                ended_ago,
+            )
+        if past_cap == 1:
+            logger.warning(
+                "Refused %d new peers within %g s; further refusals log at debug "
+                "level until that window ends",
+                self._warnings_per_window,
+                self._window_seconds,
+            )
+        return logging.WARNING if past_cap <= 0 else logging.DEBUG
+
+
+def _refuse_other_machines(app: flask.Flask) -> None:
+    """Refuse every request that reaches a local-mode app from another machine.
+
+    Covers servers ``main()`` did not start, which bind wherever they were told
+    (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
+    """
+    wsgi_app = app.wsgi_app
+    refusal_log_levels = _RefusalLogLevels(
+        REFUSED_PEERS_REMEMBERED,
+        REFUSAL_WARNINGS_PER_WINDOW,
+        REFUSAL_WARNING_WINDOW_SECONDS,
+    )
+
+    def serve_this_machine_only(environ, start_response):
+        # Read per request, like the cross-site check: tests flip it after creation.
+        if is_flag_enabled(app.config["SERVER_MODE"]):
+            return wsgi_app(environ, start_response)
+        peer = _connection_peer(environ)
+        if is_loopback_peer(peer):
+            return wsgi_app(environ, start_response)
+
+        # %r escapes control characters, so a crafted path can't forge a log line.
+        logger.log(
+            refusal_log_levels.level_for(peer),
+            "Refused %r %r from %r: %s. %s",
+            environ.get("REQUEST_METHOD"),
+            environ.get("PATH_INFO"),
+            peer,
+            OTHER_MACHINE_REFUSAL,
+            OTHER_MACHINE_REMEDY,
+        )
+        # jsonify, and so response_forbidden, needs an app context, which WSGI
+        # middleware runs outside of.
+        body = error_payload(
+            HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY
+        )
+        response = flask.Response(
+            json.dumps(body), status=HTTPStatus.FORBIDDEN, mimetype="application/json"
+        )
+        return response(environ, start_response)
+
+    app.wsgi_app = serve_this_machine_only
+
+
 def create_app(settings_override=None):
     from ttnn_visualizer.views import api
 
@@ -329,6 +480,9 @@ def create_app(settings_override=None):
     app.register_blueprint(api, url_prefix=f"{app.config['BASE_PATH']}api")
 
     extensions(app)
+    # Outermost, so socket.io is covered and a server's REMOTE_ADDR is read before
+    # ProxyFix rewrites it from X-Forwarded-For.
+    _refuse_other_machines(app)
 
     if flask_env == "production":
 
