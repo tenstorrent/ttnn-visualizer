@@ -378,6 +378,9 @@ then says how many ops overlapped.
 Totals are only reported for metrics a sum means something for: device time, op-to-op gap
 and total percentage. DRAM bandwidth, FLOPS and core count are per-operation figures, and
 adding them across a report would produce a number that looks authoritative and is not.
+A negative op-to-op gap, an operation that started before its predecessor finished on a
+partitioned capture, keeps its value on its row but counts as 0 in every op-to-op gap total,
+as it does in tt-perf-report: that time is overlap, not time between operations.
 
 A null `bound` does not mean an operation is fine. Every row from `top_ops` and every
 `perf_rows` entry from `operation_detail` carries `bound_analysis`, which says which roofline

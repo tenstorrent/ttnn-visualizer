@@ -849,6 +849,18 @@ describe('PerfTable column visibility', () => {
 
         expect(Number(opCodeFooter?.getAttribute('colspan'))).toBe(5);
     });
+
+    it('counts a negative op-to-op gap as 0 in the footer total (#2655)', () => {
+        // A partitioned capture keeps the gap negative where an op started before its predecessor finished.
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', op_to_op_gap: 7 }),
+            baseRow({ id: 2, raw_op_code: 'Add', op_to_op_gap: -4 }),
+        ]);
+
+        const footer = screen.getByRole('table').querySelector('tfoot')!;
+
+        expect(within(footer).getByText('7 µs')).toBeInTheDocument();
+    });
 });
 
 describe('PerfTable heuristic flags column', () => {
