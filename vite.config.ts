@@ -55,6 +55,11 @@ export default defineConfig(({ command }) => {
         },
         plugins: [react()],
         server: {
+            // The dev server serves the page shell itself, so it refuses framing as Flask does.
+            headers: {
+                'Content-Security-Policy': "frame-ancestors 'none'",
+                'X-Frame-Options': 'DENY',
+            },
             proxy: {
                 '/api': 'http://localhost:8000',
                 '/socket.io': {

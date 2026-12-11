@@ -24,8 +24,6 @@ EXPECTED_FRAME_REFUSAL = {
 POSTURES = pytest.mark.parametrize(
     "server_mode", [False, True], ids=["local", "hosted"]
 )
-# Matches HASHED_ASSET_PATTERN, so _cache_hashed_assets marks it immutable.
-HASHED_ASSET = "assets/index-Da3np4qB.js"
 
 
 def _assert_refuses_framing(response):
@@ -69,13 +67,12 @@ def test_static_responses_refuse_framing(
 
 @POSTURES
 def test_a_hashed_asset_refuses_framing_and_keeps_its_cache_header(
-    make_page_shell_app, tmp_path, server_mode
+    make_page_shell_app, write_hashed_asset, tmp_path, server_mode
 ):
     page_app = make_page_shell_app(SERVER_MODE=server_mode)
-    (tmp_path / "assets").mkdir()
-    (tmp_path / HASHED_ASSET).write_text("export {};\n")
+    asset = write_hashed_asset(tmp_path)
 
-    response = page_app.test_client().get(f"{page_app.static_url_path}/{HASHED_ASSET}")
+    response = page_app.test_client().get(f"{page_app.static_url_path}/{asset}")
 
     assert response.status_code == HTTPStatus.OK
     _assert_refuses_framing(response)

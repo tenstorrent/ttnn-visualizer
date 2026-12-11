@@ -73,6 +73,22 @@ def make_page_shell_app(monkeypatch, tmp_path):
     return _make
 
 
+# Matches HASHED_ASSET_PATTERN, so _cache_hashed_assets marks it immutable.
+HASHED_ASSET = "assets/index-Da3np4qB.js"
+
+
+@pytest.fixture
+def write_hashed_asset():
+    """Writes a hashed script into a static folder and returns its path under it."""
+
+    def _write(folder):
+        (folder / "assets").mkdir(exist_ok=True)
+        (folder / HASHED_ASSET).write_text("export {};\n")
+        return HASHED_ASSET
+
+    return _write
+
+
 @pytest.fixture
 def captured_report_kwargs(monkeypatch):
     """What the report route passes on, captured rather than built from fixtures.

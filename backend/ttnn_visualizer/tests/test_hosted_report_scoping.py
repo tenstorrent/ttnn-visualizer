@@ -1143,19 +1143,18 @@ def test_a_local_session_cookie_keeps_its_paths(app):
 
 
 def test_the_page_sends_a_v0_115_session_cookie_back_without_its_paths(
-    make_page_shell_app, tmp_path
+    make_page_shell_app, write_hashed_asset, tmp_path
 ):
     """Opening the app is the first request most such cookies meet after a deploy.
 
     A static file is left alone: it reissues the cookie only for a changed session.
     """
     page_app = make_page_shell_app()
-    (tmp_path / "assets").mkdir()
-    (tmp_path / "assets" / "index-Da3np4qB.js").write_text("export {};\n")
+    path = write_hashed_asset(tmp_path)
     client = page_app.test_client()
     _carry_v0_115_cookie(client, _make_v0_115_uploads(page_app))
 
-    asset = client.get(f"{page_app.static_url_path}/assets/index-Da3np4qB.js")
+    asset = client.get(f"{page_app.static_url_path}/{path}")
     page = client.get(page_app.config["BASE_PATH"])
 
     assert asset.status_code == page.status_code == HTTPStatus.OK
@@ -1165,14 +1164,15 @@ def test_the_page_sends_a_v0_115_session_cookie_back_without_its_paths(
     assert sent["profiler_paths"] == [_V0_115_MEMORY_FOLDER]
 
 
-def test_a_static_file_sends_no_cookie_for_a_session_of_names(hosted_app, tmp_path):
+def test_a_static_file_sends_no_cookie_for_a_session_of_names(
+    hosted_app, write_hashed_asset, tmp_path
+):
     hosted_app.static_folder = str(tmp_path)
-    (tmp_path / "assets").mkdir()
-    (tmp_path / "assets" / "index-Da3np4qB.js").write_text("export {};\n")
+    path = write_hashed_asset(tmp_path)
     client = hosted_app.test_client()
     _upload_own_profiler(client)
 
-    asset = client.get(f"{hosted_app.static_url_path}/assets/index-Da3np4qB.js")
+    asset = client.get(f"{hosted_app.static_url_path}/{path}")
 
     assert asset.status_code == HTTPStatus.OK
     assert "Set-Cookie" not in asset.headers
