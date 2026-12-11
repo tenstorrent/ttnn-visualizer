@@ -568,8 +568,13 @@ describe('PerfTable column visibility', () => {
         expect(within(table).getByText(/4,?321/)).toBeInTheDocument();
     });
 
+    // tt-perf-report leaves a measured zero blank, but a zero or a signpost's default must not show the column either
     it('hides the Overlap column when no op overlapped', () => {
-        renderTable([baseRow({ id: 1, raw_op_code: 'Matmul', overlap: null })]);
+        renderTable([
+            baseRow({ id: 1, raw_op_code: 'Matmul', overlap: null }),
+            baseRow({ id: 2, raw_op_code: 'Matmul', overlap: 0 }),
+            signpostRow(3),
+        ]);
 
         expect(within(screen.getByRole('table')).queryByText('Overlap')).not.toBeInTheDocument();
     });

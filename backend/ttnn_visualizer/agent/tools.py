@@ -703,7 +703,7 @@ def partitioned_caveat(rows: List[Dict]) -> Optional[str]:
     devices' rows do not add up to.
     """
     sub_devices = _sub_devices(rows)
-    overlapped = sum(1 for row in rows if (overlap_us(row) or 0) > 0)
+    overlapped = _overlapped_ops(rows)
     sentences = []
     if len(sub_devices) > 1:
         sentences.append(
@@ -726,6 +726,10 @@ def partitioned_caveat(rows: List[Dict]) -> Optional[str]:
             "other ops on the same device had already covered."
         )
     return " ".join(sentences) or None
+
+
+def _overlapped_ops(rows: List[Dict]) -> int:
+    return sum(1 for row in rows if (overlap_us(row) or 0) > 0)
 
 
 def _sub_devices(rows: List[Dict]) -> set:
@@ -753,7 +757,7 @@ def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
         # Without it a null bound reads as "fine" when the op was never modelled (#2064).
         "bound_analysis": row.get("bound_analysis") or None,
         "op_category": row.get("op_category") or None,
-        "overlap": overlap_us(row),
+        "overlap": _rounded(overlap_us(row)),
     }
 
 
@@ -1293,6 +1297,7 @@ def _diff_totals(
             key_of,
             frozenset(_sub_devices(rows)),
             bool(report.get(_DEGRADED_KEY)),
+            _overlapped_ops(rows),
         )
 
     def by_signature(report: Dict) -> Optional[report_diff.CaptureTotals]:
@@ -2334,6 +2339,19 @@ def diff_reports(
             f"({', '.join(sub_devices)}). Ops on different sub-devices "
             "can run concurrently, so these summed totals -- and the delta "
             "between them -- overstate elapsed time."
+        )
+    # A capture partitioned only by worker core budget names no sub-devices, yet
+    # tt-perf-report can still measure its ops overlapping (#2240).
+    overlapped = sum(totals_by_handle[handle].overlapped_ops for handle in handles)
+    if overlapped:
+        if len(sub_devices) <= 1:
+            caveats.append(
+                "Ops in these reports ran concurrently, so these summed totals -- and "
+                "the delta between them -- overstate elapsed time."
+            )
+        caveats.append(
+            f"tt-perf-report measured overlap on {overlapped} "
+            f"op{'' if overlapped == 1 else 's'} across the reports compared."
         )
     if caveats:
         result["caveat"] = " ".join(caveats)

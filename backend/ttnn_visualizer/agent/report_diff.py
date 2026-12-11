@@ -181,12 +181,14 @@ class GroupTotal:
 
 @dataclass(frozen=True)
 class CaptureTotals:
-    """One capture's group totals for every metric, the sub-devices its rows name, and
-    whether its report was generated with errors tt-perf-report skipped."""
+    """One capture's group totals for every metric, the sub-devices its rows name,
+    whether its report was generated with errors tt-perf-report skipped, and how many of
+    its ops tt-perf-report measured overlapping another."""
 
     by_metric: Dict[str, Dict[Hashable, GroupTotal]]
     sub_devices: FrozenSet[str]
     degraded: bool = False
+    overlapped_ops: int = 0
 
 
 def capture_totals(
@@ -196,6 +198,7 @@ def capture_totals(
     key_of: Callable[[Dict], Optional[Hashable]],
     sub_devices: FrozenSet[str],
     degraded: bool = False,
+    overlapped_ops: int = 0,
 ) -> CaptureTotals:
     """Sum each metric, as `value_of` reads it from a row, by group: every row is a call
     of its group, and only a row with a figure adds to the sum."""
@@ -216,7 +219,7 @@ def capture_totals(
             if value is not None:
                 group.total += value
                 group.measured += 1
-    return CaptureTotals(by_metric, sub_devices, degraded)
+    return CaptureTotals(by_metric, sub_devices, degraded, overlapped_ops)
 
 
 def _ran_equally(calls: Tuple[int, ...]) -> bool:

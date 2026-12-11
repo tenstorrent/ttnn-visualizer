@@ -148,6 +148,17 @@ def test_the_page_carries_the_null_bound_caveat():
     # #2240: a per-row figure that looks additive and is not.
     assert "Rows also carry `overlap`" in page
     assert "Do not add `overlap` up across rows" in page
+    # A blank cell is zero as often as unmeasured, so null must not read as "never measured".
+    assert "a null `overlap` means no overlap or not measured" in page
+
+    # The descriptions an agent reads before the page: a blank must not read as unmeasured.
+    table = server._tool_table(ReportRegistry())
+    assert "null means no overlap or not measured" in table["top_ops"]["description"]
+    assert "overlap fields as top_ops" in table["operation_detail"]["description"]
+    # The caveat's overlap trigger, which is all a worker-core-budget partition shows.
+    assert (
+        "The caveat also appears when tt-perf-report measured ops overlapping" in page
+    )
 
 
 def test_the_page_describes_every_include_group():

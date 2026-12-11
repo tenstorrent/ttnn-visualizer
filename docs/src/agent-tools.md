@@ -391,7 +391,9 @@ bound means the full model ran and neither DRAM nor FLOPs reached 65% of peak. R
 recently), so treat an unfamiliar value as a category, not an error. `Other` is time no
 category explains. Rows also carry `overlap`: the microseconds of the op's device time that
 other ops on the same device had already covered, which tt-perf-report 1.5.0 measures only on
-partitioned captures and leaves null everywhere else. Total percentages still count that time.
+partitioned captures. It leaves the cell blank at zero as well as everywhere it measured nothing,
+so a null `overlap` means no overlap or not measured: on a partitioned capture most rows are null
+although every one was measured. Total percentages still count that time.
 Do not add `overlap` up across rows: merged devices' rows each take one device's timing, so
 their overlap does not sum to any device's.
 
