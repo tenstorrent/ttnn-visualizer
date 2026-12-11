@@ -12,6 +12,7 @@ and through ``GET /api/npe``, after another report is selected or uploaded, and 
 the hosted app refuses an NPE trace past its cap on upload and on both whole-file reads.
 """
 
+import json
 import sqlite3
 from io import BytesIO
 from pathlib import Path
@@ -655,9 +656,8 @@ def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_rea
 def test_a_trace_at_the_hosted_cap_is_served_byte_for_byte_by_both_reads(
     app, client, file_name
 ):
-    # The payload is compact JSON, which the timeline's old parse and re-dump gave back
-    # unchanged, so equal bytes mean the client parses what it did before.
-    payload = orjson.dumps(_make_npe_object(n_timesteps=3))
+    # Indented, so a parse and re-dump on either read would compact it and fail here.
+    payload = json.dumps(_make_npe_object(n_timesteps=3), indent=2).encode()
     _serve_hosted(app, max_trace_bytes=len(payload))
     instance_id = "pytest-npe-at-cap"
     _upload_both_traces(client, instance_id, _stored_as(file_name, payload), file_name)
