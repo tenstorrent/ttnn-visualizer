@@ -6,11 +6,14 @@
 
 ``main()`` rebinds a wide ``HOST`` to loopback, but ``gunicorn`` run directly and
 ``flask run`` listen wherever they are told, so the app refuses the peer instead. The
-test client calls the app the way those servers do, with ``REMOTE_ADDR`` as the peer.
+test client calls the app the way ``flask run`` does, with ``REMOTE_ADDR`` as the peer
+and no socket in the environ; ``gunicorn.socket`` is added where gunicorn's is meant.
 """
 
+import errno
 import logging
 import shutil
+import socket
 import tempfile
 from http import HTTPStatus
 
@@ -50,8 +53,33 @@ def proxied_local_app():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _get_from(client, peer, path, **kwargs):
-    return client.get(path, environ_base={"REMOTE_ADDR": peer}, **kwargs)
+class _ConnectionSocket:
+    """Stands in for the socket gunicorn puts in the environ as ``gunicorn.socket``."""
+
+    def __init__(self, peer):
+        self.peer = peer
+
+    def getpeername(self):
+        if isinstance(self.peer, OSError):
+            raise self.peer
+        return self.peer
+
+
+@pytest.fixture
+def loopback_connection():
+    """The server end of a real TCP connection from 127.0.0.1."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        with socket.create_connection(listener.getsockname()):
+            server_end, _ = listener.accept()
+            with server_end:
+                yield server_end
+
+
+def _get_from(client, peer, path, connection=None, **kwargs):
+    environ = {"REMOTE_ADDR": peer}
+    if connection is not None:
+        environ["gunicorn.socket"] = connection
+    return client.get(path, environ_base=environ, **kwargs)
 
 
 def _is_refused(response):
@@ -127,3 +155,51 @@ def test_a_forwarded_header_cannot_pass_another_machine_off_as_this_one(
     # ProxyFix is in the chain, so the route sees the header rather than the peer.
     assert forwarded.get_data(as_text=True) == "192.0.2.10"
     assert _is_refused(spoofed)
+
+
+@pytest.mark.parametrize(
+    "connection_peer",
+    [("192.0.2.10", 40000), ("2001:db8::1", 40000, 0, 0)],
+    ids=["ipv4", "ipv6"],
+)
+def test_a_proxy_header_cannot_pass_another_machine_off_as_this_one(
+    local_app, client, caplog, connection_peer
+):
+    # gunicorn --proxy-protocol sets REMOTE_ADDR from the PROXY line the client sends.
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
+        response = _get_from(
+            client,
+            "127.0.0.1",
+            "/api/up",
+            connection=_ConnectionSocket(connection_peer),
+        )
+
+    assert _is_refused(response)
+    assert repr(connection_peer[0]) in caplog.text
+
+
+def test_a_connection_from_this_machine_is_served_whatever_remote_addr_says(
+    local_app, client, loopback_connection
+):
+    # A relay on this machine is the last hop, even when its PROXY line names a client.
+    response = _get_from(
+        client, "192.0.2.10", "/api/up", connection=loopback_connection
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize(
+    "connection_peer",
+    [OSError(errno.ENOTCONN, "not connected"), "", b""],
+    ids=["unreadable", "unix-socket", "unix-socket-bytes"],
+)
+def test_a_connection_peer_that_is_not_an_address_is_refused(
+    local_app, client, connection_peer
+):
+    # A dropped connection can't be read, and a unix socket's peer is a path.
+    response = _get_from(
+        client, "127.0.0.1", "/api/up", connection=_ConnectionSocket(connection_peer)
+    )
+
+    assert _is_refused(response)

@@ -276,6 +276,23 @@ def _is_dev_debug_requested() -> bool:
     return str_to_bool(os.environ.get("DEBUG", "false"))
 
 
+def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
+    """The address the connection comes from, or ``None`` when it can't be read.
+
+    gunicorn's ``--proxy-protocol`` sets ``REMOTE_ADDR`` from a header the client writes,
+    so ask gunicorn's socket, and read ``REMOTE_ADDR`` under any other server.
+    """
+    sock = environ.get("gunicorn.socket")
+    if sock is None:
+        return environ.get("REMOTE_ADDR")
+    try:
+        name = sock.getpeername()
+    except OSError:
+        return None
+    # A unix socket's peer is a path, often empty, never an address.
+    return name[0] if isinstance(name, tuple) else None
+
+
 def _refuse_other_machines(app: flask.Flask) -> None:
     """Refuse every request that reaches a local-mode app from another machine.
 
@@ -285,9 +302,11 @@ def _refuse_other_machines(app: flask.Flask) -> None:
     wsgi_app = app.wsgi_app
 
     def serve_this_machine_only(environ, start_response):
-        peer = environ.get("REMOTE_ADDR")
         # Read per request, like the cross-site check: tests flip it after creation.
-        if is_flag_enabled(app.config["SERVER_MODE"]) or is_loopback_peer(peer):
+        if is_flag_enabled(app.config["SERVER_MODE"]):
+            return wsgi_app(environ, start_response)
+        peer = _connection_peer(environ)
+        if is_loopback_peer(peer):
             return wsgi_app(environ, start_response)
 
         # %r escapes control characters, so a crafted path can't forge a log line.
@@ -369,8 +388,8 @@ def create_app(settings_override=None):
     app.register_blueprint(api, url_prefix=f"{app.config['BASE_PATH']}api")
 
     extensions(app)
-    # Outermost, so socket.io is covered and REMOTE_ADDR is still the TCP peer that
-    # ProxyFix would otherwise rewrite from X-Forwarded-For.
+    # Outermost, so socket.io is covered and a server's REMOTE_ADDR is read before
+    # ProxyFix rewrites it from X-Forwarded-For.
     _refuse_other_machines(app)
 
     if flask_env == "production":
