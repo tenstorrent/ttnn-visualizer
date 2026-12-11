@@ -15,12 +15,18 @@ import logging
 import shutil
 import socket
 import tempfile
+from contextlib import contextmanager
 from http import HTTPStatus
 
 import flask
 import pytest
+from gunicorn.config import Config as GunicornConfig
+from gunicorn.http import RequestParser
+from gunicorn.http.wsgi import create as gunicorn_wsgi_environ
 from ttnn_visualizer.app import OTHER_MACHINE_REFUSAL, _RecentPeers, create_app
+from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from werkzeug.test import run_wsgi_app
 
 OTHER_MACHINES = ["192.0.2.10", "2001:db8::1", "::ffff:192.0.2.10", ""]
 THIS_MACHINE = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
@@ -33,24 +39,37 @@ def local_app(app):
     return app
 
 
-@pytest.fixture
-def proxied_local_app():
-    """Local mode without websockets, where ``ProxyFix`` rewrites ``remote_addr``."""
+@contextmanager
+def _pure_wsgi_local_app(**settings):
+    """Local mode without websockets, where ``create_app`` adds its own WSGI wrappers."""
     tmpdir = tempfile.mkdtemp()
     try:
-        app = create_app(
+        yield create_app(
             settings_override=base_test_settings(
-                tmpdir, SERVER_MODE=False, USE_WEBSOCKETS=False
+                tmpdir, SERVER_MODE=False, USE_WEBSOCKETS=False, **settings
             )
         )
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@pytest.fixture
+def proxied_local_app():
+    """Local mode where ``ProxyFix`` rewrites ``remote_addr``."""
+    with _pure_wsgi_local_app() as app:
 
         @app.route("/remote-addr")
         def remote_addr():
             return flask.request.remote_addr or ""
 
         yield app
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@pytest.fixture
+def debugger_local_app():
+    """Local mode in debug, where ``create_app`` installs Werkzeug's debugger."""
+    with _pure_wsgi_local_app(DEBUG=True) as app:
+        yield app
 
 
 class _ConnectionSocket:
@@ -73,6 +92,39 @@ def loopback_connection():
             server_end, _ = listener.accept()
             with server_end:
                 yield server_end
+
+
+@contextmanager
+def _gunicorn_request(raw_request, **gunicorn_settings):
+    """The environ gunicorn's own parser and ``wsgi.create`` build for *raw_request*.
+
+    Sent over a real loopback connection, whose server end stays open for the app.
+    """
+    gunicorn_config = GunicornConfig()
+    for name, value in gunicorn_settings.items():
+        gunicorn_config.set(name, value)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        with socket.create_connection(listener.getsockname()) as client_end:
+            server_end, client_address = listener.accept()
+            with server_end:
+                client_end.sendall(raw_request)
+                request = next(
+                    RequestParser(gunicorn_config, server_end, client_address)
+                )
+                _, environ = gunicorn_wsgi_environ(
+                    request,
+                    server_end,
+                    client_address,
+                    listener.getsockname(),
+                    gunicorn_config,
+                )
+                yield environ, server_end
+
+
+def _stored_instance(app, instance_id):
+    with app.app_context():
+        row = InstanceTable.query.filter_by(instance_id=instance_id).one()
+        return row.profiler_path, dict(row.active_report)
 
 
 def _get_from(client, peer, path, connection=None, **kwargs):
@@ -112,8 +164,47 @@ def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog
 
 
 @pytest.mark.parametrize("peer", THIS_MACHINE)
-def test_local_mode_serves_this_machine(local_app, client, peer):
-    assert _get_from(client, peer, "/api/up").status_code == HTTPStatus.OK
+def test_local_mode_serves_this_machine(local_app, client, caplog, peer):
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        response = _get_from(client, peer, "/api/up")
+
+    assert response.status_code == HTTPStatus.OK
+    assert OTHER_MACHINE_REFUSAL not in caplog.text
+
+
+def test_local_mode_refuses_another_machine_a_report_path(local_app, client):
+    # ITSEC-595: PUT /api/instance opens whatever path it is given, as this user.
+    query = {"instanceId": "victim"}
+    update = {"active_report": {"profiler_name": "etc", "profiler_path": "/etc"}}
+    opened = _get_from(client, "127.0.0.1", "/api/instance", query_string=query)
+    assert opened.status_code == HTTPStatus.OK
+    before = _stored_instance(local_app, "victim")
+
+    def put_from(peer):
+        return client.put(
+            "/api/instance",
+            query_string=query,
+            json=update,
+            environ_base={"REMOTE_ADDR": peer},
+        )
+
+    assert _is_refused(put_from("192.0.2.10"))
+    assert _stored_instance(local_app, "victim") == before
+    # The same request from this machine is applied, so the refusal is what kept it out.
+    assert put_from("127.0.0.1").status_code == HTTPStatus.OK
+    assert _stored_instance(local_app, "victim") != before
+
+
+def test_local_mode_keeps_its_own_debugger_inside_the_guard(debugger_local_app):
+    client = debugger_local_app.test_client()
+    debugger_resource = {"__debugger__": "yes", "cmd": "resource", "f": "style.css"}
+
+    refused = _get_from(client, "192.0.2.10", "/", query_string=debugger_resource)
+    served = _get_from(client, "127.0.0.1", "/", query_string=debugger_resource)
+
+    assert _is_refused(refused)
+    assert served.status_code == HTTPStatus.OK
+    assert served.mimetype == "text/css"
 
 
 def test_a_peer_warns_once_then_logs_at_debug(local_app, client, caplog):
@@ -205,6 +296,22 @@ def test_a_proxy_header_cannot_pass_another_machine_off_as_this_one(
     assert repr(connection_peer[0]) in caplog.text
 
 
+@pytest.mark.parametrize(
+    "connection_peer",
+    [("::1", 40000, 0, 0), ("::ffff:127.0.0.1", 40000, 0, 0)],
+    ids=["ipv6", "ipv4-mapped"],
+)
+def test_an_ipv6_connection_from_this_machine_is_served(
+    local_app, client, connection_peer
+):
+    # An AF_INET6 socket's peer is a 4-tuple; a dual-stack one maps an IPv4 client.
+    response = _get_from(
+        client, "192.0.2.10", "/api/up", connection=_ConnectionSocket(connection_peer)
+    )
+
+    assert response.status_code == HTTPStatus.OK
+
+
 def test_a_connection_from_this_machine_is_served_whatever_remote_addr_says(
     local_app, client, loopback_connection
 ):
@@ -230,3 +337,18 @@ def test_a_connection_peer_that_is_not_an_address_is_refused(
     )
 
     assert _is_refused(response)
+
+
+def test_gunicorn_hands_the_app_the_connection_socket(local_app):
+    # The guard relies on this; an upgrade that drops gunicorn.socket must fail here
+    # rather than leave the guard on a REMOTE_ADDR that a PROXY line sets.
+    proxy_line = b"PROXY TCP4 192.0.2.10 127.0.0.1 40000 8000\r\n"
+    raw_request = proxy_line + b"GET /api/up HTTP/1.1\r\nHost: localhost\r\n\r\n"
+
+    with _gunicorn_request(raw_request, proxy_protocol=True) as (environ, server_end):
+        assert environ["gunicorn.socket"] is server_end
+        assert environ["REMOTE_ADDR"] == "192.0.2.10"
+        _, status, _ = run_wsgi_app(local_app, environ, buffered=True)
+
+    # Judged by the socket's loopback peer, not the client the PROXY line names.
+    assert status.startswith("200")
