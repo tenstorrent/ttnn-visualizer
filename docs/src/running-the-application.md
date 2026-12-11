@@ -60,8 +60,10 @@ then open [http://localhost:8000](http://localhost:8000) locally. Without `--ser
 visualizer runs in local mode, which serves that machine's files without authentication, so
 it only ever listens on the machine's loopback interface: a `--host` or `HOST` naming any
 other address is replaced with `localhost`, and a warning says so. A local-mode server started
-some other way, such as `gunicorn` or `flask run` on a wider address, answers every request
-from another machine with a 403. When working directly
+some other way, such as `gunicorn` or `flask run` on a wider address, still listens there, but
+the app answers 403 to every request whose connection does not come from a loopback address.
+A request relayed by something on the machine itself, such as the SSH tunnel above or a local
+reverse proxy, arrives from loopback and is served. When working directly
 with the TT-Metal home directory, the remote sync and upload features are disabled, and you
 can see the reports generated on that machine only.
 
