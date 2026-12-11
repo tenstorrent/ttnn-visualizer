@@ -10,11 +10,6 @@ interface PerfChartHintProps {
 }
 
 function PerfChartHint({ text }: PerfChartHintProps) {
-    // TODO(#1737): Add a keyboard-operable path for chart-driven table filtering. Current
-    // interaction is pointer-click only through plot handlers, and the histogram's bucket
-    // controls are Plotly annotations with no role or accessible name — they also carry the
-    // only range labelling in that chart, since it draws them in place of the x tick labels.
-
     return (
         <p
             className='perf-chart-hint'

@@ -24,6 +24,8 @@ import {
 } from '../src/hooks/useAPI';
 import { L1PressureStatus } from '../src/model/L1Pressure';
 import { TEST_IDS } from '../src/definitions/TestIds';
+import { PERF_CHART_OP_CODE_PICKER_LABEL, PerfChartId } from '../src/definitions/PerformanceCharts';
+import { PERF_DURATION_BUCKET_GROUP_LABEL } from '../src/definitions/PerfDurationHistogram';
 import {
     activePerformanceReportAtom,
     comparisonPerformanceReportListAtom,
@@ -236,6 +238,95 @@ describe('Performance chart prefilter integration', () => {
             false,
             false,
         ]);
+    });
+
+    it('choosing an operation from a chart picker switches to table tab and filters rows, without a pointer', async () => {
+        render(
+            <TestProviders
+                initialAtomValues={[
+                    [activePerformanceReportAtom, { path: '/reports/report-a', reportName: 'report-a' }],
+                    [selectedPerformanceRangeAtom, [1, 2]],
+                ]}
+            >
+                <Performance />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Charts' }));
+
+        // Every op code chart carries a picker under the same label, so scope to one chart's frame
+        const opCountChart = await waitFor(() => {
+            const frame = document.getElementById(PerfChartId.OpCountVsRuntime);
+            expect(frame).not.toBeNull();
+            return frame as HTMLElement;
+        });
+
+        fireEvent.click(within(opCountChart).getByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL }));
+
+        const input = await screen.findByRole('combobox');
+        fireEvent.change(input, { target: { value: 'conv' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.keyUp(input, { key: 'Enter' });
+
+        await waitFor(() => {
+            expect(screen.getByRole('tab', { name: 'Table', selected: true })).toBeInTheDocument();
+        });
+
+        const table = screen.getByRole('table');
+        expect(within(table).getAllByText('Conv2d').length).toBeGreaterThan(0);
+        expect(within(table).queryByText('Matmul')).not.toBeInTheDocument();
+    });
+
+    it('activating a duration bucket button switches to table tab, filters rows, and shows as pressed on return', async () => {
+        (usePerformanceReport as Mock).mockReturnValue({
+            data: {
+                report: [row('Matmul', 1, 5), row('Conv2d', 2, 500)],
+                stacked_report: [],
+                signposts: [],
+            },
+            isLoading: false,
+            error: null,
+        });
+
+        render(
+            <TestProviders
+                initialAtomValues={[
+                    [activePerformanceReportAtom, { path: '/reports/report-a', reportName: 'report-a' }],
+                    [selectedPerformanceRangeAtom, [1, 2]],
+                ]}
+            >
+                <Performance />
+            </TestProviders>,
+        );
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Charts' }));
+
+        const getBucketButtons = () =>
+            within(screen.getByRole('group', { name: PERF_DURATION_BUCKET_GROUP_LABEL })).getAllByRole('button');
+
+        await waitFor(() => {
+            expect(getBucketButtons()).toHaveLength(3);
+        });
+
+        fireEvent.click(getBucketButtons()[0]);
+
+        await waitFor(() => {
+            expect(screen.getByRole('tab', { name: 'Table', selected: true })).toBeInTheDocument();
+        });
+
+        const table = screen.getByRole('table');
+        expect(within(table).getAllByText('Matmul').length).toBeGreaterThan(0);
+        expect(within(table).queryByText('Conv2d')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Charts' }));
+
+        await waitFor(() => {
+            expect(getBucketButtons().map((button) => button.getAttribute('aria-pressed'))).toEqual([
+                'true',
+                'false',
+                'false',
+            ]);
+        });
     });
 
     it('plots the active report only, yet filters every dataset, when a comparison report is loaded', async () => {

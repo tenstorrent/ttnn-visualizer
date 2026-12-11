@@ -39,14 +39,14 @@ export const OTHER_OP_CODE_COLOUR = MarkerColours[18];
 
 export const EMPTY_SAMPLES_SUMMARY = '—';
 
-export const PERF_DURATION_HISTOGRAM_ARIA_LABEL = 'Op duration distribution';
-
 export const PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE = 'No device ops available for duration histogram.';
 
 export const PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE = 'Active report only';
 
 export const PERF_DURATION_BUCKET_FILTER_HINT =
-    'Click a duration range below the chart to filter the table; shift-click to add or remove ranges, or click the only selected range again to clear';
+    'Click or select a duration range below the chart to filter the table; shift-click to add or remove ranges, or click the only selected range again to clear';
+
+export const PERF_DURATION_BUCKET_GROUP_LABEL = 'Filter table by device time';
 
 export const PERF_DURATION_BUCKET_FILTER_PLACEHOLDER = 'Select Device Time...';
 

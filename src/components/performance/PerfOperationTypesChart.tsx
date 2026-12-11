@@ -11,6 +11,7 @@ import { PerfPieChartLayout } from '../../definitions/PlotConfigurations';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
+import PerfChartOpCodePicker from './PerfChartOpCodePicker';
 
 interface PerfOperationTypesChartProps {
     reportTitle: string;
@@ -32,6 +33,8 @@ function PerfOperationTypesChart({
     onOpCodeClick,
 }: PerfOperationTypesChartProps) {
     const groupedRows = useMemo(() => groupPerfRowsByOpCode(data), [data]);
+    // Shared by the slices and the picker, so the keyboard path offers exactly what a click can.
+    const opCodeList = useMemo(() => [...groupedRows.byOpCode.keys()], [groupedRows]);
     const handlePlotClick = useHandlePerfChartPlotClick(onOpCodeClick);
 
     const colourByOpCode = useMemo(
@@ -40,13 +43,13 @@ function PerfOperationTypesChart({
     );
 
     // A single-trace list, memoised whole: PerfChart re-plots whenever the list it is handed is new.
-    const chartData = useMemo(() => {
-        const opCodeList = [...groupedRows.byOpCode.keys()];
-
-        return [
+    // The trace gets its own copies of the op code list: Plotly may write into the arrays it is
+    // handed, and the picker below reads the same list.
+    const chartData = useMemo(
+        () => [
             {
                 values: [...groupedRows.byOpCode.values()].map((group) => group.count),
-                labels: opCodeList,
+                labels: [...opCodeList],
                 customdata: [...opCodeList],
                 type: 'pie',
                 textinfo: 'percent',
@@ -58,8 +61,20 @@ function PerfOperationTypesChart({
                     color: 'white',
                 },
             } as Partial<PlotData>,
-        ];
-    }, [groupedRows, colourByOpCode]);
+        ],
+        [groupedRows, opCodeList, colourByOpCode],
+    );
+
+    const controls = useMemo(
+        () =>
+            onOpCodeClick ? (
+                <PerfChartOpCodePicker
+                    opCodes={opCodeList}
+                    onOpCodeClick={onOpCodeClick}
+                />
+            ) : undefined,
+        [opCodeList, onOpCodeClick],
+    );
 
     return (
         <PerfChart
@@ -70,6 +85,7 @@ function PerfOperationTypesChart({
             chartData={chartData}
             layout={PerfPieChartLayout}
             onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
+            controls={controls}
         />
     );
 }

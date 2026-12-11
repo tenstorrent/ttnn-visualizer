@@ -34,6 +34,11 @@ export interface PerfChartFrameProps {
      * way to place them above it, so per-control tooltips read poorly and the guidance lives here instead.
      */
     hints?: string[];
+    /**
+     * Keyboard-operable equivalents of the in-plot click targets. Rendered after the plot and outside
+     * it, so they are reachable before a lazily mounted plot draws and the figure describes only itself.
+     */
+    controls?: ReactNode;
     children: ReactNode;
 }
 
@@ -45,6 +50,7 @@ function PerfChartFrame({
     subtitle,
     isClickable,
     hints = NO_HINTS,
+    controls,
     children,
 }: PerfChartFrameProps) {
     const allHints = isClickable ? [PERF_CHART_TABLE_FILTER_HINT, ...hints] : hints;
@@ -79,6 +85,7 @@ function PerfChartFrame({
                 />
             ))}
             {children}
+            {controls != null && <div className='perf-chart-controls'>{controls}</div>}
         </div>
     );
 }

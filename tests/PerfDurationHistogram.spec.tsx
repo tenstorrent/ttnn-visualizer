@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useAtomValue } from 'jotai';
 import { Annotations } from 'plotly.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,12 +20,14 @@ import {
     OTHER_OP_CODE_COLOUR,
     OTHER_OP_CODE_LABEL,
     PERF_DURATION_BUCKET_FILTER_HINT,
+    PERF_DURATION_BUCKET_GROUP_LABEL,
     PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE,
     PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE,
 } from '../src/definitions/PerfDurationHistogram';
 import { OpType, PerfTabIds } from '../src/definitions/Performance';
 import {
     PERF_CHART_LABELS,
+    PERF_CHART_OP_CODE_PICKER_LABEL,
     PERF_CHART_SOURCES,
     PERF_CHART_TABLE_FILTER_HINT,
     PerfChartId,
@@ -562,5 +564,199 @@ describe('PerfDurationHistogram duration bucket controls', () => {
             expect(getSelectedFlags()).toEqual([false, false, false, true]);
             expect(screen.getByTestId('selected-tab')).toHaveTextContent(PerfTabIds.TABLE);
         });
+    });
+});
+
+// The keyboard and assistive-technology surface for the bucket filter. jsdom does not turn Enter or
+// Space on a focused button into a click, so plain activation is driven with click events, and each
+// control is asserted to be a real, enabled button: native activation is the browser's half. The
+// shifted keys are handled by the component itself, so those are driven with key events.
+describe('PerfDurationHistogram keyboard bucket controls', () => {
+    const twoBucketRows = [row({ device_time: 5 }), row({ device_time: 50, id: 2 })];
+    // Decades run contiguously between 5us and 5000us, so the two middle columns hold no op
+    const gappedRows = [row({ device_time: 5 }), row({ device_time: 5000, id: 2 })];
+
+    function SelectedTabProbe() {
+        return <span data-testid='selected-tab'>{String(useAtomValue(perfSelectedTabAtom))}</span>;
+    }
+
+    const renderHistogram = (
+        selectedBuckets: number[] = [],
+        rows: TypedPerfTableRow[] = twoBucketRows,
+        onOpCodeClick?: (opCode: string) => void,
+    ) => {
+        const initialAtomValues: AtomProviderInitialValues = [[perfSelectedTabAtom, PerfTabIds.CHARTS]];
+
+        if (selectedBuckets.length > 0) {
+            initialAtomValues.push([durationBucketFilterListAtom, selectedBuckets]);
+        }
+
+        return render(
+            <TestProviders initialAtomValues={initialAtomValues}>
+                <PerfDurationHistogram
+                    rows={rows}
+                    selectedOpCodes={[{ opCode: 'Matmul', colour: MarkerColours[0] }]}
+                    onOpCodeClick={onOpCodeClick}
+                />
+                <SelectedTabProbe />
+            </TestProviders>,
+        );
+    };
+
+    const getBucketButtons = () =>
+        within(screen.getByRole('group', { name: PERF_DURATION_BUCKET_GROUP_LABEL })).getAllByRole('button');
+
+    const getPressedFlags = () => getBucketButtons().map((button) => button.getAttribute('aria-pressed') === 'true');
+
+    const getSelectedTab = () => screen.getByTestId('selected-tab');
+
+    beforeEach(() => {
+        setUpScrollResetMocks();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('names one enabled button per column with the same range text the annotations draw', () => {
+        renderHistogram();
+
+        const annotationText = ((getLatestPlotLayout()?.annotations ?? []) as Partial<Annotations>[]).map(
+            (annotation) => annotation.text,
+        );
+        const buttons = getBucketButtons();
+
+        expect(buttons.map((button) => button.textContent)).toEqual(annotationText);
+        buttons.forEach((button) => {
+            expect(button.tagName).toBe('BUTTON');
+            expect(button).toBeEnabled();
+        });
+    });
+
+    it('marks buckets already held in the filter as pressed', () => {
+        renderHistogram([1]);
+
+        expect(getPressedFlags()).toEqual([true, false]);
+    });
+
+    it('filters to the activated bucket and moves to the table tab', () => {
+        renderHistogram();
+
+        fireEvent.click(getBucketButtons()[0]);
+
+        expect(getPressedFlags()).toEqual([true, false]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('adds a bucket with shift and stays on the charts tab', () => {
+        renderHistogram([1]);
+
+        fireEvent.click(getBucketButtons()[1], { shiftKey: true });
+
+        expect(getPressedFlags()).toEqual([true, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+    });
+
+    it('removes a selected bucket with shift and stays on the charts tab', () => {
+        renderHistogram([1, 10]);
+
+        fireEvent.click(getBucketButtons()[0], { shiftKey: true });
+
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+    });
+
+    // Blueprint's Button turns Enter and Space into a programmatic click on keyup that carries no
+    // modifiers, so the key events are driven in full here rather than a click standing in for them
+    const pressKey = (button: HTMLElement, key: string, shiftKey: boolean) => {
+        fireEvent.keyDown(button, { key, shiftKey });
+        fireEvent.keyUp(button, { key, shiftKey });
+    };
+
+    it.each([
+        ['Enter', 'Enter'],
+        ['Space', ' '],
+    ])('adds a bucket with shift+%s and stays on the charts tab', (_name, key) => {
+        renderHistogram([1]);
+
+        pressKey(getBucketButtons()[1], key, true);
+
+        expect(getPressedFlags()).toEqual([true, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+    });
+
+    it('replaces the selection and moves to the table tab with an unshifted Enter', () => {
+        renderHistogram([1]);
+
+        pressKey(getBucketButtons()[1], 'Enter', false);
+
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('does not carry a shifted key press over to a later pointer click', () => {
+        renderHistogram([1]);
+
+        // Shift held on keydown, then the keyboard click never comes (focus moved away, say)
+        fireEvent.keyDown(getBucketButtons()[0], { key: 'Enter', shiftKey: true });
+        fireEvent.click(getBucketButtons()[1], { detail: 1 });
+
+        expect(getPressedFlags()).toEqual([false, true]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.TABLE);
+    });
+
+    it('clears the filter when the sole pressed bucket is activated again', () => {
+        renderHistogram([1]);
+
+        fireEvent.click(getBucketButtons()[0]);
+
+        expect(getPressedFlags()).toEqual([false, false]);
+        expect(getSelectedTab()).toHaveTextContent(PerfTabIds.CHARTS);
+    });
+
+    it('disables the buttons of empty columns, as their annotations stop capturing clicks', () => {
+        renderHistogram([], gappedRows);
+
+        expect(getBucketButtons().map((button) => (button as HTMLButtonElement).disabled)).toEqual([
+            false,
+            true,
+            true,
+            false,
+        ]);
+    });
+
+    it('renders no bucket group when there are no eligible ops', () => {
+        renderHistogram([], []);
+
+        expect(screen.queryByRole('group', { name: PERF_DURATION_BUCKET_GROUP_LABEL })).not.toBeInTheDocument();
+    });
+
+    it('offers the plotted op codes, minus Other, in an op code picker when op codes are clickable', async () => {
+        const onOpCodeClick = vi.fn();
+        // One more op code than the legend draws, so the tail rolls up into Other
+        const manyOpCodeRows = Array.from({ length: MAX_LEGEND_OP_CODES + 1 }, (_, index) =>
+            row({ id: index + 1, raw_op_code: `Op${index}`, op_code: `Op${index}`, device_time: 5 + index }),
+        );
+
+        renderHistogram([], manyOpCodeRows, onOpCodeClick);
+
+        fireEvent.click(screen.getByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL }));
+
+        const options = await screen.findAllByRole('option');
+        const optionText = options.map((option) => option.textContent);
+
+        expect(optionText).toHaveLength(MAX_LEGEND_OP_CODES - 1);
+        expect(optionText).not.toContain(OTHER_OP_CODE_LABEL);
+
+        // MenuItem puts the option role on the <li> and its click handler on the item inside it
+        fireEvent.click(within(options[0]).getByText(optionText[0] ?? ''));
+
+        expect(onOpCodeClick).toHaveBeenCalledWith(optionText[0]);
+    });
+
+    it('renders no op code picker when op codes are not clickable', () => {
+        renderHistogram();
+
+        expect(screen.queryByRole('button', { name: PERF_CHART_OP_CODE_PICKER_LABEL })).not.toBeInTheDocument();
     });
 });

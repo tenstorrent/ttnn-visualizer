@@ -13,6 +13,7 @@ import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotC
 import getPlotLabel from '../../functions/getPlotLabel';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
+import PerfChartOpCodePicker from './PerfChartOpCodePicker';
 import { activePerformanceReportAtom, comparisonPerformanceReportListAtom } from '../../store/app';
 
 interface PerfOpCountVsRuntimeChartProps {
@@ -117,12 +118,24 @@ function PerfOpCountVsRuntimeChart({
         [],
     );
 
+    const controls = useMemo(
+        () =>
+            onOpCodeClick ? (
+                <PerfChartOpCodePicker
+                    opCodes={filteredOpCodes}
+                    onOpCodeClick={onOpCodeClick}
+                />
+            ) : undefined,
+        [filteredOpCodes, onOpCodeClick],
+    );
+
     return (
         <PerfChart
             chartId={PerfChartId.OpCountVsRuntime}
             chartData={chartData}
             configuration={configuration}
             onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
+            controls={controls}
         />
     );
 }
