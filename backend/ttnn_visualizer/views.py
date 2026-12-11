@@ -2056,6 +2056,21 @@ def _hosted_npe_trace_cap() -> Optional[int]:
     return current_app.config["MAX_NPE_TRACE_BYTES"]
 
 
+def _hosted_npe_manifest_cap() -> Optional[int]:
+    """The most an NPE manifest may hold here, or None where manifests aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return MAX_HOSTED_NPE_MANIFEST_BYTES
+
+
+def _too_large_to_open_here(refused: str, to_open: str) -> Tuple[Response, HTTPStatus]:
+    return error_response(
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        f"{refused}, the most this server opens. Open {to_open} in a local install of "
+        "TT-NN Visualizer instead.",
+    )
+
+
 def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
     logger.warning("Refused an NPE trace: %s", refusal)
     if isinstance(refusal, TraceTooLarge):
@@ -2064,11 +2079,7 @@ def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
             if refusal.compressed
             else f"holds more than {refusal.max_bytes:,} bytes of JSON"
         )
-        return error_response(
-            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-            f"The NPE trace {held}, the most this server opens. Open it in a local "
-            "install of TT-NN Visualizer instead.",
-        )
+        return _too_large_to_open_here(f"The NPE trace {held}", "it")
     if isinstance(refusal, TraceChanged):
         return response_unprocessable_entity(
             "The NPE trace changed while it was read. Open it again."
@@ -2085,20 +2096,15 @@ def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
 @api.route("/performance/npe/manifest", methods=["GET"])
 @with_instance
 def get_npe_manifest(instance: Instance):
-    max_bytes = (
-        MAX_HOSTED_NPE_MANIFEST_BYTES if current_app.config["SERVER_MODE"] else None
-    )
     try:
-        content = NPEQueries.get_npe_manifest(instance, max_bytes)
+        content = NPEQueries.get_npe_manifest(instance, _hosted_npe_manifest_cap())
     except FileNotFoundError:
         return jsonify([])
     except NPEManifestTooLarge as refusal:
         logger.warning("Refused an NPE manifest: %s", refusal)
-        return error_response(
-            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-            f"The NPE manifest is larger than {refusal.max_bytes:,} bytes, the most "
-            "this server opens. Open the report in a local install of TT-NN "
-            "Visualizer instead.",
+        return _too_large_to_open_here(
+            f"The NPE manifest is larger than {refusal.max_bytes:,} bytes",
+            "the report",
         )
 
     return Response(orjson.dumps(content), mimetype="application/json")
