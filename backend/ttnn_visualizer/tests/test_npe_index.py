@@ -883,8 +883,8 @@ class _CountedReads:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
 
-    def read(self, size: Optional[int] = -1) -> bytes:
-        self._asked.append(-1 if size is None else size)
+    def read(self, size: int = -1) -> bytes:
+        self._asked.append(size)
         return self._source.read(size)
 
 
