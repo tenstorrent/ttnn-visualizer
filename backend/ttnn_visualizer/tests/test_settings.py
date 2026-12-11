@@ -1560,8 +1560,8 @@ def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
     assert "--server" not in caplog.text
 
 
-# Every host ``is_loopback_host`` keeps. The zero-led spellings of ``::1`` used to reach
-# gunicorn unbracketed, which it read as host ``0`` (every interface) on port 0 (#2621).
+# One host per form ``is_loopback_host`` keeps. The zero-led spellings of ``::1`` used to
+# reach gunicorn unbracketed, which it read as host ``0`` (every interface) on port 0 (#2621).
 KEPT_LOOPBACK_HOSTS = [
     "localhost",
     "LOCALHOST",
@@ -1571,6 +1571,12 @@ KEPT_LOOPBACK_HOSTS = [
     "0:0::1",
     "0:0:0:0:0:0:0:1",
     "0000:0000::1",
+    "::1%lo0",
+] + [
+    # IPv4-mapped loopback counts only where this interpreter's ipaddress says so.
+    host
+    for host in ("::ffff:127.0.0.1", "::ffff:7f00:1")
+    if is_loopback_host(host)
 ]
 
 
