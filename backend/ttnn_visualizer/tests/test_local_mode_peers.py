@@ -307,6 +307,20 @@ def test_the_warning_cap_resets_each_window():
     assert second_window == [warning, debug, warning, debug]
 
 
+def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
+    levels, _ = _levels_with_clock(warnings_per_window=2)
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        within_cap = [levels.level_for(peer) for peer in ["a", "b"]]
+        notices_within_cap = _cap_notices(caplog)
+        past_cap = levels.level_for("c")
+
+    assert within_cap == [logging.WARNING, logging.WARNING]
+    assert notices_within_cap == []
+    assert past_cap == logging.DEBUG
+    assert _cap_notices(caplog) == [logging.WARNING]
+
+
 def test_passing_the_cap_warns_once_per_window(caplog):
     levels, now = _levels_with_clock(warnings_per_window=1)
 
