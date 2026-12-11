@@ -67,6 +67,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     InvalidSignpostRange,
+    NPEManifestTooLarge,
     PerformanceReportBuildFailed,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
@@ -128,9 +129,14 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
+    TraceChanged,
+    TraceRefused,
+    TraceSizeUnknown,
+    TraceTooLarge,
+    check_trace_size,
     ensure_index,
-    is_zstd_trace,
     read_summary,
+    read_trace_json,
     read_window,
 )
 from ttnn_visualizer.operation_summaries import (
@@ -2044,13 +2050,68 @@ def get_performance_device_meta(instance: Instance):
     return jsonify(meta._asdict())
 
 
+# Most a performance report's NPE manifest may hold under SERVER_MODE, which parses it
+# whole: tt-npe writes 75 to 160 bytes per traced op, so this holds over 26,000 ops.
+MAX_HOSTED_NPE_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+def _hosted_npe_trace_cap() -> Optional[int]:
+    """The most JSON an NPE trace may hold here, or None where traces aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return current_app.config["MAX_NPE_TRACE_BYTES"]
+
+
+def _hosted_npe_manifest_cap() -> Optional[int]:
+    """The most an NPE manifest may hold here, or None where manifests aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return MAX_HOSTED_NPE_MANIFEST_BYTES
+
+
+def _too_large_to_open_here(refused: str, to_open: str) -> Tuple[Response, HTTPStatus]:
+    return error_response(
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        f"{refused}, the most this server opens. Open {to_open} in a local install of "
+        "TT-NN Visualizer instead.",
+    )
+
+
+def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
+    logger.warning("Refused an NPE trace: %s", refusal)
+    if isinstance(refusal, TraceTooLarge):
+        held = (
+            f"is a compressed file of more than {refusal.max_bytes:,} bytes"
+            if refusal.compressed
+            else f"holds more than {refusal.max_bytes:,} bytes of JSON"
+        )
+        return _too_large_to_open_here(f"The NPE trace {held}", "it")
+    if isinstance(refusal, TraceChanged):
+        return response_unprocessable_entity(
+            "The NPE trace changed while it was read. Open it again."
+        )
+    if isinstance(refusal, TraceSizeUnknown):
+        return response_unprocessable_entity(
+            "The NPE trace can't be opened: a .zst trace must be "
+            f"{TraceSizeUnknown.REQUIRED}, and this one either isn't zstd-compressed "
+            "or has a frame that doesn't."
+        )
+    return response_unprocessable_entity("The NPE trace can't be opened.")
+
+
 @api.route("/performance/npe/manifest", methods=["GET"])
 @with_instance
 def get_npe_manifest(instance: Instance):
     try:
-        content = NPEQueries.get_npe_manifest(instance)
+        content = NPEQueries.get_npe_manifest(instance, _hosted_npe_manifest_cap())
     except FileNotFoundError:
         return jsonify([])
+    except NPEManifestTooLarge as refusal:
+        logger.warning("Refused an NPE manifest: %s", refusal)
+        return _too_large_to_open_here(
+            f"The NPE manifest is larger than {refusal.max_bytes:,} bytes",
+            "the report",
+        )
 
     return Response(orjson.dumps(content), mimetype="application/json")
 
@@ -2064,13 +2125,24 @@ def get_npe_timeline(instance: Instance):
         return Response(orjson.dumps({}), mimetype="application/json")
 
     filename = Path(filename).name
+    if filename in ("", ".."):
+        return response_bad_request("The filename must name an NPE trace file.")
 
     try:
-        content = NPEQueries.get_npe_timeline(instance, filename=filename)
+        content = NPEQueries.get_npe_timeline(
+            instance, filename=filename, max_bytes=_hosted_npe_trace_cap()
+        )
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
+    except IsADirectoryError:
+        return response_bad_request("The filename must name an NPE trace file.")
+    except TraceRefused as refusal:
+        return _refused_npe_trace(refusal)
+    except zstd.Error as error:
+        logger.error("Error reading NPE file: %s", error)
+        return response_unprocessable_entity()
 
-    return Response(orjson.dumps(content), mimetype="application/json")
+    return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -2283,6 +2355,15 @@ def create_npe_files():
         paths = save_uploaded_files(files, target_directory)
     except DataFormatError:
         return response_unprocessable_entity()
+
+    max_trace_bytes = _hosted_npe_trace_cap()
+    if max_trace_bytes is not None:
+        try:
+            for path in paths:
+                check_trace_size(path, max_trace_bytes)
+        except TraceRefused as refusal:
+            discard_uploaded_files(paths)
+            return _refused_npe_trace(refusal)
 
     instance_id = request.args.get("instanceId")
     npe_path = str(paths[0])
@@ -3495,17 +3576,14 @@ def get_npe_data(instance: Instance):
 
     try:
         # The rule `npe_index` reads the same file by, so /npe and the index agree.
-        if is_zstd_trace(npe_path):
-            with open(npe_path, "rb") as file:
-                npe_data = zstd.uncompress(file.read())
-        else:
-            with open(npe_path, "r") as file:
-                npe_data = file.read()
+        npe_data = read_trace_json(npe_path, _hosted_npe_trace_cap())
+    except TraceRefused as refusal:
+        return _refused_npe_trace(refusal)
     except Exception as e:
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()
 
-    return Response(npe_data, mimetype="application/json")
+    return Response(npe_data, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 def _npe_index_json_response(payload: dict) -> Response:
