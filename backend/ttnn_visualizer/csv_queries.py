@@ -54,6 +54,7 @@ from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture
 from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
+    NPEManifestTooLarge,
     PerformanceReportNotLoadedException,
     PerformanceSourceChanged,
     PerfReportExit,
@@ -1170,7 +1171,8 @@ class NPEQueries:
     MANIFEST_FILE = "manifest.json"
 
     @staticmethod
-    def get_npe_manifest(instance: Instance):
+    def get_npe_manifest(instance: Instance, max_bytes: Optional[int] = None):
+        """The parsed manifest, refused unread where its file is past `max_bytes`."""
         if not instance.performance_path:
             raise PerformanceReportNotLoadedException()
         file_path = Path(
@@ -1179,6 +1181,10 @@ class NPEQueries:
             NPEQueries.MANIFEST_FILE,
         )
         with open(file_path, "r") as f:
+            if max_bytes is not None:
+                size = os.fstat(f.fileno()).st_size
+                if size > max_bytes:
+                    raise NPEManifestTooLarge(size, max_bytes)
             return json.load(f)
 
     @staticmethod

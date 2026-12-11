@@ -67,6 +67,7 @@ from ttnn_visualizer.exceptions import (
     InvalidReportPath,
     InvalidRequestPayload,
     InvalidSignpostRange,
+    NPEManifestTooLarge,
     PerformanceReportBuildFailed,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
@@ -2042,6 +2043,11 @@ def get_performance_device_meta(instance: Instance):
     return jsonify(meta._asdict())
 
 
+# Most a performance report's NPE manifest may hold under SERVER_MODE, which parses it
+# whole: tt-npe writes 75 to 160 bytes per traced op, so this holds over 26,000 ops.
+MAX_HOSTED_NPE_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
 def _hosted_npe_trace_cap() -> Optional[int]:
     """The most JSON an NPE trace may hold here, or None where traces aren't capped."""
     if not current_app.config["SERVER_MODE"]:
@@ -2075,10 +2081,21 @@ def _refused_npe_trace(refusal: TraceRefused):
 @api.route("/performance/npe/manifest", methods=["GET"])
 @with_instance
 def get_npe_manifest(instance: Instance):
+    max_bytes = (
+        MAX_HOSTED_NPE_MANIFEST_BYTES if current_app.config["SERVER_MODE"] else None
+    )
     try:
-        content = NPEQueries.get_npe_manifest(instance)
+        content = NPEQueries.get_npe_manifest(instance, max_bytes)
     except FileNotFoundError:
         return jsonify([])
+    except NPEManifestTooLarge as refusal:
+        logger.warning("Refused an NPE manifest: %s", refusal)
+        return error_response(
+            HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            f"The NPE manifest is larger than {refusal.max_bytes:,} bytes, the most "
+            "this server opens. Open the report in a local install of TT-NN "
+            "Visualizer instead.",
+        )
 
     return Response(orjson.dumps(content), mimetype="application/json")
 

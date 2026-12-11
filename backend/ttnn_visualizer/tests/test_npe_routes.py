@@ -10,7 +10,8 @@ Exercises ``GET /api/npe/summary`` and ``GET /api/npe/window`` through the Flask
 (non-integer ``t``). Also checks that an uploaded report stays readable through them,
 and through ``GET /api/npe``, after another report is selected or uploaded, and that
 the hosted app refuses an NPE trace past its cap on upload and on both whole-file reads,
-which otherwise pass the stored trace through unparsed.
+which otherwise pass the stored trace through unparsed, and a performance report's NPE
+manifest past its own limit before parsing it.
 """
 
 import json
@@ -769,3 +770,82 @@ def test_local_mode_does_not_cap_npe_traces(app, client, file_name):
     for response in _read_both_traces(client, instance_id, file_name):
         assert response.status_code == 200
         assert response.get_data() == payload
+
+
+# One entry as tt-npe writes its manifest, indented two spaces.
+_NPE_MANIFEST = json.dumps(
+    [{"global_call_count": 2049, "file": "_ID2049.npeviz.zst"}], indent=2
+).encode()
+
+
+def _upload_npe_manifest(client, instance_id: str, manifest: bytes) -> None:
+    _upload_performance_report(
+        client, instance_id, [(BytesIO(manifest), "perf-run/npe_viz/manifest.json")]
+    )
+
+
+def _read_npe_manifest(client, instance_id: str):
+    return client.get(
+        f"{API}/performance/npe/manifest", query_string={"instanceId": instance_id}
+    )
+
+
+def test_a_hosted_npe_manifest_past_its_limit_is_refused_unparsed(
+    app, client, monkeypatch
+):
+    # Not JSON, so parsing it before the size check would fail rather than refuse it.
+    manifest = b"[" + b" " * len(_NPE_MANIFEST)
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    limit = len(manifest) - 1
+    monkeypatch.setattr("ttnn_visualizer.views.MAX_HOSTED_NPE_MANIFEST_BYTES", limit)
+    instance_id = "pytest-npe-manifest-past-limit"
+    _upload_npe_manifest(client, instance_id, manifest)
+
+    response = _read_npe_manifest(client, instance_id)
+
+    assert response.status_code == 413
+    error = response.get_json()["error"]
+    assert f"NPE manifest is larger than {limit:,} bytes" in error
+
+
+def test_a_hosted_npe_manifest_at_its_limit_is_served(app, client, monkeypatch):
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    monkeypatch.setattr(
+        "ttnn_visualizer.views.MAX_HOSTED_NPE_MANIFEST_BYTES", len(_NPE_MANIFEST)
+    )
+    instance_id = "pytest-npe-manifest-at-limit"
+    _upload_npe_manifest(client, instance_id, _NPE_MANIFEST)
+
+    response = _read_npe_manifest(client, instance_id)
+
+    assert response.status_code == 200
+    assert response.mimetype == "application/json"
+    assert response.get_json() == json.loads(_NPE_MANIFEST)
+
+
+def test_local_mode_does_not_limit_the_npe_manifest(app, client, monkeypatch):
+    app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
+    monkeypatch.setattr("ttnn_visualizer.views.MAX_HOSTED_NPE_MANIFEST_BYTES", 1)
+    instance_id = "pytest-npe-manifest-local"
+    _upload_npe_manifest(client, instance_id, _NPE_MANIFEST)
+
+    response = _read_npe_manifest(client, instance_id)
+
+    assert response.status_code == 200
+    assert response.get_json() == json.loads(_NPE_MANIFEST)
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_a_missing_npe_manifest_is_still_an_empty_list(
+    app, client, monkeypatch, server_mode
+):
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    monkeypatch.setattr("ttnn_visualizer.views.MAX_HOSTED_NPE_MANIFEST_BYTES", 1)
+    instance_id = "pytest-npe-manifest-missing"
+    _upload_performance_report(client, instance_id)
+
+    response = _read_npe_manifest(client, instance_id)
+
+    assert response.status_code == 200
+    assert response.get_json() == []
