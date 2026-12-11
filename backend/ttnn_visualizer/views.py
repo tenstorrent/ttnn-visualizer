@@ -2119,7 +2119,7 @@ def get_npe_timeline(instance: Instance):
     except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
 
-    return Response(content, mimetype="application/json")
+    return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -3560,7 +3560,7 @@ def get_npe_data(instance: Instance):
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()
 
-    return Response(npe_data, mimetype="application/json")
+    return Response(npe_data, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 def _npe_index_json_response(payload: dict) -> Response:

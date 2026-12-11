@@ -758,6 +758,21 @@ def test_both_reads_pass_a_trace_through_without_parsing_it(
         assert response.get_data() == stored
 
 
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_both_reads_send_the_stored_trace_with_nosniff(app, client, server_mode):
+    """Neither read checks that the stored bytes are JSON, so the browser is told not
+    to guess another type for them."""
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-nosniff"
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _upload_both_traces(client, instance_id, payload, "trace.json")
+
+    for response in _read_both_traces(client, instance_id, "trace.json"):
+        assert response.status_code == 200
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
 def test_local_mode_does_not_cap_npe_traces(app, client, file_name):
     app.config["MAX_NPE_TRACE_BYTES"] = 1
