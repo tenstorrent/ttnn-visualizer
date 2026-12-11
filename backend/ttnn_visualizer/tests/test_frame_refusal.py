@@ -8,11 +8,17 @@ Clicks in a framed local app are its own same-origin requests, so the cross-site
 check passes them: a page could steer a reader through deleting a report unseen.
 """
 
+import re
 from http import HTTPStatus
+from pathlib import Path
 
 import flask
 import pytest
-from ttnn_visualizer.app import CROSS_SITE_WRITE_REFUSAL
+from ttnn_visualizer.app import (
+    CROSS_SITE_WRITE_REFUSAL,
+    FRAME_REFUSAL_OPTIONS,
+    FRAME_REFUSAL_POLICY,
+)
 from ttnn_visualizer.static_assets import IMMUTABLE_CACHE_CONTROL
 
 # Written out rather than read from the constant under test, so weakening either value
@@ -24,6 +30,7 @@ EXPECTED_FRAME_REFUSAL = {
 POSTURES = pytest.mark.parametrize(
     "server_mode", [False, True], ids=["local", "hosted"]
 )
+_VITE_CONFIG = Path(__file__).resolve().parents[3] / "vite.config.ts"
 
 
 def _assert_refuses_framing(response):
@@ -134,3 +141,16 @@ def test_a_response_with_its_own_headers_is_still_refused_framing(
     assert response.headers.getlist("X-Frame-Options") == [
         EXPECTED_FRAME_REFUSAL["X-Frame-Options"]
     ]
+
+
+def test_the_vite_dev_server_sends_the_same_headers_as_flask():
+    # The dev server serves the page shell itself, so its values mustn't drift from these.
+    source = _VITE_CONFIG.read_text(encoding="utf-8")
+    declared = re.search(r"server: \{.*?headers: \{([^}]*)\}", source, re.DOTALL)
+
+    assert declared is not None, f"No server.headers in {_VITE_CONFIG.name}"
+    pairs = re.findall(r"'([^']+)': (?:\"([^\"]*)\"|'([^']*)')", declared.group(1))
+    assert {name: double or single for name, double, single in pairs} == {
+        "Content-Security-Policy": FRAME_REFUSAL_POLICY,
+        "X-Frame-Options": FRAME_REFUSAL_OPTIONS,
+    }
