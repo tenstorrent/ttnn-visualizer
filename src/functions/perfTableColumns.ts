@@ -29,25 +29,27 @@ export interface EligiblePerfColumnsFlags {
 }
 
 export function getEligiblePerfColumns(flags: EligiblePerfColumnsFlags): ColumnDefinition[] {
+    // The columns only a partitioned capture fills, offered when tt-perf-report's own table shows
+    // them (`show_sub_device_ids` and `show_available_cores` in perf_report.py). Checked once over
+    // the assembled list, so where a column sits in `Columns` cannot take it out of the check.
+    const isEligible = (column: ColumnDefinition) =>
+        (column.key !== ColumnKeys.SUB_DEVICE || flags.hasSubDeviceIds) &&
+        (column.key !== ColumnKeys.AVAILABLE_CORES || flags.hasSubDeviceIds || flags.hasMultipleAvailableCoreBudgets) &&
+        // Overlap is only measured on partitioned captures, so it stays off every other report (#2240).
+        (column.key !== ColumnKeys.OVERLAP || flags.hasOverlap);
+
     return [
         ...Columns.slice(0, OP_ID_INSERTION_POINT),
         ...(flags.hasOpIds ? [{ name: 'OP', key: ColumnKeys.OP, sortable: true }] : []),
         ...Columns.slice(OP_ID_INSERTION_POINT, L1_PRESSURE_INSERTION_POINT),
         ...(flags.hasL1PressureData ? L1PressureColumns : []),
-        ...Columns.slice(L1_PRESSURE_INSERTION_POINT, HIGH_DISPATCH_INSERTION_POINT).filter(
-            (column) =>
-                (column.key !== ColumnKeys.SUB_DEVICE || flags.hasSubDeviceIds) &&
-                (column.key !== ColumnKeys.AVAILABLE_CORES || flags.hasMultipleAvailableCoreBudgets),
-        ),
+        ...Columns.slice(L1_PRESSURE_INSERTION_POINT, HIGH_DISPATCH_INSERTION_POINT),
         ...(flags.hiliteHighDispatch ? [{ name: 'Slow', key: ColumnKeys.HighDispatch }] : []),
-        // Overlap is only measured on partitioned captures, so it stays off every other report (#2240).
-        ...Columns.slice(HIGH_DISPATCH_INSERTION_POINT, HARDWARE_COUNTER_INSERTION_POINT).filter(
-            (column) => column.key !== ColumnKeys.OVERLAP || flags.hasOverlap,
-        ),
+        ...Columns.slice(HIGH_DISPATCH_INSERTION_POINT, HARDWARE_COUNTER_INSERTION_POINT),
         ...HardwareCounterColumns.filter((column) => flags.hardwareCounterKeys.has(column.key)),
         ...Columns.slice(HARDWARE_COUNTER_INSERTION_POINT),
         ...(flags.hasNpe ? [{ name: 'NPE', key: ColumnKeys.GlobalCallCount }] : []),
-    ];
+    ].filter(isEligible);
 }
 
 export function getVisiblePerfColumns(

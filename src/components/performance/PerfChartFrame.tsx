@@ -4,7 +4,7 @@
 
 import classNames from 'classnames';
 import { ReactNode } from 'react';
-import PerfChartHint from './PerfChartHint';
+import PerfChartHint, { PerfChartHintItem } from './PerfChartHint';
 import {
     PERF_CHART_LABELS,
     PERF_CHART_SOURCES,
@@ -33,7 +33,12 @@ export interface PerfChartFrameProps {
      * cover a run of operations. Plotly anchors annotation hover labels beside the annotation with no
      * way to place them above it, so per-control tooltips read poorly and the guidance lives here instead.
      */
-    hints?: string[];
+    hints?: PerfChartHintItem[];
+    /**
+     * Keyboard-operable equivalents of the in-plot click targets. Rendered after the plot and outside
+     * it, so they are reachable before a lazily mounted plot draws and the figure describes only itself.
+     */
+    controls?: ReactNode;
     children: ReactNode;
 }
 
@@ -45,6 +50,7 @@ function PerfChartFrame({
     subtitle,
     isClickable,
     hints = NO_HINTS,
+    controls,
     children,
 }: PerfChartFrameProps) {
     const allHints = isClickable ? [PERF_CHART_TABLE_FILTER_HINT, ...hints] : hints;
@@ -72,13 +78,19 @@ function PerfChartFrame({
             >
                 {PERF_CHART_SOURCES[chartId]}
             </p>
-            {allHints.map((hint) => (
-                <PerfChartHint
-                    key={hint}
-                    text={hint}
-                />
-            ))}
+            {allHints.map((hint) => {
+                const { text, id: hintId } = typeof hint === 'string' ? { text: hint, id: undefined } : hint;
+
+                return (
+                    <PerfChartHint
+                        key={text}
+                        text={text}
+                        id={hintId}
+                    />
+                );
+            })}
             {children}
+            {controls != null && <div className='perf-chart-controls'>{controls}</div>}
         </div>
     );
 }
