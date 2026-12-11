@@ -61,13 +61,13 @@ _FRAGMENTS = [
     " and static circular buffer region ends at ",
     "1",
     "12",
-    "٣",
+    "\u0663",
     " ",
     ".",
     "x",
     "\n",
     "\r",
-    " ",
+    "\u2028",
 ]
 _SEED = 2195
 _ONE_MIB = 1 << 20
