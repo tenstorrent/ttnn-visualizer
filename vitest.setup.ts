@@ -2,11 +2,45 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { beforeAll, vi } from 'vitest';
+import { afterAll, beforeAll, vi } from 'vitest';
 import 'vitest-canvas-mock';
 
 beforeAll(() => {
     vi.resetModules();
+});
+
+// Blueprint's PopoverNext delays opening a tooltip on hover or focus with `window.setTimeout`, and never
+// clears that timer when it unmounts. A spec that focuses a tooltip target in its last tests can leave one
+// pending once its file is done; if Vitest tears jsdom down first, the timer fires with `window` gone and
+// fails the run with an unhandled ReferenceError, though every test passed. So clear what the file left.
+const pendingTimeouts = new Set<number>();
+const { setTimeout: originalSetTimeout, clearTimeout: originalClearTimeout } = window;
+
+window.setTimeout = Object.assign((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    // Forget a timer once it fires, so the set never holds a finished callback and what it closes over.
+    const handle = originalSetTimeout(
+        (...callbackArgs: unknown[]) => {
+            pendingTimeouts.delete(handle);
+            callback(...callbackArgs);
+        },
+        delay,
+        ...args,
+    );
+    pendingTimeouts.add(handle);
+    return handle;
+}, originalSetTimeout) as typeof window.setTimeout;
+
+window.clearTimeout = ((handle?: number) => {
+    if (handle !== undefined) {
+        pendingTimeouts.delete(handle);
+    }
+    originalClearTimeout(handle);
+}) as typeof window.clearTimeout;
+
+// Hooks registered here run after the spec's own `afterAll`, so its teardown still has working timers.
+afterAll(() => {
+    pendingTimeouts.forEach((handle) => originalClearTimeout(handle));
+    pendingTimeouts.clear();
 });
 
 if (!window.URL) {
