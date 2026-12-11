@@ -11,14 +11,12 @@ from the database around them, and what each answer says.
 import json
 import re
 import sqlite3
-import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
 from unittest.mock import patch
 
 import pytest
 from ttnn_visualizer.agent import (
-    allocation_failures,
     bounds,
     captured_graph,
     failures,
@@ -27,9 +25,14 @@ from ttnn_visualizer.agent import (
     server,
 )
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
+from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
 from ttnn_visualizer.tests.memory_report_db import load_memory_report
+from ttnn_visualizer.tests.test_agent_allocation_failures import (
+    _BEYOND_L1_HEAD,
+    _assert_reads_in_linear_time,
+)
 
 _SCHEMA = """
 CREATE TABLE operations (operation_id int UNIQUE, name text, duration float);
@@ -125,6 +128,19 @@ def _report(
         connection.close()
     registry = ReportRegistry()
     return registry, str(load_report(registry, profiler_path=str(directory))["handle"])
+
+
+_Answer = TypeVar("_Answer")
+
+
+def _routes_answer(
+    report: Tuple[ReportRegistry, str],
+    build: Callable[[DatabaseQueries, RankScope], _Answer],
+) -> _Answer:
+    """What a hosted route answers with, at the rank it reads by default."""
+    registry, handle = report
+    with profiler_db(registry.get(handle)) as queries:
+        return build(queries, rank_scope(queries, None))
 
 
 def _two_rank_report(
@@ -381,24 +397,21 @@ class TestErrors:
         assert len(error["error_message"]) == failures.MAX_ERROR_TEXT_CHARS
         assert error["error_message_full_length"] == len(blob)
 
-    def test_a_message_is_read_for_a_failure_only_up_to_the_bound(self, tmp_path):
-        """The port reads the whole message, as the app does; the tool reads a prefix,
-        which bounds what a crafted message costs."""
-        padded = "x" * failures.MAX_PARSED_MESSAGE_CHARS + _OUT_OF_MEMORY
-        registry, handle = _report(
+    def test_a_failure_past_32_kib_is_found(self, tmp_path):
+        """A message is read whole, as the app reads it, by the tool and the hosted
+        route alike. #2195"""
+        padded = "x" * 32_768 + _OUT_OF_MEMORY
+        report = _report(
             tmp_path,
-            operations=[(1, "ttnn.conv2d"), (2, "ttnn.conv2d")],
-            errors=[
-                (1, "ttnn.conv2d", "TT_THROW", padded),
-                (2, "ttnn.conv2d", "TT_THROW", _OUT_OF_MEMORY),
-            ],
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", padded)],
         )
 
-        cut, whole = failures.errors(registry, handle)["errors"]
+        (error,) = failures.errors(*report)["errors"]
+        (listed,) = _routes_answer(report, failures.report_allocation_failures)
 
-        assert "allocation_failure" not in cut
-        assert whole["allocation_failure"]["kind"] == "bank_out_of_memory"
-        assert allocation_failures.parse_allocation_failure(padded) is not None
+        assert error["allocation_failure"]["kind"] == "bank_out_of_memory"
+        assert listed["failure"] == error["allocation_failure"]
 
     def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
         core_range = "{(x=0,y=0) - (x=7,y=7)}" * 100
@@ -590,31 +603,6 @@ class TestDramFallbacks:
 
         assert result["fallback_count"] == 3
         assert [entry["operation_id"] for entry in result["fallbacks"]] == [1, 2]
-
-    def test_every_operation_s_crafted_message_is_read_in_linear_time(self, tmp_path):
-        """Every operation's message is read, so crafted messages at the bound must be read
-        in linear time. #2195"""
-        head = "Statically allocated circular buffers on core range "
-        crafted = (head * (failures.MAX_PARSED_MESSAGE_CHARS // len(head) + 1))[
-            : failures.MAX_PARSED_MESSAGE_CHARS
-        ]
-        operation_ids = range(1, 201)
-        registry, handle = _report(
-            tmp_path,
-            operations=[
-                (operation_id, "ttnn.conv2d") for operation_id in operation_ids
-            ],
-            errors=[
-                (operation_id, "ttnn.conv2d", "TT_THROW", crafted)
-                for operation_id in operation_ids
-            ],
-        )
-
-        started = time.perf_counter()
-        result = failures.dram_fallbacks(registry, handle)
-
-        assert time.perf_counter() - started < 2
-        assert result["fallback_count"] == 0
 
 
 class TestL1Peak:
@@ -1121,6 +1109,36 @@ class TestHowTheDatabaseIsRead:
 
         assert result["errors"][0]["failed_device_operations"] == ["Conv2d"]
         assert peak["rank"] == 0
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(failures.report_allocation_failures, id="allocation failures"),
+            pytest.param(failures.report_dram_fallbacks, id="DRAM fallbacks"),
+        ],
+    )
+    def test_every_operation_s_crafted_message_is_read_in_linear_time(
+        self, tmp_path, build
+    ):
+        """The hosted routes read every operation's whole message, so a crafted one must
+        be read in linear time. #2195"""
+
+        def report_of_size(size: int) -> Tuple[ReportRegistry, str]:
+            crafted = _BEYOND_L1_HEAD * (size // len(_BEYOND_L1_HEAD))
+            directory = tmp_path / str(size)
+            directory.mkdir()
+            return _report(
+                directory,
+                operations=[(operation_id, "ttnn.conv2d") for operation_id in (1, 2)],
+                errors=[
+                    (operation_id, "ttnn.conv2d", "TT_THROW", crafted)
+                    for operation_id in (1, 2)
+                ],
+            )
+
+        _assert_reads_in_linear_time(
+            lambda report: _routes_answer(report, build), report_of_size
+        )
 
 
 class TestOperationDetail:
