@@ -9,7 +9,7 @@ A port of `src/functions/parseAllocationFailure.ts`; mirror a change there.
 
 import re
 from enum import Enum
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from ttnn_visualizer.models import L1_BUFFER_TYPES, BufferType
 
@@ -63,15 +63,42 @@ _BELOW_INTERLEAVED_ADDRESS_LIMIT = re.compile(
     r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)",
     re.ASCII,
 )
-_CIRCULAR_BUFFERS_BEYOND_L1 = re.compile(
-    r"Statically allocated circular buffers on core range (.+?) grow to (\d+) B which "
-    r"is beyond max L1 size of (\d+) B"
+# These two read `head(.+?)tail` around the core range, split for `_search_core_range`.
+_CIRCULAR_BUFFERS_BEYOND_L1 = (
+    re.compile(r"Statically allocated circular buffers on core range "),
+    re.compile(r" grow to (\d+) B which is beyond max L1 size of (\d+) B"),
 )
-_CIRCULAR_BUFFERS_CLASH = re.compile(
-    r"Statically allocated circular buffers in program \d+ clash with L1 buffers on "
-    r"core range (.+?)\. L1 buffer allocated at (\d+) and static circular buffer "
-    r"region ends at (\d+)"
+_CIRCULAR_BUFFERS_CLASH = (
+    re.compile(
+        r"Statically allocated circular buffers in program \d+ clash with L1 buffers on "
+        r"core range "
+    ),
+    re.compile(
+        r"\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)"
+    ),
 )
+
+
+def _search_core_range(
+    message: str, head: re.Pattern[str], tail: re.Pattern[str]
+) -> Optional[Tuple[str, ...]]:
+    """The groups `re.search` finds for `head(.+?)tail`, in linear time: as `.` stops
+    at a newline, a line's later heads can match only if its first one does.
+
+    Mirrored as `getCoreRangeMatch` in `src/functions/parseAllocationFailure.ts`.
+    """
+    next_line = 0
+    for found in head.finditer(message):
+        if found.start() >= next_line:
+            line_end = message.find("\n", found.end())
+            if line_end < 0:
+                line_end = len(message)
+            # `.+?` takes at least one character.
+            match = tail.search(message, found.end() + 1, line_end)
+            if match is not None:
+                return (message[found.end() : match.start()], *match.groups())
+            next_line = line_end + 1
+    return None
 
 
 def _count(value: Optional[str]) -> Optional[int]:
@@ -128,9 +155,9 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
             "allocated_address": int(allocated_address),
         }
 
-    match = _CIRCULAR_BUFFERS_BEYOND_L1.search(message)
-    if match is not None:
-        core_range, region_end, max_l1 = match.groups()
+    parts = _search_core_range(message, *_CIRCULAR_BUFFERS_BEYOND_L1)
+    if parts is not None:
+        core_range, region_end, max_l1 = parts
         return {
             "kind": AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1.value,
             "core_range": core_range,
@@ -138,9 +165,9 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
             "max_l1_bytes": int(max_l1),
         }
 
-    match = _CIRCULAR_BUFFERS_CLASH.search(message)
-    if match is not None:
-        core_range, l1_address, region_end = match.groups()
+    parts = _search_core_range(message, *_CIRCULAR_BUFFERS_CLASH)
+    if parts is not None:
+        core_range, l1_address, region_end = parts
         return {
             "kind": AllocationFailureKind.CIRCULAR_BUFFERS_CLASH.value,
             "core_range": core_range,

@@ -180,6 +180,240 @@ describe('parseAllocationFailure', () => {
     });
 });
 
+const BEYOND_L1_HEAD = 'Statically allocated circular buffers on core range ';
+const BEYOND_L1_TAIL = ' grow to 1600000 B which is beyond max L1 size of 1499136 B';
+const CLASH_HEAD = 'Statically allocated circular buffers in program 166 clash with L1 buffers on core range ';
+const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer region ends at 621824';
+const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
+
+// The patterns the core-range search replaced, the reference on messages short enough for their quadratic cost.
+const LAZY_PATTERNS: [AllocationFailureKind, RegExp][] = [
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        /Statically allocated circular buffers on core range (.+?) grow to (\d+) B which is beyond max L1 size of (\d+) B/,
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+        /Statically allocated circular buffers in program \d+ clash with L1 buffers on core range (.+?)\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)/,
+    ],
+];
+
+// Heads, tails and their pieces, with each line terminator JavaScript's `.` stops at
+// and three look-alikes it doesn't stop at.
+const FRAGMENTS = [
+    BEYOND_L1_HEAD,
+    BEYOND_L1_TAIL,
+    CLASH_HEAD,
+    CLASH_TAIL,
+    CORE_RANGE,
+    'Statically allocated circular buffers in program ',
+    ' clash with L1 buffers on core range ',
+    ' grow to ',
+    ' B which is beyond max L1 size of ',
+    ' B',
+    '. L1 buffer allocated at ',
+    ' and static circular buffer region ends at ',
+    '1',
+    '12',
+    ' ',
+    '.',
+    'x',
+    '\n',
+    '\r',
+    '\u2028',
+    '\u2029',
+    '\v',
+    '\f',
+    '\u0085',
+];
+const CRAFTED_MESSAGE_COUNT = 20_000;
+const MAX_FRAGMENTS_PER_MESSAGE = 14;
+const CRAFTED_MESSAGE_SEED = 2195;
+
+// Small enough that a parse whose cost grows with the square of the length fails these cases in well under a second.
+const WORST_CASE_MESSAGE_LENGTH = 16 * 2 ** 10;
+// Enough reads that a full-length timed sample takes about a millisecond, well above the timer's noise.
+const READS_PER_SAMPLE = 50;
+const TIMED_SAMPLES = 5;
+
+type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
+
+const CLASH_KIND_AND_GROUPS: KindAndGroups = [AllocationFailureKind.CIRCULAR_BUFFERS_CLASH, CORE_RANGE, 600256, 621824];
+
+const getLazyPatternsMatch = (message: string): KindAndGroups | null => {
+    for (const [kind, pattern] of LAZY_PATTERNS) {
+        const match = message.match(pattern);
+
+        if (match) {
+            const [, coreRange, ...figures] = match;
+
+            return [kind, coreRange, ...figures.map(Number)];
+        }
+    }
+
+    return null;
+};
+
+// The parse's kind and the values the lazy patterns' groups held, in the groups' order.
+const getKindAndGroups = (message: string): KindAndGroups | null => {
+    const failure = parseAllocationFailure(operationError(message));
+
+    if (failure?.kind === AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1) {
+        return [failure.kind, failure.coreRange, failure.circularBufferRegionEnd, failure.maxL1Bytes];
+    }
+
+    if (failure?.kind === AllocationFailureKind.CIRCULAR_BUFFERS_CLASH) {
+        return [failure.kind, failure.coreRange, failure.l1BufferAddress, failure.circularBufferRegionEnd];
+    }
+
+    return failure && [failure.kind];
+};
+
+// Park and Miller's minimal standard generator, so every run reads the same messages.
+const getCraftedMessages = (count: number): string[] => {
+    let state = CRAFTED_MESSAGE_SEED;
+    const getRandomIndex = (length: number): number => {
+        state = (state * 48271) % (2 ** 31 - 1);
+
+        return Math.floor((state / 2 ** 31) * length);
+    };
+
+    return Array.from({ length: count }, () =>
+        Array.from(
+            { length: getRandomIndex(MAX_FRAGMENTS_PER_MESSAGE + 1) },
+            () => FRAGMENTS[getRandomIndex(FRAGMENTS.length)],
+        ).join(''),
+    );
+};
+
+const getRepeated = (unit: string, length: number, prefix = ''): string =>
+    prefix + unit.repeat(Math.floor(length / unit.length));
+
+// The fastest of a few samples, since a busy runner only ever slows one down.
+const getFastestSampleMs = (message: string): number => {
+    const error = operationError(message);
+    let fastest = Infinity;
+
+    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
+        const start = performance.now();
+
+        for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
+            parseAllocationFailure(error);
+        }
+
+        fastest = Math.min(fastest, performance.now() - start);
+    }
+
+    return fastest;
+};
+
+// Holds the parse to linear time by how it grows from a quarter of the length to all of it, whatever the runner's speed.
+const expectLinearTime = (getMessage: (length: number) => string): void => {
+    const quarterMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
+    const wholeMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH));
+
+    // Four times the input takes four times as long in linear time, 16 in quadratic.
+    expect(wholeMs, `a quarter in ${quarterMs} ms, the whole in ${wholeMs} ms`).toBeLessThan(8 * quarterMs);
+};
+
+// The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
+describe('parseAllocationFailure on crafted circular-buffer messages', () => {
+    it('reads a crafted message as the lazy patterns did', () => {
+        const kinds = new Set<AllocationFailureKind | null>();
+
+        getCraftedMessages(CRAFTED_MESSAGE_COUNT).forEach((message) => {
+            const expected = getLazyPatternsMatch(message);
+
+            expect(getKindAndGroups(message), JSON.stringify(message)).toEqual(expected);
+            kinds.add(expected?.[0] ?? null);
+        });
+
+        expect(kinds).toEqual(
+            new Set([
+                AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+                AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+                null,
+            ]),
+        );
+    });
+
+    describe.each([
+        ['beyond-L1', BEYOND_L1_HEAD, BEYOND_L1_TAIL],
+        ['clash', CLASH_HEAD, CLASH_TAIL],
+    ])('a %s core range', (_kind, head, tail) => {
+        it.each([
+            ['takes in a later head on its line', `${head}a ${head}b${tail}`, `a ${head}b`],
+            ["stops at a line feed, leaving the next line's head to start its own", `${head}a\n${head}b${tail}`, 'b'],
+            ['ends at the first tail', `${head}a${tail}${tail}`, 'a'],
+            ['is never empty, so takes in a tail straight after the head', `${head}${tail}${tail}`, tail],
+        ])('%s', (_case, message, coreRange) => {
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+            expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange });
+        });
+
+        // Python's `.` reads these as ordinary characters, so the agent's copy runs on past them.
+        it.each([
+            ['a carriage return', '\r'],
+            ['a line separator', '\u2028'],
+            ['a paragraph separator', '\u2029'],
+        ])('stops at %s, as at a line feed', (_name, terminator) => {
+            const message = `${head}a${terminator}${head}b${tail}`;
+
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+            expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange: 'b' });
+        });
+    });
+
+    it.each([
+        ['on the line of', ' '],
+        ['on a line after', '\n'],
+    ])('finds a clash %s a beyond-L1 head that has no tail', (_place, separator) => {
+        const message = `${BEYOND_L1_HEAD}${CORE_RANGE}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+
+        expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+        expect(getKindAndGroups(message)).toEqual(CLASH_KIND_AND_GROUPS);
+    });
+
+    it.each([
+        ['beyond-L1 heads', '', BEYOND_L1_HEAD],
+        ['clash heads', '', CLASH_HEAD],
+        ['beyond-L1 near misses', '', `${BEYOND_L1_HEAD}x grow to 1 B which is beyond max L1 `],
+        ['clash near misses', '', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `],
+        ['lines that each hold a head', '', `${BEYOND_L1_HEAD}x\n`],
+        ['digits after an out-of-memory prefix', 'Out of Memory: Not enough space to allocate ', '1'],
+    ])('finds nothing in a long message of repeated %s, in linear time', (_unit, prefix, unit) => {
+        expect(parseAllocationFailure(operationError(getRepeated(unit, WORST_CASE_MESSAGE_LENGTH, prefix)))).toBeNull();
+        expectLinearTime((length) => getRepeated(unit, length, prefix));
+    });
+
+    it.each([
+        ['on the line after a long run of near misses', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `, '\n'],
+        ['after a long run of lines that each hold a beyond-L1 head', `${BEYOND_L1_HEAD}x\n`, ''],
+    ])('finds a clash %s, in linear time', (_place, unit, separator) => {
+        const getMessage = (length: number): string =>
+            `${getRepeated(unit, length)}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+
+        expect(getKindAndGroups(getMessage(WORST_CASE_MESSAGE_LENGTH))).toEqual(CLASH_KIND_AND_GROUPS);
+        expectLinearTime(getMessage);
+    });
+
+    // The head and line-terminator patterns are global and shared, so no parse may leave a `lastIndex` for the next.
+    it('reads a clash alike on every parse, after a beyond-L1 failure too', () => {
+        const clash = operationError(CIRCULAR_BUFFERS_CLASH);
+        const first = parseAllocationFailure(clash);
+
+        expect(first).toMatchObject({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+            coreRange: '[(x=0,y=0) - (x=4,y=7)]',
+        });
+        expect(parseAllocationFailure(clash)).toEqual(first);
+        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))).toMatchObject({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        });
+        expect(parseAllocationFailure(clash)).toEqual(first);
+    });
+});
+
 describe('getAllocationFailureDetail', () => {
     const start = (name: string) => ({ node_type: NodeType.function_start, params: { name } }) as unknown as Node;
 

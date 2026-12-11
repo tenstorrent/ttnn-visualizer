@@ -35,13 +35,54 @@ const BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES_PATTERN =
 const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
     /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
 
-// `tt_metal/impl/program/program.cpp`
-const CIRCULAR_BUFFERS_BEYOND_L1_PATTERN =
-    /Statically allocated circular buffers on core range (.+?) grow to (\d+) B which is beyond max L1 size of (\d+) B/;
+// Read as `head(.+?)tail` around the core range by `getCoreRangeMatch`. `matchAll` needs a global head.
+interface CoreRangePattern {
+    head: RegExp;
+    tail: RegExp;
+}
 
 // `tt_metal/impl/program/program.cpp`
-const CIRCULAR_BUFFERS_CLASH_PATTERN =
-    /Statically allocated circular buffers in program \d+ clash with L1 buffers on core range (.+?)\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)/;
+const CIRCULAR_BUFFERS_BEYOND_L1_PATTERN: CoreRangePattern = {
+    head: /Statically allocated circular buffers on core range /g,
+    tail: / grow to (\d+) B which is beyond max L1 size of (\d+) B/,
+};
+
+// `tt_metal/impl/program/program.cpp`
+const CIRCULAR_BUFFERS_CLASH_PATTERN: CoreRangePattern = {
+    head: /Statically allocated circular buffers in program \d+ clash with L1 buffers on core range /g,
+    tail: /\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)/,
+};
+
+// What `.` does not match without the `s` flag. Global for `lastIndex`, which is set before each `exec`.
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/g;
+
+/**
+ * The groups `String.match` finds for `head(.+?)tail`, in linear time: as `.` stops at a line
+ * terminator, a line's later heads can match only if its first one does.
+ *
+ * Mirrored as `_search_core_range` in `backend/ttnn_visualizer/agent/allocation_failures.py`.
+ */
+const getCoreRangeMatch = (message: string, { head, tail }: CoreRangePattern): string[] | null => {
+    let nextLine = 0;
+
+    for (const found of message.matchAll(head)) {
+        if (found.index >= nextLine) {
+            const coreRangeStart = found.index + found[0].length;
+            LINE_TERMINATOR.lastIndex = coreRangeStart;
+            const lineEnd = LINE_TERMINATOR.exec(message)?.index ?? message.length;
+            // `.+?` takes at least one character.
+            const match = tail.exec(message.slice(coreRangeStart + 1, lineEnd));
+
+            if (match) {
+                return [message.slice(coreRangeStart, coreRangeStart + 1 + match.index), ...match.slice(1)];
+            }
+
+            nextLine = lineEnd + 1;
+        }
+    }
+
+    return null;
+};
 
 const toNumber = (value: string | undefined): number | null => (value === undefined ? null : Number(value));
 
@@ -122,10 +163,10 @@ export const parseAllocationFailure = ({
         };
     }
 
-    const beyondMatch = message.match(CIRCULAR_BUFFERS_BEYOND_L1_PATTERN);
+    const beyondMatch = getCoreRangeMatch(message, CIRCULAR_BUFFERS_BEYOND_L1_PATTERN);
 
     if (beyondMatch) {
-        const [, coreRange, regionEnd, maxL1] = beyondMatch;
+        const [coreRange, regionEnd, maxL1] = beyondMatch;
 
         return {
             ...operation,
@@ -136,10 +177,10 @@ export const parseAllocationFailure = ({
         };
     }
 
-    const clashMatch = message.match(CIRCULAR_BUFFERS_CLASH_PATTERN);
+    const clashMatch = getCoreRangeMatch(message, CIRCULAR_BUFFERS_CLASH_PATTERN);
 
     if (clashMatch) {
-        const [, coreRange, l1Address, regionEnd] = clashMatch;
+        const [coreRange, l1Address, regionEnd] = clashMatch;
 
         return {
             ...operation,

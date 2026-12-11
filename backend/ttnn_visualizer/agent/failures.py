@@ -80,9 +80,6 @@ from ttnn_visualizer.serializers import (
 
 # A message carries tt-metal's header and backtrace; the part a diagnosis reads is first.
 MAX_ERROR_TEXT_CHARS = 1000
-# The failure patterns are unanchored and lazy, so a crafted message costs the square of
-# its length; the longest real one across 141 local captures is 14,248 characters.
-MAX_PARSED_MESSAGE_CHARS = 32_768
 # A crash leaves one or two launches open; a graph left with every scope open names all.
 MAX_FAILED_DEVICE_OPERATIONS = 20
 # The peak's largest residents; the rest are counted.
@@ -255,23 +252,22 @@ def _graph_for(
         return []
 
 
-def _allocation_failure(message: Optional[str]) -> Optional[Dict[str, object]]:
-    """`parse_allocation_failure` on the part of a message a real failure fits in."""
-    return allocation_failures.parse_allocation_failure(
-        message[:MAX_PARSED_MESSAGE_CHARS] if isinstance(message, str) else message
-    )
-
-
-def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
-    failure = _allocation_failure(message)
-    if failure is None:
-        return {}
+def _shown_failure(failure: Dict[str, object]) -> Dict[str, object]:
+    """`failure` with its core range cut like a message, as a crafted one can be as long
+    as its message."""
     shown = dict(failure)
     core_range = failure.get("core_range")
     if isinstance(core_range, str):
         shown.update(cut_text("core_range", core_range, MAX_ERROR_TEXT_CHARS))
+    return shown
+
+
+def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
+    failure = allocation_failures.parse_allocation_failure(message)
+    if failure is None:
+        return {}
     return {
-        "allocation_failure": shown,
+        "allocation_failure": _shown_failure(failure),
         "diagnosis": allocation_failures.diagnose(failure),
     }
 
@@ -464,7 +460,9 @@ def _attached_failures(
     failures: List[Tuple[Operation, Dict]] = []
     for operation in operations:
         error = attached.get(error_key(operation))
-        failure = _allocation_failure(error.error_message if error else None)
+        failure = allocation_failures.parse_allocation_failure(
+            error.error_message if error else None
+        )
         if failure is not None:
             failures.append((operation, failure))
     return failures
@@ -488,8 +486,7 @@ def report_allocation_failures(
     Uncapped, unlike `errors`: `GET /api/allocation-failures` serves it to the app,
     whose `getAllocationFailureDetail` it restates. Only failed operations' graphs are
     read, behind the `ensure_graph_readable` guard; an unreadable one names no failed
-    device operation, as `errors` reads it. A message is parsed only as far as
-    `MAX_PARSED_MESSAGE_CHARS`, where the app parses it whole.
+    device operation, as `errors` reads it. A core range is cut as `errors` cuts it.
     """
     failures = _attached_failures(queries, scope, _operations(queries, scope))
     if not failures:
@@ -509,7 +506,7 @@ def report_allocation_failures(
             {
                 "operation_id": operation.operation_id,
                 "operation_name": operation.name,
-                "failure": failure,
+                "failure": _shown_failure(failure),
                 "failed_device_operations": failed_device_operation_names(
                     _graph_for(graphs, operation)
                 ),
@@ -1272,7 +1269,6 @@ __all__ = [
     "MAX_LISTED_HOLDS",
     "MAX_LISTED_LAST_USES",
     "MAX_LISTED_PRODUCERS",
-    "MAX_PARSED_MESSAGE_CHARS",
     "MAX_PEAK_CONTRIBUTORS",
     "MAX_REPEAT_OPERATION_IDS",
     "STACK_TRACE_IDS_PER_READ",

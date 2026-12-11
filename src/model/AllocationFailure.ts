@@ -116,6 +116,8 @@ export interface InterleavedAddressLimitFailureResponse {
 export interface CircularBuffersBeyondL1FailureResponse {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
     core_range: string;
+    /** The core range's length, sent only when the route cut it. */
+    core_range_full_length?: number;
     circular_buffer_region_end: number;
     max_l1_bytes: number;
 }
@@ -124,6 +126,8 @@ export interface CircularBuffersBeyondL1FailureResponse {
 export interface CircularBuffersClashFailureResponse {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
     core_range: string;
+    /** The core range's length, sent only when the route cut it. */
+    core_range_full_length?: number;
     circular_buffer_region_end: number;
     l1_buffer_address: number;
 }
