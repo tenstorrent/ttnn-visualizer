@@ -68,8 +68,8 @@ def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
         response = _get_from(client, peer, "/api/up")
 
     assert _is_refused(response)
-    assert "--server" in response.get_json()["detail"]
-    assert "--server" in caplog.text
+    assert "SERVER_MODE=true" in response.get_json()["detail"]
+    assert "SERVER_MODE=true" in caplog.text
 
 
 @pytest.mark.parametrize("peer", THIS_MACHINE)

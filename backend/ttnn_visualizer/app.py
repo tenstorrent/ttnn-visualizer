@@ -84,7 +84,8 @@ logger = logging.getLogger(__name__)
 SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
 OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
 OTHER_MACHINE_REMEDY = (
-    "Start the app with --server (and set SECRET_KEY) to serve the network."
+    "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
+    "to serve the network."
 )
 
 # Methods a page could use to change something on a local install. A cross-site page
@@ -290,11 +291,11 @@ def _refuse_other_machines(app: flask.Flask) -> None:
             return wsgi_app(environ, start_response)
 
         logger.warning(
-            "Refused %s %s from %s: local mode serves this machine only. Pass --server "
-            "(and set SECRET_KEY) to serve the network.",
+            "Refused %s %s from %s: local mode serves this machine only. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),
             peer,
+            OTHER_MACHINE_REMEDY,
         )
         response = flask.Response(
             json.dumps(
