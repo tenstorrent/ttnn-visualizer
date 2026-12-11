@@ -95,11 +95,9 @@ CROSS_SITE_WRITE_REMEDY = (
     "if it should be allowed to write."
 )
 # Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
-# write check. X-Frame-Options still holds where a response sets a CSP of its own.
-FRAME_REFUSAL_HEADERS = {
-    "Content-Security-Policy": "frame-ancestors 'none'",
-    "X-Frame-Options": "DENY",
-}
+# write check.
+FRAME_REFUSAL_POLICY = "frame-ancestors 'none'"
+FRAME_REFUSAL_OPTIONS = "DENY"
 
 
 def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
@@ -199,8 +197,10 @@ def _refuse_framing(app: flask.Flask) -> None:
 
     @app.after_request
     def refuse_framing(response: flask.Response) -> flask.Response:
-        for name, value in FRAME_REFUSAL_HEADERS.items():
-            response.headers.setdefault(name, value)
+        # A policy of its own beside any the route set, since browsers enforce every one,
+        # and X-Frame-Options overwritten: neither is the route's to loosen.
+        response.headers.add("Content-Security-Policy", FRAME_REFUSAL_POLICY)
+        response.headers["X-Frame-Options"] = FRAME_REFUSAL_OPTIONS
         return response
 
 

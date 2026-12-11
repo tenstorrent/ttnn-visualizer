@@ -76,15 +76,31 @@ def test_static_responses_refuse_framing(
     _assert_refuses_framing(response)
 
 
-def test_a_response_with_its_own_policy_is_still_refused_framing(app, client):
-    own_policy = "default-src 'self'"
+@pytest.mark.parametrize(
+    "own_policy",
+    ["default-src 'self'", "frame-ancestors https://example.com"],
+    ids=["other-directives", "looser-frame-ancestors"],
+)
+def test_a_response_with_its_own_headers_is_still_refused_framing(
+    app, client, own_policy
+):
     app.add_url_rule(
-        "/own-policy",
-        "own_policy",
-        lambda: flask.Response("ok", headers={"Content-Security-Policy": own_policy}),
+        "/own-headers",
+        "own_headers",
+        lambda: flask.Response(
+            "ok",
+            headers={
+                "Content-Security-Policy": own_policy,
+                "X-Frame-Options": "SAMEORIGIN",
+            },
+        ),
     )
 
-    response = client.get("/own-policy")
+    response = client.get("/own-headers")
 
-    assert response.headers.getlist("Content-Security-Policy") == [own_policy]
+    # Browsers enforce every policy a response carries, so the route's can't loosen ours.
+    assert response.headers.getlist("Content-Security-Policy") == [
+        own_policy,
+        EXPECTED_FRAME_REFUSAL["Content-Security-Policy"],
+    ]
     assert response.headers.getlist("X-Frame-Options") == ["DENY"]
