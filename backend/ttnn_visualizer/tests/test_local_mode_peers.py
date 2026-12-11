@@ -15,6 +15,7 @@ import logging
 import shutil
 import socket
 import tempfile
+import threading
 from contextlib import contextmanager
 from http import HTTPStatus
 
@@ -318,6 +319,31 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
     assert past_cap == logging.DEBUG
+    assert _cap_notices(caplog) == [logging.WARNING]
+
+
+def test_concurrent_first_refusals_pass_the_cap_once(caplog):
+    # gthread workers refuse on several threads; the cap is counted under one lock.
+    thread_count = 32
+    levels, _ = _levels_with_clock(warnings_per_window=1)
+    barrier = threading.Barrier(thread_count)
+    results = []
+
+    def refuse(peer):
+        barrier.wait(timeout=10)
+        results.append(levels.level_for(peer))
+
+    threads = [
+        threading.Thread(target=refuse, args=(f"peer-{n}",))
+        for n in range(thread_count)
+    ]
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+    assert sorted(results) == [logging.DEBUG] * (thread_count - 1) + [logging.WARNING]
     assert _cap_notices(caplog) == [logging.WARNING]
 
 
