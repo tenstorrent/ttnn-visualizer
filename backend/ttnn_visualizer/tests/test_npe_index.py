@@ -21,7 +21,7 @@ import time
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Optional, Tuple
+from typing import Any, BinaryIO, Callable, List, Optional, Tuple
 
 import orjson
 import pytest
@@ -30,6 +30,7 @@ from ttnn_visualizer import npe_index
 from ttnn_visualizer.npe_index import (
     INDEX_READ_ERRORS,
     INDEX_VERSION,
+    TRACE_HEAD_BYTES,
     ZSTD_MAGIC,
     TraceChanged,
     TraceRefused,
@@ -839,7 +840,10 @@ _JSON_PAST = (TraceTooLarge, (len(_PAYLOAD), len(_PAYLOAD) - 1, False))
             len(_PADDED) - 1,
             (TraceTooLarge, (len(_PADDED), len(_PADDED) - 1, True)),
         ),
+        ("trace.zst", _PADDED, len(_PADDED), None),
         ("trace.zst", unsized_frame(_PAYLOAD), 1 << 20, (TraceSizeUnknown, ())),
+        ("trace.zst", _PAYLOAD, 1 << 20, (TraceSizeUnknown, ())),
+        ("trace.zst", b"", 1 << 20, (TraceSizeUnknown, ())),
     ],
     ids=[
         "json-past",
@@ -847,7 +851,10 @@ _JSON_PAST = (TraceTooLarge, (len(_PAYLOAD), len(_PAYLOAD) - 1, False))
         "zst-json-past",
         "zst-json-at",
         "zst-file-past",
+        "zst-file-at",
         "zst-unsized",
+        "zst-plain-json",
+        "zst-empty",
     ],
 )
 def test_the_upload_check_refuses_what_the_bounded_read_refuses(
@@ -858,6 +865,54 @@ def test_the_upload_check_refuses_what_the_bounded_read_refuses(
 
     assert _refusal(read_trace_json, path, max_bytes) == refused
     assert _refusal(check_trace_size, path, max_bytes) == refused
+
+
+class _CountedReads:
+    """An open file that records the bytes each read asks for, -1 for all of them."""
+
+    def __init__(self, source: BinaryIO, asked: List[int]) -> None:
+        self._source = source
+        self._asked = asked
+
+    def __enter__(self) -> "_CountedReads":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._source.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
+
+    def read(self, size: Optional[int] = -1) -> bytes:
+        self._asked.append(-1 if size is None else size)
+        return self._source.read(size)
+
+
+@pytest.mark.parametrize(
+    "name, stored",
+    [("trace.json", _PAYLOAD), ("trace.zst", _PADDED)],
+    ids=["json", "padded-zst"],
+)
+def test_a_trace_past_the_cap_is_refused_before_its_body_is_read(
+    tmp_path, monkeypatch, name, stored
+):
+    """Refused by its stored size, so a read asks for no more than a trace's head."""
+    path = tmp_path / name
+    path.write_bytes(stored)
+    assert len(stored) > TRACE_HEAD_BYTES
+    asked: List[int] = []
+    real_open = Path.open
+
+    def counted_open(self, *args, **kwargs):
+        return _CountedReads(real_open(self, *args, **kwargs), asked)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "open", counted_open)
+        with pytest.raises(TraceTooLarge):
+            read_trace_json(path, len(stored) - 1)
+
+    assert all(size >= 0 for size in asked)
+    assert sum(asked) <= TRACE_HEAD_BYTES
 
 
 def test_a_zst_larger_on_disk_than_the_cap_is_refused_though_its_json_fits(tmp_path):

@@ -653,7 +653,7 @@ def test_env_override_sets_the_npe_trace_cap(env_value, monkeypatch):
     assert config.MAX_NPE_TRACE_BYTES == 1048576
 
 
-@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", ""])
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
 def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
     env_value, monkeypatch, caplog
 ):
@@ -669,7 +669,7 @@ def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
     assert "MAX_NPE_TRACE_BYTES" in caplog.text
 
 
-@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", ""])
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
 def test_importing_settings_substitutes_the_default_npe_trace_cap(env_value):
     result = _import_settings_with(
         "import ttnn_visualizer.settings as s;"

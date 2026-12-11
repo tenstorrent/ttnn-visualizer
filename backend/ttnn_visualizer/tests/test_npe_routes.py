@@ -706,6 +706,21 @@ def test_a_stored_trace_past_the_hosted_cap_is_refused_by_both_reads(
         assert f"{len(payload) - 1:,} bytes" in response.get_json()["error"]
 
 
+def test_a_stored_zst_larger_on_disk_than_the_cap_is_refused_by_both_reads(app, client):
+    """Its JSON fits, so both reads name the compressed file's size."""
+    stored = padded_zst(orjson.dumps(_make_npe_object(n_timesteps=2)))
+    _serve_hosted(app, max_trace_bytes=len(stored))
+    instance_id = "pytest-npe-stored-zst-file-past-cap"
+    file_name = "trace.npeviz.zst"
+    _upload_both_traces(client, instance_id, stored, file_name)
+    app.config["MAX_NPE_TRACE_BYTES"] = len(stored) - 1
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 413
+        error = response.get_json()["error"]
+        assert f"compressed file of more than {len(stored) - 1:,} bytes" in error
+
+
 def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_reads(
     app, client
 ):
