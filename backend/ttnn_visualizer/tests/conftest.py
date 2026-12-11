@@ -54,6 +54,26 @@ def client(app):
 
 
 @pytest.fixture
+def make_page_shell_app(monkeypatch, tmp_path):
+    """Builds a production app, the only kind ``catch_all`` serves the shell from.
+
+    Takes ``base_test_settings`` overrides. The stand-in ``index.html`` holds only the
+    placeholder ``catch_all`` replaces, so anything else in a page came from the config.
+    """
+
+    def _make(**overrides):
+        monkeypatch.setenv("FLASK_ENV", "production")
+        page_app = create_app(
+            settings_override=base_test_settings(str(tmp_path), **overrides)
+        )
+        (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+        page_app.static_folder = str(tmp_path)
+        return page_app
+
+    return _make
+
+
+@pytest.fixture
 def captured_report_kwargs(monkeypatch):
     """What the report route passes on, captured rather than built from fixtures.
 

@@ -19,11 +19,9 @@ from types import SimpleNamespace
 
 import pytest
 from ttnn_visualizer import file_uploads
-from ttnn_visualizer.app import create_app
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.utils import UPLOAD_SESSION_KEYS
 from ttnn_visualizer.views import _UPLOAD_KINDS
 
@@ -698,19 +696,16 @@ def test_hosted_listing_ignores_a_stored_path_below_a_report_folder(hosted_app):
 # ---- The page hands every request on it one owner token ----------------------
 
 
-def test_requests_leaving_a_page_together_share_its_owner_token(monkeypatch, tmp_path):
+def test_requests_leaving_a_page_together_share_its_owner_token(make_page_shell_app):
     """A page's first requests leave before any of them returns a cookie.
 
     Each used to mint its own owner token, so all but the first were refused as
     another session's and the page reloaded. The page response now carries the token.
     """
-    monkeypatch.setenv("FLASK_ENV", "production")
-    page_app = create_app(settings_override=base_test_settings(str(tmp_path)))
+    page_app = make_page_shell_app()
     page_app.config["LOCAL_DATA_DIRECTORY"] = Path(
         page_app.config["LOCAL_DATA_DIRECTORY"]
     )
-    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
-    page_app.static_folder = str(tmp_path)
     page_cookie = (
         page_app.test_client().get(page_app.config["BASE_PATH"]).headers["Set-Cookie"]
     )
@@ -1148,18 +1143,15 @@ def test_a_local_session_cookie_keeps_its_paths(app):
 
 
 def test_the_page_sends_a_v0_115_session_cookie_back_without_its_paths(
-    monkeypatch, tmp_path
+    make_page_shell_app, tmp_path
 ):
     """Opening the app is the first request most such cookies meet after a deploy.
 
     A static file is left alone: it reissues the cookie only for a changed session.
     """
-    monkeypatch.setenv("FLASK_ENV", "production")
-    page_app = create_app(settings_override=base_test_settings(str(tmp_path)))
-    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+    page_app = make_page_shell_app()
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "index-Da3np4qB.js").write_text("export {};\n")
-    page_app.static_folder = str(tmp_path)
     client = page_app.test_client()
     _carry_v0_115_cookie(client, _make_v0_115_uploads(page_app))
 

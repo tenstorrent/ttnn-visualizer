@@ -12,8 +12,6 @@ from http import HTTPStatus
 
 import flask
 import pytest
-from ttnn_visualizer.app import create_app
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
 
 # Written out rather than read from the constant under test, so weakening either value
 # fails here rather than changing the expectation with it.
@@ -26,17 +24,6 @@ POSTURES = pytest.mark.parametrize(
 )
 
 
-def _production_app(monkeypatch, tmp_path, server_mode):
-    """A production app, the only kind that serves the page shell, with a stand-in one."""
-    monkeypatch.setenv("FLASK_ENV", "production")
-    page_app = create_app(
-        settings_override=base_test_settings(str(tmp_path), SERVER_MODE=server_mode)
-    )
-    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
-    page_app.static_folder = str(tmp_path)
-    return page_app
-
-
 def _assert_refuses_framing(response):
     for name, value in EXPECTED_FRAME_REFUSAL.items():
         assert response.headers.getlist(name) == [value], name
@@ -46,9 +33,9 @@ def _assert_refuses_framing(response):
 # A client-side route takes catch_all's other rule.
 @pytest.mark.parametrize("path", ["/", "/operations/12", "/api/up"])
 def test_the_page_shell_and_the_api_refuse_framing(
-    monkeypatch, tmp_path, server_mode, path
+    make_page_shell_app, server_mode, path
 ):
-    page_app = _production_app(monkeypatch, tmp_path, server_mode)
+    page_app = make_page_shell_app(SERVER_MODE=server_mode)
 
     response = page_app.test_client().get(path)
 
@@ -66,9 +53,9 @@ def test_the_page_shell_and_the_api_refuse_framing(
     ],
 )
 def test_static_responses_refuse_framing(
-    monkeypatch, tmp_path, server_mode, filename, expected_status
+    make_page_shell_app, server_mode, filename, expected_status
 ):
-    page_app = _production_app(monkeypatch, tmp_path, server_mode)
+    page_app = make_page_shell_app(SERVER_MODE=server_mode)
 
     response = page_app.test_client().get(f"{page_app.static_url_path}/{filename}")
 
