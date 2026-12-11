@@ -16,6 +16,7 @@ import shutil
 import socket
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http import HTTPStatus
 
@@ -334,10 +335,26 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
     assert _cap_notices(caplog) == [logging.WARNING]
 
 
+class _LockThatYieldsOnRelease:
+    """A lock that lets other threads run as it is released, as a preemption would."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *exc_info):
+        self._lock.release()
+        time.sleep(0.001)
+
+
 def test_concurrent_first_refusals_pass_the_cap_once(caplog):
-    # gthread workers refuse on several threads; the cap is counted under one lock.
+    # gthread workers refuse on several threads. Yielding on release lets another
+    # thread count in between, so a count read after the lock would be wrong.
     thread_count = 32
     levels, _ = _levels_with_clock(warnings_per_window=1)
+    levels._lock = _LockThatYieldsOnRelease()
     barrier = threading.Barrier(thread_count)
     results = []
 
