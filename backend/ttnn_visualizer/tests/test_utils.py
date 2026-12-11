@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -1347,6 +1348,18 @@ def test_is_loopback_peer_accepts_this_machine(address):
 def test_is_loopback_peer_refuses_anything_else(address):
     # Servers report the peer as an address; a unix socket reports none, or "<local>".
     assert is_loopback_peer(address) is False
+
+
+@pytest.mark.parametrize("check", [is_loopback_host, is_loopback_peer])
+def test_ipv4_mapped_loopback_counts_whatever_ipaddress_says(monkeypatch, check):
+    # Older patch releases' ipaddress reads only ::1 as IPv6 loopback.
+    monkeypatch.setattr(
+        ipaddress.IPv6Address, "is_loopback", property(lambda self: self._ip == 1)
+    )
+
+    assert check("::1") is True
+    assert check("::ffff:127.0.0.1") is True
+    assert check("::ffff:192.0.2.1") is False
 
 
 @pytest.mark.parametrize(
