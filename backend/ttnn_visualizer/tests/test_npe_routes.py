@@ -250,11 +250,12 @@ def test_window_forbidden_under_server_mode(client, make_npe_instance, app):
     assert resp.status_code == 403
 
 
-def _post_npe(client, instance_id: str, payload: bytes, file_name: str):
+def _post_npe(client, instance_id: str, files: Sequence[Tuple[bytes, str]]):
+    """Post one NPE upload of `files`, each its stored bytes and its name."""
     return client.post(
         f"{API}/local/upload/npe",
         query_string={"instanceId": instance_id},
-        data={"files": [(BytesIO(payload), file_name)]},
+        data={"files": [(BytesIO(payload), name) for payload, name in files]},
         content_type="multipart/form-data",
     )
 
@@ -262,7 +263,7 @@ def _post_npe(client, instance_id: str, payload: bytes, file_name: str):
 def _upload_npe(
     client, instance_id: str, payload: bytes, file_name: str = "trace.json"
 ) -> None:
-    response = _post_npe(client, instance_id, payload, file_name)
+    response = _post_npe(client, instance_id, [(payload, file_name)])
     assert response.get_json()["status"] == ConnectionTestStates.OK.value
 
 
@@ -573,6 +574,14 @@ def _read_both_traces(client, instance_id: str, file_name: str) -> list:
     ]
 
 
+def _assert_npe_upload_not_kept(app, client, instance_id: str) -> None:
+    """A refused upload left no file, no NPE report and no session record."""
+    assert list(_npe_upload_folder(app).iterdir()) == []
+    assert _stored_instance(client, instance_id).npe_path is None
+    with client.session_transaction() as hosted_session:
+        assert NPE_UPLOADS_SESSION_KEY not in hosted_session
+
+
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
 def test_a_hosted_npe_upload_past_the_trace_cap_is_refused_and_not_kept(
     app, client, file_name
@@ -580,15 +589,13 @@ def test_a_hosted_npe_upload_past_the_trace_cap_is_refused_and_not_kept(
     payload = orjson.dumps(_make_npe_object(n_timesteps=2))
     _serve_hosted(app, max_trace_bytes=len(payload) - 1)
     instance_id = "pytest-npe-past-cap"
+    stored = _stored_as(file_name, payload)
 
-    response = _post_npe(client, instance_id, _stored_as(file_name, payload), file_name)
+    response = _post_npe(client, instance_id, [(stored, file_name)])
 
     assert response.status_code == 413
     assert f"{len(payload) - 1:,} bytes" in response.get_json()["error"]
-    assert list(_npe_upload_folder(app).iterdir()) == []
-    assert _stored_instance(client, instance_id).npe_path is None
-    with client.session_transaction() as hosted_session:
-        assert NPE_UPLOADS_SESSION_KEY not in hosted_session
+    _assert_npe_upload_not_kept(app, client, instance_id)
 
 
 def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kept(
@@ -598,12 +605,11 @@ def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kep
     instance_id = "pytest-npe-unsized"
     unsized = unsized_frame(orjson.dumps(_make_npe_object(n_timesteps=2)))
 
-    response = _post_npe(client, instance_id, unsized, "trace.npeviz.zst")
+    response = _post_npe(client, instance_id, [(unsized, "trace.npeviz.zst")])
 
     assert response.status_code == 422
     assert "declare" in response.get_json()["error"]
-    assert list(_npe_upload_folder(app).iterdir()) == []
-    assert _stored_instance(client, instance_id).npe_path is None
+    _assert_npe_upload_not_kept(app, client, instance_id)
 
 
 def test_a_refused_hosted_npe_upload_leaves_the_earlier_one_served(app, client):
@@ -616,11 +622,13 @@ def test_a_refused_hosted_npe_upload_leaves_the_earlier_one_served(app, client):
     served = _stored_instance(client, instance_id).npe_path
 
     over_cap = orjson.dumps(_make_npe_object(n_timesteps=3))
-    response = _post_npe(client, instance_id, over_cap, "trace.json")
+    response = _post_npe(client, instance_id, [(over_cap, "trace.json")])
 
     assert response.status_code == 413
     assert _stored_instance(client, instance_id).npe_path == served
     assert list(_npe_upload_folder(app).iterdir()) == [Path(served)]
+    with client.session_transaction() as hosted_session:
+        assert hosted_session[NPE_UPLOADS_SESSION_KEY] == [Path(served).name]
     npe = client.get(f"{API}/npe", query_string={"instanceId": instance_id})
     assert npe.status_code == 200
     assert npe.get_data() == first
@@ -632,18 +640,12 @@ def test_a_hosted_npe_upload_with_one_trace_past_the_cap_keeps_neither(app, clie
     _serve_hosted(app, max_trace_bytes=len(small))
     instance_id = "pytest-npe-mixed-upload"
 
-    response = client.post(
-        f"{API}/local/upload/npe",
-        query_string={"instanceId": instance_id},
-        data={"files": [(BytesIO(small), "small.json"), (BytesIO(big), "big.json")]},
-        content_type="multipart/form-data",
+    response = _post_npe(
+        client, instance_id, [(small, "small.json"), (big, "big.json")]
     )
 
     assert response.status_code == 413
-    assert list(_npe_upload_folder(app).iterdir()) == []
-    assert _stored_instance(client, instance_id).npe_path is None
-    with client.session_transaction() as hosted_session:
-        assert NPE_UPLOADS_SESSION_KEY not in hosted_session
+    _assert_npe_upload_not_kept(app, client, instance_id)
 
 
 def test_a_hosted_zst_larger_on_disk_than_the_cap_is_refused_by_its_file_size(
@@ -654,14 +656,13 @@ def test_a_hosted_zst_larger_on_disk_than_the_cap_is_refused_by_its_file_size(
     _serve_hosted(app, max_trace_bytes=len(stored) - 1)
     instance_id = "pytest-npe-zst-file-past-cap"
 
-    response = _post_npe(client, instance_id, stored, "trace.npeviz.zst")
+    response = _post_npe(client, instance_id, [(stored, "trace.npeviz.zst")])
 
     assert response.status_code == 413
     error = response.get_json()["error"]
     assert f"compressed file of more than {len(stored) - 1:,} bytes" in error
     assert "of JSON" not in error
-    assert list(_npe_upload_folder(app).iterdir()) == []
-    assert _stored_instance(client, instance_id).npe_path is None
+    _assert_npe_upload_not_kept(app, client, instance_id)
 
 
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
@@ -704,6 +705,7 @@ def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_rea
 def test_a_trace_that_grows_while_it_is_read_is_refused_by_both_hosted_reads(
     app, client, monkeypatch
 ):
+    """How both reads answer the reader's refusal; `test_npe_index` grows a real file."""
     payload = orjson.dumps(_make_npe_object(n_timesteps=2))
     _serve_hosted(app, max_trace_bytes=1 << 20)
     instance_id = "pytest-npe-grew"
