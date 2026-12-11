@@ -35,6 +35,22 @@ afterEach(() => {
 });
 
 describe('PerfChart below the fold', () => {
+    // A keyboard user tabbing down the page reaches a chart's controls before it scrolls near enough to plot
+    it('renders its keyboard controls before the plot mounts', () => {
+        render(
+            <PerfChart
+                chartId={PerfChartId.OpCountVsRuntime}
+                id='lazy-chart'
+                chartData={chartData}
+                configuration={configuration}
+                controls={<button type='button'>Keyboard control</button>}
+            />,
+        );
+
+        expect(screen.queryByTestId('mock-plot')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Keyboard control' })).toBeInTheDocument();
+    });
+
     it('renders its frame but no plot until it nears the viewport', () => {
         const { container } = render(chart());
 
