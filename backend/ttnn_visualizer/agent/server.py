@@ -25,6 +25,9 @@ from typing import Callable, Dict, List, Optional, TextIO
 
 from ttnn_visualizer.agent import (
     app_links,
+)
+from ttnn_visualizer.agent import dram_fallbacks as fallback_rules
+from ttnn_visualizer.agent import (
     failures,
     hw_utilisation,
     linking,
@@ -1011,9 +1014,11 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "order. Inferred, since tt-metal records no fallback: the "
                 "operation's memory config arguments asked for L1 and its outputs "
                 "landed in DRAM, or it ran just after a same-named operation failed "
-                "to allocate L1, or it is a ttnn.split given no memory config whose "
-                "L1 input should have kept its outputs in L1. Reads every "
-                "operation's arguments and tensors."
+                "to allocate L1, or it is an operation whose output follows its "
+                "input by default "
+                f"({', '.join(sorted(fallback_rules.INPUT_MIRRORING_OPERATIONS))}) "
+                "given no memory config, whose L1 input should have kept its outputs "
+                "in L1. Reads every operation's arguments and tensors."
             ),
             "schema": _HANDLE_LIMIT_RANK_SCHEMA,
             "handler": lambda arguments: app_links.with_operation_link_template(

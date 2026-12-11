@@ -403,25 +403,32 @@ def _curated_fallback_runs() -> List[List[Dict]]:
     ]
     # Sized apart from the input, so the outputs are no view of it.
     split_output = {**_dram(20), "shape": "Shape([1, 16])"}
-    implicit_requests = [
-        [_operation(1, name, [split_output], request=request, inputs=inputs)]
-        for name, request, inputs in (
-            ("ttnn.split", None, [_l1(21)]),
-            ("ttnn.split", None, [{**_l1(21), "buffer_type": 3}]),
-            ("ttnn.split", None, [_dram(21)]),
-            ("ttnn.split", None, []),
-            ("ttnn.split", "L1", [_l1(21)]),
-            ("ttnn.split", "DRAM", [_l1(21)]),
-            ("ttnn.concat", None, [_l1(21)]),
-            ("ttnn.conv2d", None, [_l1(21)]),
-        )
-    ] + [
-        [_operation(1, "ttnn.split", [split_output, _l1(22)], inputs=[_l1(21)])],
+    # One flagged case per mirroring op, so the app's list must equal this one.
+    implicit_requests = (
         [
-            _operation(1, "ttnn.split", [], _FALLBACK_ERRORS[0], inputs=[_l1(21)]),
-            _operation(2, "ttnn.split", [split_output], inputs=[_l1(21)]),
-        ],
-    ]
+            [_operation(1, name, [split_output], inputs=[_l1(21)])]
+            for name in sorted(dram_fallbacks.INPUT_MIRRORING_OPERATIONS)
+        ]
+        + [
+            [_operation(1, name, [split_output], request=request, inputs=inputs)]
+            for name, request, inputs in (
+                ("ttnn.split", None, [{**_l1(21), "buffer_type": 3}]),
+                ("ttnn.split", None, [_dram(21)]),
+                ("ttnn.split", None, []),
+                ("ttnn.split", "L1", [_l1(21)]),
+                ("ttnn.split", "DRAM", [_l1(21)]),
+                ("ttnn.concat", None, [_l1(21)]),
+                ("ttnn.conv2d", None, [_l1(21)]),
+            )
+        ]
+        + [
+            [_operation(1, "ttnn.split", [split_output, _l1(22)], inputs=[_l1(21)])],
+            [
+                _operation(1, "ttnn.split", [], _FALLBACK_ERRORS[0], inputs=[_l1(21)]),
+                _operation(2, "ttnn.split", [split_output], inputs=[_l1(21)]),
+            ],
+        ]
+    )
     return [
         [view_like],
         *implicit_requests,
