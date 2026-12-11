@@ -198,7 +198,8 @@ const LAZY_PATTERNS: [AllocationFailureKind, RegExp][] = [
     ],
 ];
 
-// Heads, tails and their pieces, with each line terminator JavaScript's `.` stops at.
+// Heads, tails and their pieces, with each line terminator JavaScript's `.` stops at
+// and three look-alikes it doesn't stop at.
 const FRAGMENTS = [
     BEYOND_L1_HEAD,
     BEYOND_L1_TAIL,
@@ -221,6 +222,9 @@ const FRAGMENTS = [
     '\r',
     '\u2028',
     '\u2029',
+    '\v',
+    '\f',
+    '\u0085',
 ];
 const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
@@ -233,7 +237,7 @@ type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
 
 const CLASH_KIND_AND_GROUPS: KindAndGroups = [AllocationFailureKind.CIRCULAR_BUFFERS_CLASH, CORE_RANGE, 600256, 621824];
 
-const asTheLazyPatternsRead = (message: string): KindAndGroups | null => {
+const getLazyPatternsMatch = (message: string): KindAndGroups | null => {
     for (const [kind, pattern] of LAZY_PATTERNS) {
         const match = message.match(pattern);
 
@@ -288,7 +292,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         const kinds = new Set<AllocationFailureKind | null>();
 
         getCraftedMessages(CRAFTED_MESSAGE_COUNT).forEach((message) => {
-            const expected = asTheLazyPatternsRead(message);
+            const expected = getLazyPatternsMatch(message);
 
             expect(getKindAndGroups(message), JSON.stringify(message)).toEqual(expected);
             kinds.add(expected?.[0] ?? null);
@@ -313,7 +317,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
             ['ends at the first tail', `${head}a${tail}${tail}`, 'a'],
             ['is never empty, so takes in a tail straight after the head', `${head}${tail}${tail}`, tail],
         ])('%s', (_case, message, coreRange) => {
-            expect(getKindAndGroups(message)).toEqual(asTheLazyPatternsRead(message));
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
             expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange });
         });
 
@@ -325,7 +329,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         ])('stops at %s, as at a line feed', (_name, terminator) => {
             const message = `${head}a${terminator}${head}b${tail}`;
 
-            expect(getKindAndGroups(message)).toEqual(asTheLazyPatternsRead(message));
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
             expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange: 'b' });
         });
     });
@@ -336,7 +340,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
     ])('finds a clash %s a beyond-L1 head that has no tail', (_place, separator) => {
         const message = `${BEYOND_L1_HEAD}${CORE_RANGE}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
-        expect(getKindAndGroups(message)).toEqual(asTheLazyPatternsRead(message));
+        expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
         expect(getKindAndGroups(message)).toEqual(CLASH_KIND_AND_GROUPS);
     });
 
