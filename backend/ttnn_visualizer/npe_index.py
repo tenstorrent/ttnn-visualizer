@@ -18,6 +18,7 @@ trace, is the reference the tests hold the streamed read to.
 """
 
 import contextlib
+import io
 import json
 import logging
 import os
@@ -299,6 +300,52 @@ def declared_content_size(source: BinaryIO) -> Optional[int]:
         if checksum:
             source.seek(4, os.SEEK_CUR)
     return total
+
+
+class TraceTooLarge(ValueError):
+    """A trace holding more JSON than its reader allows."""
+
+
+class TraceSizeUnknown(ValueError):
+    """A `.zst` trace that is not zstd frames each declaring their size, so the memory
+    decompressing it takes can't be bounded beforehand."""
+
+
+def _refuse_past(size: Optional[int], max_bytes: int) -> None:
+    if size is None:
+        raise TraceSizeUnknown("not zstd frames that each declare their size")
+    if size > max_bytes:
+        raise TraceTooLarge(f"{size:,} bytes, past {max_bytes:,}")
+
+
+def check_trace_size(npe_path: Path, max_bytes: int) -> None:
+    """Refuse, without decompressing it, a trace `read_trace_json` would refuse: by the
+    file's size, and a `.zst` by its frames' declared sizes too."""
+    with npe_path.open("rb") as source:
+        _refuse_past(os.fstat(source.fileno()).st_size, max_bytes)
+        if is_zstd_trace(npe_path):
+            _refuse_past(declared_content_size(source), max_bytes)
+
+
+def read_trace_json(npe_path: Path, max_bytes: Optional[int] = None) -> bytes:
+    """The trace's JSON as `parse_trace` reads it, refused past `max_bytes`.
+
+    Bounded by the bytes read rather than an earlier look at the file. A `.zst` is
+    bounded by its declared sizes, which are all zstd allocates for decompressing it.
+    """
+    with npe_path.open("rb") as source:
+        if max_bytes is None:
+            data = source.read()
+        else:
+            stored = os.fstat(source.fileno()).st_size
+            _refuse_past(stored, max_bytes)
+            # Exactly that many: a read asking for more allocates all of it up front.
+            data = source.read(stored)
+    if not is_zstd_trace(npe_path):
+        return data
+    if max_bytes is not None:
+        _refuse_past(declared_content_size(io.BytesIO(data)), max_bytes)
+    return zstd.uncompress(data)
 
 
 def _read_only(db_path: Path) -> sqlite3.Connection:

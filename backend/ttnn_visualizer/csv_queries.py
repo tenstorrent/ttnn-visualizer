@@ -48,7 +48,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import orjson
 import pandas as pd
-import zstd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
@@ -61,7 +60,7 @@ from ttnn_visualizer.exceptions import (
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
-from ttnn_visualizer.npe_index import is_zstd_trace
+from ttnn_visualizer.npe_index import read_trace_json
 from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
 from ttnn_visualizer.perf_report_cache import ReportFrame, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
@@ -1183,7 +1182,11 @@ class NPEQueries:
             return json.load(f)
 
     @staticmethod
-    def get_npe_timeline(instance: Instance, filename: str):
+    def get_npe_timeline(
+        instance: Instance, filename: str, max_bytes: Optional[int] = None
+    ) -> bytes:
+        """The trace's JSON, unparsed: the client parses it, and a parse here would
+        hold several times its size in memory."""
         if not filename:
             raise ValueError("filename is required")
 
@@ -1191,15 +1194,7 @@ class NPEQueries:
             raise PerformanceReportNotLoadedException()
 
         file_path = Path(instance.performance_path, NPEQueries.NPE_FOLDER, filename)
-
-        if is_zstd_trace(file_path):
-            with open(file_path, "rb") as file:
-                compressed_data = file.read()
-                uncompressed_data = zstd.uncompress(compressed_data)
-                return json.loads(uncompressed_data)
-        else:
-            with open(file_path, "r") as f:
-                return json.load(f)
+        return read_trace_json(file_path, max_bytes)
 
 
 class DeviceLogMeta(NamedTuple):

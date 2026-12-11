@@ -128,9 +128,12 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
+    TraceSizeUnknown,
+    TraceTooLarge,
+    check_trace_size,
     ensure_index,
-    is_zstd_trace,
     read_summary,
+    read_trace_json,
     read_window,
 )
 from ttnn_visualizer.operation_summaries import (
@@ -2038,6 +2041,28 @@ def get_performance_device_meta(instance: Instance):
     return jsonify(meta._asdict())
 
 
+def _hosted_npe_trace_cap() -> Optional[int]:
+    """The most JSON an NPE trace may hold here, or None where traces aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return current_app.config["MAX_NPE_TRACE_BYTES"]
+
+
+def _refused_npe_trace(refusal: ValueError):
+    logger.warning("Refused an NPE trace: %s", refusal)
+    if isinstance(refusal, TraceSizeUnknown):
+        return response_unprocessable_entity(
+            "The NPE trace can't be opened: it isn't zstd frames that each declare "
+            "their decompressed size."
+        )
+    return error_response(
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        f"The NPE trace holds more than {current_app.config['MAX_NPE_TRACE_BYTES']:,} "
+        "bytes of JSON, the most this server opens. Open it in a local install of "
+        "TT-NN Visualizer instead.",
+    )
+
+
 @api.route("/performance/npe/manifest", methods=["GET"])
 @with_instance
 def get_npe_manifest(instance: Instance):
@@ -2060,11 +2085,15 @@ def get_npe_timeline(instance: Instance):
     filename = Path(filename).name
 
     try:
-        content = NPEQueries.get_npe_timeline(instance, filename=filename)
+        content = NPEQueries.get_npe_timeline(
+            instance, filename=filename, max_bytes=_hosted_npe_trace_cap()
+        )
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
+    except (TraceTooLarge, TraceSizeUnknown) as refusal:
+        return _refused_npe_trace(refusal)
 
-    return Response(orjson.dumps(content), mimetype="application/json")
+    return Response(content, mimetype="application/json")
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -2277,6 +2306,15 @@ def create_npe_files():
         paths = save_uploaded_files(files, target_directory)
     except DataFormatError:
         return response_unprocessable_entity()
+
+    max_trace_bytes = _hosted_npe_trace_cap()
+    if max_trace_bytes is not None:
+        try:
+            for path in paths:
+                check_trace_size(path, max_trace_bytes)
+        except (TraceTooLarge, TraceSizeUnknown) as refusal:
+            discard_uploaded_files(paths)
+            return _refused_npe_trace(refusal)
 
     instance_id = request.args.get("instanceId")
     npe_path = str(paths[0])
@@ -3489,12 +3527,9 @@ def get_npe_data(instance: Instance):
 
     try:
         # The rule `npe_index` reads the same file by, so /npe and the index agree.
-        if is_zstd_trace(npe_path):
-            with open(npe_path, "rb") as file:
-                npe_data = zstd.uncompress(file.read())
-        else:
-            with open(npe_path, "r") as file:
-                npe_data = file.read()
+        npe_data = read_trace_json(npe_path, _hosted_npe_trace_cap())
+    except (TraceTooLarge, TraceSizeUnknown) as refusal:
+        return _refused_npe_trace(refusal)
     except Exception as e:
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()

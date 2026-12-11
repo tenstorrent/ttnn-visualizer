@@ -8,7 +8,8 @@ Exercises ``GET /api/npe/summary`` and ``GET /api/npe/window`` through the Flask
 ``client`` fixture, locking down the status-code mapping the routes narrow to:
 404 (missing file / out-of-range timestep), 422 (malformed report), and 400
 (non-integer ``t``). Also checks that an uploaded report stays readable through them,
-and through ``GET /api/npe``, after another report is selected or uploaded.
+and through ``GET /api/npe``, after another report is selected or uploaded, and that
+the hosted app refuses an NPE trace past its cap on upload and on both whole-file reads.
 """
 
 import sqlite3
@@ -21,8 +22,8 @@ import zstd
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable, ReportLocation
-from ttnn_visualizer.npe_index import get_index_path
-from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS
+from ttnn_visualizer.npe_index import ZSTD_MAGIC, get_index_path
+from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
 
 API = "/api"
 
@@ -244,15 +245,19 @@ def test_window_forbidden_under_server_mode(client, make_npe_instance, app):
     assert resp.status_code == 403
 
 
-def _upload_npe(
-    client, instance_id: str, payload: bytes, file_name: str = "trace.json"
-) -> None:
-    response = client.post(
+def _post_npe(client, instance_id: str, payload: bytes, file_name: str):
+    return client.post(
         f"{API}/local/upload/npe",
         query_string={"instanceId": instance_id},
         data={"files": [(BytesIO(payload), file_name)]},
         content_type="multipart/form-data",
     )
+
+
+def _upload_npe(
+    client, instance_id: str, payload: bytes, file_name: str = "trace.json"
+) -> None:
+    response = _post_npe(client, instance_id, payload, file_name)
     assert response.get_json()["status"] == ConnectionTestStates.OK.value
 
 
@@ -526,3 +531,152 @@ def test_an_empty_npe_name_clears_the_npe_report(app, client, server_mode):
     assert "npe_name" not in instance.active_report
     npe = client.get(f"{API}/npe", query_string={"instanceId": instance_id})
     assert npe.status_code == 404
+
+
+def _unsized_frame(content: bytes) -> bytes:
+    """One raw block in a frame that declares no content size, as a stream writes."""
+    block = (len(content) << 3 | 0x01).to_bytes(3, "little")
+    return ZSTD_MAGIC + b"\x00\x58" + block + content
+
+
+def _stored_as(file_name: str, payload: bytes) -> bytes:
+    return zstd.compress(payload) if file_name.endswith(".zst") else payload
+
+
+def _serve_hosted(app, max_trace_bytes: int) -> None:
+    app.config["SERVER_MODE"] = True
+    app.config["MAX_NPE_TRACE_BYTES"] = max_trace_bytes
+    app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
+
+
+def _npe_upload_folder(app) -> Path:
+    return Path(app.config["LOCAL_DATA_DIRECTORY"], app.config["NPE_DIRECTORY_NAME"])
+
+
+def _upload_both_traces(client, instance_id: str, stored: bytes, file_name: str):
+    """Upload `stored` as the NPE report, and in a performance report's `npe_viz`."""
+    _upload_npe(client, instance_id, stored, file_name)
+    response = client.post(
+        f"{API}/local/upload/performance",
+        query_string={"instanceId": instance_id},
+        data={
+            "files": [
+                (BytesIO(b"csv,bytes\n"), "perf-run/profile_log_device.csv"),
+                (BytesIO(b"op,perf\n"), "perf-run/ops_perf_results_2026.csv"),
+                (BytesIO(stored), f"perf-run/npe_viz/{file_name}"),
+            ]
+        },
+        content_type="multipart/form-data",
+    )
+    assert response.get_json()["status"] == ConnectionTestStates.OK.value
+
+
+def _read_both_traces(client, instance_id: str, file_name: str) -> list:
+    return [
+        client.get(f"{API}/npe", query_string={"instanceId": instance_id}),
+        client.get(
+            f"{API}/performance/npe/timeline",
+            query_string={"instanceId": instance_id, "filename": file_name},
+        ),
+    ]
+
+
+@pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
+def test_a_hosted_npe_upload_past_the_trace_cap_is_refused_and_not_kept(
+    app, client, file_name
+):
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=len(payload) - 1)
+    instance_id = "pytest-npe-past-cap"
+
+    response = _post_npe(client, instance_id, _stored_as(file_name, payload), file_name)
+
+    assert response.status_code == 413
+    assert f"{len(payload) - 1:,} bytes" in response.get_json()["error"]
+    assert list(_npe_upload_folder(app).iterdir()) == []
+    assert _stored_instance(client, instance_id).npe_path is None
+    with client.session_transaction() as hosted_session:
+        assert NPE_UPLOADS_SESSION_KEY not in hosted_session
+
+
+def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kept(
+    app, client
+):
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    instance_id = "pytest-npe-unsized"
+    unsized = _unsized_frame(orjson.dumps(_make_npe_object(n_timesteps=2)))
+
+    response = _post_npe(client, instance_id, unsized, "trace.npeviz.zst")
+
+    assert response.status_code == 422
+    assert "declare" in response.get_json()["error"]
+    assert list(_npe_upload_folder(app).iterdir()) == []
+    assert _stored_instance(client, instance_id).npe_path is None
+
+
+@pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
+def test_a_stored_trace_past_the_hosted_cap_is_refused_by_both_reads(
+    app, client, file_name
+):
+    """A trace that reached disk before the cap, or in a performance report, which the
+    upload doesn't size, is refused when it is opened."""
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=len(payload))
+    instance_id = "pytest-npe-stored-past-cap"
+    _upload_both_traces(client, instance_id, _stored_as(file_name, payload), file_name)
+    app.config["MAX_NPE_TRACE_BYTES"] = len(payload) - 1
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 413
+        assert f"{len(payload) - 1:,} bytes" in response.get_json()["error"]
+
+
+def test_a_stored_zst_whose_frames_declare_no_size_is_refused_by_both_hosted_reads(
+    app, client
+):
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    instance_id = "pytest-npe-stored-unsized"
+    file_name = "trace.npeviz.zst"
+    _upload_both_traces(client, instance_id, zstd.compress(payload), file_name)
+    instance = _stored_instance(client, instance_id)
+    for stored in (
+        Path(instance.npe_path),
+        Path(instance.performance_path, "npe_viz", file_name),
+    ):
+        stored.write_bytes(_unsized_frame(payload))
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 422
+        assert "declare" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
+def test_a_trace_at_the_hosted_cap_is_served_byte_for_byte_by_both_reads(
+    app, client, file_name
+):
+    # The payload is compact JSON, which the timeline's old parse and re-dump gave back
+    # unchanged, so equal bytes mean the client parses what it did before.
+    payload = orjson.dumps(_make_npe_object(n_timesteps=3))
+    _serve_hosted(app, max_trace_bytes=len(payload))
+    instance_id = "pytest-npe-at-cap"
+    _upload_both_traces(client, instance_id, _stored_as(file_name, payload), file_name)
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 200
+        assert response.mimetype == "application/json"
+        assert response.get_data() == payload
+
+
+@pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
+def test_local_mode_does_not_cap_npe_traces(app, client, file_name):
+    app.config["MAX_NPE_TRACE_BYTES"] = 1
+    app.config["LOCAL_DATA_DIRECTORY"] = Path(app.config["LOCAL_DATA_DIRECTORY"])
+    payload = orjson.dumps(_make_npe_object(n_timesteps=2))
+    instance_id = "pytest-npe-local-uncapped"
+
+    _upload_both_traces(client, instance_id, _stored_as(file_name, payload), file_name)
+
+    for response in _read_both_traces(client, instance_id, file_name):
+        assert response.status_code == 200
+        assert response.get_data() == payload
