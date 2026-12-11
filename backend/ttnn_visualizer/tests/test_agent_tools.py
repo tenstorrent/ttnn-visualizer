@@ -1517,6 +1517,26 @@ class TestTopOps:
         ]
         assert result["op_to_op_gap_total"] == 5.0
 
+    def test_a_negative_gap_counts_as_zero_in_the_gap_total(self, tmp_path):
+        """A partitioned capture's op that started before its predecessor finished
+        keeps its negative gap on its row, but that is overlap, not time between ops,
+        so the total counts it as 0, as tt-perf-report's `gap_time` does. #2655"""
+        registry = self._registry(tmp_path)
+        rows = [
+            _row(id="a", op_to_op_gap="3"),
+            _row(id="b", op_to_op_gap="-2"),
+        ]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1", by="op_to_op_gap")
+
+        assert [(op["id"], op["op_to_op_gap"]) for op in result["ops"]] == [
+            ("a", 3.0),
+            ("b", -2.0),
+        ]
+        assert result["op_to_op_gap_total"] == 3.0
+
     def test_it_ranks_by_the_requested_metric(self, tmp_path):
         registry = self._registry(tmp_path)
         rows = [
@@ -1802,6 +1822,35 @@ class TestTopOps:
             result = tools.top_ops(registry, "report-1")
 
         assert "2 sub-devices" in result["caveat"]
+
+    def test_measured_overlap_caveats_a_report_without_sub_devices(self, tmp_path):
+        """A capture partitioned only by worker core budget has no sub-device ids,
+        but tt-perf-report still measures its ops overlapping. #2240"""
+        registry = self._registry(tmp_path)
+        rows = [_row(id="1"), _row(id="2", overlap="4.0"), _row(id="3", overlap="")]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1")
+
+        assert "ran concurrently" in result["caveat"]
+        assert "measured overlap on 1 op:" in result["caveat"]
+        assert "sub-devices" not in result["caveat"]
+
+    def test_measured_overlap_adds_to_the_sub_device_caveat(self, tmp_path):
+        registry = self._registry(tmp_path)
+        rows = [
+            _row(id="1", sub_device_id="0", overlap="4.0"),
+            _row(id="2", sub_device_id="1", overlap="2.0"),
+        ]
+        with patch.object(
+            tools, "_generate_canonical_report", return_value=_perf_report(rows)
+        ):
+            result = tools.top_ops(registry, "report-1")
+
+        assert "2 sub-devices" in result["caveat"]
+        assert "measured overlap on 2 ops:" in result["caveat"]
+        assert "ran concurrently, so" not in result["caveat"]
 
     def test_a_single_sub_device_report_carries_no_caveat(self, tmp_path):
         registry = self._registry(tmp_path)
@@ -2469,6 +2518,55 @@ class TestDiffReports:
             result = tools.diff_reports(registry, "report-1", "report-2")
 
         assert "2 sub-devices" in result["caveat"]
+
+    def test_a_diff_of_overlapping_captures_without_sub_devices_is_caveated(
+        self, tmp_path
+    ):
+        """A capture partitioned only by worker core budget names no sub-devices, but
+        tt-perf-report still measures its ops overlapping, and the delta of its totals
+        overstates elapsed time the same way. #2240"""
+        registry = self._two_reports(tmp_path)
+        before = [_row(id="1"), _row(id="2", overlap="4.744"), _row(id="3")]
+        after = [_row(id="1"), _row(id="2"), _row(id="3", overlap="1.5")]
+        with patch.object(
+            tools,
+            "_generate_canonical_report",
+            side_effect=[_perf_report(before), _perf_report(after)],
+        ):
+            result = tools.diff_reports(registry, "report-1", "report-2")
+
+        assert "ran concurrently" in result["caveat"]
+        assert "measured overlap on 2 ops across the reports" in result["caveat"]
+        assert "sub-devices" not in result["caveat"]
+
+    def test_measured_overlap_adds_to_a_partitioned_diff_caveat(self, tmp_path):
+        registry = self._two_reports(tmp_path)
+        rows = [
+            _row(id="1", sub_device_id="0", overlap="4.0"),
+            _row(id="2", sub_device_id="1"),
+        ]
+        with patch.object(
+            tools,
+            "_generate_canonical_report",
+            side_effect=[_perf_report(rows), _perf_report(rows)],
+        ):
+            result = tools.diff_reports(registry, "report-1", "report-2")
+
+        assert "2 sub-devices" in result["caveat"]
+        assert "measured overlap on 2 ops across the reports" in result["caveat"]
+        assert "ran concurrently, so" not in result["caveat"]
+
+    def test_a_diff_without_overlap_or_sub_devices_carries_no_caveat(self, tmp_path):
+        registry = self._two_reports(tmp_path)
+        rows = [_row(id="1"), _row(id="2", overlap="")]
+        with patch.object(
+            tools,
+            "_generate_canonical_report",
+            side_effect=[_perf_report(rows), _perf_report(rows)],
+        ):
+            result = tools.diff_reports(registry, "report-1", "report-2")
+
+        assert "caveat" not in result
 
     @pytest.mark.parametrize("metric", ["dram", "flops", "cores"])
     def test_a_non_additive_metric_is_refused_rather_than_summed(
@@ -4469,6 +4567,33 @@ class TestProjectRow:
 
         assert projected["bound_analysis"] is None
         assert projected["op_category"] is None
+        assert projected["overlap"] is None
+
+    def test_a_row_reports_the_overlap_tt_perf_report_measured(self):
+        """`Overlap [μs]` is blank unless tt-perf-report measured ops overlapping.
+        #2240"""
+        assert tools.project_row(_row(overlap="12.5"))["overlap"] == 12.5
+
+    def test_a_row_rounds_overlap_to_the_nanosecond_like_its_other_figures(self):
+        assert tools.project_row(_row(overlap="4.74396484375"))["overlap"] == 4.744
+        assert tools.project_row(_row(overlap=""))["overlap"] is None
+
+
+class TestCountedOpToOpGap:
+    """A gap as a total counts it: tt-perf-report's `visible_gap`, and the app's
+    `countedOpToOpGap`, except that a blank is None here. #2655"""
+
+    @pytest.mark.parametrize("gap", ["", None, "abc", "nan"])
+    def test_a_blank_or_unreadable_gap_is_none_so_a_diff_can_call_it_unmeasured(
+        self, gap
+    ):
+        assert tools._counted_op_to_op_gap({"op_to_op_gap": gap}) is None
+
+    @pytest.mark.parametrize("gap, counted", [("-3", 0.0), ("0", 0.0), ("2.5", 2.5)])
+    def test_a_negative_gap_counts_as_zero_and_a_positive_one_as_itself(
+        self, gap, counted
+    ):
+        assert tools._counted_op_to_op_gap({"op_to_op_gap": gap}) == counted
 
 
 class TestCountableDeviceTime:

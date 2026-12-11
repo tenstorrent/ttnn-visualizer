@@ -69,6 +69,18 @@ describe('High dispatch column and tracing banner', () => {
         expect(container.textContent).toContain('(1.9% of overall time)');
     });
 
+    it('count a negative gap as 0 in overall time (#2655)', () => {
+        // A partitioned capture's op that started before its predecessor finished: overlap, not time between ops.
+        const rows = enrich([
+            { device_time: '100', op_to_op_gap: '16.5' },
+            { device_time: '100', op_to_op_gap: '-50' },
+        ]);
+
+        // 10 µs out of 100 + 16.5 + 100 + 0 = 216.5 µs, not out of 166.5.
+        const { container } = render(<>{calcHighDispatchOps(rows)}</>);
+        expect(container.textContent).toContain('(4.6% of overall time)');
+    });
+
     it('ignore signpost rows, which carry no high_dispatch flag', () => {
         const signpost = { ...enrich([{}])[0], ...signpostRowDefaults } as TypedPerfTableRow;
         delete signpost.high_dispatch;

@@ -186,6 +186,28 @@ def countable_device_time(row: Dict) -> Optional[float]:
     return value if value is not None and value > 0 else None
 
 
+def _counted_op_to_op_gap(row: Dict) -> Optional[float]:
+    """A row's op-to-op gap as a total counts it, or None where it is blank.
+
+    A partitioned capture keeps a negative gap where an op started before its
+    predecessor finished. That is overlap, not time between ops, so like
+    tt-perf-report's `visible_gap` a total counts it as 0 (#2655). Mirrors
+    `countedOpToOpGap` in `src/functions/perfFunctions.tsx`, except on a blank:
+    None here, so `diff_reports` lists a group with no gap as unmeasured rather
+    than as a move from 0; the app's 0 only ever adds to a sum.
+    """
+    value = metric_number(row, "op_to_op_gap")
+    return None if value is None else max(value, 0.0)
+
+
+def _summed_metric(row: Dict, metric: str) -> Optional[float]:
+    """A row's metric as a report-level total adds it: `metric_number`, except that a
+    negative op-to-op gap counts as 0 (`_counted_op_to_op_gap`)."""
+    if metric == "op_to_op_gap":
+        return _counted_op_to_op_gap(row)
+    return metric_number(row, metric)
+
+
 def _rounded(value: Optional[float]) -> Optional[float]:
     """Nanosecond precision is plenty, and a 17-digit float is context spent."""
     return None if value is None else report_diff.as_answered(value)
@@ -697,17 +719,39 @@ def partitioned_caveat(rows: List[Dict]) -> Optional[str]:
     sub-device, but it prints it to the terminal -- no tool response carries it.
     An agent summing device time across subdevices that ran concurrently would
     overstate the total and understate every op's share, so any tool reporting a
-    total says so here.
+    total says so here. It also fires where tt-perf-report measured ops overlapping,
+    which a capture partitioned only by worker core budget shows without sub-device
+    ids. It counts those ops rather than summing their overlap, which merged
+    devices' rows do not add up to.
     """
     sub_devices = _sub_devices(rows)
-    if len(sub_devices) <= 1:
-        return None
-    return (
-        f"This report spans {len(sub_devices)} sub-devices "
-        f"({', '.join(sorted(sub_devices))}). Ops on different sub-devices can run "
-        "concurrently, so summed device time, total percentages and op-to-op gaps "
-        "overstate elapsed time. Compare ops within one sub-device instead."
-    )
+    overlapped = _overlapped_ops(rows)
+    sentences = []
+    if len(sub_devices) > 1:
+        sentences.append(
+            f"This report spans {len(sub_devices)} sub-devices "
+            f"({', '.join(sorted(sub_devices))}). Ops on different sub-devices can run "
+            "concurrently, so summed device time, total percentages and op-to-op gaps "
+            "overstate elapsed time. Compare ops within one sub-device instead."
+        )
+    if overlapped:
+        # A capture partitioned only by worker core budget has no sub-device ids,
+        # yet tt-perf-report can still measure its ops overlapping (#2240).
+        if not sentences:
+            sentences.append(
+                "Ops in this report ran concurrently, so summed device time, total "
+                "percentages and op-to-op gaps overstate elapsed time."
+            )
+        sentences.append(
+            f"tt-perf-report measured overlap on {overlapped} "
+            f"op{'' if overlapped == 1 else 's'}: a row's overlap is the device time "
+            "other ops on the same device had already covered."
+        )
+    return " ".join(sentences) or None
+
+
+def _overlapped_ops(rows: List[Dict]) -> int:
+    return sum(1 for row in rows if (overlap_us(row) or 0) > 0)
 
 
 def _sub_devices(rows: List[Dict]) -> set:
@@ -735,7 +779,18 @@ def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
         # Without it a null bound reads as "fine" when the op was never modelled (#2064).
         "bound_analysis": row.get("bound_analysis") or None,
         "op_category": row.get("op_category") or None,
+        "overlap": _rounded(overlap_us(row)),
     }
+
+
+def overlap_us(row: Dict) -> Optional[float]:
+    """The op's device time other ops on the same device had already covered, in μs.
+
+    tt-perf-report leaves it blank unless it measured overlap on a partitioned
+    capture, and blank reads as None. Not a sort metric: on merged devices each row
+    takes one device's timing, so the values do not add up to any device's overlap.
+    """
+    return row_cells.column_number("overlap", row.get("overlap"))
 
 
 def metric_value(row: Dict, metric: str = DEFAULT_METRIC) -> Optional[float]:
@@ -844,7 +899,7 @@ def top_ops(
     valued.sort(key=lambda entry: entry[0], reverse=True)
     ranked = [row for _, row in valued[:count]]
 
-    total: float = sum(value for value, _ in valued)
+    total: float = sum(_summed_metric(row, by) or 0.0 for _, row in valued)
     empty = empty_detail_fields(registry, handle, groups)
     flag_inputs = read_flag_inputs(registry, handle, groups)
     ignored = bool(report.get("signpost_range_ignored"))
@@ -1260,10 +1315,11 @@ def _diff_totals(
         return report_diff.capture_totals(
             rows,
             _DIFF_METRICS,
-            metric_number,
+            _summed_metric,
             key_of,
             frozenset(_sub_devices(rows)),
             bool(report.get(_DEGRADED_KEY)),
+            _overlapped_ops(rows),
         )
 
     def by_signature(report: Dict) -> Optional[report_diff.CaptureTotals]:
@@ -2306,6 +2362,19 @@ def diff_reports(
             "can run concurrently, so these summed totals -- and the delta "
             "between them -- overstate elapsed time."
         )
+    # A capture partitioned only by worker core budget names no sub-devices, yet
+    # tt-perf-report can still measure its ops overlapping (#2240).
+    overlapped = sum(totals_by_handle[handle].overlapped_ops for handle in handles)
+    if overlapped:
+        if len(sub_devices) <= 1:
+            caveats.append(
+                "Ops in these reports ran concurrently, so these summed totals -- and "
+                "the delta between them -- overstate elapsed time."
+            )
+        caveats.append(
+            f"tt-perf-report measured overlap on {overlapped} "
+            f"op{'' if overlapped == 1 else 's'} across the reports compared."
+        )
     if caveats:
         result["caveat"] = " ".join(caveats)
     return result
@@ -2330,7 +2399,8 @@ OP_BREAKDOWN_NOTE = (
     "device_time_share_percent of device_time_total, op_to_op_gap_share_percent of "
     "op_to_op_gap_total. total_percent sums tt-perf-report's Total %, the share of "
     "device time and op-to-op gap together. A row's op-to-op gap is the time before "
-    "it, and a host op has no device time."
+    "it, a negative gap (an op that started before its predecessor finished) counts as "
+    "0, and a host op has no device time."
 )
 
 
@@ -2345,7 +2415,7 @@ class _Share:
     def add_row(self, row: Dict) -> None:
         self.count += 1
         self.device_time += countable_device_time(row) or 0.0
-        self.op_to_op_gap += metric_number(row, "op_to_op_gap") or 0.0
+        self.op_to_op_gap += _counted_op_to_op_gap(row) or 0.0
         self.total_percent += metric_number(row, "total_percent") or 0.0
 
     def add(self, other: "_Share") -> None:

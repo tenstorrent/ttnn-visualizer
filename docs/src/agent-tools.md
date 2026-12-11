@@ -371,11 +371,16 @@ time, total percentages and op-to-op gaps overstate elapsed time. Responses that
 total say so, and name the sub-devices involved — `top_ops`, `op_breakdown` and
 `diff_reports` alike, since a share or a delta of an unsound total is unsound the same way,
 and `operation_detail` wherever it returns `report_device_time_total`, since its shares
-divide by that total.
+divide by that total. The caveat also appears when tt-perf-report measured ops overlapping,
+which a capture partitioned only by worker core budget shows without any sub-device ids, and
+then says how many ops overlapped.
 
 Totals are only reported for metrics a sum means something for: device time, op-to-op gap
 and total percentage. DRAM bandwidth, FLOPS and core count are per-operation figures, and
 adding them across a report would produce a number that looks authoritative and is not.
+A negative op-to-op gap, an operation that started before its predecessor finished on a
+partitioned capture, keeps its value on its row but counts as 0 in every op-to-op gap total,
+as it does in tt-perf-report: that time is overlap, not time between operations.
 
 A null `bound` does not mean an operation is fine. Every row from `top_ops` and every
 `perf_rows` entry from `operation_detail` carries `bound_analysis`, which says which roofline
@@ -387,7 +392,13 @@ bound means the full model ran and neither DRAM nor FLOPs reached 65% of peak. R
 `op_category`, which tt-perf-report 1.4.0 sets to `Compute`, `CCL`, `DM`, `TM`, `Host` or
 `Other` and leaves null on signposts. The list can grow in later releases (`CCL` was added
 recently), so treat an unfamiliar value as a category, not an error. `Other` is time no
-category explains.
+category explains. Rows also carry `overlap`: the microseconds of the op's device time that
+other ops on the same device had already covered, which tt-perf-report 1.5.0 measures only on
+partitioned captures. It leaves the cell blank at zero as well as everywhere it measured nothing,
+so a null `overlap` means no overlap or not measured: on a partitioned capture most rows are null
+although every one was measured. Total percentages still count that time.
+Do not add `overlap` up across rows: merged devices' rows each take one device's timing, so
+their overlap does not sum to any device's.
 
 **`include` adds the fields that say why an operation took its time.** A `top_ops` row and
 an `operation_detail` `perf_rows` entry name the operation and its metric unless asked for
