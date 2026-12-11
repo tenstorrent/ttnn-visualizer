@@ -4,7 +4,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import type { Layout } from 'plotly.js';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import PerfOperationTypesChart from '../src/components/performance/PerfOperationTypesChart';
@@ -13,7 +13,11 @@ import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { PerfPieChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
+import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
+
+// Each pie names its report, so the pickers on a comparison view can be told apart
+const PICKER_NAME = getPerfChartOpCodePickerName(`${PERF_CHART_LABELS[PerfChartId.OperationTypes]} (active-report)`);
 
 const matmulMarker = { opCode: 'Matmul', colour: MarkerColours[0] };
 const convMarker = { opCode: 'Conv2d', colour: MarkerColours[1] };
@@ -29,12 +33,33 @@ const row = (rawOpCode: string, id: number): TypedPerfTableRow =>
         id,
     }) as unknown as TypedPerfTableRow;
 
+const openOpCodePicker = () => fireEvent.click(screen.getByRole('button', { name: PICKER_NAME }));
+
+const getPickerOptionText = async () => (await screen.findAllByRole('option')).map((option) => option.textContent);
+
+const queryOpCodePicker = () => screen.queryByRole('button', { name: PICKER_NAME });
+
 afterEach(() => {
     cleanup();
     resetPlotPropsCapture();
 });
 
 describe('PerfOperationTypesChart', () => {
+    it('leaves out the controls row when the pie has no op codes', () => {
+        const { container } = render(
+            <TestProviders>
+                <PerfOperationTypesChart
+                    reportTitle='active-report'
+                    data={[]}
+                    opCodes={[matmulMarker]}
+                    onOpCodeClick={vi.fn()}
+                />
+            </TestProviders>,
+        );
+
+        expect(container.querySelector('.perf-chart-controls')).not.toBeInTheDocument();
+    });
+
     it('builds the pie trace with flat string customdata per slice', () => {
         render(
             <TestProviders>
@@ -168,5 +193,31 @@ describe('PerfOperationTypesChart', () => {
 
         expect(screen.queryAllByTestId(TEST_IDS.PERF_CHART_HINT)).toHaveLength(0);
         expect(getPlotInstances()[0]?.onClick).toBeUndefined();
+        expect(queryOpCodePicker()).not.toBeInTheDocument();
+    });
+
+    it('offers each sliced op code in a picker that filters like a slice click', async () => {
+        const onOpCodeClick = vi.fn();
+
+        render(
+            <TestProviders>
+                <PerfOperationTypesChart
+                    reportTitle='active-report'
+                    data={[row('Matmul', 1), row('Conv2d', 2), row('Matmul', 3)]}
+                    opCodes={[matmulMarker, convMarker]}
+                    onOpCodeClick={onOpCodeClick}
+                />
+            </TestProviders>,
+        );
+
+        openOpCodePicker();
+
+        const labels = (getPlotInstances()[0]?.data as { labels?: string[] }[])[0]?.labels;
+        expect(await getPickerOptionText()).toEqual(labels);
+
+        const [matmul] = screen.getAllByRole('option');
+        fireEvent.click(within(matmul).getByText('Matmul'));
+
+        expect(onOpCodeClick.mock.calls).toEqual([['Matmul']]);
     });
 });
