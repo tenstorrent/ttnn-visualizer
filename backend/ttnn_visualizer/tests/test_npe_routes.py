@@ -9,7 +9,8 @@ Exercises ``GET /api/npe/summary`` and ``GET /api/npe/window`` through the Flask
 404 (missing file / out-of-range timestep), 422 (malformed report), and 400
 (non-integer ``t``). Also checks that an uploaded report stays readable through them,
 and through ``GET /api/npe``, after another report is selected or uploaded, and that
-the hosted app refuses an NPE trace past its cap on upload and on both whole-file reads.
+the hosted app refuses an NPE trace past its cap on upload and on both whole-file reads,
+which otherwise pass the stored trace through unparsed.
 """
 
 import json
@@ -604,6 +605,46 @@ def test_a_hosted_zst_upload_whose_frames_declare_no_size_is_refused_and_not_kep
     assert _stored_instance(client, instance_id).npe_path is None
 
 
+def test_a_refused_hosted_npe_upload_leaves_the_earlier_one_served(app, client):
+    """Each hosted upload gets its own folder prefix, so the refusal removes only the
+    file it saved, even under the same name."""
+    first = orjson.dumps(_make_npe_object(n_timesteps=2))
+    _serve_hosted(app, max_trace_bytes=len(first))
+    instance_id = "pytest-npe-refused-after-valid"
+    _upload_npe(client, instance_id, first)
+    served = _stored_instance(client, instance_id).npe_path
+
+    over_cap = orjson.dumps(_make_npe_object(n_timesteps=3))
+    response = _post_npe(client, instance_id, over_cap, "trace.json")
+
+    assert response.status_code == 413
+    assert _stored_instance(client, instance_id).npe_path == served
+    assert list(_npe_upload_folder(app).iterdir()) == [Path(served)]
+    npe = client.get(f"{API}/npe", query_string={"instanceId": instance_id})
+    assert npe.status_code == 200
+    assert npe.get_data() == first
+
+
+def test_a_hosted_npe_upload_with_one_trace_past_the_cap_keeps_neither(app, client):
+    small = orjson.dumps(_make_npe_object(n_timesteps=2))
+    big = orjson.dumps(_make_npe_object(n_timesteps=3))
+    _serve_hosted(app, max_trace_bytes=len(small))
+    instance_id = "pytest-npe-mixed-upload"
+
+    response = client.post(
+        f"{API}/local/upload/npe",
+        query_string={"instanceId": instance_id},
+        data={"files": [(BytesIO(small), "small.json"), (BytesIO(big), "big.json")]},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 413
+    assert list(_npe_upload_folder(app).iterdir()) == []
+    assert _stored_instance(client, instance_id).npe_path is None
+    with client.session_transaction() as hosted_session:
+        assert NPE_UPLOADS_SESSION_KEY not in hosted_session
+
+
 def test_a_hosted_zst_larger_on_disk_than_the_cap_is_refused_by_its_file_size(
     app, client
 ):
@@ -692,6 +733,28 @@ def test_a_trace_at_the_hosted_cap_is_served_byte_for_byte_by_both_reads(
         assert response.status_code == 200
         assert response.mimetype == "application/json"
         assert response.get_data() == payload
+
+
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+@pytest.mark.parametrize(
+    "stored",
+    [b'{"timestep_data": [{"start_cycle": 0', b'{"timestep_data": [], "x": NaN}'],
+    ids=["cut-off", "nan"],
+)
+def test_both_reads_pass_a_trace_through_without_parsing_it(
+    app, client, server_mode, stored
+):
+    """The client parses the trace and reports JSON it can't read, as it does for a
+    trace from `GET /npe`, which never parsed it."""
+    _serve_hosted(app, max_trace_bytes=1 << 20)
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = "pytest-npe-unparsed"
+    _upload_both_traces(client, instance_id, stored, "trace.json")
+
+    for response in _read_both_traces(client, instance_id, "trace.json"):
+        assert response.status_code == 200
+        assert response.mimetype == "application/json"
+        assert response.get_data() == stored
 
 
 @pytest.mark.parametrize("file_name", ["trace.json", "trace.npeviz.zst"])
