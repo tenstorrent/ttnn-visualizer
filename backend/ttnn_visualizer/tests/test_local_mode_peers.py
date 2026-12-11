@@ -321,6 +321,22 @@ def test_passing_the_cap_warns_once_per_window(caplog):
     ] * 2
 
 
+def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
+    now = [0.0]
+    levels = _RefusalLogLevels(
+        peers_remembered=16,
+        warnings_per_window=1,
+        window_seconds=60,
+        clock=lambda: now[0],
+    )
+
+    first_window = [levels.level_for(peer) for peer in ["a", "b"]]
+    now[0] = 60.0
+    # "b" was remembered when the cap held its warning back, so it stays a repeat.
+    assert first_window == [logging.WARNING, logging.DEBUG]
+    assert levels.level_for("b") == logging.DEBUG
+
+
 def test_recent_peers_forgets_the_least_recently_seen():
     peers = _RecentPeers(2)
 
