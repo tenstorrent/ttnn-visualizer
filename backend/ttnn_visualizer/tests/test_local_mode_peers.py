@@ -340,9 +340,11 @@ class _LockThatYieldsOnRelease:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self.acquired = 0
 
     def __enter__(self):
         self._lock.acquire()
+        self.acquired += 1
 
     def __exit__(self, *exc_info):
         self._lock.release()
@@ -354,7 +356,8 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
     # thread count in between, so a count read after the lock would be wrong.
     thread_count = 32
     levels, _ = _levels_with_clock(warnings_per_window=1)
-    levels._lock = _LockThatYieldsOnRelease()
+    lock = _LockThatYieldsOnRelease()
+    levels._lock = lock
     barrier = threading.Barrier(thread_count)
     results = []
 
@@ -374,6 +377,7 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
 
     assert sorted(results) == [logging.DEBUG] * (thread_count - 1) + [logging.WARNING]
     assert _cap_notices(caplog) == [logging.WARNING]
+    assert lock.acquired == thread_count
 
 
 def test_passing_the_cap_warns_once_per_window(caplog):
