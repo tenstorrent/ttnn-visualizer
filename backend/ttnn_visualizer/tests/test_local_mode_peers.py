@@ -170,20 +170,6 @@ def _refusals(caplog, peers):
     return refusals
 
 
-def _notices(caplog, fragment):
-    """Each record whose message contains *fragment*, as its level and message."""
-    return [
-        (record.levelno, record.getMessage())
-        for record in caplog.records
-        if fragment in record.getMessage()
-    ]
-
-
-def _notice_levels(caplog, fragment):
-    """The level of each record whose message contains *fragment*."""
-    return [level for level, _ in _notices(caplog, fragment)]
-
-
 def _app_records(caplog):
     """Each record from the guard's logger, as its level and message."""
     return [
@@ -191,6 +177,20 @@ def _app_records(caplog):
         for record in caplog.records
         if record.name == "ttnn_visualizer.app"
     ]
+
+
+def _notices(caplog, fragment):
+    """Each of the guard's records whose message contains *fragment*."""
+    return [
+        (level, message)
+        for level, message in _app_records(caplog)
+        if fragment in message
+    ]
+
+
+def _notice_levels(caplog, fragment):
+    """The level of each of the guard's records whose message contains *fragment*."""
+    return [level for level, _ in _notices(caplog, fragment)]
 
 
 def _levels_with_clock(warnings_per_window, window_seconds=60.0):
