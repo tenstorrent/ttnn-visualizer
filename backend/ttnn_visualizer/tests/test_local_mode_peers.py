@@ -681,6 +681,27 @@ def test_a_connection_peer_that_is_not_an_address_is_refused(
 
 
 @pytest.mark.parametrize(
+    "second_peer",
+    ["", OSError(errno.ENOTCONN, "not connected")],
+    ids=["unix-socket", "unreadable"],
+)
+def test_peers_that_are_not_addresses_share_one_warning(
+    local_app, client, caplog, second_peer
+):
+    # Each reaches the limiter as None, so after one warning the rest log at debug level.
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for connection_peer in ["", second_peer]:
+            connection = _ConnectionSocket(connection_peer)
+            response = _get_from(client, "127.0.0.1", "/api/up", connection=connection)
+            assert _is_refused(response)
+
+    assert _refusals(caplog, [None]) == [
+        (logging.WARNING, None),
+        (logging.DEBUG, None),
+    ]
+
+
+@pytest.mark.parametrize(
     "peer, status",
     [("192.0.2.10", HTTPStatus.FORBIDDEN), ("127.0.0.1", HTTPStatus.OK)],
     ids=["another-machine", "this-machine"],
