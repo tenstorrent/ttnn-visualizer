@@ -30,6 +30,14 @@ _TIMED_SAMPLES = 5
 _Input = TypeVar("_Input")
 
 
+def beyond_l1_message(core_range: str) -> str:
+    return f"{BEYOND_L1_HEAD}{core_range}{BEYOND_L1_TAIL}"
+
+
+def clash_message(core_range: str) -> str:
+    return f"{CLASH_HEAD}{core_range}{CLASH_TAIL}"
+
+
 def repeated(unit: str, size: int, prefix: str = "") -> str:
     return prefix + unit * (size // len(unit))
 

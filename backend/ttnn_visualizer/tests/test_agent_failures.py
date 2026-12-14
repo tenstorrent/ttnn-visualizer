@@ -28,11 +28,10 @@ from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.allocation_failure_messages import (
     BEYOND_L1_HEAD,
-    BEYOND_L1_TAIL,
-    CLASH_HEAD,
-    CLASH_TAIL,
     CORE_RANGE,
     assert_reads_in_linear_time,
+    beyond_l1_message,
+    clash_message,
     repeated,
 )
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
@@ -74,10 +73,6 @@ _OUT_OF_MEMORY = (
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
 # One of a core range set's ranges, repeated for one longer than a message's cut.
 _LONG_CORE_RANGE_UNIT = "{(x=0,y=0) - (x=7,y=7)}"
-
-
-def _beyond_l1_message(core_range: str) -> str:
-    return f"{BEYOND_L1_HEAD}{core_range}{BEYOND_L1_TAIL}"
 
 
 def _report(
@@ -399,12 +394,12 @@ class TestErrors:
         [
             pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
             pytest.param(
-                f"{BEYOND_L1_HEAD}{CORE_RANGE}{BEYOND_L1_TAIL}",
+                beyond_l1_message(CORE_RANGE),
                 "circular_buffers_beyond_l1",
                 id="circular buffers beyond L1",
             ),
             pytest.param(
-                f"{CLASH_HEAD}{CORE_RANGE}{CLASH_TAIL}",
+                clash_message(CORE_RANGE),
                 "circular_buffers_clash",
                 id="circular buffers clash",
             ),
@@ -433,7 +428,7 @@ class TestErrors:
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", _beyond_l1_message(core_range))],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
         )
 
         error = failures.errors(*report)["errors"][0]
@@ -456,7 +451,7 @@ class TestErrors:
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", _beyond_l1_message(core_range))],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
         )
 
         (listed,) = routes_answer(report, failures.report_allocation_failures)

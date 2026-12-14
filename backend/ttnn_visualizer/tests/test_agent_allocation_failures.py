@@ -27,6 +27,7 @@ from ttnn_visualizer.tests.allocation_failure_messages import (
     CORE_RANGE,
     WORST_CASE_LENGTH,
     assert_reads_in_linear_time,
+    clash_message,
     repeated,
 )
 
@@ -180,10 +181,7 @@ class TestCircularBufferPatterns:
     def test_a_beyond_l1_head_without_a_tail_leaves_a_clash_to_be_found(
         self, separator
     ):
-        message = (
-            f"{BEYOND_L1_HEAD}{CORE_RANGE}{separator}"
-            f"{CLASH_HEAD}{CORE_RANGE}{CLASH_TAIL}"
-        )
+        message = f"{BEYOND_L1_HEAD}{CORE_RANGE}{separator}" + clash_message(CORE_RANGE)
 
         assert _kind_and_groups(message) == _as_the_lazy_patterns_read(message)
         assert parse_allocation_failure(message) == _CLASH_FAILURE
@@ -221,10 +219,7 @@ class TestCircularBufferPatterns:
 
     def test_a_failure_after_a_crafted_run_is_found(self):
         def message_of_size(size: int) -> str:
-            return (
-                repeated(f"{BEYOND_L1_HEAD}x\n", size)
-                + f"{CLASH_HEAD}{CORE_RANGE}{CLASH_TAIL}"
-            )
+            return repeated(f"{BEYOND_L1_HEAD}x\n", size) + clash_message(CORE_RANGE)
 
         message = message_of_size(WORST_CASE_LENGTH)
 
