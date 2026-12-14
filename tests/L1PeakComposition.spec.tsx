@@ -212,6 +212,20 @@ describe('L1PeakComposition', () => {
         expect(within(row).getByText(/^Circular buffer @.+ \(600 B\)$/)).toBeInTheDocument();
     });
 
+    it('lists every top operation the server sends, in its order', () => {
+        const peak = decomposition();
+        const second = decomposition({ operationId: 31, totalBytes: 800 });
+        const third = decomposition({ operationId: 40, totalBytes: 500 });
+        mount({ data: result({ top: [topRow(peak), topRow(second), topRow(third)] }) });
+
+        const [, ...rows] = screen.getAllByRole('row');
+        expect(rows.map((row) => within(row).getByRole('link').getAttribute('href'))).toEqual([
+            '/operations/29',
+            '/operations/31',
+            '/operations/40',
+        ]);
+    });
+
     it('shows a dash for a listed operation with no resident', () => {
         const peak = decomposition();
         mount({ data: result({ top: [{ ...topRow(peak), largestContributor: null }] }) });

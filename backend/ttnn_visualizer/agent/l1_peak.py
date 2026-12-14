@@ -145,11 +145,110 @@ class _Tensor:
     intermediate: bool
 
 
+# Integers below this add to the same double in any order, so a running total of them
+# is the figure the app gets by summing every resident afresh in insertion order.
+_EXACT_LIMIT = 1 << 53
+
+
+class _Totals:
+    """What is resident, summed by kind as nodes apply, so each instant is compared in
+    constant time rather than by summing every resident again.
+
+    Exact only while every size is a whole number and their magnitudes sum below
+    `_EXACT_LIMIT`. A fractional, non-finite or huge size makes the order of additions
+    matter, so while one is resident `exact` is False and the caller sums afresh, as
+    the app does.
+    """
+
+    def __init__(
+        self, operation_id: int, last_use_by_address: Mapping[float, int]
+    ) -> None:
+        self._operation_id = operation_id
+        self._last_use_by_address = last_use_by_address
+        self._by_kind = {kind: 0 for kind in ResidentKind}
+        self._magnitude = 0
+        self._inexact = 0
+
+    def kind(self, address: float, tensor: _Tensor) -> ResidentKind:
+        return _kind(tensor, self._last_use_by_address.get(address), self._operation_id)
+
+    def add(self, kind: ResidentKind, size: float, sign: int) -> None:
+        # A snapshot's size is an int; a graph's is a double.
+        whole_size = isinstance(size, int) or (
+            math.isfinite(size) and size.is_integer()
+        )
+        if whole_size and abs(size) < _EXACT_LIMIT:
+            whole = int(size)
+            self._by_kind[kind] += sign * whole
+            self._magnitude += sign * abs(whole)
+        else:
+            self._inexact += sign
+
+    @property
+    def exact(self) -> bool:
+        return self._inexact == 0 and self._magnitude < _EXACT_LIMIT
+
+    def figures(self) -> Tuple[float, float, float, float]:
+        """Circular buffer, intermediate, persistent and stale bytes, as `_total` adds them."""
+        return (
+            float(self._by_kind[ResidentKind.CIRCULAR_BUFFER]),
+            float(self._by_kind[ResidentKind.INTERMEDIATE_TENSOR]),
+            float(self._by_kind[ResidentKind.PERSISTENT_TENSOR]),
+            float(self._by_kind[ResidentKind.STALE_TENSOR]),
+        )
+
+
 @dataclass
 class _State:
     tensors: Dict[float, _Tensor] = field(default_factory=dict)
     circular_buffers: Dict[float, float] = field(default_factory=dict)
     allocations_seen: Dict[float, int] = field(default_factory=dict)
+    # Kept up to date by the setters below while an operation's nodes apply.
+    totals: Optional[_Totals] = None
+
+    def track(
+        self, operation_id: int, last_use_by_address: Mapping[float, int]
+    ) -> _Totals:
+        totals = _Totals(operation_id, last_use_by_address)
+        for size in self.circular_buffers.values():
+            totals.add(ResidentKind.CIRCULAR_BUFFER, size, 1)
+        for address, tensor in self.tensors.items():
+            totals.add(totals.kind(address, tensor), tensor.bytes, 1)
+        self.totals = totals
+        return totals
+
+    def set_circular_buffer(self, address: float, size: float) -> None:
+        if self.totals is not None:
+            if address in self.circular_buffers:
+                self.totals.add(
+                    ResidentKind.CIRCULAR_BUFFER, self.circular_buffers[address], -1
+                )
+            self.totals.add(ResidentKind.CIRCULAR_BUFFER, size, 1)
+        self.circular_buffers[address] = size
+
+    def clear_circular_buffers(self) -> None:
+        if self.totals is not None:
+            for size in self.circular_buffers.values():
+                self.totals.add(ResidentKind.CIRCULAR_BUFFER, size, -1)
+        self.circular_buffers.clear()
+
+    def set_tensor(self, address: float, tensor: _Tensor) -> None:
+        if self.totals is not None:
+            replaced = self.tensors.get(address)
+            if replaced is not None:
+                self.totals.add(self.totals.kind(address, replaced), replaced.bytes, -1)
+            self.totals.add(self.totals.kind(address, tensor), tensor.bytes, 1)
+        self.tensors[address] = tensor
+
+    def pop_tensor(self, address: float) -> Optional[_Tensor]:
+        tensor = self.tensors.pop(address, None)
+        if tensor is not None and self.totals is not None:
+            self.totals.add(self.totals.kind(address, tensor), tensor.bytes, -1)
+        return tensor
+
+    @property
+    def resident_count(self) -> int:
+        return len(self.circular_buffers) + len(self.tensors)
 
 
 def _apply(
@@ -168,7 +267,7 @@ def _apply(
     if node_type == "circular_buffer_deallocate_all":
         if not state.circular_buffers:
             return False
-        state.circular_buffers.clear()
+        state.clear_circular_buffers()
         return True
 
     if node_type == "circular_buffer_allocate":
@@ -176,7 +275,7 @@ def _apply(
         # A globally allocated CB is a view onto an L1 tensor already counted. #1651
         if _param(params, "globally_allocated") == 1 or address is None:
             return False
-        state.circular_buffers[address] = _param(params, "size")
+        state.set_circular_buffer(address, _param(params, "size"))
         return True
 
     address = _address(params) if _is_l1_node(params) else None
@@ -186,14 +285,17 @@ def _apply(
     if node_type == "buffer_allocate":
         occurrence = state.allocations_seen.get(address, 0) + 1
         state.allocations_seen[address] = occurrence
-        state.tensors[address] = _Tensor(
-            _per_bank_bytes(params, bank_count),
-            (operation_id, address, occurrence) in intermediates,
+        state.set_tensor(
+            address,
+            _Tensor(
+                _per_bank_bytes(params, bank_count),
+                (operation_id, address, occurrence) in intermediates,
+            ),
         )
         return True
 
     if node_type == "buffer_deallocate":
-        return state.tensors.pop(address, None) is not None
+        return state.pop_tensor(address) is not None
 
     return False
 
@@ -288,13 +390,54 @@ def _measure(
         intermediate_tensor_bytes=totals[ResidentKind.INTERMEDIATE_TENSOR],
         persistent_tensor_bytes=totals[ResidentKind.PERSISTENT_TENSOR],
         stale_tensor_bytes=totals[ResidentKind.STALE_TENSOR],
-        precision=(
-            Precision.UPPER_BOUND
-            if len(state.circular_buffers) + len(state.tensors) > 1
-            else Precision.EXACT
-        ),
+        precision=_precision(state.resident_count),
         contributors=contributors,
     )
+
+
+def _precision(resident_count: int) -> Precision:
+    return Precision.UPPER_BOUND if resident_count > 1 else Precision.EXACT
+
+
+@dataclass
+class _Instant:
+    """The tightest instant so far, kept as figures; its residents are rebuilt only
+    if they are needed (`_rebuild`)."""
+
+    node_index: int
+    figures: Tuple[float, float, float, float]
+    total_bytes: float
+    resident_count: int
+
+    def decomposition(self, operation_id: int) -> Decomposition:
+        circular, intermediate, persistent, stale = self.figures
+        return Decomposition(
+            operation_id=operation_id,
+            total_bytes=self.total_bytes,
+            circular_buffer_bytes=circular,
+            intermediate_tensor_bytes=intermediate,
+            persistent_tensor_bytes=persistent,
+            stale_tensor_bytes=stale,
+            precision=_precision(self.resident_count),
+            contributors=[],
+        )
+
+
+def _rebuild(
+    carried_in: Tuple[Dict[float, _Tensor], Dict[float, float]],
+    nodes: Sequence[object],
+    operation_id: int,
+    bank_count: int,
+    intermediates: Set[Tuple[int, float, int]],
+    last_use_by_address: Mapping[float, int],
+) -> Decomposition:
+    """The instant after `nodes`, residents and all, replayed from what the operation
+    carried in. Once per operation, so the replay stays linear in its nodes."""
+    tensors, circular_buffers = carried_in
+    state = _State(dict(tensors), dict(circular_buffers))
+    for node in nodes:
+        _apply(node, state, operation_id, bank_count, intermediates)
+    return _measure(state, operation_id, last_use_by_address)
 
 
 @dataclass
@@ -349,14 +492,29 @@ def build_l1_peak(
             else _intermediates([(operation_id, nodes)])
         )
         state.allocations_seen.clear()
+        carried_in = (dict(state.tensors), dict(state.circular_buffers))
         # Seeded from the state carried in, so a first node that frees is measured too.
         tightest = _measure(state, operation_id, last_use_by_address)
-        for node in nodes:
-            if _apply(node, state, operation_id, banks, intermediates) and (
-                _total_bytes(state, operation_id, last_use_by_address)
-                > tightest.total_bytes
+        tightest_total = tightest.total_bytes
+        # Set while the tightest instant is known only by its figures.
+        pending: Optional[_Instant] = None
+        totals = state.track(operation_id, last_use_by_address)
+        for index, node in enumerate(nodes):
+            if not _apply(node, state, operation_id, banks, intermediates):
+                continue
+            if totals.exact:
+                figures = totals.figures()
+                total = _total(dict(zip(ResidentKind, figures)))
+                if total > tightest_total:
+                    tightest_total = total
+                    pending = _Instant(index, figures, total, state.resident_count)
+            elif (
+                _total_bytes(state, operation_id, last_use_by_address) > tightest_total
             ):
                 tightest = _measure(state, operation_id, last_use_by_address)
+                tightest_total = tightest.total_bytes
+                pending = None
+        state.totals = None
 
         # The snapshot is what survived: the graph under-reports frees (#2025).
         snapshot = snapshot_by_operation_id.get(operation_id)
@@ -381,13 +539,27 @@ def build_l1_peak(
         # A program's circular buffers stop occupying L1 when it stops executing.
         state.circular_buffers.clear()
 
-        best = after if after.total_bytes > tightest.total_bytes else tightest
+        after_is_tighter = after.total_bytes > tightest_total
+        best_total = after.total_bytes if after_is_tighter else tightest_total
+        # Strictly greater, so the peak names the first operation to reach it.
+        is_peak = best_total > 0 and (peak is None or best_total > peak.total_bytes)
+        if after_is_tighter:
+            best = after
+        elif pending is None:
+            best = tightest
+        elif is_peak or keep_contributors or keep_largest_contributor:
+            best = _rebuild(
+                carried_in,
+                nodes[: pending.node_index + 1],
+                operation_id,
+                banks,
+                intermediates,
+                last_use_by_address,
+            )
+        else:
+            best = pending.decomposition(operation_id)
         best.reconciled_away_count = reconciled_here
         by_operation_id[operation_id] = best
-        # Strictly greater, so the peak names the first operation to reach it.
-        is_peak = best.total_bytes > 0 and (
-            peak is None or best.total_bytes > peak.total_bytes
-        )
         if is_peak:
             if peak is not None and not keep_contributors:
                 peak.contributors = (

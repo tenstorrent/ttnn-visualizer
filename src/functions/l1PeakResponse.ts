@@ -16,7 +16,9 @@ import {
 
 /**
  * JSON has no NaN or Infinity, so the server sends either as null. Both read back as NaN: the
- * tab treats any non-finite figure alike, as the client replay's NaN was. #2460
+ * tab treats any non-finite figure alike, as the client replay's NaN was. An infinite figure,
+ * which only a size past the largest double gives, so now prints as NaN where the client
+ * replay printed it as infinite. #2460
  */
 const getFigure = (value: number | null): number => value ?? NaN;
 

@@ -237,4 +237,28 @@ describe('useL1Peak', () => {
         expect(data.operations[0].totalBytes).toBeNaN();
         expect(data.deviceCount).toBe(2);
     });
+
+    // The server replays every graph per request and keeps no cache, so a remount must not ask again.
+    it('serves a remount from the cache rather than replaying again', async () => {
+        answerAs(REMOTE_REPORT.syncedName);
+        const store = createStore();
+        store.set(activeProfilerReportAtom, REMOTE_REPORT);
+        const queryClient = new QueryClient();
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+                <Provider store={store}>{children}</Provider>
+            </QueryClientProvider>
+        );
+        const l1PeakRequests = () =>
+            vi.mocked(axiosInstance.get).mock.calls.filter(([url]) => url === Endpoints.L1_PEAK).length;
+
+        const first = renderHook(() => useL1Peak(), { wrapper });
+        await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+        first.unmount();
+        const second = renderHook(() => useL1Peak(), { wrapper });
+
+        expect(second.result.current.isSuccess).toBe(true);
+        expect(second.result.current.isFetching).toBe(false);
+        expect(l1PeakRequests()).toBe(1);
+    });
 });

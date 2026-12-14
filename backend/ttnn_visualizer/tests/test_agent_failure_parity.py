@@ -1477,6 +1477,41 @@ def test_a_node_that_is_not_an_object_is_skipped():
     assert result.peak is None
 
 
+@pytest.mark.parametrize(
+    "keep",
+    [{}, {"keep_largest_contributor": True}, {"keep_contributors": True}],
+    ids=["peak-only", "largest", "all"],
+)
+def test_an_operation_is_replayed_in_time_linear_in_its_nodes(monkeypatch, keep):
+    """Each instant is compared on running totals, and the tightest one's residents are
+    built once rather than at every rise: `GET /api/l1-peak` replays in the request.
+    #2460 Summing every resident after each node made an operation that ends with n
+    buffers live cost n^2."""
+    measured = []
+    measure = l1_peak._measure
+    monkeypatch.setattr(
+        l1_peak, "_measure", lambda *args: measured.append(1) or measure(*args)
+    )
+    monkeypatch.setattr(
+        l1_peak, "_total_bytes", lambda *_args: pytest.fail("summed afresh")
+    )
+    nodes = [
+        {
+            "node_type": "buffer_allocate",
+            "params": {"address": index * 64, "type": "L1", "max_size_per_bank": 64},
+        }
+        for index in range(500)
+    ]
+
+    result = l1_peak.build_l1_peak([(1, partial(list, nodes))], {}, {}, **keep)
+
+    assert result.peak is not None
+    assert result.peak.total_bytes == 500 * 64
+    assert len(result.peak.contributors) == 500
+    # Seeded, after the snapshot, and the tightest instant rebuilt.
+    assert len(measured) == 3
+
+
 @pytest.mark.parametrize("nodes", [{"node_type": "function_start"}, "Matmul", None, 7])
 def test_a_graph_that_is_not_a_list_names_no_failure(nodes):
     """The app's replay throws on one, so the golden cannot hold it."""

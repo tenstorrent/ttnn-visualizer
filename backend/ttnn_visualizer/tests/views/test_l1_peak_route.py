@@ -96,6 +96,55 @@ def test_every_operation_is_listed_by_id_without_its_residents(client, make_repo
     assert body["unattributable_stale_address_count"] == 0
 
 
+def _tensor(tensor_id: int, address: int) -> str:
+    return (
+        f"INSERT INTO tensors VALUES ({tensor_id}, '[1]', 'BFLOAT16', 'TILE', '', 0, "
+        f"{address}, 1);"
+    )
+
+
+# Operation 1's circular buffer is past the device's L1; it allocates three tensors and
+# the snapshot keeps one, so two are reconciled away. Tensors 1 and 2 both sit at 2000
+# and each has a real consumer, so that address's last use has no one answer.
+_FLAGGED_REPORT = (
+    _device()
+    + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+    + "INSERT INTO operations VALUES (2, 'ttnn.matmul', 1.0);"
+    + "INSERT INTO operations VALUES (3, 'ttnn.relu', 1.0);"
+    + "INSERT INTO captured_graph VALUES (1, '"
+    + _graph(
+        [
+            _cb(1000, 2_000_000),
+            _l1_allocate(2000, 1024),
+            _l1_allocate(5000, 64),
+            _l1_allocate(6000, 64),
+        ]
+    )
+    + "');"
+    + "".join(
+        f"INSERT INTO buffers VALUES ({operation_id}, 0, 2000, 1024, 1, 0);"
+        for operation_id in (1, 2, 3)
+    )
+    + _tensor(1, 2000)
+    + _tensor(2, 2000)
+    + "INSERT INTO output_tensors VALUES (1, 0, 1);"
+    + "INSERT INTO input_tensors VALUES (2, 0, 1);"
+    + "INSERT INTO output_tensors VALUES (2, 0, 2);"
+    + "INSERT INTO input_tensors VALUES (3, 0, 2);"
+)
+
+
+def test_the_report_flags_are_sent_as_the_replay_sets_them(client, make_report):
+    instance_id = make_report(_FLAGGED_REPORT, schema_sql=SCHEMA_V2_1)
+
+    body = _get(client, instance_id).get_json()
+
+    assert body["peak"]["total_bytes"] > _WORKER_L1_SIZE
+    assert body["exceeds_capacity"] is True
+    assert body["reconciled_away_count"] == 2
+    assert body["unattributable_stale_address_count"] == 1
+
+
 def test_each_top_operation_names_its_largest_resident(client, make_report):
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
 
@@ -289,3 +338,17 @@ def test_the_tool_still_reads_an_unreadable_graph_as_empty(graph):
 
     # Operation 3 holds only the tensor that survives into it.
     assert report.result.by_operation_id[3].total_bytes == 1024
+
+
+def test_an_unexpected_error_is_not_passed_off_as_unprocessable(
+    client, make_report, monkeypatch
+):
+    # Only the refusals named above are the report's fault; a bug in the replay is not.
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    def _broken(*_args, **_kwargs):
+        raise ValueError("a bug in the replay")
+
+    monkeypatch.setattr("ttnn_visualizer.views.report_l1_peak", _broken)
+
+    assert _get(client, instance_id).status_code == HTTPStatus.INTERNAL_SERVER_ERROR
