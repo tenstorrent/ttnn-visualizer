@@ -1598,6 +1598,15 @@ KEPT_LOOPBACK_HOSTS = [
     "::ffff:7f00:1",
 ]
 
+# Kept but never really bound: macOS has no 127.0.0.2 by default, and a scope id or
+# IPv4-mapped address depends on the OS, so those stop at the parse step.
+OS_DEPENDENT_HOSTS = {"127.0.0.2", "::1%lo0", "::ffff:127.0.0.1", "::ffff:7f00:1"}
+
+
+def test_every_os_dependent_host_is_a_kept_one():
+    # A misspelt exclusion would exclude nothing, and nothing else would say so.
+    assert OS_DEPENDENT_HOSTS <= set(KEPT_LOOPBACK_HOSTS)
+
 
 def _local_mode_config(monkeypatch, host, port):
     monkeypatch.setenv("SERVER_MODE", "false")
@@ -1657,19 +1666,8 @@ def test_gunicorn_binds_loopback_for_every_host_local_mode_keeps(monkeypatch, ho
     assert bound_port == 8000
 
 
-# Only spellings every supported system binds: macOS has no 127.0.0.2 by default, and a
-# scope id or IPv4-mapped address depends on the OS, so those stop at the parse step.
 @pytest.mark.parametrize(
-    "host",
-    [
-        "localhost",
-        "LOCALHOST",
-        "127.0.0.1",
-        "::1",
-        "0:0::1",
-        "0:0:0:0:0:0:0:1",
-        "0000:0000::1",
-    ],
+    "host", [host for host in KEPT_LOOPBACK_HOSTS if host not in OS_DEPENDENT_HOSTS]
 )
 def test_gunicorn_listens_on_loopback_for_a_kept_host(monkeypatch, host):
     if ":" in host and not _ipv6_loopback_available():
