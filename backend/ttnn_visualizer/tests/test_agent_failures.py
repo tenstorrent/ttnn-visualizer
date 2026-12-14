@@ -73,6 +73,11 @@ _OUT_OF_MEMORY = (
     "largest free block: 300000 B)\nbacktrace:\n --- tt::tt_metal::Allocator::allocate"
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
+# Every circular-buffer kind, with the builder of a message that parses as it.
+_CIRCULAR_BUFFER_MESSAGES = [
+    pytest.param(beyond_l1_message, "circular_buffers_beyond_l1", id="beyond L1"),
+    pytest.param(clash_message, "circular_buffers_clash", id="clash"),
+]
 
 
 def _report(
@@ -393,15 +398,10 @@ class TestErrors:
         ("message", "kind"),
         [
             pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
-            pytest.param(
-                beyond_l1_message(CORE_RANGE),
-                "circular_buffers_beyond_l1",
-                id="circular buffers beyond L1",
-            ),
-            pytest.param(
-                clash_message(CORE_RANGE),
-                "circular_buffers_clash",
-                id="circular buffers clash",
+            *(
+                pytest.param(build(CORE_RANGE), kind, id=f"circular buffers {case.id}")
+                for case in _CIRCULAR_BUFFER_MESSAGES
+                for build, kind in [case.values]
             ),
         ],
     )
@@ -446,15 +446,7 @@ class TestErrors:
         states the value."""
         assert failures.MAX_LISTED_CORE_RANGE_CHARS == 32_768
 
-    @pytest.mark.parametrize(
-        ("message", "kind"),
-        [
-            pytest.param(
-                beyond_l1_message, "circular_buffers_beyond_l1", id="beyond L1"
-            ),
-            pytest.param(clash_message, "circular_buffers_clash", id="clash"),
-        ],
-    )
+    @pytest.mark.parametrize(("message", "kind"), _CIRCULAR_BUFFER_MESSAGES)
     @pytest.mark.parametrize(
         "length",
         [
