@@ -22,6 +22,7 @@ from ttnn_visualizer.agent.allocation_failures import (
 from ttnn_visualizer.tests.allocation_failure_messages import (
     BEYOND_L1_HEAD,
     BEYOND_L1_TAIL,
+    CIRCULAR_BUFFER_MESSAGES,
     CLASH_HEAD,
     CLASH_TAIL,
     CORE_RANGE,
@@ -225,3 +226,12 @@ class TestCircularBufferPatterns:
 
         assert parse_allocation_failure(message) == _CLASH_FAILURE
         assert_reads_in_linear_time(parse_allocation_failure, message_of_size)
+
+
+def test_the_shared_messages_build_every_circular_buffer_kind():
+    """The tests that loop over them would otherwise skip a kind added later."""
+    assert {message.kind for message in CIRCULAR_BUFFER_MESSAGES} == {
+        kind.value
+        for kind in AllocationFailureKind
+        if kind.value.startswith("circular_buffers_")
+    }
