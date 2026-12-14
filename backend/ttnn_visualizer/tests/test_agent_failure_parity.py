@@ -33,7 +33,7 @@ from ttnn_visualizer.models import Buffer, BufferType
 from ttnn_visualizer.tests.allocation_failure_messages import (
     beyond_l1_message,
     clash_message,
-    repeated,
+    core_range_past,
 )
 from ttnn_visualizer.tests.captured_graphs import CORE_RANGE_SET, CapturedGraph
 from ttnn_visualizer.tests.parity_golden import Golden, round_trip
@@ -159,9 +159,9 @@ def _allocation_failure_cases() -> List[Dict]:
 
 def _listed_allocation_failure_cases() -> List[Dict]:
     """Circular-buffer failures as `GET /api/allocation-failures` lists them, with a core
-    range past its cut, which a parse alone never gives. #2195"""
-    unit = "{(x=0,y=0) - (x=7,y=7)}"
-    core_range = repeated(unit, failures.MAX_LISTED_CORE_RANGE_CHARS + len(unit))
+    range past its cut, which a parse alone never gives; tests/failureResponses.spec.ts
+    reads them. #2195"""
+    core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
     cases = []
     for message in (beyond_l1_message(core_range), clash_message(core_range)):
         failure = allocation_failures.parse_allocation_failure(message)

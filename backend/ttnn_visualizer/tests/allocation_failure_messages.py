@@ -19,6 +19,8 @@ CLASH_TAIL = (
     ". L1 buffer allocated at 600256 and static circular buffer region ends at 621824"
 )
 CORE_RANGE = "[(x=0,y=0) - (x=7,y=7)]"
+# One of a core range set's ranges, repeated for a range longer than a cut.
+LONG_CORE_RANGE_UNIT = "{(x=0,y=0) - (x=7,y=7)}"
 
 # Small enough that a read whose cost grows with the square of the length fails each
 # check in two minutes or less, not hours.
@@ -40,6 +42,11 @@ def clash_message(core_range: str) -> str:
 
 def repeated(unit: str, size: int, prefix: str = "") -> str:
     return prefix + unit * (size // len(unit))
+
+
+def core_range_past(limit: int) -> str:
+    """A core range just past a cut at *limit* characters."""
+    return repeated(LONG_CORE_RANGE_UNIT, limit + len(LONG_CORE_RANGE_UNIT))
 
 
 def _sample_seconds(read: Callable[[_Input], object], value: _Input) -> float:

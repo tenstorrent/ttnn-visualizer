@@ -29,9 +29,11 @@ from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.allocation_failure_messages import (
     BEYOND_L1_HEAD,
     CORE_RANGE,
+    LONG_CORE_RANGE_UNIT,
     assert_reads_in_linear_time,
     beyond_l1_message,
     clash_message,
+    core_range_past,
     repeated,
 )
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
@@ -71,8 +73,6 @@ _OUT_OF_MEMORY = (
     "largest free block: 300000 B)\nbacktrace:\n --- tt::tt_metal::Allocator::allocate"
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
-# One of a core range set's ranges, repeated for one longer than a message's cut.
-_LONG_CORE_RANGE_UNIT = "{(x=0,y=0) - (x=7,y=7)}"
 
 
 def _report(
@@ -424,7 +424,7 @@ class TestErrors:
     def test_a_long_core_range_is_cut_by_the_tool_and_listed_whole(self, tmp_path):
         """The tool cuts it like a message; the hosted route sends the app every core
         range a real message can hold whole. #2195"""
-        core_range = _LONG_CORE_RANGE_UNIT * 100
+        core_range = LONG_CORE_RANGE_UNIT * 100
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
@@ -444,10 +444,7 @@ class TestErrors:
     def test_the_route_cuts_a_core_range_only_past_its_bound(self, tmp_path):
         """A crafted core range can be as long as its message, so the route's answer
         stays bounded."""
-        core_range = repeated(
-            _LONG_CORE_RANGE_UNIT,
-            failures.MAX_LISTED_CORE_RANGE_CHARS + len(_LONG_CORE_RANGE_UNIT),
-        )
+        core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
