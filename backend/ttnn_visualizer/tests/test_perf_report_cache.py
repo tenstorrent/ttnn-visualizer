@@ -697,21 +697,33 @@ def test_a_failure_sweep_removes_only_expired_records(cache_directory, monkeypat
 
 
 def test_a_failure_sweep_removes_at_most_its_cap(cache_directory, monkeypatch):
-    """A backlog goes over several sweeps, never in one long pass."""
+    """A backlog goes over several sweeps, never in one long pass, and the cap
+    counts only the records removed: live ones, more than the cap, never hide the
+    expired ones from a sweep."""
     monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", 0.0)
     monkeypatch.setattr(perf_report_cache, "MAX_FAILURE_RECORDS_SWEPT", 2)
-    for index in range(3):
-        _expired_failure(cache_directory, f"expired-{index}")
+    expired = [f"expired-{index}" for index in range(5)]
+    live = [f"live-{index}" for index in range(6)]
+    for key in expired:
+        _expired_failure(cache_directory, key)
+    for key in live:
+        perf_report_cache.write_failure(cache_directory, key, "data_format", "bad")
 
-    monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
-    perf_report_cache.write_failure(cache_directory, "new", "data_format", "bad")
+    def _remaining(keys):
+        return [
+            key
+            for key in keys
+            if perf_report_cache.read_failure(cache_directory, key) is not None
+        ]
 
-    remaining = [
-        index
-        for index in range(3)
-        if perf_report_cache.read_failure(cache_directory, f"expired-{index}")
-    ]
-    assert len(remaining) == 1
+    left = []
+    for _ in range(3):
+        monkeypatch.setattr(perf_report_cache, "_last_failure_sweep", -float("inf"))
+        perf_report_cache.write_failure(cache_directory, "new", "data_format", "bad")
+        left.append(len(_remaining(expired)))
+
+    assert left == [3, 1, 0]
+    assert _remaining(live) == live
 
 
 def _expired_failure(cache_directory, key):

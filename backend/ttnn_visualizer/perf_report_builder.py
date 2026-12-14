@@ -15,7 +15,9 @@ crosses a pipe.
 
 One build runs per key at a time: concurrent requests for it, in this worker or
 another sharing the cache directory, wait for its entry instead of building again.
-One that fails fails them all with its error, through a record beside the entry.
+A child build that fails fails them all with its error, through a record beside
+the entry; an inline one fails fast enough that another worker's waiter builds it
+again.
 """
 
 import argparse
@@ -497,8 +499,8 @@ def _raise_shared_failure(directory: Path, key: str, waiting_since_ns: int) -> N
 
     Workers waiting on that build would each build it again, each waiting through
     the others' retries: with N workers a hung report took N times its deadline to
-    fail, and a CSV that can't be read was read N times. They fail with its error at
-    once instead. A request that arrives after the failure builds afresh, so a
+    fail, and a large CSV that can't be read was read N times. They fail with a
+    child build's error at once instead; an inline build records none. A request that arrives after the failure builds afresh, so a
     transient one isn't repeated.
     """
     record = read_failure(directory, key)

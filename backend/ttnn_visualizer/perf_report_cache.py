@@ -261,6 +261,10 @@ def _sweep_failures(directory: Path) -> None:
                 if swept >= MAX_FAILURE_RECORDS_SWEPT:
                     break
                 if path.name.endswith(FAILURE_SUFFIX):
+                    # Unlocked: a fresh record swapped in between the stat and the
+                    # unlink is lost, and its waiters build again, as they did
+                    # before records. Locking each record's stripe to close that
+                    # microsecond gap would cost every sweep far more.
                     with contextlib.suppress(FileNotFoundError):
                         if path.stat().st_mtime < oldest:
                             os.unlink(path.path)
@@ -762,6 +766,8 @@ def _evict_to_budget(
             entries[key] = (max(used, stat.st_mtime), size + stat.st_size, paths)
             paths.append(path)
         elif now - stat.st_mtime > _sweep_age(path.name):
+            # A failure record replaced since the stat goes too: see
+            # `_sweep_failures`.
             path.unlink(missing_ok=True)
 
     total = incoming_bytes + sum(size for _, size, _ in entries.values())
