@@ -184,6 +184,15 @@ def _notice_levels(caplog, fragment):
     return [level for level, _ in _notices(caplog, fragment)]
 
 
+def _app_records(caplog):
+    """Each record from the guard's logger, as its level and message."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "ttnn_visualizer.app"
+    ]
+
+
 def _levels_with_clock(warnings_per_window, window_seconds=60.0):
     """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
@@ -224,10 +233,10 @@ def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
         response = _get_from(client, "192.0.2.10", f"/api/up%0A{forged}")
 
-    (record,) = [r for r in caplog.records if r.name == "ttnn_visualizer.app"]
+    ((_, message),) = _app_records(caplog)
     assert _is_refused(response)
-    assert "\n" not in record.getMessage()
-    assert f"/api/up\\n{forged}" in record.getMessage()
+    assert "\n" not in message
+    assert f"/api/up\\n{forged}" in message
 
 
 @pytest.mark.parametrize("peer", THIS_MACHINE)
@@ -395,9 +404,9 @@ def test_passing_the_cap_warns_once_per_window_and_counts_the_held_back_between(
     )
     # "d" opens the second window, so the held-back count comes before its cap notice.
     assert [
-        (record.levelno, record.getMessage())
-        for record in caplog.records
-        if record.name == "ttnn_visualizer.app" and record.levelno >= logging.WARNING
+        (level, message)
+        for level, message in _app_records(caplog)
+        if level >= logging.WARNING
     ] == [
         (logging.WARNING, cap_notice),
         (
@@ -453,11 +462,7 @@ def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
             caplog.clear()
             assert _is_refused(_get_from(client, next_peer, "/api/up"))
 
-    logged = [
-        (record.levelno, record.getMessage())
-        for record in caplog.records
-        if record.name == "ttnn_visualizer.app"
-    ]
+    logged = _app_records(caplog)
     assert [level for level, _ in logged] == [logging.WARNING, logging.WARNING]
     held_back, refusal = [message for _, message in logged]
     assert held_back.startswith("Refused 2 more new peers in a")
