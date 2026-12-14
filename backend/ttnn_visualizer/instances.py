@@ -459,7 +459,10 @@ def update_instance(
 def _prebuild_performance_report(performance_path: str) -> None:
     """Start building the newly opened report's first view, so it is ready sooner.
 
-    Never fails the activation: a report that can't be built fails its own request.
+    Never fails opening the report, from the app or from `--performance-path`: a
+    report that can't be built fails its own request. From `--performance-path` it
+    starts in the launcher, before gunicorn; a build the launcher leaves behind still
+    stores its entry (#2649).
     """
     try:
         OpsPerformanceReportQueries.prebuild_linked_view(
@@ -603,6 +606,9 @@ def _report_name(path: Optional[Path]) -> str:
 
 
 def create_instance_from_local_paths(profiler_path, performance_path):
+    """A new instance on report directories, for `--memory-report-path` /
+    `--performance-path` and `POST /instance/local-paths`; starts prebuilding a large
+    performance report's first view."""
     _profiler_path = Path(profiler_path) if profiler_path else None
     _performance_path = Path(performance_path) if performance_path else None
 
@@ -631,4 +637,6 @@ def create_instance_from_local_paths(profiler_path, performance_path):
     )
     db.session.add(instance_data)
     db.session.commit()
+    if instance_data.performance_path:
+        _prebuild_performance_report(instance_data.performance_path)
     return instance_data

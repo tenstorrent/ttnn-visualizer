@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from ttnn_visualizer.app import _create_preloaded_instance, parse_args
+from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
 from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
 from ttnn_visualizer.instances import (
     KEY_MLIR_NAME,
@@ -19,6 +20,7 @@ from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
 )
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 
 ENDPOINT = "/api/instance/local-paths"
 
@@ -42,6 +44,23 @@ def report_dirs(tmp_path):
     (performance / "profile_log_device.csv").touch()
     (performance / "ops_perf_results_2026_08_19_16_47_08.csv").touch()
     return profiler, performance
+
+
+@pytest.fixture
+def prebuilds(monkeypatch):
+    """The performance reports opening an instance started prebuilding (#2649).
+
+    Recorded at `prebuild_linked_view`, not `start_prebuild`: `report_dirs` writes
+    empty CSVs, which the size check alone would turn away.
+    """
+    calls = []
+
+    def _record(performance_path, cache_directory):
+        calls.append((performance_path, cache_directory))
+        return False
+
+    monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _record)
+    return calls
 
 
 def _a_file(tmp_path):
@@ -160,6 +179,18 @@ class TestLocalPaths:
         instance = _instance(client, response.get_json()["instance_id"])
         assert instance["profiler_path"] == f"{profiler.resolve()}/db.sqlite"
 
+    def test_it_prebuilds_the_resolved_performance_report(
+        self, app, client, report_dirs, prebuilds
+    ):
+        _, performance = report_dirs
+        roundabout = performance / ".." / performance.name
+
+        client.post(ENDPOINT, json={"performance_path": str(roundabout)})
+
+        assert prebuilds == [
+            (str(performance.resolve()), performance_report_cache_directory(app.config))
+        ]
+
     @pytest.mark.skipif(
         hasattr(os, "geteuid") and os.geteuid() == 0,
         reason="root reads a directory whatever its mode",
@@ -233,6 +264,49 @@ class TestCreateInstanceFromLocalPaths:
             assert instance.active_report[KEY_PROFILER_NAME] == ""
             assert instance.profiler_path is None
 
+    def test_it_prebuilds_the_performance_report(self, app, report_dirs, prebuilds):
+        _, performance = report_dirs
+
+        with app.app_context():
+            create_instance_from_local_paths(
+                profiler_path=None, performance_path=str(performance)
+            )
+
+        assert prebuilds == [
+            (str(performance), performance_report_cache_directory(app.config))
+        ]
+
+    def test_without_a_performance_path_it_prebuilds_nothing(
+        self, app, report_dirs, prebuilds
+    ):
+        profiler, _ = report_dirs
+
+        with app.app_context():
+            create_instance_from_local_paths(
+                profiler_path=str(profiler), performance_path=None
+            )
+
+        assert prebuilds == []
+
+    def test_a_failed_prebuild_still_creates_the_instance(
+        self, app, report_dirs, monkeypatch, caplog
+    ):
+        def _fail(*args):
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _fail)
+        _, performance = report_dirs
+        before = _instance_count(app)
+
+        with app.app_context():
+            instance = create_instance_from_local_paths(
+                profiler_path=None, performance_path=str(performance)
+            )
+
+        assert instance is not None
+        assert _instance_count(app) == before + 1
+        assert "Could not start prebuilding" in caplog.text
+
     @pytest.mark.parametrize(
         "make_bad", [lambda tmp: tmp / "missing", _a_file], ids=["missing", "a_file"]
     )
@@ -244,7 +318,7 @@ class TestCreateInstanceFromLocalPaths:
         ],
     )
     def test_it_refuses_a_path_that_is_not_a_directory(
-        self, app, tmp_path, make_bad, key, error
+        self, app, tmp_path, prebuilds, make_bad, key, error
     ):
         """`TestCliPreload` pins the exit message the CLI turns each of these into."""
         paths = {"profiler_path": None, "performance_path": None}
@@ -255,6 +329,7 @@ class TestCreateInstanceFromLocalPaths:
             create_instance_from_local_paths(**paths)
 
         assert _instance_count(app) == before
+        assert prebuilds == []
 
 
 class TestCliPreload:
@@ -316,3 +391,15 @@ class TestCliPreload:
 
         assert str(exit_info.value.code) == f"❌ {message}: {missing}"
         assert _instance_count(app) == before
+
+    def test_a_performance_path_prebuilds_before_serving(
+        self, app, report_dirs, prebuilds
+    ):
+        """Or the first Performance page waits on a cold build (#2649)."""
+        _, performance = report_dirs
+
+        _create_preloaded_instance(parse_args(["--performance-path", str(performance)]))
+
+        assert prebuilds == [
+            (str(performance), performance_report_cache_directory(app.config))
+        ]
