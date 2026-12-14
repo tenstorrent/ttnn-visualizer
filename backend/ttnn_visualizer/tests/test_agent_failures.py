@@ -24,6 +24,7 @@ from ttnn_visualizer.agent import (
     linking,
     server,
 )
+from ttnn_visualizer.agent.allocation_failures import AllocationFailureKind
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.allocation_failure_messages import (
@@ -74,8 +75,8 @@ _OUT_OF_MEMORY = (
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
 _CIRCULAR_BUFFER_CASES = [
-    pytest.param(message.build, message.kind, id=message.name)
-    for message in CIRCULAR_BUFFER_MESSAGES
+    pytest.param(builder.build, builder.kind, id=builder.name)
+    for builder in CIRCULAR_BUFFER_MESSAGES
 ]
 
 
@@ -396,16 +397,18 @@ class TestErrors:
     @pytest.mark.parametrize(
         ("message", "kind"),
         [
-            pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
+            pytest.param(
+                _OUT_OF_MEMORY,
+                AllocationFailureKind.BANK_OUT_OF_MEMORY,
+                id="out of memory",
+            ),
             *(
                 pytest.param(
-                    build(CORE_RANGE),
-                    kind,
-                    marks=case.marks,
-                    id=f"circular buffers {case.id}",
+                    builder.build(CORE_RANGE),
+                    builder.kind,
+                    id=f"circular buffers {builder.name}",
                 )
-                for case in _CIRCULAR_BUFFER_CASES
-                for build, kind in [case.values]
+                for builder in CIRCULAR_BUFFER_MESSAGES
             ),
         ],
     )

@@ -2,12 +2,15 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""tt-metal's circular-buffer failures in pieces, and a check that a crafted message is
-read in linear time, for the allocation-failure tests. #2195"""
+"""tt-metal's circular-buffer failures in pieces, a builder for each circular-buffer
+kind, and a check that a crafted message is read in linear time, for the
+allocation-failure tests. #2195"""
 
 import math
 import timeit
 from typing import Callable, NamedTuple, TypeVar
+
+from ttnn_visualizer.agent.allocation_failures import AllocationFailureKind
 
 BEYOND_L1_HEAD = "Statically allocated circular buffers on core range "
 BEYOND_L1_TAIL = " grow to 1600000 B which is beyond max L1 size of 1499136 B"
@@ -44,14 +47,18 @@ class CircularBufferMessage(NamedTuple):
     """A builder of a message that parses as *kind*, and its name in test ids."""
 
     build: Callable[[str], str]
-    kind: str
+    kind: AllocationFailureKind
     name: str
 
 
 # Every circular-buffer kind, with the builder of a message that parses as it.
 CIRCULAR_BUFFER_MESSAGES = [
-    CircularBufferMessage(beyond_l1_message, "circular_buffers_beyond_l1", "beyond L1"),
-    CircularBufferMessage(clash_message, "circular_buffers_clash", "clash"),
+    CircularBufferMessage(
+        beyond_l1_message, AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1, "beyond L1"
+    ),
+    CircularBufferMessage(
+        clash_message, AllocationFailureKind.CIRCULAR_BUFFERS_CLASH, "clash"
+    ),
 ]
 
 

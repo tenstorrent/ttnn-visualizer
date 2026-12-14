@@ -231,8 +231,8 @@ class TestCircularBufferPatterns:
 
 def test_the_shared_messages_build_every_circular_buffer_kind():
     """The tests that loop over them would otherwise skip a kind added later."""
-    assert {message.kind for message in CIRCULAR_BUFFER_MESSAGES} == {
-        kind.value
+    assert {builder.kind for builder in CIRCULAR_BUFFER_MESSAGES} == {
+        kind
         for kind in AllocationFailureKind
-        if kind.value.startswith("circular_buffers_")
+        if kind.name.startswith("CIRCULAR_BUFFERS_")
     }

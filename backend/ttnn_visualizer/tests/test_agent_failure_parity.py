@@ -162,9 +162,9 @@ def _listed_allocation_failure_cases() -> List[Dict]:
     never gives; tests/failureResponses.spec.ts reads them. #2195"""
     core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
     cases = []
-    for message in CIRCULAR_BUFFER_MESSAGES:
+    for builder in CIRCULAR_BUFFER_MESSAGES:
         failure = allocation_failures.parse_allocation_failure(
-            message.build(core_range)
+            builder.build(core_range)
         )
         assert failure is not None
         cases.append({"failure": _camel_keys(failures.listed_failure(failure))})
