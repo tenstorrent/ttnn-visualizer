@@ -2,7 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""The error bodies every route and the local-mode guard send."""
+"""The shared JSON error body `error_payload` builds and `error_response` sends."""
 
 from http import HTTPStatus
 
