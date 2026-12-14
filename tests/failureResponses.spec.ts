@@ -55,7 +55,7 @@ describe('toAllocationFailureDetail', () => {
     });
 });
 
-// A cut core range as `report_allocation_failures` sends one: its first characters, with the whole one's length.
+// A cut core range in the shape the route sends: its first characters, with the whole one's length.
 const CUT_CORE_RANGE = '{(x=0,y=0) - (x=7,y=7)}'.repeat(100).slice(0, 1000);
 
 const getCutCoreRangeEntry = (failure: AllocationFailureResponseEntry['failure']): AllocationFailureResponseEntry => ({
