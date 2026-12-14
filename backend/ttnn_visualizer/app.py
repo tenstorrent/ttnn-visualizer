@@ -348,10 +348,13 @@ class _RefusalLogLevels:
             threading.Lock() if lock is None else lock
         )
 
-    def level_for(self, peer: Optional[str]) -> int:
-        """Remember *peer* and give its refusal's level, warning once past the cap.
+    def note_refusal(self, peer: Optional[str]) -> int:
+        """Remember *peer*, count it if new, log any notice due, and return its level.
 
-        The first new peer of a window also warns how many the last window held back.
+        A new peer counts against the current window, or opens the next once it ends,
+        warning of any the last one held back; the first past the cap warns that
+        refusals log at debug level until the window ends. Returns the level to log the
+        refusal at: a warning for a new peer within the cap, debug otherwise.
         """
         if not self._recent_peers.is_new(peer):
             return logging.DEBUG
@@ -411,7 +414,7 @@ def _refuse_other_machines(app: flask.Flask) -> None:
 
         # %r escapes control characters, so a crafted path can't forge a log line.
         logger.log(
-            refusal_log_levels.level_for(peer),
+            refusal_log_levels.note_refusal(peer),
             "Refused %r %r from %r: %s. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),

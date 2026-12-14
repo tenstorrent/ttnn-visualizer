@@ -340,12 +340,12 @@ def test_the_log_helpers_count_only_the_guards_logger(caplog):
 def test_the_warning_cap_resets_each_window():
     levels, now = _levels_with_clock(warnings_per_window=2)
 
-    first_window = [levels.level_for(peer) for peer in ["a", "b", "c"]]
+    first_window = [levels.note_refusal(peer) for peer in ["a", "b", "c"]]
     now[0] = 59.9
-    first_window.append(levels.level_for("d"))
+    first_window.append(levels.note_refusal("d"))
     now[0] = 60.0
     # A peer's repeat refusal doesn't count against the cap.
-    second_window = [levels.level_for(peer) for peer in ["e", "e", "f", "g"]]
+    second_window = [levels.note_refusal(peer) for peer in ["e", "e", "f", "g"]]
 
     warning, debug = logging.WARNING, logging.DEBUG
     assert first_window == [warning, warning, debug, debug]
@@ -356,9 +356,9 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
     levels, _ = _levels_with_clock(warnings_per_window=2)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
-        within_cap = [levels.level_for(peer) for peer in ["a", "b"]]
+        within_cap = [levels.note_refusal(peer) for peer in ["a", "b"]]
         notices_within_cap = _notices(caplog, CAP_NOTICE)
-        past_cap = levels.level_for("c")
+        past_cap = levels.note_refusal("c")
 
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
@@ -393,7 +393,7 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
 
     def refuse(peer):
         barrier.wait(timeout=10)
-        results.append(levels.level_for(peer))
+        results.append(levels.note_refusal(peer))
 
     threads = [
         threading.Thread(target=refuse, args=(f"peer-{n}",))
@@ -417,10 +417,10 @@ def test_passing_the_cap_warns_once_per_window_and_counts_the_held_back_between(
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b", "c"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
         now[0] = 60.0
         for peer in ["d", "e", "f"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
 
     cap_notice = (
         "Refused 1 new peers within 60 s; further refusals log at debug level "
@@ -447,14 +447,14 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b", "c"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
         now[0] = 60.0
         # Only a new peer rolls the window over, and the second window holds none back.
-        levels.level_for("b")
+        levels.note_refusal("b")
         now[0] = 75.0
-        levels.level_for("d")
+        levels.note_refusal("d")
         now[0] = 140.0
-        levels.level_for("e")
+        levels.note_refusal("e")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -499,7 +499,7 @@ def test_a_fractional_window_is_logged_as_given(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
 
     assert _notices(caplog, CAP_NOTICE) == [
         (
@@ -515,9 +515,9 @@ def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
         now[0] = 0.5
-        levels.level_for("c")
+        levels.note_refusal("c")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -533,9 +533,9 @@ def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.level_for(peer)
+            levels.note_refusal(peer)
         now[0] = 60.3
-        levels.level_for("c")
+        levels.note_refusal("c")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -549,11 +549,11 @@ def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
     levels, now = _levels_with_clock(warnings_per_window=1)
 
-    first_window = [levels.level_for(peer) for peer in ["a", "b"]]
+    first_window = [levels.note_refusal(peer) for peer in ["a", "b"]]
     now[0] = 60.0
     # "b" was remembered when the cap held its warning back, so it stays a repeat.
     assert first_window == [logging.WARNING, logging.DEBUG]
-    assert levels.level_for("b") == logging.DEBUG
+    assert levels.note_refusal("b") == logging.DEBUG
 
 
 def test_recent_peers_forgets_the_least_recently_seen():
