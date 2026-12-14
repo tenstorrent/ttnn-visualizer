@@ -480,6 +480,12 @@ def _failure_by_operation_id(
     }
 
 
+def listed_failure(failure: Dict[str, object]) -> Dict[str, object]:
+    """`failure` as `report_allocation_failures` lists it; the parity golden builds its
+    listed failures through it too, so a change here changes the golden."""
+    return _shown_failure(failure, MAX_LISTED_CORE_RANGE_CHARS)
+
+
 def report_allocation_failures(
     queries: DatabaseQueries, scope: RankScope
 ) -> List[Dict[str, object]]:
@@ -510,7 +516,7 @@ def report_allocation_failures(
             {
                 "operation_id": operation.operation_id,
                 "operation_name": operation.name,
-                "failure": _shown_failure(failure, MAX_LISTED_CORE_RANGE_CHARS),
+                "failure": listed_failure(failure),
                 "failed_device_operations": failed_device_operation_names(
                     _graph_for(graphs, operation)
                 ),
@@ -1286,6 +1292,7 @@ __all__ = [
     "errors",
     "l1_peak",
     "late_deallocations",
+    "listed_failure",
     "operation_failure_fields",
     "read_call_sites",
     "report_allocation_failures",

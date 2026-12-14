@@ -158,16 +158,15 @@ def _allocation_failure_cases() -> List[Dict]:
 
 
 def _listed_allocation_failure_cases() -> List[Dict]:
-    """Circular-buffer failures as `GET /api/allocation-failures` lists them, with a core
-    range past its cut, which a parse alone never gives; tests/failureResponses.spec.ts
-    reads them. #2195"""
+    """Circular-buffer failures as `GET /api/allocation-failures` lists them, through the
+    route's own `listed_failure`, with a core range past its cut, which a parse alone
+    never gives; tests/failureResponses.spec.ts reads them. #2195"""
     core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
     cases = []
     for message in (beyond_l1_message(core_range), clash_message(core_range)):
         failure = allocation_failures.parse_allocation_failure(message)
         assert failure is not None
-        listed = failures._shown_failure(failure, failures.MAX_LISTED_CORE_RANGE_CHARS)
-        cases.append({"failure": _camel_keys(listed)})
+        cases.append({"failure": _camel_keys(failures.listed_failure(failure))})
     return cases
 
 
