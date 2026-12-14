@@ -159,17 +159,6 @@ def _is_refused(response):
     )
 
 
-def _refusals(caplog, peers):
-    """Each refusal logged, as its level and whichever of *peers* its message names."""
-    refusals = []
-    for record in caplog.records:
-        message = record.getMessage()
-        if OTHER_MACHINE_REFUSAL in message:
-            named = [peer for peer in peers if repr(peer) in message]
-            refusals.append((record.levelno, *named))
-    return refusals
-
-
 def _app_records(caplog):
     """Each record from the guard's logger, as its level and message."""
     return [
@@ -191,6 +180,14 @@ def _notices(caplog, fragment):
 def _notice_levels(caplog, fragment):
     """The level of each of the guard's records whose message contains *fragment*."""
     return [level for level, _ in _notices(caplog, fragment)]
+
+
+def _refusals(caplog, peers):
+    """Each refusal the guard logged, as its level and whichever of *peers* it names."""
+    return [
+        (level, *[peer for peer in peers if repr(peer) in message])
+        for level, message in _notices(caplog, OTHER_MACHINE_REFUSAL)
+    ]
 
 
 def _levels_with_clock(warnings_per_window, window_seconds=60.0):
@@ -310,6 +307,17 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
         (logging.WARNING, peer) for peer in peers[:cap]
     ] + [(logging.DEBUG, peer) for peer in peers[cap:]]
     assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
+
+
+def test_the_log_helpers_count_only_the_guards_logger(caplog):
+    other = logging.getLogger("other")
+    with caplog.at_level(logging.DEBUG):
+        other.warning("Refused 20 new peers within 60 s; %s", CAP_NOTICE)
+        other.warning("Refused 'GET' '/' from '192.0.2.10': %s", OTHER_MACHINE_REFUSAL)
+
+    assert [record.name for record in caplog.records] == ["other", "other"]
+    assert _notices(caplog, CAP_NOTICE) == []
+    assert _refusals(caplog, ["192.0.2.10"]) == []
 
 
 def test_the_warning_cap_resets_each_window():
