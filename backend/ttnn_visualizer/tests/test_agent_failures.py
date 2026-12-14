@@ -33,6 +33,7 @@ from ttnn_visualizer.tests.allocation_failure_messages import (
     CLASH_TAIL,
     CORE_RANGE,
     assert_reads_in_linear_time,
+    repeated,
 )
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
 from ttnn_visualizer.tests.memory_report_db import load_memory_report, routes_answer
@@ -422,10 +423,7 @@ class TestErrors:
     def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
         """By the tool and the hosted route alike, which read the whole message."""
         core_range = "{(x=0,y=0) - (x=7,y=7)}" * 100
-        message = (
-            f"Statically allocated circular buffers on core range {core_range} grow to "
-            "1600000 B which is beyond max L1 size of 1499136 B"
-        )
+        message = f"{BEYOND_L1_HEAD}{core_range}{BEYOND_L1_TAIL}"
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
@@ -1133,7 +1131,7 @@ class TestHowTheDatabaseIsRead:
         be read in linear time. #2195"""
 
         def report_of_size(size: int) -> Tuple[ReportRegistry, str]:
-            crafted = BEYOND_L1_HEAD * (size // len(BEYOND_L1_HEAD))
+            crafted = repeated(BEYOND_L1_HEAD, size)
             directory = tmp_path / str(size)
             directory.mkdir()
             return _report(

@@ -61,8 +61,13 @@ info:
 Statically allocated circular buffers in program 166 clash with L1 buffers on core range [(x=0,y=0) - (x=4,y=7)]. L1 buffer allocated at 600256 and static circular buffer region ends at 621824
 ${BACKTRACE}`;
 
-const CIRCULAR_BUFFERS_BEYOND_L1 =
-    'Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] grow to 1600000 B which is beyond max L1 size of 1499136 B';
+const BEYOND_L1_HEAD = 'Statically allocated circular buffers on core range ';
+const BEYOND_L1_TAIL = ' grow to 1600000 B which is beyond max L1 size of 1499136 B';
+const CLASH_HEAD = 'Statically allocated circular buffers in program 166 clash with L1 buffers on core range ';
+const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer region ends at 621824';
+const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
+
+const CIRCULAR_BUFFERS_BEYOND_L1 = `${BEYOND_L1_HEAD}${CORE_RANGE}${BEYOND_L1_TAIL}`;
 
 // The error as the API nests it under its operation, without the operation's id or name.
 const operationError = (message: string, errorType = 'RuntimeError'): Pick<Operation, 'id' | 'name' | 'error'> => ({
@@ -179,12 +184,6 @@ describe('parseAllocationFailure', () => {
         expect(parseAllocationFailure({ id: 240, name: 'ttnn.conv2d', error: null })).toBeNull();
     });
 });
-
-const BEYOND_L1_HEAD = 'Statically allocated circular buffers on core range ';
-const BEYOND_L1_TAIL = ' grow to 1600000 B which is beyond max L1 size of 1499136 B';
-const CLASH_HEAD = 'Statically allocated circular buffers in program 166 clash with L1 buffers on core range ';
-const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer region ends at 621824';
-const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
 
 // The patterns the core-range search replaced, the reference on messages short enough for their quadratic cost.
 const LAZY_PATTERNS: [AllocationFailureKind, RegExp][] = [
