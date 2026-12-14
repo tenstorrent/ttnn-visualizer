@@ -79,17 +79,17 @@ def test_every_operation_is_listed_by_id_without_its_residents(client, make_repo
 
     assert response.status_code == HTTPStatus.OK
     body = response.get_json()
-    assert [entry["operationId"] for entry in body["operations"]] == [1, 2]
-    assert [entry["totalBytes"] for entry in body["operations"]] == [5120, 1536]
+    assert [entry["operation_id"] for entry in body["operations"]] == [1, 2]
+    assert [entry["total_bytes"] for entry in body["operations"]] == [5120, 1536]
     assert all("contributors" not in entry for entry in body["operations"])
-    assert body["peak"]["operationId"] == 1
-    assert body["peak"]["totalBytes"] == 5120
+    assert body["peak"]["operation_id"] == 1
+    assert body["peak"]["total_bytes"] == 5120
     assert "contributors" not in body["peak"]
-    assert body["capacityBytes"] == _WORKER_L1_SIZE
-    assert body["exceedsCapacity"] is False
-    assert body["deviceCount"] == 1
-    assert body["reconciledAwayCount"] == 0
-    assert body["unattributableStaleAddressCount"] == 0
+    assert body["capacity_bytes"] == _WORKER_L1_SIZE
+    assert body["exceeds_capacity"] is False
+    assert body["device_count"] == 1
+    assert body["reconciled_away_count"] == 0
+    assert body["unattributable_stale_address_count"] == 0
 
 
 def test_each_top_operation_names_its_largest_resident(client, make_report):
@@ -97,18 +97,18 @@ def test_each_top_operation_names_its_largest_resident(client, make_report):
 
     top = _get(client, instance_id).get_json()["top"]
 
-    assert [row["operationId"] for row in top] == [1, 2]
-    assert [row["name"] for row in top] == ["ttnn.add", "ttnn.matmul"]
-    assert top[0]["alsoAt"] == []
-    assert top[0]["largestContributor"] == {
+    assert [row["operation_id"] for row in top] == [1, 2]
+    assert [row["operation_name"] for row in top] == ["ttnn.add", "ttnn.matmul"]
+    assert top[0]["also_at"] == []
+    assert top[0]["largest_contributor"] == {
         "address": 1000,
         "bytes": 4096,
         "kind": "circular-buffer",
-        "lastUsedByOperationId": None,
+        "last_used_by_operation_id": None,
     }
     # Not the peak, so only `keep_largest_contributor` keeps this one.
-    assert top[1]["largestContributor"]["address"] == 2000
-    assert top[1]["largestContributor"]["bytes"] == 1024
+    assert top[1]["largest_contributor"]["address"] == 2000
+    assert top[1]["largest_contributor"]["bytes"] == 1024
 
 
 def test_at_most_ten_operations_are_top(client, make_report):
@@ -123,7 +123,7 @@ def test_at_most_ten_operations_are_top(client, make_report):
     body = _get(client, instance_id).get_json()
 
     assert len(body["operations"]) == 12
-    assert [row["operationId"] for row in body["top"]] == list(range(12, 2, -1))
+    assert [row["operation_id"] for row in body["top"]] == list(range(12, 2, -1))
 
 
 def test_identical_compositions_are_one_top_row(client, make_report):
@@ -137,8 +137,8 @@ def test_identical_compositions_are_one_top_row(client, make_report):
 
     [row] = _get(client, instance_id).get_json()["top"]
 
-    assert row["operationId"] == 1
-    assert row["alsoAt"] == [2, 3]
+    assert row["operation_id"] == 1
+    assert row["also_at"] == [2, 3]
 
 
 def test_a_report_with_no_l1_activity_has_no_peak(client, make_report):
@@ -150,15 +150,43 @@ def test_a_report_with_no_l1_activity_has_no_peak(client, make_report):
     body = _get(client, instance_id).get_json()
 
     assert body["peak"] is None
-    assert body["operations"][0]["totalBytes"] == 0
+    assert body["operations"][0]["total_bytes"] == 0
     # Ranked as `getTopL1PeakOperations` ranks it; the tab shows no table without a peak.
     [row] = body["top"]
     assert row == {
         **body["operations"][0],
-        "name": "ttnn.add",
-        "alsoAt": [],
-        "largestContributor": None,
+        "operation_name": "ttnn.add",
+        "also_at": [],
+        "largest_contributor": None,
     }
+
+
+def test_a_non_finite_figure_is_null_and_ranks_last(client, make_report):
+    # Two survivors of opposite infinite size carry into operation 4, which opens on
+    # their NaN sum. A NaN instant never beats another, so only a carried-in one lands.
+    instance_id = make_report(
+        _REPORT
+        + "INSERT INTO operations VALUES (3, 'ttnn.relu', 1.0);"
+        + "INSERT INTO operations VALUES (4, 'ttnn.exp', 1.0);"
+        + "INSERT INTO captured_graph VALUES (3, '[]');"
+        + "INSERT INTO captured_graph VALUES (4, '[]');"
+        + "INSERT INTO buffers VALUES (3, 0, 3000, 9e999, 1, 0);"
+        + "INSERT INTO buffers VALUES (3, 0, 4000, -9e999, 1, 0);",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    # Strict JSON: a NaN literal would fail to parse here.
+    body = json.loads(response.get_data(as_text=True), parse_constant=_refuse)
+    [nan_entry] = [e for e in body["operations"] if e["operation_id"] == 4]
+    assert nan_entry["total_bytes"] is None
+    assert body["top"][-1]["operation_id"] == 4
+    assert body["top"][-1]["total_bytes"] is None
+
+
+def _refuse(constant: str):
+    raise AssertionError(f"non-strict JSON constant {constant}")
 
 
 def test_a_report_without_a_devices_row_is_unprocessable(client, make_report):
@@ -169,13 +197,13 @@ def test_a_report_without_a_devices_row_is_unprocessable(client, make_report):
     response = _get(client, instance_id)
 
     assert response.status_code == 422
-    assert "no devices row" in response.get_data(as_text=True)
+    assert "no devices row" in response.get_json()["error"]
 
 
 def test_more_than_one_device_is_counted(client, make_report):
     instance_id = make_report(_REPORT + _device(1), schema_sql=SCHEMA_V2_1)
 
-    assert _get(client, instance_id).get_json()["deviceCount"] == 2
+    assert _get(client, instance_id).get_json()["device_count"] == 2
 
 
 @pytest.mark.parametrize("rank", ["abc", "-1"])
@@ -197,7 +225,7 @@ def test_a_rank_the_report_does_not_hold_is_refused(client, make_report):
     response = _get(client, instance_id, rank="5")
 
     assert response.status_code == 400
-    assert "no rank 5" in response.get_data(as_text=True)
+    assert "no rank 5" in response.get_json()["error"]
 
 
 def test_a_held_rank_is_read(client, make_report):
@@ -206,7 +234,10 @@ def test_a_held_rank_is_read(client, make_report):
     response = _get(client, instance_id, rank="1")
 
     assert response.status_code == HTTPStatus.OK
-    assert [entry["operationId"] for entry in response.get_json()["operations"]] == [1]
+    body = response.get_json()
+    assert [entry["operation_id"] for entry in body["operations"]] == [1]
+    assert body["device_count"] == 1
+    assert body["capacity_bytes"] == _WORKER_L1_SIZE
 
 
 def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatch):
@@ -216,4 +247,4 @@ def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatc
     response = _get(client, instance_id)
 
     assert response.status_code == 422
-    assert "replay" in response.get_data(as_text=True)
+    assert "replay" in response.get_json()["error"]

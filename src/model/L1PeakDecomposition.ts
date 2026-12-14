@@ -117,6 +117,43 @@ export interface L1PeakResponse {
     deviceCount: number;
 }
 
+/** One operation's figures on the wire: the agent tool's names, and null for a non-finite figure. */
+export interface L1PeakTotalsPayload {
+    operation_id: number;
+    total_bytes: number | null;
+    circular_buffer_bytes: number | null;
+    intermediate_tensor_bytes: number | null;
+    persistent_tensor_bytes: number | null;
+    stale_tensor_bytes: number | null;
+    precision: L1PeakPrecision;
+    reconciled_away_count: number;
+}
+
+export interface L1PeakResidentPayload {
+    address: number | null;
+    bytes: number | null;
+    kind: L1ResidentKind;
+    last_used_by_operation_id: number | null;
+}
+
+export interface L1PeakTopRowPayload extends L1PeakTotalsPayload {
+    operation_name: string | null;
+    also_at: number[];
+    largest_contributor: L1PeakResidentPayload | null;
+}
+
+/** `GET /api/l1-peak`'s body, which `toL1PeakResponse` reads as an `L1PeakResponse`. #2460 */
+export interface L1PeakResponsePayload {
+    operations: L1PeakTotalsPayload[];
+    top: L1PeakTopRowPayload[];
+    peak: L1PeakTotalsPayload | null;
+    capacity_bytes: number | null;
+    exceeds_capacity: boolean;
+    reconciled_away_count: number;
+    unattributable_stale_address_count: number;
+    device_count: number;
+}
+
 export interface L1PeakDecompositionState {
     status: L1PeakStatus;
     data: L1PeakResponse | null;

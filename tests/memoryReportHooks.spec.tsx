@@ -52,6 +52,7 @@ import Endpoints from '../src/definitions/Endpoints';
 import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { isReportChangedError } from '../src/functions/memoryReportRequest';
 import { BufferType } from '../src/model/BufferType';
+import { L1PeakResponse } from '../src/model/L1PeakDecomposition';
 
 vi.mock('../src/libs/axiosInstance', () => ({
     default: {
@@ -87,11 +88,11 @@ const BODIES: Record<string, unknown> = {
         operations: [],
         top: [],
         peak: null,
-        capacityBytes: null,
-        exceedsCapacity: false,
-        reconciledAwayCount: 0,
-        unattributableStaleAddressCount: 0,
-        deviceCount: 1,
+        capacity_bytes: null,
+        exceeds_capacity: false,
+        reconciled_away_count: 0,
+        unattributable_stale_address_count: 0,
+        device_count: 1,
     },
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
     [Endpoints.MESH_DESCRIPTOR]: { chips: {} },
@@ -202,5 +203,38 @@ describe('useOperationSummaries given a paged answer', () => {
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    });
+});
+
+// The route sends the agent's snake_case, null for a non-finite figure; the tab reads camelCase and NaN.
+describe('useL1Peak', () => {
+    it('caches the answer as the app reads it', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: {
+                ...(BODIES[Endpoints.L1_PEAK] as object),
+                operations: [
+                    {
+                        operation_id: 7,
+                        total_bytes: null,
+                        circular_buffer_bytes: 0,
+                        intermediate_tensor_bytes: 0,
+                        persistent_tensor_bytes: 0,
+                        stale_tensor_bytes: 0,
+                        precision: 'exact',
+                        reconciled_away_count: 0,
+                    },
+                ],
+                device_count: 2,
+            },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+        });
+        const queryClient = renderForRemoteReport(() => useL1Peak());
+        const queryKey = [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path];
+
+        await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('success'));
+        const data = queryClient.getQueryData<L1PeakResponse>(queryKey)!;
+        expect(data.operations[0].operationId).toBe(7);
+        expect(data.operations[0].totalBytes).toBeNaN();
+        expect(data.deviceCount).toBe(2);
     });
 });

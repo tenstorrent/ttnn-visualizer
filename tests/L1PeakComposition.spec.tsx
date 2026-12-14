@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -203,6 +203,21 @@ describe('L1PeakComposition', () => {
         mount({});
 
         expect(screen.getByRole('link', { name: /29 ttnn\.conv2d/ })).toHaveAttribute('href', '/operations/29');
+    });
+
+    it("names each listed operation's largest resident by kind, address and size", () => {
+        mount({});
+
+        const [, row] = screen.getAllByRole('row');
+        expect(within(row).getByText(/^Circular buffer @.+ \(600 B\)$/)).toBeInTheDocument();
+    });
+
+    it('shows a dash for a listed operation with no resident', () => {
+        const peak = decomposition();
+        mount({ data: result({ top: [{ ...topRow(peak), largestContributor: null }] }) });
+
+        const [, row] = screen.getAllByRole('row');
+        expect(within(row).getAllByRole('cell').at(-1)).toHaveTextContent(/^—$/);
     });
 
     it('says the stale figure is a floor when addresses could not be attributed', () => {

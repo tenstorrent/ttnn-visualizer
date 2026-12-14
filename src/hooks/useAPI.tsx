@@ -65,7 +65,7 @@ import {
 } from '../functions/performanceReportQueryKey';
 import { OperationHardwareCounters } from '../model/HardwareCounters';
 import { L1PressureResult } from '../model/L1Pressure';
-import { L1PeakResponse } from '../model/L1PeakDecomposition';
+import { L1PeakResponse, L1PeakResponsePayload } from '../model/L1PeakDecomposition';
 import { toL1PeakResponse } from '../functions/l1PeakResponse';
 import { buildL1PressureResult } from '../functions/l1Pressure';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
@@ -870,7 +870,7 @@ export const useDramFallbackMap = (enabled: boolean) => {
 };
 
 const fetchL1Peak = async (reportId: string | null): Promise<L1PeakResponse> =>
-    toL1PeakResponse(await fetchMemoryReportData<L1PeakResponse>(Endpoints.L1_PEAK, reportId));
+    toL1PeakResponse(await fetchMemoryReportData<L1PeakResponsePayload>(Endpoints.L1_PEAK, reportId));
 
 /**
  * @description The active memory report's L1 peak, decomposed per operation. The server replays

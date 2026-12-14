@@ -28,11 +28,13 @@ from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
     L1PeakReport,
     NoDevicesError,
+    l1_peak_resident,
+    l1_peak_totals,
     report_allocation_failures,
     report_dram_fallbacks,
     report_l1_peak,
 )
-from ttnn_visualizer.agent.l1_peak import Decomposition, Resident, top_compositions
+from ttnn_visualizer.agent.l1_peak import top_compositions
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -820,61 +822,40 @@ def dram_fallbacks_list(instance: Instance):
         return Response(orjson.dumps(fallbacks), mimetype="application/json")
 
 
-# The Peak composition tab's "Top operations" table. #2460
+# The Peak composition tab's "Tightest operations" table. #2460
 L1_PEAK_TOP_OPERATION_COUNT = 10
 
 
-def _l1_peak_totals(entry: Decomposition) -> Dict[str, object]:
-    return {
-        "operationId": entry.operation_id,
-        "totalBytes": entry.total_bytes,
-        "circularBufferBytes": entry.circular_buffer_bytes,
-        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
-        "persistentTensorBytes": entry.persistent_tensor_bytes,
-        "staleTensorBytes": entry.stale_tensor_bytes,
-        "precision": entry.precision.value,
-        "reconciledAwayCount": entry.reconciled_away_count,
-    }
-
-
-def _l1_peak_contributor(resident: Resident) -> Dict[str, object]:
-    return {
-        "address": resident.address,
-        "bytes": resident.bytes,
-        "kind": resident.kind.value,
-        "lastUsedByOperationId": resident.last_used_by_operation_id,
-    }
-
-
 def _l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
-    """What the Peak composition tab draws, in the app's own field names: every
-    operation's totals for the chart, and the top operations' with the largest resident
-    of each. A non-finite figure is sent as null, as `orjson` writes NaN."""
+    """What the Peak composition tab draws, in the tool's field names, as the other
+    #2460 routes send the agent's: every operation's totals for the chart, and the top
+    operations' with the largest resident of each. `also_at` is uncapped, as the app's
+    was. A non-finite figure is null."""
     result = report.result
     entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
     return {
-        "operations": [_l1_peak_totals(entry) for entry in entries],
+        "operations": [l1_peak_totals(entry) for entry in entries],
         "top": [
             {
-                **_l1_peak_totals(entry),
-                "name": report.names.get(entry.operation_id),
-                "alsoAt": also_at,
-                "largestContributor": (
-                    _l1_peak_contributor(entry.contributors[0])
+                **l1_peak_totals(entry),
+                "operation_name": report.names.get(entry.operation_id),
+                "also_at": also_at,
+                "largest_contributor": (
+                    l1_peak_resident(entry.contributors[0])
                     if entry.contributors
                     else None
                 ),
             }
             for entry, also_at in top_compositions(entries, L1_PEAK_TOP_OPERATION_COUNT)
         ],
-        "peak": None if result.peak is None else _l1_peak_totals(result.peak),
-        "capacityBytes": result.capacity_bytes,
-        "exceedsCapacity": result.exceeds_capacity,
-        "reconciledAwayCount": result.reconciled_away_count,
-        "unattributableStaleAddressCount": (
+        "peak": None if result.peak is None else l1_peak_totals(result.peak),
+        "capacity_bytes": result.capacity_bytes,
+        "exceeds_capacity": result.exceeds_capacity,
+        "reconciled_away_count": result.reconciled_away_count,
+        "unattributable_stale_address_count": (
             report.lifetimes.unattributable_stale_address_count
         ),
-        "deviceCount": report.device_count,
+        "device_count": report.device_count,
     }
 
 

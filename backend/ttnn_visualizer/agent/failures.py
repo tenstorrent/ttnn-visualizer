@@ -595,10 +595,10 @@ def _whole(value: object) -> object:
     return value
 
 
-def _decomposition(
-    entry: peak_replay.Decomposition, contributors: bool
-) -> Dict[str, object]:
-    shown: Dict[str, object] = {
+def l1_peak_totals(entry: peak_replay.Decomposition) -> Dict[str, object]:
+    """One operation's figures, without its residents: the tool's and `GET /api/l1-peak`'s
+    shape (#2460). A non-finite figure is None."""
+    return {
         "operation_id": entry.operation_id,
         "total_bytes": _whole(entry.total_bytes),
         "circular_buffer_bytes": _whole(entry.circular_buffer_bytes),
@@ -608,14 +608,25 @@ def _decomposition(
         "precision": entry.precision.value,
         "reconciled_away_count": entry.reconciled_away_count,
     }
+
+
+def l1_peak_resident(resident: peak_replay.Resident) -> Dict[str, object]:
+    """One resident, in the tool's and `GET /api/l1-peak`'s shape (#2460)."""
+    return {
+        "address": _whole(resident.address),
+        "bytes": _whole(resident.bytes),
+        "kind": resident.kind.value,
+        "last_used_by_operation_id": resident.last_used_by_operation_id,
+    }
+
+
+def _decomposition(
+    entry: peak_replay.Decomposition, contributors: bool
+) -> Dict[str, object]:
+    shown = l1_peak_totals(entry)
     if contributors:
         shown["contributors"] = [
-            {
-                "address": _whole(resident.address),
-                "bytes": _whole(resident.bytes),
-                "kind": resident.kind.value,
-                "last_used_by_operation_id": resident.last_used_by_operation_id,
-            }
+            l1_peak_resident(resident)
             for resident in entry.contributors[:MAX_PEAK_CONTRIBUTORS]
         ]
         shown["contributor_count"] = len(entry.contributors)

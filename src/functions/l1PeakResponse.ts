@@ -2,34 +2,55 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { L1PeakContributor, L1PeakOperationTotals, L1PeakResponse } from '../model/L1PeakDecomposition';
+import {
+    L1PeakContributor,
+    L1PeakOperationTotals,
+    L1PeakResidentPayload,
+    L1PeakResponse,
+    L1PeakResponsePayload,
+    L1PeakTotalsPayload,
+} from '../model/L1PeakDecomposition';
 
-/** JSON has no NaN, so the server sends a non-finite figure as null; the client replay produced NaN there. */
-const figure = (value: number | null): number => value ?? NaN;
+// The route serves the agent's port, whose answer is snake_case. These restate it as the app's
+// model, as `failureResponses.ts` does for the other #2460 routes.
 
-const toTotals = (entry: L1PeakOperationTotals): L1PeakOperationTotals => ({
-    ...entry,
-    totalBytes: figure(entry.totalBytes),
-    circularBufferBytes: figure(entry.circularBufferBytes),
-    intermediateTensorBytes: figure(entry.intermediateTensorBytes),
-    persistentTensorBytes: figure(entry.persistentTensorBytes),
-    staleTensorBytes: figure(entry.staleTensorBytes),
+/**
+ * JSON has no NaN or Infinity, so the server sends either as null. Both read back as NaN: the
+ * tab treats any non-finite figure alike, as the client replay's NaN was. #2460
+ */
+const getFigure = (value: number | null): number => value ?? NaN;
+
+const toTotals = (entry: L1PeakTotalsPayload): L1PeakOperationTotals => ({
+    operationId: entry.operation_id,
+    totalBytes: getFigure(entry.total_bytes),
+    circularBufferBytes: getFigure(entry.circular_buffer_bytes),
+    intermediateTensorBytes: getFigure(entry.intermediate_tensor_bytes),
+    persistentTensorBytes: getFigure(entry.persistent_tensor_bytes),
+    staleTensorBytes: getFigure(entry.stale_tensor_bytes),
+    precision: entry.precision,
+    reconciledAwayCount: entry.reconciled_away_count,
 });
 
-const toContributor = (contributor: L1PeakContributor): L1PeakContributor => ({
-    ...contributor,
-    address: figure(contributor.address),
-    bytes: figure(contributor.bytes),
+const toContributor = (resident: L1PeakResidentPayload): L1PeakContributor => ({
+    address: getFigure(resident.address),
+    bytes: getFigure(resident.bytes),
+    kind: resident.kind,
+    lastUsedByOperationId: resident.last_used_by_operation_id,
 });
 
-/** `GET /api/l1-peak`'s answer with each null figure read back as the NaN the client replay gave. #2460 */
-export const toL1PeakResponse = (response: L1PeakResponse): L1PeakResponse => ({
-    ...response,
-    operations: response.operations.map(toTotals),
-    top: response.top.map((row) => ({
-        ...row,
+/** `GET /api/l1-peak`'s body as the app's model, each null figure read back as NaN. #2460 */
+export const toL1PeakResponse = (payload: L1PeakResponsePayload): L1PeakResponse => ({
+    operations: payload.operations.map(toTotals),
+    top: payload.top.map((row) => ({
         ...toTotals(row),
-        largestContributor: row.largestContributor && toContributor(row.largestContributor),
+        name: row.operation_name,
+        alsoAt: row.also_at,
+        largestContributor: row.largest_contributor && toContributor(row.largest_contributor),
     })),
-    peak: response.peak && toTotals(response.peak),
+    peak: payload.peak && toTotals(payload.peak),
+    capacityBytes: payload.capacity_bytes,
+    exceedsCapacity: payload.exceeds_capacity,
+    reconciledAwayCount: payload.reconciled_away_count,
+    unattributableStaleAddressCount: payload.unattributable_stale_address_count,
+    deviceCount: payload.device_count,
 });

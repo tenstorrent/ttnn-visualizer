@@ -340,25 +340,13 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
     )
 
 
-def _l1_peak_totals(entry: l1_peak.Decomposition) -> Dict[str, object]:
-    return {
-        "operationId": entry.operation_id,
-        "totalBytes": entry.total_bytes,
-        "circularBufferBytes": entry.circular_buffer_bytes,
-        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
-        "persistentTensorBytes": entry.persistent_tensor_bytes,
-        "staleTensorBytes": entry.stale_tensor_bytes,
-        "precision": entry.precision.value,
-        "reconciledAwayCount": entry.reconciled_away_count,
-    }
-
-
 def test_the_l1_peak_route_answers_as_the_app_did_from_the_full_list(
     client, instance_id
 ):
     """`GET /api/l1-peak` serves what `useL1PeakDecomposition` and `L1PeakComposition`
     computed from `/api/operations` before #2460: every operation kept every resident
-    there, and the table read each top operation's first."""
+    there, and the table read each top operation's first. The figures are built as the
+    agent's tool builds them; the client maps the names to camelCase."""
     operations = _fetch_operations(client, instance_id)
     devices = _fetch_devices(client, instance_id)
     names = {operation["id"]: operation["name"] for operation in operations}
@@ -375,21 +363,14 @@ def test_the_l1_peak_route_answers_as_the_app_did_from_the_full_list(
 
     served = _get(client, instance_id, "/api/l1-peak")
 
-    assert served["operations"] == [_l1_peak_totals(entry) for entry in entries]
+    assert served["operations"] == [failures.l1_peak_totals(entry) for entry in entries]
     assert served["top"] == [
         {
-            **_l1_peak_totals(entry),
-            "name": names[entry.operation_id],
-            "alsoAt": also_at,
-            "largestContributor": (
-                {
-                    "address": entry.contributors[0].address,
-                    "bytes": entry.contributors[0].bytes,
-                    "kind": entry.contributors[0].kind.value,
-                    "lastUsedByOperationId": (
-                        entry.contributors[0].last_used_by_operation_id
-                    ),
-                }
+            **failures.l1_peak_totals(entry),
+            "operation_name": names[entry.operation_id],
+            "also_at": also_at,
+            "largest_contributor": (
+                failures.l1_peak_resident(entry.contributors[0])
                 if entry.contributors
                 else None
             ),
@@ -397,17 +378,17 @@ def test_the_l1_peak_route_answers_as_the_app_did_from_the_full_list(
         for entry, also_at in l1_peak.top_compositions(entries, 10)
     ]
     assert result.peak is not None
-    assert served["peak"] == _l1_peak_totals(result.peak)
-    assert served["capacityBytes"] == result.capacity_bytes
-    assert served["exceedsCapacity"] == result.exceeds_capacity
-    assert served["reconciledAwayCount"] == result.reconciled_away_count
+    assert served["peak"] == failures.l1_peak_totals(result.peak)
+    assert served["capacity_bytes"] == result.capacity_bytes
+    assert served["exceeds_capacity"] == result.exceeds_capacity
+    assert served["reconciled_away_count"] == result.reconciled_away_count
     assert (
-        served["unattributableStaleAddressCount"]
+        served["unattributable_stale_address_count"]
         == lifetimes.unattributable_stale_address_count
     )
-    assert served["deviceCount"] == len(devices)
+    assert served["device_count"] == len(devices)
     # Else the largest-resident selection would agree vacuously.
-    assert sum(row["largestContributor"] is not None for row in served["top"]) > 1
+    assert sum(row["largest_contributor"] is not None for row in served["top"]) > 1
 
 
 def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(

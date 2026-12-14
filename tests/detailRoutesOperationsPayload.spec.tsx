@@ -115,11 +115,11 @@ const serveReport = () =>
                 operations: [],
                 top: [],
                 peak: null,
-                capacityBytes: null,
-                exceedsCapacity: false,
-                reconciledAwayCount: 0,
-                unattributableStaleAddressCount: 0,
-                deviceCount: 1,
+                capacity_bytes: null,
+                exceeds_capacity: false,
+                reconciled_away_count: 0,
+                unattributable_stale_address_count: 0,
+                device_count: 1,
             });
         }
 
