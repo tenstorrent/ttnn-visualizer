@@ -656,6 +656,28 @@ class NoDevicesError(ValueError):
     """A report without a devices row: no bank count or L1 size to replay against."""
 
 
+class UnreadableReplayGraphError(ValueError):
+    """An operation's captured graph is not a JSON list of nodes, so the replay would
+    leave out whatever it allocated."""
+
+
+def _readable_graph_for(
+    graphs: Dict[Tuple[int, int], str], operation: Operation
+) -> List[object]:
+    """`_graph_for`, refusing an unreadable graph rather than reading it as empty, as
+    the app's replay threw on one."""
+    raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
+    if not raw:
+        return []
+    try:
+        return parse_graph(raw)
+    except UnreadableGraphError as error:
+        raise UnreadableReplayGraphError(
+            f"operation {operation.operation_id}'s captured graph is unreadable "
+            f"({error}), so the replay would leave out what it allocated"
+        ) from None
+
+
 @dataclass
 class L1PeakReport:
     result: peak_replay.L1PeakResult
@@ -668,12 +690,20 @@ class L1PeakReport:
 
 
 def report_l1_peak(
-    queries: DatabaseQueries, scope: RankScope, keep_largest_contributor: bool = False
+    queries: DatabaseQueries,
+    scope: RankScope,
+    keep_largest_contributor: bool = False,
+    refuse_unreadable_graphs: bool = False,
 ) -> L1PeakReport:
     """The replay, the address lifetimes it read, and the device it was judged against.
 
     `keep_largest_contributor` is `build_l1_peak`'s: each operation keeps its largest
-    resident, for `GET /api/l1-peak`. The tool's cached replay leaves it off."""
+    resident, for `GET /api/l1-peak`. The tool's cached replay leaves it off.
+
+    `refuse_unreadable_graphs` raises `UnreadableReplayGraphError` for a graph that is
+    not a JSON list, for `GET /api/l1-peak`, where the tool reads one as empty and says
+    nothing of it: a figure without that operation's allocations must not reach the
+    tab as a measurement."""
     devices = scoped_devices(queries, scope)
     if not devices:
         raise NoDevicesError(
@@ -715,7 +745,14 @@ def report_l1_peak(
             snapshot.setdefault(buffer.operation_id, []).append(buffer)
     result = peak_replay.build_l1_peak(
         [
-            (operation.operation_id, partial(_graph_for, graphs, operation))
+            (
+                operation.operation_id,
+                partial(
+                    (_readable_graph_for if refuse_unreadable_graphs else _graph_for),
+                    graphs,
+                    operation,
+                ),
+            )
             for operation in report.operations
         ],
         snapshot,

@@ -28,6 +28,7 @@ from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
     L1PeakReport,
     NoDevicesError,
+    UnreadableReplayGraphError,
     l1_peak_resident,
     l1_peak_totals,
     report_allocation_failures,
@@ -869,7 +870,9 @@ def l1_peak_decomposition(instance: Instance):
     `buildL1PeakDecomposition`, with each operation's largest resident kept for the
     top operations. It lets the Peak composition tab draw without downloading every
     operation's captured graph from `GET /operations`. A report without a devices row
-    has no bank count or L1 size to replay against, and is refused with a 422.
+    has no bank count or L1 size to replay against, and is refused with a 422, as is
+    one with a captured graph that is not a JSON list, which the app's replay threw on
+    and the tool reads as empty.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
@@ -877,8 +880,14 @@ def l1_peak_decomposition(instance: Instance):
         if scope is None:
             return rejected
         try:
-            report = report_l1_peak(db, scope, keep_largest_contributor=True)
-        except (GraphTooLargeError, NoDevicesError) as error:
+            report = report_l1_peak(
+                db, scope, keep_largest_contributor=True, refuse_unreadable_graphs=True
+            )
+        except (
+            GraphTooLargeError,
+            NoDevicesError,
+            UnreadableReplayGraphError,
+        ) as error:
             return response_unprocessable_entity(str(error))
         return Response(
             orjson.dumps(_l1_peak_response(report)), mimetype="application/json"

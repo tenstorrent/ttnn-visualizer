@@ -8,15 +8,19 @@ port's replay so it need not download ``GET /api/operations``. #2460
 
 That it answers as the app did from the full list is pinned by
 ``test_agent_failure_adapter_parity.py``. These pin the route's own edges: its shape,
-the largest resident per top operation, an empty report, a missing devices row, the
-rank and the graph guard.
+the largest resident per top operation, an empty report, a missing devices row, an
+unreadable graph, the rank and the graph guard.
 """
 
 import json
+import sqlite3
 from http import HTTPStatus
 from typing import Dict, List
 
 import pytest
+from ttnn_visualizer.agent import failures
+from ttnn_visualizer.agent.operations import rank_scope
+from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.views.test_operation_summaries import (
     _RANKED_REPORT,
@@ -248,3 +252,40 @@ def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatc
 
     assert response.status_code == 422
     assert "replay" in response.get_json()["error"]
+
+
+_UNREADABLE_GRAPHS = {"malformed-json": "[{not json", "not-a-list": '{"nodes": []}'}
+
+
+@pytest.mark.parametrize("graph", _UNREADABLE_GRAPHS.values(), ids=_UNREADABLE_GRAPHS)
+def test_an_unreadable_graph_is_unprocessable(client, make_report, graph):
+    # The app's replay threw on one; reading it as empty would leave out what operation
+    # 3 allocated and still draw the rest as a measurement.
+    instance_id = make_report(
+        _REPORT
+        + "INSERT INTO operations VALUES (3, 'ttnn.relu', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (3, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "operation 3's captured graph is unreadable" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("graph", _UNREADABLE_GRAPHS.values(), ids=_UNREADABLE_GRAPHS)
+def test_the_tool_still_reads_an_unreadable_graph_as_empty(graph):
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(
+        SCHEMA_V2_1
+        + _REPORT
+        + "INSERT INTO operations VALUES (3, 'ttnn.relu', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (3, '{graph}');"
+    )
+    queries = DatabaseQueries(connection=connection)
+
+    report = failures.report_l1_peak(queries, rank_scope(queries, None))
+
+    # Operation 3 holds only the tensor that survives into it.
+    assert report.result.by_operation_id[3].total_bytes == 1024
