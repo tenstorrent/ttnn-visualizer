@@ -6,10 +6,12 @@
 
 import json
 import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from ttnn_visualizer import app as app_module
 from ttnn_visualizer.app import (
     _create_preloaded_instance,
     _prebuild_preloaded_report,
@@ -26,6 +28,7 @@ from ttnn_visualizer.instances import (
 )
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.settings import Config
 
 ENDPOINT = "/api/instance/local-paths"
 PERFORMANCE_CSV_NAME = "ops_perf_results_2026_08_19_16_47_08.csv"
@@ -478,3 +481,86 @@ class TestPrebuildPreloadedReport:
         )
 
         assert prebuilds == []
+
+
+class TestMainStartsThePrebuild:
+    """Where `main()` starts the CLI prebuild: past the port check and migrations,
+    just before serving, so a launch refused at the port check builds nothing (#2649).
+
+    Every collaborator that binds, migrates, records or serves is stubbed, so only
+    `main()`'s own order runs.
+    """
+
+    @pytest.fixture
+    def steps(self, monkeypatch, tmp_path, report_dirs):
+        steps = []
+        _, performance = report_dirs
+        # A fresh `Config`, built from this environment; the variables `main()` and
+        # its CLI overrides write are set here so monkeypatch restores them.
+        monkeypatch.setattr(Config, "_instance", None)
+        for name, value in {
+            "FLASK_ENV": "production",
+            "SERVER_MODE": "false",
+            "HOST": "localhost",
+            "PORT": "8000",
+            "APP_DATA_DIRECTORY": str(tmp_path / "app"),
+            "REPORT_DATA_DIRECTORY": str(tmp_path / "reports"),
+            "LAUNCH_BROWSER_ON_START": "false",
+        }.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            sys, "argv", ["ttnn-visualizer", "--performance-path", str(performance)]
+        )
+
+        def _step(name):
+            return lambda *args, **kwargs: steps.append(name)
+
+        monkeypatch.setattr(
+            app_module, "_create_preloaded_instance", lambda args: "instance"
+        )
+        monkeypatch.setattr(app_module, "check_socket_bind", lambda *a: (True, None))
+        monkeypatch.setattr(app_module, "run_alembic_migrations", _step("migrate"))
+        monkeypatch.setattr(app_module, "_prebuild_preloaded_report", _step("prebuild"))
+        monkeypatch.setattr(app_module, "_record_launch", lambda config: None)
+        monkeypatch.setattr(app_module, "_serve", _step("serve"))
+        return steps
+
+    def test_a_serving_launch_prebuilds_after_migrating(self, steps):
+        app_module.main()
+
+        assert steps == ["migrate", "prebuild", "serve"]
+
+    def test_a_launch_refused_at_the_port_check_prebuilds_nothing(
+        self, steps, monkeypatch
+    ):
+        monkeypatch.setattr(
+            app_module, "check_socket_bind", lambda *a: (False, "in use")
+        )
+
+        with pytest.raises(SystemExit) as exit_info:
+            app_module.main()
+
+        assert exit_info.value.code == 1
+        assert steps == []
+
+
+class TestServeStopsPrebuilds:
+    """A build the launcher started would outlive it: its child stops itself only at
+    its deadline (#2649)."""
+
+    @pytest.fixture
+    def cancelled(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(app_module, "cancel_prebuilds", lambda: calls.append(1))
+        return calls
+
+    def test_when_gunicorn_ends(self, cancelled):
+        app_module._serve([sys.executable, "-c", "pass"], None)
+
+        assert cancelled == [1]
+
+    def test_when_gunicorn_fails_to_boot(self, cancelled):
+        with pytest.raises(SystemExit):
+            app_module._serve([sys.executable, "-c", "raise SystemExit(3)"], None)
+
+        assert cancelled == [1]

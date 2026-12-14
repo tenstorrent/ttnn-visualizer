@@ -53,6 +53,7 @@ from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
     prebuild_performance_report,
 )
+from ttnn_visualizer.perf_report_builder import cancel_prebuilds
 from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.settings import (
     Config,
@@ -707,11 +708,13 @@ def display_mode_info_without_db(config):
 
 
 def _serve(gunicorn_args: list[str], exporter: Optional[UsageMetricsExporter]) -> None:
-    """Run gunicorn to completion, stopping the exporter however it ends.
+    """Run gunicorn to completion, stopping the exporter and any prebuild however it
+    ends.
 
     Split out of ``main()`` so the stop on a failed or interrupted server is testable.
     Under ``--daemon`` gunicorn detaches and this returns at once, so the exporter's
-    final push happens at launch too.
+    final push happens at launch too. A prebuild this launcher started (#2649) is
+    stopped too, as when gunicorn fails to boot; its child would run on otherwise.
     """
     try:
         result = subprocess.run(gunicorn_args)
@@ -720,6 +723,7 @@ def _serve(gunicorn_args: list[str], exporter: Optional[UsageMetricsExporter]) -
     except KeyboardInterrupt:
         print("\nServer stopped by user (Ctrl+C)")
     finally:
+        cancel_prebuilds()
         if exporter is not None:
             exporter.stop()
 
@@ -872,12 +876,14 @@ def _create_preloaded_instance(args: argparse.Namespace) -> Optional[str]:
 def _prebuild_preloaded_report(args: argparse.Namespace, config) -> None:
     """Start building the `--performance-path` report's first view (#2649).
 
-    Called once the launch is past every early exit, so a launch that never serves
-    leaves no build behind. The build runs in this launcher, whose thread lives while
-    gunicorn runs; its stripe lock makes a worker's request wait for the entry rather
-    than build it again. Under `--daemon` this launcher exits at once, dropping that
-    lock while its build's child runs on, so there it is left to the first request.
-    A worker can't stop this build for its slot, as it can its own prebuilds.
+    Called past the port check and migrations, so a launch refused there starts no
+    build, and `_serve` stops it however gunicorn ends. The build runs in this
+    launcher, whose thread lives while gunicorn runs; its stripe lock makes a worker's
+    request wait for the entry rather than build it again. Under `--daemon` this
+    launcher exits at once, dropping that lock while its build's child runs on, so
+    there it is left to the first request. A worker can't stop this build for its
+    slot, as it can its own prebuilds; nor does anything stop it if this launcher alone
+    is killed, as by a SIGTERM to it rather than its process group.
     """
     if not args.performance_path or args.daemon:
         return

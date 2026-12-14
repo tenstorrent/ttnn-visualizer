@@ -613,8 +613,8 @@ def create_instance_from_local_paths(profiler_path, performance_path, prebuild=T
     """A new instance on report directories; with `prebuild`, starts building a large
     performance report's first view.
 
-    The launcher passes `prebuild=False` and starts it itself once it knows it will
-    serve: a build started here would outlive a launch that then exits (#2649).
+    The launcher passes `prebuild=False` and starts it itself once past its port
+    check: a build started here would outlive a launch refused there (#2649).
     """
     _profiler_path = Path(profiler_path) if profiler_path else None
     _performance_path = Path(performance_path) if performance_path else None
