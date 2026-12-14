@@ -67,7 +67,7 @@ reverse proxy, arrives from loopback and is served, unless the server rewrites t
 address (`REMOTE_ADDR`) from a header, as uvicorn does by default for a proxy on `127.0.0.1`
 (`FORWARDED_ALLOW_IPS`); the request is then judged by the client the header names. A proxy
 that reaches the server over a unix socket instead (`gunicorn -b unix:/path`) gets a 403 on
-every request, because a unix socket reports no address
+every request, because a unix socket reports no IP address
 ([#2678](https://github.com/tenstorrent/ttnn-visualizer/issues/2678)). When working directly
 with the TT-Metal home directory, the remote sync and upload features are disabled, and you
 can see the reports generated on that machine only.
