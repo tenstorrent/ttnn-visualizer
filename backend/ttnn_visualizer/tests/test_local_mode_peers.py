@@ -190,7 +190,7 @@ def _refusals(caplog, peers):
     ]
 
 
-def _levels_with_clock(warnings_per_window, window_seconds=60.0):
+def _levels_with_clock(warnings_per_window, window_seconds=60.0, lock=None):
     """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
     levels = _RefusalLogLevels(
@@ -198,6 +198,7 @@ def _levels_with_clock(warnings_per_window, window_seconds=60.0):
         warnings_per_window=warnings_per_window,
         window_seconds=window_seconds,
         clock=lambda: now[0],
+        lock=lock,
     )
     return levels, now
 
@@ -385,9 +386,8 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
     # gthread workers refuse on several threads. Yielding on release lets another
     # thread count in between, so a count read after the lock would be wrong.
     thread_count = 32
-    levels, _ = _levels_with_clock(warnings_per_window=1)
     lock = _LockThatYieldsOnRelease()
-    levels._lock = lock
+    levels, _ = _levels_with_clock(warnings_per_window=1, lock=lock)
     barrier = threading.Barrier(thread_count)
     results = []
 

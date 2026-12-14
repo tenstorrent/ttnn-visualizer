@@ -14,6 +14,7 @@ import threading
 import time
 import webbrowser
 from collections import OrderedDict
+from contextlib import AbstractContextManager
 from http import HTTPStatus
 from os import environ
 from pathlib import Path
@@ -325,6 +326,8 @@ class _RefusalLogLevels:
     """The level each refusal logs at: a warning for a peer's first, within a cap.
 
     A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+
+    *lock* guards the window and its count; it is a new ``threading.Lock`` unless given.
     """
 
     def __init__(
@@ -333,6 +336,7 @@ class _RefusalLogLevels:
         warnings_per_window: int,
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
+        lock: Optional[AbstractContextManager[Any]] = None,
     ) -> None:
         self._recent_peers = _RecentPeers(peers_remembered)
         self._warnings_per_window = warnings_per_window
@@ -340,7 +344,9 @@ class _RefusalLogLevels:
         self._clock = clock
         self._window_ends = float("-inf")
         self._first_refusals = 0
-        self._lock = threading.Lock()
+        self._lock: AbstractContextManager[Any] = (
+            threading.Lock() if lock is None else lock
+        )
 
     def level_for(self, peer: Optional[str]) -> int:
         """Remember *peer* and give its refusal's level, warning once past the cap.
