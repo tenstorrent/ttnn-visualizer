@@ -11,6 +11,7 @@ and no socket in the environ; ``gunicorn.socket`` is added where gunicorn's is m
 """
 
 import errno
+import functools
 import logging
 import shutil
 import socket
@@ -28,6 +29,7 @@ from gunicorn.http.wsgi import create as gunicorn_wsgi_environ
 from ttnn_visualizer.app import (
     OTHER_MACHINE_REFUSAL,
     OTHER_MACHINE_REMEDY,
+    REFUSAL_WARNING_WINDOW_SECONDS,
     REFUSAL_WARNINGS_PER_WINDOW,
     _RecentPeers,
     _RefusalLogLevels,
@@ -428,6 +430,39 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
             "refusals logged at debug level",
         )
     ]
+
+
+def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
+    monkeypatch, caplog
+):
+    # create_app builds the guard's levels itself, so the fake clock goes in before it.
+    now = [0.0]
+    monkeypatch.setattr(
+        "ttnn_visualizer.app._RefusalLogLevels",
+        functools.partial(_RefusalLogLevels, clock=lambda: now[0]),
+    )
+    flood = [f"2001:db8::{n:x}" for n in range(1, REFUSAL_WARNINGS_PER_WINDOW + 3)]
+    next_peer = "192.0.2.10"
+
+    with _pure_wsgi_local_app() as app:
+        client = app.test_client()
+        with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+            for peer in flood:
+                assert _is_refused(_get_from(client, peer, "/api/up"))
+            now[0] = REFUSAL_WARNING_WINDOW_SECONDS
+            caplog.clear()
+            assert _is_refused(_get_from(client, next_peer, "/api/up"))
+
+    logged = [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "ttnn_visualizer.app"
+    ]
+    assert [level for level, _ in logged] == [logging.WARNING, logging.WARNING]
+    held_back, refusal = [message for _, message in logged]
+    assert held_back.startswith("Refused 2 more new peers in a")
+    assert "window that ended 0.0 s ago;" in held_back
+    assert refusal.startswith(f"Refused 'GET' '/api/up' from {next_peer!r}:")
 
 
 def test_a_fractional_window_is_logged_as_given(caplog):
