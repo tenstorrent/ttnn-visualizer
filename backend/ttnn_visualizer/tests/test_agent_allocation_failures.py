@@ -7,7 +7,8 @@ reach. #2195
 
 The golden holds the port to the app on messages tt-metal writes. These hold that a
 crafted message parses in linear time, and that the circular-buffer patterns, rewritten
-for it, find what the lazy regexes they replace found.
+for it, find what the lazy regexes they replace found. One more holds the shared test
+messages to every circular-buffer kind the parse can return.
 """
 
 import random
