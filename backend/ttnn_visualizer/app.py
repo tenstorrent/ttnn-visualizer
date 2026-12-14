@@ -49,7 +49,11 @@ from ttnn_visualizer.exceptions import (
     ReportNotLoadedException,
     response_forbidden,
 )
-from ttnn_visualizer.instances import create_instance_from_local_paths
+from ttnn_visualizer.instances import (
+    create_instance_from_local_paths,
+    prebuild_performance_report,
+)
+from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.settings import (
     Config,
     DefaultConfig,
@@ -855,6 +859,7 @@ def _create_preloaded_instance(args: argparse.Namespace) -> Optional[str]:
             session = create_instance_from_local_paths(
                 profiler_path=args.memory_report_path,
                 performance_path=args.performance_path,
+                prebuild=False,
             )
         except InvalidReportPath:
             sys.exit(f"❌ Invalid memory report path: {args.memory_report_path}")
@@ -862,6 +867,23 @@ def _create_preloaded_instance(args: argparse.Namespace) -> Optional[str]:
             sys.exit(f"❌ Invalid performance path: {args.performance_path}")
 
         return session.instance_id
+
+
+def _prebuild_preloaded_report(args: argparse.Namespace, config) -> None:
+    """Start building the `--performance-path` report's first view (#2649).
+
+    Called once the launch is past every early exit, so a launch that never serves
+    leaves no build behind. The build runs in this launcher, whose thread lives while
+    gunicorn runs; its stripe lock makes a worker's request wait for the entry rather
+    than build it again. Under `--daemon` this launcher exits at once, dropping that
+    lock while its build's child runs on, so there it is left to the first request.
+    A worker can't stop this build for its slot, as it can its own prebuilds.
+    """
+    if not args.performance_path or args.daemon:
+        return
+    prebuild_performance_report(
+        args.performance_path, performance_report_cache_directory(config.to_dict())
+    )
 
 
 def main():
@@ -976,6 +998,8 @@ def main():
     # Upgrade the app database before binding workers (idempotent; workers also
     # upgrade via create_app when using multi-worker mode).
     run_alembic_migrations(config.SQLALCHEMY_DATABASE_URI)
+
+    _prebuild_preloaded_report(args, config)
 
     # Deliberately last: every exit above (an invalid report path, a port already in
     # use) ends a launch that never served a request, and counting those would
