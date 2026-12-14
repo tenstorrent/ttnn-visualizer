@@ -19,7 +19,7 @@ from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import (
@@ -361,6 +361,14 @@ MAX_KEPT_ZONE_INTERVALS = 4_000_000
 
 # Whether each CSV ran with sum profiling, one bool per file the counters route reads.
 MAX_CACHED_SUM_PROFILING_FACTS = 64
+
+# Signposts a report range is checked against before building, one read per CSV and
+# tracing mode, so a refusal or a hit costs no read.
+MAX_CACHED_SIGNPOST_READS = 16
+
+# How a report with no signposts keys and builds any range: tt-perf-report ignores the
+# names, so one stands for all. Still a range, so the report says it was ignored. #2620
+IGNORED_SIGNPOST_RANGE: Tuple[str, None] = ("(ignored)", None)
 
 # Ceiling on distinct `DEVICE ID`s in a performance CSV. Two tt-perf-report passes
 # cost rows x devices: `merge_device_rows` walks every device for each op it
@@ -2454,9 +2462,11 @@ class OpsPerformanceReportQueries:
         A degraded report is served with no key and never stored, and a build that
         raises stores nothing. The frame is not decoded here, so a damaged entry
         surfaces in `decoded_report`. #2333
+
+        A signpost range is checked first; see `_range_checked_options`.
         """
         source = cls.report_source(instance)
-        options = cls._report_options(**kwargs)
+        options = cls._range_checked_options(source, **kwargs)
         return report_frame(
             source,
             options,
@@ -2468,8 +2478,10 @@ class OpsPerformanceReportQueries:
     @classmethod
     def report_entry_key(cls, instance, **kwargs) -> str:
         """The key a healthy report of `instance` built with `kwargs` is stored
-        under, without building it: what a client's cached copy is validated by."""
-        return entry_key(cls.report_source(instance), cls._report_options(**kwargs))
+        under, without building it: what a client's cached copy is validated by.
+        Raises as `generate_report_frame` would for a range the report can't honour."""
+        source = cls.report_source(instance)
+        return entry_key(source, cls._range_checked_options(source, **kwargs))
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2505,6 +2517,27 @@ class OpsPerformanceReportQueries:
             detail_columns=kwargs.get("detail_columns", cls.DEFAULT_DETAIL_COLUMNS),
             device_row_ids=kwargs.get("device_row_ids", cls.DEFAULT_DEVICE_ROW_IDS),
         )
+
+    @classmethod
+    def _range_checked_options(
+        cls, source: FileSource, **kwargs
+    ) -> _PerformanceReportOptions:
+        """`_report_options`, with a signpost range checked against `source` first.
+
+        A range the report can't honour is refused before anything is built or
+        looked up, and a report with no signposts keys any range as
+        `IGNORED_SIGNPOST_RANGE`. #2620
+        """
+        options = cls._report_options(**kwargs)
+        start, end = options.start_signpost, options.end_signpost
+        if not (start or end):
+            return options
+        signposts = _read_signposts_once(source, options.tracing_mode)
+        check_signpost_range(signposts, start, end)
+        if not signpost_range_ignored(signposts, start, end):
+            return options
+        ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
+        return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
 
     @classmethod
     def _generate_report_uncached(
@@ -3138,6 +3171,18 @@ def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
 
 def clear_sum_profiling_cache() -> None:
     _sum_profiled.cache_clear()
+
+
+def clear_signpost_reads() -> None:
+    _read_signposts_once.cache_clear()
+
+
+@lru_cache(maxsize=MAX_CACHED_SIGNPOST_READS)
+def _read_signposts_once(source: FileSource, tracing_mode: bool) -> ResolvedSignposts:
+    # Opened as the build opens it, so names read alike. In chunks: this runs in the
+    # worker, and a whole-file parse grew its memory by about four times the CSV.
+    with Path(source.path).open() as csv_file:
+        return read_signposts(csv_file, tracing_mode, low_memory=True)
 
 
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)

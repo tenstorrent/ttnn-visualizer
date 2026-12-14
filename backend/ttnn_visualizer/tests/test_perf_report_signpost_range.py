@@ -18,6 +18,7 @@ from unittest import mock
 import pandas as pd
 import pytest
 from tt_perf_report import perf_report
+from ttnn_visualizer import csv_queries
 from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOST_CHARS,
     MAX_LISTED_SIGNPOSTS,
@@ -28,6 +29,10 @@ from ttnn_visualizer.csv_queries import (
 from ttnn_visualizer.exceptions import InvalidSignpostRange
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_cache import (
+    ENTRY_SUFFIX,
+    performance_report_cache_directory,
+)
 from ttnn_visualizer.tests.smoke_capture import (
     SIGNPOSTED_WINDOW_IDS,
     signpost,
@@ -604,3 +609,100 @@ class TestReportRoute:
 
         assert ranged.status_code == HTTPStatus.OK
         assert ranged.get_json()["signpost_range_ignored"] is False
+
+    @pytest.mark.parametrize(
+        "signposts",
+        [
+            {"start_signpost": "PERF_STRAT"},
+            {"end_signpost": "PERF_ED"},
+            {"start_signpost": "PERF_START", "end_signpost": "PERF_ED"},
+        ],
+    )
+    def test_an_unknown_name_is_refused_before_any_build_starts(
+        self, client, signposted_instance, signposts
+    ):
+        """A build refused later still held the worker's build slot. #2620"""
+        with mock.patch("ttnn_visualizer.csv_queries.report_frame") as report_frame:
+            response = self._get(client, signposted_instance, **signposts)
+
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert "no signpost named" in response.get_json()["error"]
+        report_frame.assert_not_called()
+
+    def test_ranges_on_a_report_without_signposts_share_one_entry(
+        self, app, client, unsignposted_instance
+    ):
+        """Its names are all ignored, so each new one stored the same report again."""
+        ranges = [
+            {"start_signpost": "x0"},
+            {"start_signpost": "x1"},
+            {"start_signpost": "x2", "end_signpost": "y2"},
+            {"end_signpost": "y3"},
+        ]
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.build_report_json",
+            wraps=csv_queries.build_report_json,
+        ) as build:
+            whole = self._get(client, unsignposted_instance)
+            ranged = [
+                self._get(client, unsignposted_instance, **signposts)
+                for signposts in ranges
+            ]
+
+        whole_ids = [row["id"] for row in whole.get_json()["report"]]
+        for response in ranged:
+            assert response.status_code == HTTPStatus.OK
+            assert response.get_json()["signpost_range_ignored"] is True
+            assert [row["id"] for row in response.get_json()["report"]] == whole_ids
+        # The whole report's, and the one every range shares: their flags differ.
+        assert build.call_count == 2
+        cache_directory = performance_report_cache_directory(app.config)
+        assert len(list(cache_directory.glob(f"*{ENTRY_SUFFIX}"))) == 2
+
+    def test_a_copy_of_one_ignored_range_is_current_for_another(
+        self, client, unsignposted_instance
+    ):
+        """What a client revalidates by is the key the shared entry is stored under."""
+        first = self._get(client, unsignposted_instance, start_signpost="x0")
+
+        response = client.get(
+            REPORT_ENDPOINT,
+            query_string={
+                "instanceId": unsignposted_instance,
+                "hide_host_ops": "false",
+                "start_signpost": "x1",
+            },
+            headers={"If-None-Match": first.headers["ETag"]},
+        )
+
+        assert response.status_code == HTTPStatus.NOT_MODIFIED
+
+    def test_a_csvs_signposts_are_read_once_and_in_chunks(
+        self, client, signposted_instance
+    ):
+        """In chunks, as the worker reads them: a whole-file parse grows it by about
+        four times the CSV."""
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.read_signposts",
+            wraps=csv_queries.read_signposts,
+        ) as read:
+            for name in ("PERF_STRAT", "PERF_STRAT", "PERF_ED"):
+                response = self._get(client, signposted_instance, start_signpost=name)
+                assert response.status_code == HTTPStatus.BAD_REQUEST
+
+        assert read.call_count == 1
+        assert read.call_args.kwargs["low_memory"] is True
+
+    def test_a_rewritten_csv_has_its_signposts_read_again(self, app, client, tmp_path):
+        instance_id = _write_capture(
+            app, tmp_path, smoke_rows(), "pytest-signpost-rewritten"
+        )
+        signposts = {"start_signpost": "PERF_START", "end_signpost": "PERF_END"}
+        before = self._get(client, instance_id, **signposts)
+
+        write_ops_perf(tmp_path / instance_id, signposted_rows())
+        after = self._get(client, instance_id, **signposts)
+
+        assert before.get_json()["signpost_range_ignored"] is True
+        assert after.status_code == HTTPStatus.OK
+        assert after.get_json()["signpost_range_ignored"] is False

@@ -17,6 +17,7 @@ from ttnn_visualizer import event_logging, usage_collection
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
+    clear_signpost_reads,
     clear_sum_profiling_cache,
 )
 from ttnn_visualizer.event_logging import (
@@ -89,6 +90,14 @@ def _clear_sum_profiling_cache():
     clear_sum_profiling_cache()
     yield
     clear_sum_profiling_cache()
+
+
+@pytest.fixture(autouse=True)
+def _clear_signpost_reads():
+    """A CSV's signposts are cached per process too, for the report route's checks."""
+    clear_signpost_reads()
+    yield
+    clear_signpost_reads()
 
 
 @pytest.fixture(autouse=True)

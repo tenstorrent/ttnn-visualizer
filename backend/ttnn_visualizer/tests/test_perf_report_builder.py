@@ -24,6 +24,7 @@ from ttnn_visualizer import perf_report_builder, perf_report_cache
 from ttnn_visualizer.csv_queries import (
     LINKED_VIEW_OPTIONS,
     OpsPerformanceReportQueries,
+    build_report_json,
 )
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -130,6 +131,27 @@ class TestBuiltInAChild:
         assert response.status_code == 400
         assert "NO_SUCH" in response.get_json()["error"]
         assert _entries(_cache_directory(app)) == []
+
+    def test_the_child_refuses_a_range_itself_and_stores_nothing(
+        self, app, tmp_path, in_child
+    ):
+        """The route refuses one before building (#2620); a child still checks its own."""
+        source = FileSource.at(
+            write_ops_perf(tmp_path / "signposted", signposted_rows())
+        )
+        options = OpsPerformanceReportQueries._report_options(start_signpost="NO_SUCH")
+        directory = _cache_directory(app)
+
+        with pytest.raises(InvalidSignpostRange, match="NO_SUCH"):
+            perf_report_builder.report_frame(
+                source,
+                options,
+                directory,
+                perf_report_cache.entry_key(source, options),
+                lambda: build_report_json(source, options),
+            )
+
+        assert _entries(directory) == []
 
     def test_an_unreadable_csv_is_unprocessable(self, app, client, tmp_path, in_child):
         performance_path = tmp_path / "malformed"
