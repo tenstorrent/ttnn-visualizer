@@ -386,14 +386,17 @@ def test_passing_the_cap_warns_once_per_window(caplog):
     )
     # "d" opens the second window, so the held-back count comes before its cap notice.
     assert [
-        record.getMessage()
+        (record.levelno, record.getMessage())
         for record in caplog.records
         if record.name == "ttnn_visualizer.app" and record.levelno >= logging.WARNING
     ] == [
-        cap_notice,
-        "Refused 2 more new peers in a 60 s window that ended 0.0 s ago; those "
-        "refusals logged at debug level",
-        cap_notice,
+        (logging.WARNING, cap_notice),
+        (
+            logging.WARNING,
+            "Refused 2 more new peers in a 60 s window that ended 0.0 s ago; those "
+            "refusals logged at debug level",
+        ),
+        (logging.WARNING, cap_notice),
     ]
 
 
