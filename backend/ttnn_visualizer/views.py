@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
+    UnreadableCapturedGraphError,
     report_allocation_failures,
     report_circular_buffer_allocations,
     report_dram_fallbacks,
@@ -804,6 +805,8 @@ def circular_buffer_allocations_list(instance: Instance):
     The answer is `report_circular_buffer_allocations`, the agent's port of the app's
     `getCircularBufferAllocations`. It lets the Allocation sizes tab count circular
     buffers without downloading every operation's captured graph from `GET /operations`.
+    A captured graph that is not a JSON list, which the app threw on, is refused with a
+    422 rather than counted as none.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
@@ -812,7 +815,7 @@ def circular_buffer_allocations_list(instance: Instance):
             return rejected
         try:
             allocations = report_circular_buffer_allocations(db, scope)
-        except GraphTooLargeError as error:
+        except (GraphTooLargeError, UnreadableCapturedGraphError) as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(allocations), mimetype="application/json")
 

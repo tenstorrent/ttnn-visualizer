@@ -96,18 +96,23 @@ def test_an_empty_report_has_nothing(client, make_report):
     assert _get(client, instance_id).get_json() == []
 
 
-def test_an_unreadable_graph_counts_nothing(client, make_report):
+_UNREADABLE_GRAPHS = {"malformed-json": "[{not json", "not-a-list": '{"nodes": []}'}
+
+
+@pytest.mark.parametrize("graph", _UNREADABLE_GRAPHS.values(), ids=_UNREADABLE_GRAPHS)
+def test_an_unreadable_graph_is_unprocessable(client, make_report, graph):
+    # The app threw on one; counting none would undercount the histogram silently.
     instance_id = make_report(
         _REPORT
         + "INSERT INTO operations VALUES (4, 'ttnn.exp', 1.0);"
-        + "INSERT INTO captured_graph VALUES (4, '{not json');",
+        + f"INSERT INTO captured_graph VALUES (4, '{graph}');",
         schema_sql=SCHEMA_V2_1,
     )
 
     response = _get(client, instance_id)
 
-    assert response.status_code == HTTPStatus.OK
-    assert [entry["operation_id"] for entry in response.get_json()] == [1, 2]
+    assert response.status_code == 422
+    assert "operation 4's captured graph is unreadable" in response.get_json()["error"]
 
 
 @pytest.mark.parametrize("rank", ["abc", "-1"])

@@ -245,8 +245,8 @@ def _graph_for(
     graphs: Dict[Tuple[int, int], str], operation: Operation
 ) -> List[object]:
     """For the readers that take an unreadable graph as empty (`errors`, `l1_peak` and
-    the allocation reports), where the app would throw; `operation_detail` withholds
-    what it would take from one."""
+    `report_allocation_failures`), where the app would throw; `operation_detail`
+    withholds what it would take from one."""
     raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
     if not raw:
         return []
@@ -254,6 +254,28 @@ def _graph_for(
         return parse_graph(raw)
     except UnreadableGraphError:
         return []
+
+
+class UnreadableCapturedGraphError(ValueError):
+    """An operation's captured graph is not a JSON list of nodes, so what it allocated
+    cannot be counted. Raised for the app's routes, which must not show a figure
+    missing it, as the app threw on such a graph; the tools read one as empty."""
+
+
+def _readable_graph_for(
+    graphs: Dict[Tuple[int, int], str], operation: Operation
+) -> List[object]:
+    """`_graph_for`, refusing an unreadable graph rather than reading it as empty."""
+    raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
+    if not raw:
+        return []
+    try:
+        return parse_graph(raw)
+    except UnreadableGraphError as error:
+        raise UnreadableCapturedGraphError(
+            f"operation {operation.operation_id}'s captured graph is unreadable "
+            f"({error}), so what it allocated cannot be counted"
+        ) from None
 
 
 def _allocation_failure(message: Optional[str]) -> Optional[Dict[str, object]]:
@@ -530,7 +552,8 @@ def report_circular_buffer_allocations(
     `GET /api/circular-buffer-allocations` serves it to the app. Graphs are read a
     batch at a time behind the `ensure_graph_readable` guard, each reduced to its
     buffers before the next, so the guard bounds what is held at once. An unreadable
-    graph counts none, where the app would throw.
+    graph raises `UnreadableCapturedGraphError`, as the app threw on one, rather than
+    counting none.
     """
     operations = _operations(queries, scope)
     entries: List[Dict[str, object]] = []
@@ -548,7 +571,7 @@ def report_circular_buffer_allocations(
             for address, size in (
                 (_whole(address), _whole(size))
                 for address, size in circular_buffers.circular_buffer_allocations(
-                    _graph_for(graphs, operation)
+                    _readable_graph_for(graphs, operation)
                 )
             )
         )
