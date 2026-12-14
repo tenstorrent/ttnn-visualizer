@@ -402,10 +402,11 @@ class TestErrors:
                 pytest.param(
                     build(CORE_RANGE),
                     kind,
-                    marks=marks,
-                    id=f"circular buffers {case_id}",
+                    marks=case.marks,
+                    id=f"circular buffers {case.id}",
                 )
-                for (build, kind), marks, case_id in _CIRCULAR_BUFFER_MESSAGES
+                for case in _CIRCULAR_BUFFER_MESSAGES
+                for build, kind in [case.values]
             ),
         ],
     )
