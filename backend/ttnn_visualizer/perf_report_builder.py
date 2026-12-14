@@ -27,6 +27,7 @@ import functools
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -404,6 +405,12 @@ def _cancel_prebuilds(lock_path: Optional[Path] = None) -> bool:
     return bool(prebuilds)
 
 
+def cancel_prebuilds() -> None:
+    """Stop this process's prebuilds, for a launcher about to exit (#2649): a child
+    stops itself only at its deadline, so it would otherwise outlive it."""
+    _cancel_prebuilds()
+
+
 def _write_cancel_file(workspace: Path) -> None:
     try:
         (workspace / _CANCEL_FILE_NAME).touch()
@@ -599,6 +606,10 @@ def _build_in_child(
                 )
         except subprocess.TimeoutExpired:
             _past_deadline(source, stderr_path)
+        if completed.returncode == -signal.SIGINT and flight and flight.background:
+            # Ctrl+C reached the child with the launcher that prebuilt it (#2649):
+            # a shutdown, not a failure worth a traceback or a failure record.
+            raise _PrebuildYielded("interrupted")
         return _child_report(source, key, workspace, completed.returncode)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
