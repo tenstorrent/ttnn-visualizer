@@ -3,8 +3,10 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
+import { AllocationFailureKind } from '../src/definitions/AllocationFailure';
 import { toAllocationFailureDetail, toDramFallback } from '../src/functions/failureResponses';
-import { AllocationFailure } from '../src/model/AllocationFailure';
+import { getAllocationFailureSummary } from '../src/functions/parseAllocationFailure';
+import { AllocationFailure, AllocationFailureResponseEntry } from '../src/model/AllocationFailure';
 import { DramFallback } from '../src/model/DramFallback';
 import { toAllocationFailureResponse, toDramFallbackResponse } from './helpers/failureResponses';
 import { indexedCases } from './helpers/parityGolden';
@@ -49,6 +51,56 @@ describe('toAllocationFailureDetail', () => {
         const detail = { failure, failedDeviceOperations: ['Conv2dDeviceOperation'] };
 
         expect(toAllocationFailureDetail(toAllocationFailureResponse(detail))).toEqual(detail);
+    });
+});
+
+// A cut core range as `report_allocation_failures` sends one: its first characters, with the whole one's length.
+const CUT_CORE_RANGE = '{(x=0,y=0) - (x=7,y=7)}'.repeat(100).slice(0, 1000);
+
+const getCutCoreRangeEntry = (failure: AllocationFailureResponseEntry['failure']): AllocationFailureResponseEntry => ({
+    operation_id: 7,
+    operation_name: 'ttnn.conv2d',
+    failure,
+    failed_device_operations: [],
+});
+
+const cutCoreRangeEntries: [string, AllocationFailureResponseEntry, string][] = [
+    [
+        'beyond-L1',
+        getCutCoreRangeEntry({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+            core_range: CUT_CORE_RANGE,
+            core_range_full_length: 2300,
+            circular_buffer_region_end: 1600000,
+            max_l1_bytes: 1499136,
+        }),
+        'grow to 1.53 MiB, beyond the L1 size of 1.43 MiB',
+    ],
+    [
+        'clash',
+        getCutCoreRangeEntry({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+            core_range: CUT_CORE_RANGE,
+            core_range_full_length: 2300,
+            circular_buffer_region_end: 621824,
+            l1_buffer_address: 600256,
+        }),
+        'end at 621824, past an L1 buffer at 600256',
+    ],
+];
+
+describe('a core range the route cut', () => {
+    it.each(cutCoreRangeEntries)('keeps its full length on a %s failure', (_kind, entry) => {
+        const detail = toAllocationFailureDetail(entry);
+
+        expect(detail.failure).toMatchObject({ coreRange: CUT_CORE_RANGE, coreRangeFullLength: 2300 });
+        expect(toAllocationFailureResponse(detail)).toEqual(entry);
+    });
+
+    it.each(cutCoreRangeEntries)("is marked as cut in a %s failure's summary", (_kind, entry, figures) => {
+        expect(getAllocationFailureSummary(toAllocationFailureDetail(entry).failure)).toBe(
+            `Circular buffers on ${CUT_CORE_RANGE}… (first 1,000 of 2,300 characters) ${figures}`,
+        );
     });
 });
 

@@ -9,10 +9,20 @@ import {
     AllocationFailureDetail,
     AllocationFailureResponseEntry,
     BankAllocationFailure,
+    CircularBuffersBeyondL1Failure,
+    CircularBuffersClashFailure,
 } from '../../src/model/AllocationFailure';
 import { BufferType } from '../../src/model/BufferType';
 import { DramFallback, DramFallbackResponseEntry } from '../../src/model/DramFallback';
 import { Operation } from '../../src/model/APIData';
+
+const getCoreRangeResponseFields = ({
+    coreRange,
+    coreRangeFullLength,
+}: CircularBuffersBeyondL1Failure | CircularBuffersClashFailure) =>
+    coreRangeFullLength === undefined
+        ? { core_range: coreRange }
+        : { core_range: coreRange, core_range_full_length: coreRangeFullLength };
 
 /**
  * What `GET /api/allocation-failures` sends for an app-shaped detail: the inverse of
@@ -44,7 +54,7 @@ export const toAllocationFailureResponse = ({
             ...operation,
             failure: {
                 kind: failure.kind,
-                core_range: failure.coreRange,
+                ...getCoreRangeResponseFields(failure),
                 circular_buffer_region_end: failure.circularBufferRegionEnd,
                 max_l1_bytes: failure.maxL1Bytes,
             },
@@ -56,7 +66,7 @@ export const toAllocationFailureResponse = ({
             ...operation,
             failure: {
                 kind: failure.kind,
-                core_range: failure.coreRange,
+                ...getCoreRangeResponseFields(failure),
                 circular_buffer_region_end: failure.circularBufferRegionEnd,
                 l1_buffer_address: failure.l1BufferAddress,
             },

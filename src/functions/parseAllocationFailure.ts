@@ -8,10 +8,12 @@ import {
     AllocationFailureDetail,
     AllocationFailureDiagnosis,
     BankAllocationFailure,
+    CircularBuffersBeyondL1Failure,
+    CircularBuffersClashFailure,
 } from '../model/AllocationFailure';
 import { Operation } from '../model/APIData';
 import { StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
-import { formatMemorySize, getMemoryAddress } from './math';
+import { formatMemorySize, formatSize, getMemoryAddress } from './math';
 import assertNever from './assertNever';
 import { getFailedDeviceOperationNames } from './scopeOutcomes';
 
@@ -211,6 +213,15 @@ export const getAllocationFailureDetail = (
 
 const formatBytes = (bytes: number): string => formatMemorySize(bytes);
 
+// A cut range would otherwise read as the whole one.
+const getCoreRangeLabel = ({
+    coreRange,
+    coreRangeFullLength,
+}: CircularBuffersBeyondL1Failure | CircularBuffersClashFailure): string =>
+    coreRangeFullLength === undefined
+        ? coreRange
+        : `${coreRange}… (first ${formatSize(coreRange.length)} of ${formatSize(coreRangeFullLength)} characters)`;
+
 /** One line describing what the allocation asked for against what was available. */
 export const getAllocationFailureSummary = (failure: AllocationFailure, showHex = false): string => {
     switch (failure.kind) {
@@ -239,9 +250,9 @@ export const getAllocationFailureSummary = (failure: AllocationFailure, showHex 
         case AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT:
             return `Placed at ${getMemoryAddress(failure.allocatedAddress, showHex)}, below the interleaved L1 address limit at ${getMemoryAddress(failure.addressLimit, showHex)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1:
-            return `Circular buffers on ${failure.coreRange} grow to ${formatBytes(failure.circularBufferRegionEnd)}, beyond the L1 size of ${formatBytes(failure.maxL1Bytes)}`;
+            return `Circular buffers on ${getCoreRangeLabel(failure)} grow to ${formatBytes(failure.circularBufferRegionEnd)}, beyond the L1 size of ${formatBytes(failure.maxL1Bytes)}`;
         case AllocationFailureKind.CIRCULAR_BUFFERS_CLASH:
-            return `Circular buffers on ${failure.coreRange} end at ${getMemoryAddress(failure.circularBufferRegionEnd, showHex)}, past an L1 buffer at ${getMemoryAddress(failure.l1BufferAddress, showHex)}`;
+            return `Circular buffers on ${getCoreRangeLabel(failure)} end at ${getMemoryAddress(failure.circularBufferRegionEnd, showHex)}, past an L1 buffer at ${getMemoryAddress(failure.l1BufferAddress, showHex)}`;
         default:
             return assertNever(failure);
     }

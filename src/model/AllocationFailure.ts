@@ -47,6 +47,8 @@ export interface InterleavedAddressLimitFailure extends AllocationFailureOperati
 export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperation {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
     coreRange: string;
+    /** The core range's length when the server cut `coreRange`; absent when it is whole. */
+    coreRangeFullLength?: number;
     circularBufferRegionEnd: number;
     maxL1Bytes: number;
 }
@@ -55,6 +57,8 @@ export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperati
 export interface CircularBuffersClashFailure extends AllocationFailureOperation {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
     coreRange: string;
+    /** The core range's length when the server cut `coreRange`; absent when it is whole. */
+    coreRangeFullLength?: number;
     circularBufferRegionEnd: number;
     l1BufferAddress: number;
 }
