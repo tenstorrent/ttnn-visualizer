@@ -1143,6 +1143,8 @@ class TestHowTheDatabaseIsRead:
                 ],
             )
 
+        # A coarse guard: opening the database and its queries dominate, so the ratio
+        # sits near 1, yet a quadratic parse still fails it.
         assert_reads_in_linear_time(
             lambda report: routes_answer(report, build), report_of_size
         )
