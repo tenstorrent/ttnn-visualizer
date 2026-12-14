@@ -230,9 +230,9 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
-// Small enough that a parse whose cost grows with the square of the length fails these cases in well under a second.
-const WORST_CASE_MESSAGE_LENGTH = 16 * 2 ** 10;
-// Enough reads that a full-length timed sample takes about a millisecond, well above the timer's noise.
+// Small enough that a parse whose cost grows with the square of the length fails these cases in about a second each.
+const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
+// Enough reads that a full-length timed sample takes a millisecond or two, well above the timer's noise.
 const READS_PER_SAMPLE = 50;
 const TIMED_SAMPLES = 5;
 
