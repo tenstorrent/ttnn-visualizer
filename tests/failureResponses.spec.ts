@@ -23,7 +23,8 @@ const camel = (key: string) => key.replace(/_([a-z0-9])/g, (_, letter: string) =
 
 const camelKeys = (entry: object) => Object.keys(entry).map(camel).sort();
 
-const failures = golden.allocationFailures
+// With the route's cut core ranges, so renaming the field that marks a cut fails on one side or the other.
+const failures = [...golden.allocationFailures, ...golden.listedAllocationFailures]
     .filter(({ failure }) => failure !== null)
     .map(({ failure }) => ({ ...failure, operationId: 7, operationName: 'ttnn.conv2d' }) as AllocationFailure);
 
@@ -34,6 +35,10 @@ const fallbacks = golden.dramFallbacks.flatMap(({ fallbacks: entries }) =>
 describe('toAllocationFailureDetail', () => {
     it('meets every failure kind the golden holds', () => {
         expect(new Set(failures.map(({ kind }) => kind)).size).toBe(5);
+    });
+
+    it('meets a core range the route cut', () => {
+        expect(failures.filter((failure) => 'coreRangeFullLength' in failure)).toHaveLength(2);
     });
 
     it.each(indexedCases(failures))('case %i: names each field as the golden does', (_, failure) => {

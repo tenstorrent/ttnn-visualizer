@@ -25,10 +25,16 @@ from ttnn_visualizer.agent import (
     allocation_failures,
     circular_buffers,
     dram_fallbacks,
+    failures,
     l1_peak,
 )
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.models import Buffer, BufferType
+from ttnn_visualizer.tests.allocation_failure_messages import (
+    beyond_l1_message,
+    clash_message,
+    repeated,
+)
 from ttnn_visualizer.tests.captured_graphs import CORE_RANGE_SET, CapturedGraph
 from ttnn_visualizer.tests.parity_golden import Golden, round_trip
 
@@ -148,6 +154,20 @@ def _allocation_failure_cases() -> List[Dict]:
                 ),
             }
         )
+    return cases
+
+
+def _listed_allocation_failure_cases() -> List[Dict]:
+    """Circular-buffer failures as `GET /api/allocation-failures` lists them, with a core
+    range past its cut, which a parse alone never gives. #2195"""
+    unit = "{(x=0,y=0) - (x=7,y=7)}"
+    core_range = repeated(unit, failures.MAX_LISTED_CORE_RANGE_CHARS + len(unit))
+    cases = []
+    for message in (beyond_l1_message(core_range), clash_message(core_range)):
+        failure = allocation_failures.parse_allocation_failure(message)
+        assert failure is not None
+        listed = failures._shown_failure(failure, failures.MAX_LISTED_CORE_RANGE_CHARS)
+        cases.append({"failure": _camel_keys(listed)})
     return cases
 
 
@@ -1258,6 +1278,7 @@ def _generate_golden() -> Dict:
     return {
         "detailPhrases": DETAIL_PHRASES,
         "allocationFailures": _allocation_failure_cases(),
+        "listedAllocationFailures": _listed_allocation_failure_cases(),
         "failedDeviceOperations": _failed_device_operation_cases(rng),
         "dramFallbacks": _dram_fallback_cases(rng),
         "addressLifetimes": _address_lifetime_cases(rng),
@@ -1326,6 +1347,10 @@ def test_the_golden_exercises_every_branch():
         for case in golden["allocationFailures"]
         for phrase in case["phrases"] or []
     } == set(DETAIL_PHRASES)
+    assert all(
+        "coreRangeFullLength" in case["failure"]
+        for case in golden["listedAllocationFailures"]
+    )
     assert any(case["failed"] for case in golden["failedDeviceOperations"])
     assert any(
         case["unattributableStaleAddressCount"] for case in golden["addressLifetimes"]
