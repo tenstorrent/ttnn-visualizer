@@ -72,6 +72,12 @@ _OUT_OF_MEMORY = (
     "largest free block: 300000 B)\nbacktrace:\n --- tt::tt_metal::Allocator::allocate"
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
+# One of a core range set's ranges, repeated for one longer than a message's cut.
+_LONG_CORE_RANGE_UNIT = "{(x=0,y=0) - (x=7,y=7)}"
+
+
+def _beyond_l1_message(core_range: str) -> str:
+    return f"{BEYOND_L1_HEAD}{core_range}{BEYOND_L1_TAIL}"
 
 
 def _report(
@@ -420,14 +426,14 @@ class TestErrors:
         assert error["allocation_failure"]["kind"] == kind
         assert listed["failure"] == error["allocation_failure"]
 
-    def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
-        """By the tool and the hosted route alike, which read the whole message."""
-        core_range = "{(x=0,y=0) - (x=7,y=7)}" * 100
-        message = f"{BEYOND_L1_HEAD}{core_range}{BEYOND_L1_TAIL}"
+    def test_a_long_core_range_is_cut_by_the_tool_and_listed_whole(self, tmp_path):
+        """The tool cuts it like a message; the hosted route sends the app every core
+        range a real message can hold whole. #2195"""
+        core_range = _LONG_CORE_RANGE_UNIT * 100
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", message)],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", _beyond_l1_message(core_range))],
         )
 
         error = failures.errors(*report)["errors"][0]
@@ -435,9 +441,29 @@ class TestErrors:
 
         failure = error["allocation_failure"]
         assert failure["core_range"] == core_range[: failures.MAX_ERROR_TEXT_CHARS]
-        assert failure["core_range_full_length"] == len(core_range)
+        assert failure["core_range_full_length"] == 2300
         assert error["diagnosis"]["reason"] == "beyond_end_of_l1"
-        assert listed["failure"] == failure
+        assert listed["failure"]["core_range"] == core_range
+        assert "core_range_full_length" not in listed["failure"]
+
+    def test_the_route_cuts_a_core_range_only_past_its_bound(self, tmp_path):
+        """A crafted core range can be as long as its message, so the route's answer
+        stays bounded."""
+        core_range = repeated(
+            _LONG_CORE_RANGE_UNIT,
+            failures.MAX_LISTED_CORE_RANGE_CHARS + len(_LONG_CORE_RANGE_UNIT),
+        )
+        report = _report(
+            tmp_path,
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", _beyond_l1_message(core_range))],
+        )
+
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
+
+        shown = core_range[: failures.MAX_LISTED_CORE_RANGE_CHARS]
+        assert listed["failure"]["core_range"] == shown
+        assert listed["failure"]["core_range_full_length"] == len(core_range)
 
     def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
         self, tmp_path
