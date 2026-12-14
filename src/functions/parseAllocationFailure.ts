@@ -8,8 +8,7 @@ import {
     AllocationFailureDetail,
     AllocationFailureDiagnosis,
     BankAllocationFailure,
-    CircularBuffersBeyondL1Failure,
-    CircularBuffersClashFailure,
+    CircularBufferCoreRange,
 } from '../model/AllocationFailure';
 import { Operation } from '../model/APIData';
 import { StringBufferTypeLabel, toStringBufferType } from '../model/BufferType';
@@ -214,10 +213,7 @@ export const getAllocationFailureDetail = (
 const formatBytes = (bytes: number): string => formatMemorySize(bytes);
 
 // A cut range would otherwise read as the whole one. Both lengths count code points, as the server does.
-const getCoreRangeLabel = ({
-    coreRange,
-    coreRangeFullLength,
-}: CircularBuffersBeyondL1Failure | CircularBuffersClashFailure): string =>
+const getCoreRangeLabel = ({ coreRange, coreRangeFullLength }: CircularBufferCoreRange): string =>
     coreRangeFullLength === undefined
         ? coreRange
         : `${coreRange}… (first ${formatSize([...coreRange].length)} of ${formatSize(coreRangeFullLength)} characters)`;

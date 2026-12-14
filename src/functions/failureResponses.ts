@@ -8,8 +8,8 @@ import {
     AllocationFailure,
     AllocationFailureDetail,
     AllocationFailureResponseEntry,
-    CircularBuffersBeyondL1FailureResponse,
-    CircularBuffersClashFailureResponse,
+    CircularBufferCoreRange,
+    CircularBufferCoreRangeResponse,
 } from '../model/AllocationFailure';
 import { BufferType } from '../model/BufferType';
 import { DramFallback, DramFallbackResponseEntry } from '../model/DramFallback';
@@ -23,7 +23,7 @@ import assertNever from './assertNever';
 const getCoreRangeFields = ({
     core_range: coreRange,
     core_range_full_length: coreRangeFullLength,
-}: CircularBuffersBeyondL1FailureResponse | CircularBuffersClashFailureResponse) =>
+}: CircularBufferCoreRangeResponse): CircularBufferCoreRange =>
     coreRangeFullLength === undefined ? { coreRange } : { coreRange, coreRangeFullLength };
 
 const toAllocationFailure = ({

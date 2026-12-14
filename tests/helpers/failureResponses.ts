@@ -10,8 +10,8 @@ import {
     AllocationFailureDetail,
     AllocationFailureResponseEntry,
     BankAllocationFailure,
-    CircularBuffersBeyondL1Failure,
-    CircularBuffersClashFailure,
+    CircularBufferCoreRange,
+    CircularBufferCoreRangeResponse,
 } from '../../src/model/AllocationFailure';
 import { BufferType } from '../../src/model/BufferType';
 import { DramFallback, DramFallbackResponseEntry } from '../../src/model/DramFallback';
@@ -20,7 +20,7 @@ import { Operation } from '../../src/model/APIData';
 const getCoreRangeResponseFields = ({
     coreRange,
     coreRangeFullLength,
-}: CircularBuffersBeyondL1Failure | CircularBuffersClashFailure) =>
+}: CircularBufferCoreRange): CircularBufferCoreRangeResponse =>
     coreRangeFullLength === undefined
         ? { core_range: coreRange }
         : { core_range: coreRange, core_range_full_length: coreRangeFullLength };
