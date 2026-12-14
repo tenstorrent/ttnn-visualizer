@@ -93,12 +93,13 @@ _LIVE_AFTER: Dict[int, List[Tuple[int, int, int]]] = {
             (600, 1000, _L1),
             (400, 1600, _L1),
         ]
-        for operation_id in range(4, 10)
+        for operation_id in range(4, 11)
     },
 }
 
 # 10 is read twice, 16 read but never produced, and 11 read last by a deallocate. 5 fails
-# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM.
+# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM. 10 splits
+# L1 tensor 10 into DRAM given no memory config, which it should have mirrored.
 _RUN: Dict[str, Sequence[Tuple]] = {
     "operations": [
         (1, "ttnn.from_torch", 1.0),
@@ -110,6 +111,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, "ttnn.matmul", 1.0),
         (8, "ttnn.reshape", 1.0),
         (9, "ttnn.typecast", 1.0),
+        (10, "ttnn.split", 1.0),
     ],
     "errors": [(5, "ttnn.conv2d", "TT_THROW", _OUT_OF_MEMORY, "", "")],
     "operation_arguments": [
@@ -124,6 +126,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         _tensor_row(15, 9500, _DRAM),
         _tensor_row(16, 600, _L1),
         _tensor_row(17, 9500, _DRAM),
+        _tensor_row(18, 9800, _DRAM),
     ],
     # 15 is a view of 14, so 8 is no fallback. 17 shares 15's address on device 0 but not
     # on device 1, so it is no view, and 9, asking for L1, is one.
@@ -146,6 +149,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 13),
         (8, 0, 14),
         (9, 0, 15),
+        (10, 0, 10),
     ],
     "output_tensors": [
         (1, 0, 10),
@@ -155,6 +159,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 14),
         (8, 0, 15),
         (9, 0, 17),
+        (10, 0, 18),
     ],
     "buffers": [
         (operation_id, 0, address, size, buffer_type, 0)
