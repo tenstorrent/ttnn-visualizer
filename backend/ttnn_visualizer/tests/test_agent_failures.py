@@ -442,8 +442,8 @@ class TestErrors:
         assert "core_range_full_length" not in listed["failure"]
 
     def test_the_route_s_core_range_bound_is_32_kib(self):
-        """The bound tests take their lengths from it, so only this one fails when it
-        changes."""
+        """The bound tests take their lengths from it and pass at any value; this one
+        states the value."""
         assert failures.MAX_LISTED_CORE_RANGE_CHARS == 32_768
 
     @pytest.mark.parametrize(
