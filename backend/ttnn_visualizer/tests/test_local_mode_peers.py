@@ -32,7 +32,7 @@ from ttnn_visualizer.app import (
     REFUSAL_WARNING_WINDOW_SECONDS,
     REFUSAL_WARNINGS_PER_WINDOW,
     _RecentPeers,
-    _RefusalLogLevels,
+    _RefusalLimiter,
     create_app,
 )
 from ttnn_visualizer.exceptions import error_payload
@@ -190,17 +190,17 @@ def _refusals(caplog, peers):
     ]
 
 
-def _levels_with_clock(warnings_per_window, window_seconds=60.0, lock=None):
-    """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
+def _limiter_with_clock(warnings_per_window, window_seconds=60.0, lock=None):
+    """A ``_RefusalLimiter`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
-    levels = _RefusalLogLevels(
+    limiter = _RefusalLimiter(
         peers_remembered=16,
         warnings_per_window=warnings_per_window,
         window_seconds=window_seconds,
         clock=lambda: now[0],
         lock=lock,
     )
-    return levels, now
+    return limiter, now
 
 
 @pytest.mark.parametrize("peer", OTHER_MACHINES)
@@ -338,14 +338,14 @@ def test_the_log_helpers_count_only_the_guards_logger(caplog):
 
 
 def test_the_warning_cap_resets_each_window():
-    levels, now = _levels_with_clock(warnings_per_window=2)
+    limiter, now = _limiter_with_clock(warnings_per_window=2)
 
-    first_window = [levels.note_refusal(peer) for peer in ["a", "b", "c"]]
+    first_window = [limiter.note_refusal(peer) for peer in ["a", "b", "c"]]
     now[0] = 59.9
-    first_window.append(levels.note_refusal("d"))
+    first_window.append(limiter.note_refusal("d"))
     now[0] = 60.0
     # A peer's repeat refusal doesn't count against the cap.
-    second_window = [levels.note_refusal(peer) for peer in ["e", "e", "f", "g"]]
+    second_window = [limiter.note_refusal(peer) for peer in ["e", "e", "f", "g"]]
 
     warning, debug = logging.WARNING, logging.DEBUG
     assert first_window == [warning, warning, debug, debug]
@@ -353,12 +353,12 @@ def test_the_warning_cap_resets_each_window():
 
 
 def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
-    levels, _ = _levels_with_clock(warnings_per_window=2)
+    limiter, _ = _limiter_with_clock(warnings_per_window=2)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
-        within_cap = [levels.note_refusal(peer) for peer in ["a", "b"]]
+        within_cap = [limiter.note_refusal(peer) for peer in ["a", "b"]]
         notices_within_cap = _notices(caplog, CAP_NOTICE)
-        past_cap = levels.note_refusal("c")
+        past_cap = limiter.note_refusal("c")
 
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
@@ -387,13 +387,13 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
     # thread count in between, so a count read after the lock would be wrong.
     thread_count = 32
     lock = _LockThatYieldsOnRelease()
-    levels, _ = _levels_with_clock(warnings_per_window=1, lock=lock)
+    limiter, _ = _limiter_with_clock(warnings_per_window=1, lock=lock)
     barrier = threading.Barrier(thread_count)
     results = []
 
     def refuse(peer):
         barrier.wait(timeout=10)
-        results.append(levels.note_refusal(peer))
+        results.append(limiter.note_refusal(peer))
 
     threads = [
         threading.Thread(target=refuse, args=(f"peer-{n}",))
@@ -413,14 +413,14 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
 def test_passing_the_cap_warns_once_per_window_and_counts_the_held_back_between(
     caplog,
 ):
-    levels, now = _levels_with_clock(warnings_per_window=1)
+    limiter, now = _limiter_with_clock(warnings_per_window=1)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b", "c"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
         now[0] = 60.0
         for peer in ["d", "e", "f"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
 
     cap_notice = (
         "Refused 1 new peers within 60 s; further refusals log at debug level "
@@ -443,18 +443,18 @@ def test_passing_the_cap_warns_once_per_window_and_counts_the_held_back_between(
 
 
 def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
-    levels, now = _levels_with_clock(warnings_per_window=1)
+    limiter, now = _limiter_with_clock(warnings_per_window=1)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b", "c"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
         now[0] = 60.0
         # Only a new peer rolls the window over, and the second window holds none back.
-        levels.note_refusal("b")
+        limiter.note_refusal("b")
         now[0] = 75.0
-        levels.note_refusal("d")
+        limiter.note_refusal("d")
         now[0] = 140.0
-        levels.note_refusal("e")
+        limiter.note_refusal("e")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -468,11 +468,11 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
 def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
     monkeypatch, caplog
 ):
-    # create_app builds the guard's levels itself, so the fake clock goes in before it.
+    # create_app builds the guard's limiter itself, so the fake clock goes in before it.
     now = [0.0]
     monkeypatch.setattr(
-        "ttnn_visualizer.app._RefusalLogLevels",
-        functools.partial(_RefusalLogLevels, clock=lambda: now[0]),
+        "ttnn_visualizer.app._RefusalLimiter",
+        functools.partial(_RefusalLimiter, clock=lambda: now[0]),
     )
     flood = [f"2001:db8::{n:x}" for n in range(1, REFUSAL_WARNINGS_PER_WINDOW + 3)]
     next_peer = "192.0.2.10"
@@ -495,11 +495,11 @@ def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
 
 
 def test_a_fractional_window_is_logged_as_given(caplog):
-    levels, _ = _levels_with_clock(warnings_per_window=1, window_seconds=0.5)
+    limiter, _ = _limiter_with_clock(warnings_per_window=1, window_seconds=0.5)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
 
     assert _notices(caplog, CAP_NOTICE) == [
         (
@@ -511,13 +511,13 @@ def test_a_fractional_window_is_logged_as_given(caplog):
 
 
 def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
-    levels, now = _levels_with_clock(warnings_per_window=1, window_seconds=0.5)
+    limiter, now = _limiter_with_clock(warnings_per_window=1, window_seconds=0.5)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
         now[0] = 0.5
-        levels.note_refusal("c")
+        limiter.note_refusal("c")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -529,13 +529,13 @@ def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
 
 
 def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
-    levels, now = _levels_with_clock(warnings_per_window=1)
+    limiter, now = _limiter_with_clock(warnings_per_window=1)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
-            levels.note_refusal(peer)
+            limiter.note_refusal(peer)
         now[0] = 60.3
-        levels.note_refusal("c")
+        limiter.note_refusal("c")
 
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
@@ -547,13 +547,13 @@ def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
 
 
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
-    levels, now = _levels_with_clock(warnings_per_window=1)
+    limiter, now = _limiter_with_clock(warnings_per_window=1)
 
-    first_window = [levels.note_refusal(peer) for peer in ["a", "b"]]
+    first_window = [limiter.note_refusal(peer) for peer in ["a", "b"]]
     now[0] = 60.0
     # "b" was remembered when the cap held its warning back, so it stays a repeat.
     assert first_window == [logging.WARNING, logging.DEBUG]
-    assert levels.note_refusal("b") == logging.DEBUG
+    assert limiter.note_refusal("b") == logging.DEBUG
 
 
 def test_recent_peers_forgets_the_least_recently_seen():

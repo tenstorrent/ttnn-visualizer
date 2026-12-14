@@ -322,8 +322,8 @@ class _RecentPeers:
             return True
 
 
-class _RefusalLogLevels:
-    """The level each refusal logs at: a warning for a peer's first, within a cap.
+class _RefusalLimiter:
+    """Limits how refusals are logged: a warning for a peer's first, within a cap.
 
     A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
 
@@ -391,7 +391,7 @@ def _refuse_other_machines(app: flask.Flask) -> None:
     (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
     """
     wsgi_app = app.wsgi_app
-    refusal_log_levels = _RefusalLogLevels(
+    refusal_limiter = _RefusalLimiter(
         REFUSED_PEERS_REMEMBERED,
         REFUSAL_WARNINGS_PER_WINDOW,
         REFUSAL_WARNING_WINDOW_SECONDS,
@@ -412,7 +412,7 @@ def _refuse_other_machines(app: flask.Flask) -> None:
 
         # %r escapes control characters, so a crafted path can't forge a log line.
         logger.log(
-            refusal_log_levels.note_refusal(peer),
+            refusal_limiter.note_refusal(peer),
             "Refused %r %r from %r: %s. %s",
             environ.get("REQUEST_METHOD"),
             environ.get("PATH_INFO"),
