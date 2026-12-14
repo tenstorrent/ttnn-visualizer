@@ -67,7 +67,7 @@ const CLASH_HEAD = 'Statically allocated circular buffers in program 166 clash w
 const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer region ends at 621824';
 const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
 
-const CIRCULAR_BUFFERS_BEYOND_L1 = `${BEYOND_L1_HEAD}${CORE_RANGE}${BEYOND_L1_TAIL}`;
+const CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE = `${BEYOND_L1_HEAD}${CORE_RANGE}${BEYOND_L1_TAIL}`;
 const CIRCULAR_BUFFERS_CLASH_MESSAGE = `${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
 // The error as the API nests it under its operation, without the operation's id or name.
@@ -167,7 +167,7 @@ describe('parseAllocationFailure', () => {
     });
 
     it('reads circular buffers that grow beyond L1', () => {
-        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))).toMatchObject({
+        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))).toMatchObject({
             kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
             coreRange: '[(x=0,y=0) - (x=7,y=7)]',
             circularBufferRegionEnd: 1600000,
@@ -407,7 +407,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
             coreRange: '[(x=0,y=0) - (x=4,y=7)]',
         });
         expect(parseAllocationFailure(clash)).toEqual(first);
-        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))).toMatchObject({
+        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))).toMatchObject({
             kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
         });
         expect(parseAllocationFailure(clash)).toEqual(first);
@@ -468,7 +468,7 @@ describe('getAllocationFailureSummary', () => {
     });
 
     it('gives the circular-buffer growth beyond L1 as sizes that compare', () => {
-        const beyond = parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))!;
+        const beyond = parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))!;
 
         expect(getAllocationFailureSummary(beyond)).toBe(
             'Circular buffers on [(x=0,y=0) - (x=7,y=7)] grow to 1.53 MiB, beyond the L1 size of 1.43 MiB',
@@ -635,7 +635,7 @@ describe('getAllocationFailureDiagnosis', () => {
     });
 
     it('gives how far circular buffers run past L1', () => {
-        expect(diagnose(CIRCULAR_BUFFERS_BEYOND_L1)).toEqual({
+        expect(diagnose(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE)).toEqual({
             reason: AllocationFailureReason.BEYOND_END_OF_L1,
             detail: 'The circular buffers run 99 KiB past the end of L1.',
         });
