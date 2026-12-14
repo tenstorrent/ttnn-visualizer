@@ -8,6 +8,7 @@ import dataclasses
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1433,6 +1434,51 @@ class TestPrebuildsGiveWay:
         assert zstd.uncompress(report.frame) == b"{}"
         assert runs == [prebuilt, requested]
         assert "another build needed its build slot" in caplog.text
+
+    def test_an_interrupted_prebuild_is_no_error(
+        self, tmp_path, monkeypatch, one_slot, caplog
+    ):
+        """Ctrl+C reaches a launcher's prebuild child too (#2649): a shutdown, logged
+        as one, with no failure record for another worker to share."""
+        directory = tmp_path / "cache"
+        _fake_children(monkeypatch, {"key": lambda workspace: -signal.SIGINT})
+
+        with caplog.at_level(logging.INFO):
+            assert self._prebuild(_source(tmp_path), directory, "key")
+            _until(lambda: "Not prebuilding" in caplog.text)
+
+        assert "interrupted" in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert not (directory / f"key{perf_report_cache.FAILURE_SUFFIX}").exists()
+
+    def test_an_interrupted_request_build_is_still_an_error(
+        self, tmp_path, monkeypatch, one_slot
+    ):
+        """Only a prebuild is quiet: a request's child stopped by a signal failed."""
+        _fake_children(monkeypatch, {"key": lambda workspace: -signal.SIGINT})
+
+        with pytest.raises(PerformanceReportBuildFailed):
+            perf_report_builder.report_frame(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                lambda: (b"", True),
+            )
+
+    def test_cancel_prebuilds_stops_a_running_prebuild(
+        self, tmp_path, monkeypatch, one_slot, caplog
+    ):
+        """What a launcher does as it exits (#2649)."""
+        runs = _fake_children(monkeypatch, {"key": _until_cancelled})
+
+        with caplog.at_level(logging.INFO):
+            assert self._prebuild(_source(tmp_path), tmp_path / "cache", "key")
+            _until(lambda: runs == ["key"])
+            perf_report_builder.cancel_prebuilds()
+            _until(lambda: "Not prebuilding" in caplog.text)
+
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     def test_a_prebuild_does_not_queue_for_a_busy_slot(
         self, tmp_path, monkeypatch, one_slot, caplog
