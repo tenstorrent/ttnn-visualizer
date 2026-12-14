@@ -177,6 +177,11 @@ def _notices(caplog, fragment):
     ]
 
 
+def _notice_levels(caplog, fragment):
+    """The level of each record whose message contains *fragment*."""
+    return [level for level, _ in _notices(caplog, fragment)]
+
+
 def _levels_with_clock(warnings_per_window, window_seconds=60.0):
     """A ``_RefusalLogLevels`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
@@ -293,7 +298,7 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
     assert _refusals(caplog, peers) == [
         (logging.WARNING, peer) for peer in peers[:cap]
     ] + [(logging.DEBUG, peer) for peer in peers[cap:]]
-    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
+    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
 
 
 def test_the_warning_cap_resets_each_window():
@@ -322,7 +327,7 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
     assert past_cap == logging.DEBUG
-    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
+    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
 
 
 class _LockThatYieldsOnRelease:
@@ -366,7 +371,7 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
             thread.join(timeout=10)
 
     assert sorted(results) == [logging.DEBUG] * (thread_count - 1) + [logging.WARNING]
-    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
+    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
     assert lock.acquired == thread_count
 
 
