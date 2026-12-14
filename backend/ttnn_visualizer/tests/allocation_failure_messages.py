@@ -5,6 +5,7 @@
 """tt-metal's circular-buffer failures in pieces, and a check that a crafted message is
 read in linear time, for the allocation-failure tests. #2195"""
 
+import math
 import timeit
 from typing import Callable, TypeVar
 
@@ -24,6 +25,7 @@ CORE_RANGE = "[(x=0,y=0) - (x=7,y=7)]"
 WORST_CASE_LENGTH = 64 << 10
 # Enough reads that a timed sample takes about a millisecond, well above a timer's noise.
 _READS_PER_SAMPLE = 25
+_TIMED_SAMPLES = 5
 
 _Input = TypeVar("_Input")
 
@@ -32,9 +34,8 @@ def repeated(unit: str, size: int, prefix: str = "") -> str:
     return prefix + unit * (size // len(unit))
 
 
-def _fastest_seconds(read: Callable[[_Input], object], value: _Input) -> float:
-    """The fastest of a few samples, since a busy runner only ever slows one down."""
-    return min(timeit.repeat(lambda: read(value), number=_READS_PER_SAMPLE, repeat=5))
+def _sample_seconds(read: Callable[[_Input], object], value: _Input) -> float:
+    return timeit.timeit(lambda: read(value), number=_READS_PER_SAMPLE)
 
 
 def assert_reads_in_linear_time(
@@ -42,7 +43,13 @@ def assert_reads_in_linear_time(
 ) -> None:
     """Holds a read to linear time by how it grows from a quarter of the length to all
     of it, which does not depend on the runner's speed."""
-    quarter = _fastest_seconds(read, input_of_size(WORST_CASE_LENGTH // 4))
-    whole = _fastest_seconds(read, input_of_size(WORST_CASE_LENGTH))
+    quarter_input = input_of_size(WORST_CASE_LENGTH // 4)
+    whole_input = input_of_size(WORST_CASE_LENGTH)
+    quarter = whole = math.inf
+    # In turns, so load that comes or goes slows both alike; the fastest of each, since
+    # load only ever slows a sample down.
+    for _ in range(_TIMED_SAMPLES):
+        quarter = min(quarter, _sample_seconds(read, quarter_input))
+        whole = min(whole, _sample_seconds(read, whole_input))
     # Four times the input takes four times as long in linear time, 16 in quadratic.
     assert whole < 8 * quarter, f"a quarter in {quarter:.4f} s, all in {whole:.4f} s"
