@@ -212,11 +212,22 @@ export const getAllocationFailureDetail = (
 
 const formatBytes = (bytes: number): string => formatMemorySize(bytes);
 
+// A string iterates by code point, so this counts as the server does without building an array.
+const getCodePointCount = (text: string): number => {
+    let count = 0;
+
+    for (const _codePoint of text) {
+        count += 1;
+    }
+
+    return count;
+};
+
 // A cut range would otherwise read as the whole one. Both lengths count code points, as the server does.
 const getCoreRangeLabel = ({ coreRange, coreRangeFullLength }: CircularBufferCoreRange): string =>
     coreRangeFullLength === undefined
         ? coreRange
-        : `${coreRange}… (first ${formatSize([...coreRange].length)} of ${formatSize(coreRangeFullLength)} characters)`;
+        : `${coreRange}… (first ${formatSize(getCodePointCount(coreRange))} of ${formatSize(coreRangeFullLength)} characters)`;
 
 /** One line describing what the allocation asked for against what was available. */
 export const getAllocationFailureSummary = (failure: AllocationFailure, showHex = false): string => {
