@@ -209,7 +209,10 @@ def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
 
     assert _is_refused(response)
     assert "SERVER_MODE=true" in response.get_json()["detail"]
-    assert "SERVER_MODE=true" in caplog.text
+    ((level, message),) = _notices(caplog, OTHER_MACHINE_REFUSAL)
+    assert level == logging.WARNING
+    assert repr(peer) in message
+    assert "SERVER_MODE=true" in message
 
 
 def test_the_refusal_body_is_the_shared_error_payload(local_app, client):
@@ -628,7 +631,10 @@ def test_a_proxy_header_cannot_pass_another_machine_off_as_this_one(
         )
 
     assert _is_refused(response)
-    assert repr(connection_peer[0]) in caplog.text
+    # The log names the connection's peer, not the loopback address REMOTE_ADDR claims.
+    assert _refusals(caplog, [connection_peer[0], "127.0.0.1"]) == [
+        (logging.WARNING, connection_peer[0])
+    ]
 
 
 @pytest.mark.parametrize(
