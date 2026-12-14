@@ -26,9 +26,13 @@ from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
+    L1PeakReport,
+    NoDevicesError,
     report_allocation_failures,
     report_dram_fallbacks,
+    report_l1_peak,
 )
+from ttnn_visualizer.agent.l1_peak import Decomposition, Resident, top_compositions
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -814,6 +818,90 @@ def dram_fallbacks_list(instance: Instance):
             for operation_id in sorted(report.by_operation_id)
         ]
         return Response(orjson.dumps(fallbacks), mimetype="application/json")
+
+
+# The Peak composition tab's "Top operations" table. #2460
+L1_PEAK_TOP_OPERATION_COUNT = 10
+
+
+def _l1_peak_totals(entry: Decomposition) -> Dict[str, object]:
+    return {
+        "operationId": entry.operation_id,
+        "totalBytes": entry.total_bytes,
+        "circularBufferBytes": entry.circular_buffer_bytes,
+        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
+        "persistentTensorBytes": entry.persistent_tensor_bytes,
+        "staleTensorBytes": entry.stale_tensor_bytes,
+        "precision": entry.precision.value,
+        "reconciledAwayCount": entry.reconciled_away_count,
+    }
+
+
+def _l1_peak_contributor(resident: Resident) -> Dict[str, object]:
+    return {
+        "address": resident.address,
+        "bytes": resident.bytes,
+        "kind": resident.kind.value,
+        "lastUsedByOperationId": resident.last_used_by_operation_id,
+    }
+
+
+def _l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
+    """What the Peak composition tab draws, in the app's own field names: every
+    operation's totals for the chart, and the top operations' with the largest resident
+    of each. A non-finite figure is sent as null, as `orjson` writes NaN."""
+    result = report.result
+    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
+    return {
+        "operations": [_l1_peak_totals(entry) for entry in entries],
+        "top": [
+            {
+                **_l1_peak_totals(entry),
+                "name": report.names.get(entry.operation_id),
+                "alsoAt": also_at,
+                "largestContributor": (
+                    _l1_peak_contributor(entry.contributors[0])
+                    if entry.contributors
+                    else None
+                ),
+            }
+            for entry, also_at in top_compositions(entries, L1_PEAK_TOP_OPERATION_COUNT)
+        ],
+        "peak": None if result.peak is None else _l1_peak_totals(result.peak),
+        "capacityBytes": result.capacity_bytes,
+        "exceedsCapacity": result.exceeds_capacity,
+        "reconciledAwayCount": result.reconciled_away_count,
+        "unattributableStaleAddressCount": (
+            report.lifetimes.unattributable_stale_address_count
+        ),
+        "deviceCount": report.device_count,
+    }
+
+
+@api.route("/l1-peak", methods=["GET"])
+@with_instance
+@timer
+def l1_peak_decomposition(instance: Instance):
+    """The memory report's L1 peak per bank, decomposed per operation. #2460
+
+    The answer is `report_l1_peak`, the agent's port of the app's
+    `buildL1PeakDecomposition`, with each operation's largest resident kept for the
+    top operations. It lets the Peak composition tab draw without downloading every
+    operation's captured graph from `GET /operations`. A report without a devices row
+    has no bank count or L1 size to replay against, and is refused with a 422.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        try:
+            report = report_l1_peak(db, scope, keep_largest_contributor=True)
+        except (GraphTooLargeError, NoDevicesError) as error:
+            return response_unprocessable_entity(str(error))
+        return Response(
+            orjson.dumps(_l1_peak_response(report)), mimetype="application/json"
+        )
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])

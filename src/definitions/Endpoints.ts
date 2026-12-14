@@ -24,6 +24,7 @@ enum Endpoints {
     OPERATION_RECORDS = '/api/operation-records',
     ALLOCATION_FAILURES = '/api/allocation-failures',
     DRAM_FALLBACKS = '/api/dram-fallbacks',
+    L1_PEAK = '/api/l1-peak',
     PERFORMANCE = '/api/performance',
     PERFORMANCE_COMPARISON_CANDIDATES = '/api/performance/comparison-candidates',
     PERFORMANCE_COUNTERS = '/api/performance/counters',

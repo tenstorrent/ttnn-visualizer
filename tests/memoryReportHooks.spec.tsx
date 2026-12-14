@@ -25,6 +25,7 @@ import {
     useDramFallbackMap,
     useGetClusterDescription,
     useGetL1SmallMarker,
+    useL1Peak,
     useOperationBuffers,
     useOperationDetailQuery,
     useOperationDetails,
@@ -39,6 +40,7 @@ import {
 import {
     ALLOCATION_FAILURES_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
+    L1_PEAK_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_RECORDS_QUERY_KEY,
     OPERATION_SUMMARIES_QUERY_KEY,
@@ -81,6 +83,16 @@ const BODIES: Record<string, unknown> = {
     [Endpoints.DEVICES]: [{ device_id: 0 }],
     [Endpoints.ALLOCATION_FAILURES]: [],
     [Endpoints.DRAM_FALLBACKS]: [],
+    [Endpoints.L1_PEAK]: {
+        operations: [],
+        top: [],
+        peak: null,
+        capacityBytes: null,
+        exceedsCapacity: false,
+        reconciledAwayCount: 0,
+        unattributableStaleAddressCount: 0,
+        deviceCount: 1,
+    },
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
     [Endpoints.MESH_DESCRIPTOR]: { chips: {} },
 };
@@ -125,6 +137,7 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
         [ALLOCATION_FAILURES_QUERY_KEY, REMOTE_REPORT.path],
     ],
     ['useDramFallbackMap', () => useDramFallbackMap(true), [DRAM_FALLBACKS_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useL1Peak', () => useL1Peak(), [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportMetadata', () => useReportMetadata(), [REPORT_METADATA_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportSourceFiles', () => useReportSourceFiles(), ['get-report-source-files', REMOTE_REPORT.path]],
     [

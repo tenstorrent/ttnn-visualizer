@@ -314,6 +314,7 @@ def build_l1_peak(
     bank_count: Optional[int] = None,
     capacity_bytes: Optional[int] = None,
     keep_contributors: bool = False,
+    keep_largest_contributor: bool = False,
 ) -> L1PeakResult:
     """Replay each operation's graph, in execution order, keeping its tightest instant.
 
@@ -325,6 +326,8 @@ def build_l1_peak(
     Only the peak keeps its `contributors` unless `keep_contributors`: the tool reads
     no other operation's, and every operation's runs to hundreds of thousands of
     residents on a large capture. The app keeps them all, so the parity test asks to.
+    `keep_largest_contributor` keeps each other operation's largest resident too, as
+    `contributors[0]`: what `GET /api/l1-peak` lists beside its top operations (#2460).
     """
     banks = bank_count if bank_count is not None else DEFAULT_BANK_COUNT
     operation_ids = [operation_id for operation_id, _ in operations]
@@ -387,12 +390,17 @@ def build_l1_peak(
         )
         if is_peak:
             if peak is not None and not keep_contributors:
-                peak.contributors = []
+                peak.contributors = (
+                    peak.contributors[:1] if keep_largest_contributor else []
+                )
             peak = best
-        if is_peak or keep_contributors:
+        if is_peak or keep_contributors or keep_largest_contributor:
             best.contributors.sort(key=lambda resident: -resident.bytes)
-        else:
-            best.contributors = []
+        if not (is_peak or keep_contributors):
+            # Sorted as the peak's are first, so a NaN orders as it does there.
+            best.contributors = (
+                best.contributors[:1] if keep_largest_contributor else []
+            )
 
     return L1PeakResult(
         by_operation_id=by_operation_id,

@@ -1439,6 +1439,34 @@ def test_the_tool_s_replay_differs_only_in_the_residents_it_keeps():
         )
 
 
+def test_the_route_s_replay_keeps_each_operation_s_largest_resident():
+    """`GET /api/l1-peak` keeps every operation's first resident of the app's order
+    and the peak's whole list, and no figure moves. #2460"""
+    rng = random.Random(_SEED)
+    for case in _l1_peak_cases(rng):
+        args = (
+            _graph_readers(case["operations"]),
+            _snapshot_buffers(dict(case["snapshot"])),
+            dict(case["lastUseByAddress"]),
+        )
+        kwargs = {
+            "bank_count": case["bankCount"],
+            "capacity_bytes": case["capacityBytes"],
+        }
+        full = l1_peak.build_l1_peak(*args, **kwargs, keep_contributors=True)
+        largest = l1_peak.build_l1_peak(*args, **kwargs, keep_largest_contributor=True)
+
+        for operation_id, entry in full.by_operation_id.items():
+            kept = largest.by_operation_id[operation_id]
+            is_peak = largest.peak is not None and kept is largest.peak
+            assert kept.contributors == (
+                entry.contributors if is_peak else entry.contributors[:1]
+            )
+            assert round_trip(
+                {**_app_decomposition(kept), "contributors": []}
+            ) == round_trip({**_app_decomposition(entry), "contributors": []})
+
+
 def test_a_node_that_is_not_an_object_is_skipped():
     """The app's functions throw on one, so the golden cannot hold it."""
     nodes = [1, "Matmul", None, [], {"node_type": "function_start"}]

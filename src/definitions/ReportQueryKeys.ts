@@ -13,6 +13,7 @@ export const OPERATION_SUMMARIES_QUERY_KEY = 'get-operation-summaries';
 export const OPERATION_RECORDS_QUERY_KEY = 'get-operation-records';
 export const ALLOCATION_FAILURES_QUERY_KEY = 'get-allocation-failures';
 export const DRAM_FALLBACKS_QUERY_KEY = 'get-dram-fallbacks';
+export const L1_PEAK_QUERY_KEY = 'get-l1-peak';
 export const REPORT_METADATA_QUERY_KEY = 'get-report-metadata';
 export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
 export const ALL_BUFFERS_QUERY_KEY = 'fetch-all-buffers';
@@ -33,6 +34,7 @@ export const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     OPERATION_RECORDS_QUERY_KEY,
     ALLOCATION_FAILURES_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
+    L1_PEAK_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
     REPORT_SOURCE_FILES_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,

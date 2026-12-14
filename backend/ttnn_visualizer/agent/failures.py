@@ -641,6 +641,10 @@ def _top_operations(
     ]
 
 
+class NoDevicesError(ValueError):
+    """A report without a devices row: no bank count or L1 size to replay against."""
+
+
 @dataclass
 class L1PeakReport:
     result: peak_replay.L1PeakResult
@@ -652,11 +656,16 @@ class L1PeakReport:
     bank_count: int
 
 
-def report_l1_peak(queries: DatabaseQueries, scope: RankScope) -> L1PeakReport:
-    """The replay, the address lifetimes it read, and the device it was judged against."""
+def report_l1_peak(
+    queries: DatabaseQueries, scope: RankScope, keep_largest_contributor: bool = False
+) -> L1PeakReport:
+    """The replay, the address lifetimes it read, and the device it was judged against.
+
+    `keep_largest_contributor` is `build_l1_peak`'s: each operation keeps its largest
+    resident, for `GET /api/l1-peak`. The tool's cached replay leaves it off."""
     devices = scoped_devices(queries, scope)
     if not devices:
-        raise ValueError(
+        raise NoDevicesError(
             "this report has no devices row, so there is no bank count or L1 size to "
             "replay its captured graph against"
         )
@@ -702,6 +711,7 @@ def report_l1_peak(queries: DatabaseQueries, scope: RankScope) -> L1PeakReport:
         lifetimes.last_use_by_address,
         bank_count=device.l1_num_banks,
         capacity_bytes=device.worker_l1_size,
+        keep_largest_contributor=keep_largest_contributor,
     )
     return L1PeakReport(
         result=result,

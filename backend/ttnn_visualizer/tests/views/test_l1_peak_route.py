@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""
+API tests for ``GET /api/l1-peak``, which serves the Peak composition tab the agent
+port's replay so it need not download ``GET /api/operations``. #2460
+
+That it answers as the app did from the full list is pinned by
+``test_agent_failure_adapter_parity.py``. These pin the route's own edges: its shape,
+the largest resident per top operation, an empty report, a missing devices row, the
+rank and the graph guard.
+"""
+
+import json
+from http import HTTPStatus
+from typing import Dict, List
+
+import pytest
+from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
+from ttnn_visualizer.tests.views.test_operation_summaries import (
+    _RANKED_REPORT,
+    _RANKED_SCHEMA,
+)
+
+_ROUTE = "/api/l1-peak"
+_WORKER_L1_SIZE = 1499136
+
+
+def _device(device_id: int = 0) -> str:
+    # Every column but `worker_l1_size` and `l1_num_banks` is unread by the replay.
+    columns = [device_id, 0, 0, 0, 0, _WORKER_L1_SIZE, 64] + [0] * 11
+    return f"INSERT INTO devices VALUES ({', '.join(map(str, columns))});"
+
+
+def _cb(address: int, size: int) -> Dict:
+    return {
+        "node_type": "circular_buffer_allocate",
+        "params": {"address": str(address), "size": str(size)},
+    }
+
+
+def _l1_allocate(address: int, bytes_per_bank: int) -> Dict:
+    return {
+        "node_type": "buffer_allocate",
+        "params": {
+            "type": "L1",
+            "address": str(address),
+            "max_size_per_bank": str(bytes_per_bank),
+        },
+    }
+
+
+def _graph(nodes: List[Dict]) -> str:
+    return json.dumps(nodes)
+
+
+# Operation 1 peaks with a circular buffer and a tensor; the tensor survives in the
+# snapshot, so operation 2 holds it beside a smaller circular buffer.
+_REPORT = (
+    _device()
+    + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+    + "INSERT INTO operations VALUES (2, 'ttnn.matmul', 1.0);"
+    + f"INSERT INTO captured_graph VALUES (1, '{_graph([_cb(1000, 4096), _l1_allocate(2000, 1024)])}');"
+    + f"INSERT INTO captured_graph VALUES (2, '{_graph([_cb(1000, 512)])}');"
+    + "INSERT INTO buffers VALUES (1, 0, 2000, 1024, 1, 0);"
+    + "INSERT INTO buffers VALUES (2, 0, 2000, 1024, 1, 0);"
+)
+
+
+def _get(client, instance_id: str, **params: object):
+    return client.get(_ROUTE, query_string={"instanceId": instance_id, **params})
+
+
+def test_every_operation_is_listed_by_id_without_its_residents(client, make_report):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.OK
+    body = response.get_json()
+    assert [entry["operationId"] for entry in body["operations"]] == [1, 2]
+    assert [entry["totalBytes"] for entry in body["operations"]] == [5120, 1536]
+    assert all("contributors" not in entry for entry in body["operations"])
+    assert body["peak"]["operationId"] == 1
+    assert body["peak"]["totalBytes"] == 5120
+    assert "contributors" not in body["peak"]
+    assert body["capacityBytes"] == _WORKER_L1_SIZE
+    assert body["exceedsCapacity"] is False
+    assert body["deviceCount"] == 1
+    assert body["reconciledAwayCount"] == 0
+    assert body["unattributableStaleAddressCount"] == 0
+
+
+def test_each_top_operation_names_its_largest_resident(client, make_report):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    top = _get(client, instance_id).get_json()["top"]
+
+    assert [row["operationId"] for row in top] == [1, 2]
+    assert [row["name"] for row in top] == ["ttnn.add", "ttnn.matmul"]
+    assert top[0]["alsoAt"] == []
+    assert top[0]["largestContributor"] == {
+        "address": 1000,
+        "bytes": 4096,
+        "kind": "circular-buffer",
+        "lastUsedByOperationId": None,
+    }
+    # Not the peak, so only `keep_largest_contributor` keeps this one.
+    assert top[1]["largestContributor"]["address"] == 2000
+    assert top[1]["largestContributor"]["bytes"] == 1024
+
+
+def test_at_most_ten_operations_are_top(client, make_report):
+    operations = "".join(
+        f"INSERT INTO operations VALUES ({operation_id}, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES ({operation_id}, "
+        f"'{_graph([_cb(1000, 1024 * operation_id)])}');"
+        for operation_id in range(1, 13)
+    )
+    instance_id = make_report(_device() + operations, schema_sql=SCHEMA_V2_1)
+
+    body = _get(client, instance_id).get_json()
+
+    assert len(body["operations"]) == 12
+    assert [row["operationId"] for row in body["top"]] == list(range(12, 2, -1))
+
+
+def test_identical_compositions_are_one_top_row(client, make_report):
+    operations = "".join(
+        f"INSERT INTO operations VALUES ({operation_id}, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES ({operation_id}, "
+        f"'{_graph([_cb(1000, 2048)])}');"
+        for operation_id in (1, 2, 3)
+    )
+    instance_id = make_report(_device() + operations, schema_sql=SCHEMA_V2_1)
+
+    [row] = _get(client, instance_id).get_json()["top"]
+
+    assert row["operationId"] == 1
+    assert row["alsoAt"] == [2, 3]
+
+
+def test_a_report_with_no_l1_activity_has_no_peak(client, make_report):
+    instance_id = make_report(
+        _device() + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    body = _get(client, instance_id).get_json()
+
+    assert body["peak"] is None
+    assert body["operations"][0]["totalBytes"] == 0
+    # Ranked as `getTopL1PeakOperations` ranks it; the tab shows no table without a peak.
+    [row] = body["top"]
+    assert row == {
+        **body["operations"][0],
+        "name": "ttnn.add",
+        "alsoAt": [],
+        "largestContributor": None,
+    }
+
+
+def test_a_report_without_a_devices_row_is_unprocessable(client, make_report):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);", schema_sql=SCHEMA_V2_1
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "no devices row" in response.get_data(as_text=True)
+
+
+def test_more_than_one_device_is_counted(client, make_report):
+    instance_id = make_report(_REPORT + _device(1), schema_sql=SCHEMA_V2_1)
+
+    assert _get(client, instance_id).get_json()["deviceCount"] == 2
+
+
+@pytest.mark.parametrize("rank", ["abc", "-1"])
+def test_an_invalid_rank_is_refused(client, make_report, rank):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    assert _get(client, instance_id, rank=rank).status_code == 400
+
+
+def test_a_nonzero_rank_on_a_report_without_ranks_is_unprocessable(client, make_report):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    assert _get(client, instance_id, rank="1").status_code == 422
+
+
+def test_a_rank_the_report_does_not_hold_is_refused(client, make_report):
+    instance_id = make_report(_RANKED_REPORT + _device(), schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, rank="5")
+
+    assert response.status_code == 400
+    assert "no rank 5" in response.get_data(as_text=True)
+
+
+def test_a_held_rank_is_read(client, make_report):
+    instance_id = make_report(_RANKED_REPORT + _device(), schema_sql=_RANKED_SCHEMA)
+
+    response = _get(client, instance_id, rank="1")
+
+    assert response.status_code == HTTPStatus.OK
+    assert [entry["operationId"] for entry in response.get_json()["operations"]] == [1]
+
+
+def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatch):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+    monkeypatch.setattr("ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_CHARS", 1)
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "replay" in response.get_data(as_text=True)
