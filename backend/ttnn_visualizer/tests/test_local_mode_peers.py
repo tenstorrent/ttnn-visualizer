@@ -449,7 +449,8 @@ def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
         now[0] = 0.5
         levels.level_for("c")
 
-    assert "Refused 1 more new peers in a 0.5 s window that" in caplog.text
+    held_back = "Refused 1 more new peers in a 0.5 s window that ended 0.0 s ago;"
+    assert held_back in caplog.text
 
 
 def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
