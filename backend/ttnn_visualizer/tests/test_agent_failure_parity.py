@@ -1346,6 +1346,7 @@ def test_the_golden_exercises_every_branch():
         for case in golden["allocationFailures"]
         for phrase in case["phrases"] or []
     } == set(DETAIL_PHRASES)
+    assert golden["listedAllocationFailures"]
     assert all(
         "coreRangeFullLength" in case["failure"]
         for case in golden["listedAllocationFailures"]
