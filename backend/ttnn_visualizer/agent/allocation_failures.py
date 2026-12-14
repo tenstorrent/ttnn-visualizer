@@ -63,8 +63,8 @@ _BELOW_INTERLEAVED_ADDRESS_LIMIT = re.compile(
     r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)",
     re.ASCII,
 )
-# Read as `head(.+?)tail` by `_search_core_range`: linear only while no head or tail can
-# match a newline or holds `.*`, `.+` or nested quantifiers, as messages are read whole.
+# `_search_core_range` runs `head(.+?)tail`, linear only while each head and tail starts
+# with literal text, can't match a newline and has no `.*`, `.+` or nested quantifier.
 _CIRCULAR_BUFFERS_BEYOND_L1 = (
     re.compile(r"Statically allocated circular buffers on core range "),
     re.compile(r" grow to (\d+) B which is beyond max L1 size of (\d+) B"),

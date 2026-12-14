@@ -37,8 +37,8 @@ const BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES_PATTERN =
 const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
     /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
 
-// Read as `head(.+?)tail` around the core range by `getCoreRangeMatch`. `matchAll` needs a global head.
-// Linear only while no head or tail can match a line terminator or holds `.*`, `.+` or nested quantifiers.
+// Read as `head(.+?)tail` by `getCoreRangeMatch` (`matchAll` needs a global head), in linear time only while each head
+// and tail starts with literal text, can't match a line terminator and has no `.*`, `.+` or nested quantifier.
 interface CoreRangePattern {
     head: RegExp;
     tail: RegExp;
