@@ -389,6 +389,11 @@ def _refuse_other_machines(app: flask.Flask) -> None:
         REFUSAL_WARNINGS_PER_WINDOW,
         REFUSAL_WARNING_WINDOW_SECONDS,
     )
+    # jsonify, and so response_forbidden, needs an app context, which WSGI
+    # middleware runs outside of.
+    refusal_body = json.dumps(
+        error_payload(HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY)
+    ).encode()
 
     def serve_this_machine_only(environ, start_response):
         # Read per request, like the cross-site check: tests flip it after creation.
@@ -408,13 +413,9 @@ def _refuse_other_machines(app: flask.Flask) -> None:
             OTHER_MACHINE_REFUSAL,
             OTHER_MACHINE_REMEDY,
         )
-        # jsonify, and so response_forbidden, needs an app context, which WSGI
-        # middleware runs outside of.
-        body = error_payload(
-            HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY
-        )
+        # A Response holds per-request state, so only the body is shared.
         response = flask.Response(
-            json.dumps(body), status=HTTPStatus.FORBIDDEN, mimetype="application/json"
+            refusal_body, status=HTTPStatus.FORBIDDEN, mimetype="application/json"
         )
         return response(environ, start_response)
 

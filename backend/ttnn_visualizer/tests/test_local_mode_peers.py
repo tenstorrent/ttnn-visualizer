@@ -225,6 +225,19 @@ def test_the_refusal_body_is_the_shared_error_payload(local_app, client):
     }
 
 
+def test_every_refusal_sends_the_same_json_bytes(local_app, client):
+    # The body is built once per guard; every refusal, a repeat too, sends all of it.
+    expected = (
+        f'{{"error": "{OTHER_MACHINE_REFUSAL}", "detail": "{OTHER_MACHINE_REMEDY}"}}'
+    ).encode()
+
+    for peer in ["192.0.2.10", "192.0.2.11", "192.0.2.10"]:
+        response = _get_from(client, peer, "/api/up")
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert response.content_type == "application/json"
+        assert response.get_data() == expected
+
+
 def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog):
     forged = "WARNING:ttnn_visualizer.app:forged"
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
