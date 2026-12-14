@@ -25,6 +25,7 @@ from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType, InstanceTable
+from ttnn_visualizer.tests.memory_report_db import routes_answer
 from ttnn_visualizer.tests.test_agent_failure_parity import (
     _fallback_operation,
     _graph_readers,
@@ -41,7 +42,6 @@ from ttnn_visualizer.tests.test_agent_failures import (
     _free,
     _ranked_report,
     _retry_rows,
-    _routes_answer,
     _start,
     _tensor_row,
 )
@@ -298,7 +298,7 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
         capacity_bytes=device["worker_l1_size"],
     )
 
-    read = _routes_answer(report, failures.report_l1_peak)
+    read = routes_answer(report, failures.report_l1_peak)
 
     assert read.result == result
     assert read.lifetimes == lifetimes
@@ -330,7 +330,7 @@ def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
         _allocation_failures(operations),
     )
 
-    read = _routes_answer(report, failures.report_dram_fallbacks)
+    read = routes_answer(report, failures.report_dram_fallbacks)
 
     assert read.by_operation_id == fallbacks
     assert read.names == {

@@ -12,7 +12,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Dict, List, Optional, Sequence, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -25,18 +25,17 @@ from ttnn_visualizer.agent import (
     server,
 )
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
-from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.queries import DatabaseQueries
-from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
-from ttnn_visualizer.tests.memory_report_db import load_memory_report
-from ttnn_visualizer.tests.test_agent_allocation_failures import (
-    _BEYOND_L1_HEAD,
-    _BEYOND_L1_TAIL,
-    _CLASH_HEAD,
-    _CLASH_TAIL,
-    _CORE_RANGE,
-    _assert_reads_in_linear_time,
+from ttnn_visualizer.tests.allocation_failure_messages import (
+    BEYOND_L1_HEAD,
+    BEYOND_L1_TAIL,
+    CLASH_HEAD,
+    CLASH_TAIL,
+    CORE_RANGE,
+    assert_reads_in_linear_time,
 )
+from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
+from ttnn_visualizer.tests.memory_report_db import load_memory_report, routes_answer
 
 _SCHEMA = """
 CREATE TABLE operations (operation_id int UNIQUE, name text, duration float);
@@ -132,20 +131,6 @@ def _report(
         connection.close()
     registry = ReportRegistry()
     return registry, str(load_report(registry, profiler_path=str(directory))["handle"])
-
-
-_Answer = TypeVar("_Answer")
-
-
-def _routes_answer(
-    report: Tuple[ReportRegistry, str],
-    build: Callable[[DatabaseQueries, RankScope], _Answer],
-) -> _Answer:
-    """What `build` reads from the database, at the rank a hosted route reads by
-    default."""
-    registry, handle = report
-    with profiler_db(registry.get(handle)) as queries:
-        return build(queries, rank_scope(queries, None))
 
 
 def _two_rank_report(
@@ -407,12 +392,12 @@ class TestErrors:
         [
             pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
             pytest.param(
-                f"{_BEYOND_L1_HEAD}{_CORE_RANGE}{_BEYOND_L1_TAIL}",
+                f"{BEYOND_L1_HEAD}{CORE_RANGE}{BEYOND_L1_TAIL}",
                 "circular_buffers_beyond_l1",
                 id="circular buffers beyond L1",
             ),
             pytest.param(
-                f"{_CLASH_HEAD}{_CORE_RANGE}{_CLASH_TAIL}",
+                f"{CLASH_HEAD}{CORE_RANGE}{CLASH_TAIL}",
                 "circular_buffers_clash",
                 id="circular buffers clash",
             ),
@@ -429,7 +414,7 @@ class TestErrors:
         )
 
         (error,) = failures.errors(*report)["errors"]
-        (listed,) = _routes_answer(report, failures.report_allocation_failures)
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
 
         assert error["allocation_failure"]["kind"] == kind
         assert listed["failure"] == error["allocation_failure"]
@@ -448,7 +433,7 @@ class TestErrors:
         )
 
         error = failures.errors(*report)["errors"][0]
-        (listed,) = _routes_answer(report, failures.report_allocation_failures)
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
 
         failure = error["allocation_failure"]
         assert failure["core_range"] == core_range[: failures.MAX_ERROR_TEXT_CHARS]
@@ -1148,7 +1133,7 @@ class TestHowTheDatabaseIsRead:
         be read in linear time. #2195"""
 
         def report_of_size(size: int) -> Tuple[ReportRegistry, str]:
-            crafted = _BEYOND_L1_HEAD * (size // len(_BEYOND_L1_HEAD))
+            crafted = BEYOND_L1_HEAD * (size // len(BEYOND_L1_HEAD))
             directory = tmp_path / str(size)
             directory.mkdir()
             return _report(
@@ -1160,8 +1145,8 @@ class TestHowTheDatabaseIsRead:
                 ],
             )
 
-        _assert_reads_in_linear_time(
-            lambda report: _routes_answer(report, build), report_of_size
+        assert_reads_in_linear_time(
+            lambda report: routes_answer(report, build), report_of_size
         )
 
 
