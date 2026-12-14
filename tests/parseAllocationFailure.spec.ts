@@ -289,28 +289,28 @@ const getCraftedMessages = (count: number): string[] => {
 const getRepeated = (unit: string, length: number, prefix = ''): string =>
     prefix + unit.repeat(Math.floor(length / unit.length));
 
-// The fastest of a few samples, since a busy runner only ever slows one down.
-const getFastestSampleMs = (message: string): number => {
-    const error = operationError(message);
-    let fastest = Infinity;
+const getSampleMs = (error: ReturnType<typeof operationError>): number => {
+    const start = performance.now();
 
-    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
-        const start = performance.now();
-
-        for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
-            parseAllocationFailure(error);
-        }
-
-        fastest = Math.min(fastest, performance.now() - start);
+    for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
+        parseAllocationFailure(error);
     }
 
-    return fastest;
+    return performance.now() - start;
 };
 
 // Holds the parse to linear time by how it grows from a quarter of the length to all of it, whatever the runner's speed.
 const expectLinearTime = (getMessage: (length: number) => string): void => {
-    const quarterMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
-    const wholeMs = getFastestSampleMs(getMessage(WORST_CASE_MESSAGE_LENGTH));
+    const quarter = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
+    const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
+    let quarterMs = Infinity;
+    let wholeMs = Infinity;
+
+    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down.
+    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
+        quarterMs = Math.min(quarterMs, getSampleMs(quarter));
+        wholeMs = Math.min(wholeMs, getSampleMs(whole));
+    }
 
     // Four times the input takes four times as long in linear time, 16 in quadratic.
     expect(wholeMs, `a quarter in ${quarterMs} ms, the whole in ${wholeMs} ms`).toBeLessThan(8 * quarterMs);
