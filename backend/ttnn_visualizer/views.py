@@ -28,7 +28,7 @@ from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
     L1PeakReport,
     NoDevicesError,
-    UnreadableReplayGraphError,
+    UnreadableCapturedGraphError,
     l1_peak_resident,
     l1_peak_totals,
     report_allocation_failures,
@@ -886,7 +886,7 @@ def l1_peak_decomposition(instance: Instance):
         except (
             GraphTooLargeError,
             NoDevicesError,
-            UnreadableReplayGraphError,
+            UnreadableCapturedGraphError,
         ) as error:
             return response_unprocessable_entity(str(error))
         return Response(
