@@ -28,11 +28,11 @@ from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.allocation_failure_messages import (
     BEYOND_L1_HEAD,
+    CIRCULAR_BUFFER_MESSAGES,
     CORE_RANGE,
     LONG_CORE_RANGE_UNIT,
     assert_reads_in_linear_time,
     beyond_l1_message,
-    clash_message,
     core_range_past,
     repeated,
 )
@@ -73,10 +73,9 @@ _OUT_OF_MEMORY = (
     "largest free block: 300000 B)\nbacktrace:\n --- tt::tt_metal::Allocator::allocate"
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
-# Every circular-buffer kind, with the builder of a message that parses as it.
-_CIRCULAR_BUFFER_MESSAGES = [
-    pytest.param(beyond_l1_message, "circular_buffers_beyond_l1", id="beyond L1"),
-    pytest.param(clash_message, "circular_buffers_clash", id="clash"),
+_CIRCULAR_BUFFER_CASES = [
+    pytest.param(message.build, message.kind, id=message.name)
+    for message in CIRCULAR_BUFFER_MESSAGES
 ]
 
 
@@ -405,7 +404,7 @@ class TestErrors:
                     marks=case.marks,
                     id=f"circular buffers {case.id}",
                 )
-                for case in _CIRCULAR_BUFFER_MESSAGES
+                for case in _CIRCULAR_BUFFER_CASES
                 for build, kind in [case.values]
             ),
         ],
@@ -451,7 +450,7 @@ class TestErrors:
         states the value."""
         assert failures.MAX_LISTED_CORE_RANGE_CHARS == 32_768
 
-    @pytest.mark.parametrize(("message", "kind"), _CIRCULAR_BUFFER_MESSAGES)
+    @pytest.mark.parametrize(("message", "kind"), _CIRCULAR_BUFFER_CASES)
     @pytest.mark.parametrize(
         "length",
         [

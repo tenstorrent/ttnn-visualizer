@@ -7,7 +7,7 @@ read in linear time, for the allocation-failure tests. #2195"""
 
 import math
 import timeit
-from typing import Callable, TypeVar
+from typing import Callable, NamedTuple, TypeVar
 
 BEYOND_L1_HEAD = "Statically allocated circular buffers on core range "
 BEYOND_L1_TAIL = " grow to 1600000 B which is beyond max L1 size of 1499136 B"
@@ -38,6 +38,21 @@ def beyond_l1_message(core_range: str) -> str:
 
 def clash_message(core_range: str) -> str:
     return f"{CLASH_HEAD}{core_range}{CLASH_TAIL}"
+
+
+class CircularBufferMessage(NamedTuple):
+    """A builder of a message that parses as *kind*, and its name in test ids."""
+
+    build: Callable[[str], str]
+    kind: str
+    name: str
+
+
+# Every circular-buffer kind, with the builder of a message that parses as it.
+CIRCULAR_BUFFER_MESSAGES = [
+    CircularBufferMessage(beyond_l1_message, "circular_buffers_beyond_l1", "beyond L1"),
+    CircularBufferMessage(clash_message, "circular_buffers_clash", "clash"),
+]
 
 
 def repeated(unit: str, size: int, prefix: str = "") -> str:

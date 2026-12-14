@@ -31,8 +31,7 @@ from ttnn_visualizer.agent import (
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.models import Buffer, BufferType
 from ttnn_visualizer.tests.allocation_failure_messages import (
-    beyond_l1_message,
-    clash_message,
+    CIRCULAR_BUFFER_MESSAGES,
     core_range_past,
 )
 from ttnn_visualizer.tests.captured_graphs import CORE_RANGE_SET, CapturedGraph
@@ -163,8 +162,10 @@ def _listed_allocation_failure_cases() -> List[Dict]:
     never gives; tests/failureResponses.spec.ts reads them. #2195"""
     core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
     cases = []
-    for message in (beyond_l1_message(core_range), clash_message(core_range)):
-        failure = allocation_failures.parse_allocation_failure(message)
+    for message in CIRCULAR_BUFFER_MESSAGES:
+        failure = allocation_failures.parse_allocation_failure(
+            message.build(core_range)
+        )
         assert failure is not None
         cases.append({"failure": _camel_keys(failures.listed_failure(failure))})
     return cases
