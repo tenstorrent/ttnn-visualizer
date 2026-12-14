@@ -441,51 +441,44 @@ class TestErrors:
         assert listed["failure"]["core_range"] == core_range
         assert "core_range_full_length" not in listed["failure"]
 
-    def test_the_route_cuts_a_core_range_only_past_its_bound(self, tmp_path):
-        """A crafted core range can be as long as its message, so the route's answer
-        stays bounded."""
-        core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
-        report = _report(
-            tmp_path,
-            operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
-        )
-
-        (listed,) = routes_answer(report, failures.report_allocation_failures)
-
-        shown = core_range[: failures.MAX_LISTED_CORE_RANGE_CHARS]
-        assert listed["failure"]["core_range"] == shown
-        assert listed["failure"]["core_range_full_length"] == len(core_range)
-
-    def test_a_core_range_as_long_as_the_route_s_bound_is_listed_whole(self, tmp_path):
-        """The tests around it sit well under the bound or past it, so only this one
-        catches a cut from the bound itself."""
+    @pytest.mark.parametrize(
+        ("message", "kind"),
+        [
+            pytest.param(
+                beyond_l1_message, "circular_buffers_beyond_l1", id="beyond L1"
+            ),
+            pytest.param(clash_message, "circular_buffers_clash", id="clash"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "length",
+        [
+            pytest.param(failures.MAX_LISTED_CORE_RANGE_CHARS, id="at the bound"),
+            pytest.param(failures.MAX_LISTED_CORE_RANGE_CHARS + 1, id="one past it"),
+        ],
+    )
+    def test_the_route_cuts_a_core_range_only_past_its_bound(
+        self, tmp_path, message, kind, length
+    ):
+        """A crafted core range can be as long as its message, so the route cuts one
+        past its bound, giving its full length, and lists one at the bound whole."""
         limit = failures.MAX_LISTED_CORE_RANGE_CHARS
-        core_range = core_range_past(limit)[:limit]
+        core_range = core_range_past(limit)[:length]
         report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", message(core_range))],
         )
 
         (listed,) = routes_answer(report, failures.report_allocation_failures)
 
-        assert listed["failure"]["core_range"] == core_range
-        assert "core_range_full_length" not in listed["failure"]
-
-    def test_a_core_range_one_past_the_route_s_bound_is_cut(self, tmp_path):
-        limit = failures.MAX_LISTED_CORE_RANGE_CHARS
-        core_range = core_range_past(limit)[: limit + 1]
-        report = _report(
-            tmp_path,
-            operations=[(1, "ttnn.conv2d")],
-            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
-        )
-
-        (listed,) = routes_answer(report, failures.report_allocation_failures)
-
-        assert listed["failure"]["core_range"] == core_range[:limit]
-        assert listed["failure"]["core_range_full_length"] == limit + 1
+        failure = listed["failure"]
+        assert failure["kind"] == kind
+        assert failure["core_range"] == core_range[:limit]
+        if length > limit:
+            assert failure["core_range_full_length"] == length
+        else:
+            assert "core_range_full_length" not in failure
 
     def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
         self, tmp_path
