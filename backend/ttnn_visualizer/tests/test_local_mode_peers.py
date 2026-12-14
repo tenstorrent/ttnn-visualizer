@@ -41,6 +41,8 @@ from werkzeug.test import run_wsgi_app
 OTHER_MACHINES = ["192.0.2.10", "2001:db8::1", "::ffff:192.0.2.10", ""]
 THIS_MACHINE = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
 SOCKET_HANDSHAKE = {"EIO": "4", "transport": "polling"}
+CAP_NOTICE = "further refusals log at debug level"
+HELD_BACK_NOTICE = "more new peers in a"
 
 
 @pytest.fixture
@@ -166,12 +168,12 @@ def _refusals(caplog, peers):
     return refusals
 
 
-def _cap_notices(caplog):
-    """The level of each notice that the warning cap was reached."""
+def _notices(caplog, fragment):
+    """Each record whose message contains *fragment*, as its level and message."""
     return [
-        record.levelno
+        (record.levelno, record.getMessage())
         for record in caplog.records
-        if "further refusals log at debug level" in record.getMessage()
+        if fragment in record.getMessage()
     ]
 
 
@@ -303,7 +305,7 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
     assert _refusals(caplog, peers) == [
         (logging.WARNING, peer) for peer in peers[:cap]
     ] + [(logging.DEBUG, peer) for peer in peers[cap:]]
-    assert _cap_notices(caplog) == [logging.WARNING]
+    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
 
 
 def test_the_warning_cap_resets_each_window():
@@ -326,13 +328,13 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         within_cap = [levels.level_for(peer) for peer in ["a", "b"]]
-        notices_within_cap = _cap_notices(caplog)
+        notices_within_cap = _notices(caplog, CAP_NOTICE)
         past_cap = levels.level_for("c")
 
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
     assert past_cap == logging.DEBUG
-    assert _cap_notices(caplog) == [logging.WARNING]
+    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
 
 
 class _LockThatYieldsOnRelease:
@@ -376,7 +378,7 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
             thread.join(timeout=10)
 
     assert sorted(results) == [logging.DEBUG] * (thread_count - 1) + [logging.WARNING]
-    assert _cap_notices(caplog) == [logging.WARNING]
+    assert [level for level, _ in _notices(caplog, CAP_NOTICE)] == [logging.WARNING]
     assert lock.acquired == thread_count
 
 
@@ -390,17 +392,12 @@ def test_passing_the_cap_warns_once_per_window(caplog):
         for peer in ["d", "e", "f"]:
             levels.level_for(peer)
 
-    assert [
-        (record.levelno, record.getMessage())
-        for record in caplog.records
-        if "further refusals" in record.getMessage()
-    ] == [
-        (
-            logging.WARNING,
-            "Refused 1 new peers within 60 s; further refusals log at debug level "
-            "until that window ends",
-        )
-    ] * 2
+    cap_notice = (
+        logging.WARNING,
+        "Refused 1 new peers within 60 s; further refusals log at debug level "
+        "until that window ends",
+    )
+    assert _notices(caplog, CAP_NOTICE) == [cap_notice] * 2
 
 
 def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
@@ -417,11 +414,7 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
         now[0] = 140.0
         levels.level_for("e")
 
-    assert [
-        (record.levelno, record.getMessage())
-        for record in caplog.records
-        if "more new peers in a" in record.getMessage()
-    ] == [
+    assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
             logging.WARNING,
             "Refused 2 more new peers in a 60 s window that ended 15 s ago; those "
