@@ -682,8 +682,8 @@ def test_a_connection_peer_that_is_not_an_address_is_refused(
 
 @pytest.mark.parametrize(
     "second_peer",
-    ["", OSError(errno.ENOTCONN, "not connected")],
-    ids=["unix-socket", "unreadable"],
+    [b"", OSError(errno.ENOTCONN, "not connected")],
+    ids=["unix-socket-bytes", "unreadable"],
 )
 def test_peers_that_are_not_addresses_share_one_warning(
     local_app, client, caplog, second_peer
