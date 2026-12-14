@@ -36,6 +36,7 @@ const BELOW_INTERLEAVED_ADDRESS_LIMIT_PATTERN =
     /Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)/;
 
 // Read as `head(.+?)tail` around the core range by `getCoreRangeMatch`. `matchAll` needs a global head.
+// Linear only while no head or tail can match a line terminator or holds `.*`, `.+` or nested quantifiers.
 interface CoreRangePattern {
     head: RegExp;
     tail: RegExp;
