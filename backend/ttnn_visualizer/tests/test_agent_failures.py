@@ -399,9 +399,13 @@ class TestErrors:
         [
             pytest.param(_OUT_OF_MEMORY, "bank_out_of_memory", id="out of memory"),
             *(
-                pytest.param(build(CORE_RANGE), kind, id=f"circular buffers {case.id}")
-                for case in _CIRCULAR_BUFFER_MESSAGES
-                for build, kind in [case.values]
+                pytest.param(
+                    build(CORE_RANGE),
+                    kind,
+                    marks=marks,
+                    id=f"circular buffers {case_id}",
+                )
+                for (build, kind), marks, case_id in _CIRCULAR_BUFFER_MESSAGES
             ),
         ],
     )
