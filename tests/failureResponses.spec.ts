@@ -103,6 +103,21 @@ describe('a core range the route cut', () => {
             `Circular buffers on ${CUT_CORE_RANGE}… (first 1,000 of 2,300 characters) ${figures}`,
         );
     });
+
+    it('counts the characters shown as the server counts the full length', () => {
+        const coreRange = '\u{1F600}'.repeat(3);
+        const entry = getCutCoreRangeEntry({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+            core_range: coreRange,
+            core_range_full_length: 10,
+            circular_buffer_region_end: 1600000,
+            max_l1_bytes: 1499136,
+        });
+
+        expect(getAllocationFailureSummary(toAllocationFailureDetail(entry).failure)).toBe(
+            `Circular buffers on ${coreRange}… (first 3 of 10 characters) grow to 1.53 MiB, beyond the L1 size of 1.43 MiB`,
+        );
+    });
 });
 
 describe('toDramFallback', () => {

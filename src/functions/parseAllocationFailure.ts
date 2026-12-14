@@ -213,14 +213,14 @@ export const getAllocationFailureDetail = (
 
 const formatBytes = (bytes: number): string => formatMemorySize(bytes);
 
-// A cut range would otherwise read as the whole one.
+// A cut range would otherwise read as the whole one. Both lengths count code points, as the server does.
 const getCoreRangeLabel = ({
     coreRange,
     coreRangeFullLength,
 }: CircularBuffersBeyondL1Failure | CircularBuffersClashFailure): string =>
     coreRangeFullLength === undefined
         ? coreRange
-        : `${coreRange}… (first ${formatSize(coreRange.length)} of ${formatSize(coreRangeFullLength)} characters)`;
+        : `${coreRange}… (first ${formatSize([...coreRange].length)} of ${formatSize(coreRangeFullLength)} characters)`;
 
 /** One line describing what the allocation asked for against what was available. */
 export const getAllocationFailureSummary = (failure: AllocationFailure, showHex = false): string => {
