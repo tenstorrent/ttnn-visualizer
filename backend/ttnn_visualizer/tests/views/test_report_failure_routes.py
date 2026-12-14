@@ -5,7 +5,9 @@
 """
 API tests for ``GET /api/allocation-failures`` and ``GET /api/dram-fallbacks``, which
 serve the performance view the agent ports' answers so it need not download
-``GET /api/operations``. #2460
+``GET /api/operations``. #2460 The rank tests also cover
+``GET /api/circular-buffer-allocations``, whose own edges are pinned by
+``test_circular_buffer_allocations_route.py``.
 
 That each answers as the app did from the full list is pinned by
 ``test_agent_failure_adapter_parity.py``. These pin the routes' own edges: the failed
@@ -27,7 +29,7 @@ from ttnn_visualizer.tests.views.test_operation_summaries import (
 
 _FAILURES = "/api/allocation-failures"
 _FALLBACKS = "/api/dram-fallbacks"
-_ROUTES = (_FAILURES, _FALLBACKS)
+_ROUTES = (_FAILURES, _FALLBACKS, "/api/circular-buffer-allocations")
 
 
 def _node(node_type: str, name: str) -> Dict:

@@ -549,33 +549,46 @@ def report_circular_buffer_allocations(
     """Every circular buffer the allocation-size histogram counts, in operation id
     order, as `getCircularBufferAllocations` reads them from `/api/operations`. #2460
 
-    `GET /api/circular-buffer-allocations` serves it to the app. Graphs are read a
-    batch at a time behind the `ensure_graph_readable` guard, each reduced to its
-    buffers before the next, so the guard bounds what is held at once. An unreadable
-    graph raises `UnreadableCapturedGraphError`, as the app threw on one, rather than
-    counting none.
+    `GET /api/circular-buffer-allocations` serves it to the app. The graphs are
+    streamed in one read and each reduced to its buffers as it arrives, so one is held
+    at a time; a later row for the same operation and rank wins, as in `_graphs`. An
+    unreadable graph raises `UnreadableCapturedGraphError` when an operation reads it,
+    as the app threw on one, rather than counting none.
     """
-    operations = _operations(queries, scope)
-    entries: List[Dict[str, object]] = []
-    for start in range(0, len(operations), IDS_PER_READ):
-        batch = operations[start : start + IDS_PER_READ]
-        graphs = _graphs(
-            queries,
-            scope,
-            "circular buffer allocations",
-            operation_ids=[operation.operation_id for operation in batch],
-        )
-        entries.extend(
-            {"operation_id": operation.operation_id, "address": address, "size": size}
-            for operation in batch
-            for address, size in (
-                (_whole(address), _whole(size))
-                for address, size in circular_buffers.circular_buffer_allocations(
-                    _readable_graph_for(graphs, operation)
+    filters = scoped(queries, "captured_graph", scope)
+    ensure_graph_readable(queries, filters, "circular buffer allocations")
+    reduced: Dict[
+        Tuple[int, int], Union[List[Tuple[float, float]], UnreadableGraphError]
+    ] = {}
+    for graph in queries.iter_device_operations(filters):
+        key = (graph.operation_id, graph.rank)
+        try:
+            reduced[key] = (
+                circular_buffers.circular_buffer_allocations(
+                    parse_graph(graph.captured_graph)
                 )
+                if graph.captured_graph
+                else []
             )
+        except UnreadableGraphError as error:
+            reduced[key] = error
+
+    entries: List[Dict[str, object]] = []
+    for operation in _operations(queries, scope):
+        allocations = rank_or_zero(reduced, operation.operation_id, operation.rank)
+        if isinstance(allocations, UnreadableGraphError):
+            raise UnreadableCapturedGraphError(
+                f"operation {operation.operation_id}'s captured graph is unreadable "
+                f"({allocations}), so what it allocated cannot be counted"
+            )
+        entries.extend(
+            {
+                "operation_id": operation.operation_id,
+                "address": _whole(address),
+                "size": _whole(size),
+            }
+            for address, size in allocations or ()
         )
-        del graphs
     return entries
 
 

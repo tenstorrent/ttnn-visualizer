@@ -16,6 +16,7 @@ import {
     BufferAllocationSource,
     getAllocatedTensorId,
     getBufferAllocations,
+    toCircularBufferAllocation,
 } from './allocationSizes';
 import { getUniqueBuffersByOperation } from './lateDeallocation';
 import memoiseLatest from './memoiseLatest';
@@ -53,15 +54,8 @@ const getRunAllocations = memoiseLatest(
         );
 
         // Counted on the server by the port of `getCircularBufferAllocations`, so no graph is downloaded. #2460
-        const circularBufferAllocations = circularBuffers.map(
-            ({ operation_id: operationId, address, size }): Allocation => ({
-                kind: AllocationKind.CIRCULAR_BUFFER,
-                address,
-                size,
-                firstOperationId: operationId,
-                lastOperationId: operationId,
-                tensorId: null,
-            }),
+        const circularBufferAllocations = circularBuffers.map(({ operation_id: operationId, address, size }) =>
+            toCircularBufferAllocation(operationId, address, size),
         );
 
         return [...getBufferAllocations(sources), ...circularBufferAllocations];

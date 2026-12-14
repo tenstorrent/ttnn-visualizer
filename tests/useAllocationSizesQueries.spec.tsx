@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider, QueryKey } from '@tanstack/react-quer
 import { cleanup, renderHook, waitFor } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AllocationKind } from '../src/definitions/AllocationSizes';
 import Endpoints from '../src/definitions/Endpoints';
 import { ReportFolder } from '../src/definitions/Reports';
 import {
@@ -114,6 +115,15 @@ describe('useAllocationSizes over the real queries', () => {
         const first = mount();
         await waitFor(() => expect(first.result.current.allocations).not.toBeNull(), WAIT_FOR_OPTIONS);
         const counted = first.result.current.allocations;
+        // The served circular buffer reaches the count as the operation's own.
+        expect(counted).toContainEqual({
+            kind: AllocationKind.CIRCULAR_BUFFER,
+            address: 400,
+            size: 64,
+            firstOperationId: 1,
+            lastOperationId: 1,
+            tensorId: null,
+        });
         const payloads = RUN_KEYS.map((queryKey) => queryClient.getQueryData(queryKey)) as Parameters<
             typeof getRunAllocations
         >;

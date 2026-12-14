@@ -10,8 +10,9 @@ sizes tab the circular buffers it counts, so it need not download
 That the port counts as `getCircularBufferAllocations` does is pinned by
 ``test_circular_buffer_allocations_parity.py``, and that the route answers as the app
 did from the full list by ``test_agent_failure_adapter_parity.py``. These pin the
-route's own edges: its shape, an empty report, an unreadable graph, the rank, the graph
-guard and the batched read.
+route's own edges: its shape, an empty report, an unreadable graph, each rank's graph,
+the graph guard and the single streamed read. The rank refusals are shared with the
+other report routes in ``test_report_failure_routes.py``.
 """
 
 import json
@@ -19,12 +20,10 @@ from http import HTTPStatus
 from typing import Dict, List
 
 import pytest
-from ttnn_visualizer.agent import failures
+from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.views.test_operation_summaries import (
     _FULLY_RANKED_SCHEMA,
-    _RANKED_REPORT,
-    _RANKED_SCHEMA,
 )
 
 _ROUTE = "/api/circular-buffer-allocations"
@@ -115,28 +114,6 @@ def test_an_unreadable_graph_is_unprocessable(client, make_report, graph):
     assert "operation 4's captured graph is unreadable" in response.get_json()["error"]
 
 
-@pytest.mark.parametrize("rank", ["abc", "-1"])
-def test_an_invalid_rank_is_refused(client, make_report, rank):
-    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-
-    assert _get(client, instance_id, rank=rank).status_code == 400
-
-
-def test_a_nonzero_rank_on_a_report_without_ranks_is_unprocessable(client, make_report):
-    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-
-    assert _get(client, instance_id, rank="1").status_code == 422
-
-
-def test_a_rank_the_report_does_not_hold_is_refused(client, make_report):
-    instance_id = make_report(_RANKED_REPORT, schema_sql=_RANKED_SCHEMA)
-
-    response = _get(client, instance_id, rank="5")
-
-    assert response.status_code == 400
-    assert "no rank 5" in response.get_json()["error"]
-
-
 @pytest.mark.parametrize("rank, expected_size", [("0", 4096), ("1", 512)])
 def test_each_rank_reads_its_own_graph(client, make_report, rank, expected_size):
     instance_id = make_report(
@@ -163,20 +140,42 @@ def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatc
     assert "circular buffer allocations" in response.get_json()["error"]
 
 
-def test_graphs_are_read_in_batches(client, make_report, monkeypatch):
+def test_graphs_are_read_in_one_stream(client, make_report, monkeypatch):
+    # One unindexed pass over `captured_graph`, not a query per batch of ids.
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    read_ids = []
-    real_graphs = failures._graphs
+    reads = []
+    real_iter = DatabaseQueries.iter_device_operations
 
-    def _recording_graphs(queries, scope, reader, operation_ids=None):
-        read_ids.append(operation_ids)
-        return real_graphs(queries, scope, reader, operation_ids)
+    def _recording_iter(self, filters=None):
+        reads.append(filters)
+        return real_iter(self, filters)
 
-    monkeypatch.setattr(failures, "_graphs", _recording_graphs)
-    monkeypatch.setattr(failures, "IDS_PER_READ", 2)
+    monkeypatch.setattr(DatabaseQueries, "iter_device_operations", _recording_iter)
+    monkeypatch.setattr(
+        DatabaseQueries,
+        "query_device_operations",
+        lambda *_args, **_kwargs: pytest.fail("graphs read whole"),
+    )
 
     response = _get(client, instance_id)
 
     assert response.status_code == HTTPStatus.OK
-    assert read_ids == [[1, 2], [3]]
+    assert len(reads) == 1
+    assert "operation_id" not in (reads[0] or {})
     assert [entry["operation_id"] for entry in response.get_json()] == [1, 2]
+
+
+def test_nodes_that_are_not_objects_are_skipped(client, make_report):
+    graph = json.dumps(
+        [{"node_type": "function_start", "id": 1}, None, 5, _cb(1000, 4096)]
+    )
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == [{"operation_id": 1, "address": 1000, "size": 4096}]
