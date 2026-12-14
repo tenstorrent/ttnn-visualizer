@@ -1661,7 +1661,15 @@ def test_gunicorn_binds_loopback_for_every_host_local_mode_keeps(monkeypatch, ho
 # scope id or IPv4-mapped address depends on the OS, so those stop at the parse step.
 @pytest.mark.parametrize(
     "host",
-    ["localhost", "127.0.0.1", "::1", "0:0::1", "0:0:0:0:0:0:0:1", "0000:0000::1"],
+    [
+        "localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "::1",
+        "0:0::1",
+        "0:0:0:0:0:0:0:1",
+        "0000:0000::1",
+    ],
 )
 def test_gunicorn_listens_on_loopback_for_a_kept_host(monkeypatch, host):
     if ":" in host and not _ipv6_loopback_available():
