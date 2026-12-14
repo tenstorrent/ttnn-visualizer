@@ -68,6 +68,7 @@ const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer r
 const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
 
 const CIRCULAR_BUFFERS_BEYOND_L1 = `${BEYOND_L1_HEAD}${CORE_RANGE}${BEYOND_L1_TAIL}`;
+const CIRCULAR_BUFFERS_CLASH_MESSAGE = `${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
 // The error as the API nests it under its operation, without the operation's id or name.
 const operationError = (message: string, errorType = 'RuntimeError'): Pick<Operation, 'id' | 'name' | 'error'> => ({
@@ -367,7 +368,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         ['on the line of', ' '],
         ['on a line after', '\n'],
     ])('finds a clash %s a beyond-L1 head that has no tail', (_place, separator) => {
-        const message = `${BEYOND_L1_HEAD}${CORE_RANGE}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+        const message = `${BEYOND_L1_HEAD}${CORE_RANGE}${separator}${CIRCULAR_BUFFERS_CLASH_MESSAGE}`;
 
         expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
         expect(getKindAndGroups(message)).toEqual(CLASH_KIND_AND_GROUPS);
@@ -390,7 +391,7 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
         ['after a long run of lines that each hold a beyond-L1 head', `${BEYOND_L1_HEAD}x\n`, ''],
     ])('finds a clash %s, in linear time', (_place, unit, separator) => {
         const getMessage = (length: number): string =>
-            `${getRepeated(unit, length)}${separator}${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
+            `${getRepeated(unit, length)}${separator}${CIRCULAR_BUFFERS_CLASH_MESSAGE}`;
 
         expect(getKindAndGroups(getMessage(WORST_CASE_MESSAGE_LENGTH))).toEqual(CLASH_KIND_AND_GROUPS);
         expectLinearTime(getMessage);
