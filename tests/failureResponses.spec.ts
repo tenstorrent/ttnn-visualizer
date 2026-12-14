@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { AllocationFailureKind } from '../src/definitions/AllocationFailure';
+import { DramFallbackSignal } from '../src/definitions/DramFallback';
 import { toAllocationFailureDetail, toDramFallback } from '../src/functions/failureResponses';
 import { getAllocationFailureSummary } from '../src/functions/parseAllocationFailure';
 import { AllocationFailure, AllocationFailureResponseEntry } from '../src/model/AllocationFailure';
@@ -105,8 +106,8 @@ describe('a core range the route cut', () => {
 });
 
 describe('toDramFallback', () => {
-    it('meets both signals the golden holds', () => {
-        expect(new Set(fallbacks.map(({ signal }) => signal)).size).toBe(2);
+    it('meets every signal in the golden', () => {
+        expect(new Set(fallbacks.map(({ signal }) => signal))).toEqual(new Set(Object.values(DramFallbackSignal)));
     });
 
     it.each(indexedCases(fallbacks))('case %i: names each field as the golden does', (_, fallback) => {

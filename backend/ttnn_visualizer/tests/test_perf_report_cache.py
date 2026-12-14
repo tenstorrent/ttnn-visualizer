@@ -2,7 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import dataclasses
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,12 +14,14 @@ import pytest
 import zstd
 from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.csv_queries import (
+    LINKED_VIEW_OPTIONS,
     REPORT_ROW_ID_OFFSET,
     DegradedPerformanceReport,
     OpsPerformanceReportQueries,
 )
 from ttnn_visualizer.exceptions import PerformanceSourceChanged
 from ttnn_visualizer.extensions import db
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance, InstanceTable
 
 # Kernels before multigrain timestamps (Linux 6.13) stamp ctime from the coarse
@@ -701,6 +705,445 @@ def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
     assert len(calls) == 2
 
 
+_needs_fcntl = pytest.mark.skipif(
+    perf_report_cache.fcntl is None, reason="no size ledger without fcntl"
+)
+
+
+def _count_scans(monkeypatch, cache_directory):
+    """Record each listing of the cache directory, as a full scan makes."""
+    scans = []
+    iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self == cache_directory:
+            scans.append(self)
+        return iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _iterdir)
+    return scans
+
+
+def _ledger(cache_directory):
+    total, writes = (
+        (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).read_text().split()
+    )
+    return int(total), int(writes)
+
+
+@_needs_fcntl
+def test_a_write_under_the_limit_does_not_scan_the_directory(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="first")
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _report_json(cache_directory, instance, group_by="second")
+
+    assert scans == []
+    assert len(_entries(cache_directory)) == 2
+
+
+@_needs_fcntl
+def test_the_ledger_matches_the_stored_bytes(cache_directory, tmp_path, monkeypatch):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    for group in ("a", "b", "c"):
+        _report_json(cache_directory, instance, group_by=group)
+    key = _entries(cache_directory)[0].name.removesuffix(perf_report_cache.ENTRY_SUFFIX)
+    # Replacing a gzip body counts only the bytes it adds.
+    perf_report_cache.write_gzip(
+        cache_directory,
+        key,
+        perf_report_cache.gzip_report(b'{"report": [], "a longer body": true}'),
+    )
+
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 4)
+
+
+@_needs_fcntl
+def test_a_write_that_would_pass_the_limit_scans_and_evicts_to_the_low_water_mark(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="group-0")
+    entry_bytes = _stored_bytes(cache_directory)
+    # Two entries fit, but are over the low-water mark, so a third leaves one.
+    budget = entry_bytes * 2 + entry_bytes // 20
+    monkeypatch.setattr(perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", budget)
+    _report_json(cache_directory, instance, group_by="group-1")
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _report_json(cache_directory, instance, group_by="group-2")
+
+    assert len(scans) == 1
+    (kept,) = _entries(cache_directory)
+    assert kept.stat().st_size + _gzip_body_of(kept).stat().st_size == (
+        _ledger(cache_directory)[0]
+    )
+    assert (
+        _stored_bytes(cache_directory)
+        <= budget * perf_report_cache.EVICTION_LOW_WATER_FRACTION
+    )
+
+
+@_needs_fcntl
+def test_every_writes_between_scans_writes_scans(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    monkeypatch.setattr(perf_report_cache, "WRITES_BETWEEN_SCANS", 2)
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    for index in range(5):
+        _report_json(cache_directory, instance, group_by=f"group-{index}")
+
+    # The first, with no ledger yet, then every second write after it.
+    assert len(scans) == 3
+
+
+@_needs_fcntl
+def test_a_damaged_ledger_is_rebuilt_from_a_scan(
+    cache_directory, tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="a")
+    (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).write_bytes(b"not sizes")
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _report_json(cache_directory, instance, group_by="b")
+
+    assert len(scans) == 1
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 1)
+
+
+@_needs_fcntl
+def test_a_failed_write_makes_the_next_write_scan(
+    cache_directory, tmp_path, monkeypatch
+):
+    """A disk filled by a killed worker's temporary file frees itself even when the
+    ledger would otherwise skip the scan."""
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="first")
+    stale = cache_directory / "left-by-a-killed-worker.json.zst.abc.tmp"
+    stale.write_bytes(b"partial")
+    _age(stale, seconds=perf_report_cache.STALE_TEMPORARY_SECONDS + 60)
+    mkstemp = perf_report_cache.tempfile.mkstemp
+    failures = [OSError(28, "No space left on device")]
+
+    def _disk_full_once(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(perf_report_cache.tempfile, "mkstemp", _disk_full_once)
+    _report_json(cache_directory, instance, group_by="second")
+    assert stale.exists()
+
+    _report_json(cache_directory, instance, group_by="third")
+
+    assert not stale.exists()
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 1)
+
+
+@_needs_fcntl
+def test_a_ledger_held_too_long_falls_back_to_a_scan(
+    cache_directory, tmp_path, monkeypatch, caplog
+):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    _report_json(cache_directory, instance, group_by="first")
+    monkeypatch.setattr(perf_report_cache, "MAX_SIZE_LEDGER_WAIT_SECONDS", 0)
+    ledger = cache_directory / perf_report_cache.SIZE_LEDGER_NAME
+    counted = _ledger(cache_directory)
+    holder = os.open(ledger, os.O_RDWR)
+    try:
+        perf_report_cache.fcntl.flock(holder, perf_report_cache.fcntl.LOCK_EX)
+        scans = _count_scans(monkeypatch, cache_directory)
+
+        _report_json(cache_directory, instance, group_by="second")
+    finally:
+        os.close(holder)
+
+    assert len(scans) == 1
+    assert len(_entries(cache_directory)) == 2
+    assert _ledger(cache_directory) == counted
+    assert "held the performance report cache size ledger too long" in caplog.text
+    stale_mark = cache_directory / perf_report_cache.SIZE_LEDGER_STALE_NAME
+    assert stale_mark.exists()
+
+    # The ledger misses that write's bytes, so its next holder rescans.
+    _report_json(cache_directory, instance, group_by="third")
+
+    assert len(scans) == 2
+    assert not stale_mark.exists()
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 1)
+
+
+@_needs_fcntl
+def test_a_replacement_is_measured_under_the_ledger(cache_directory, monkeypatch):
+    """Two writers repairing one gzip body count it once, whichever lands first."""
+    perf_report_cache.write_entry(cache_directory, "key", b'{"report": []}')
+    body_path = cache_directory / f"key{perf_report_cache.GZIP_SUFFIX}"
+    body = body_path.read_bytes()
+    body_path.unlink()
+    # Still counted: a body removed outside the cache waits for the next scan.
+    counted_bytes = _ledger(cache_directory)[0]
+    take_ledger = perf_report_cache._take_ledger
+    other_writers = [lambda: perf_report_cache.write_gzip(cache_directory, "key", body)]
+
+    def _another_writer_lands_first(descriptor):
+        if other_writers:
+            other_writers.pop()()
+        return take_ledger(descriptor)
+
+    monkeypatch.setattr(perf_report_cache, "_take_ledger", _another_writer_lands_first)
+
+    perf_report_cache.write_gzip(cache_directory, "key", body)
+
+    assert _ledger(cache_directory)[0] == counted_bytes + len(body)
+
+
+def test_without_fcntl_every_write_scans(cache_directory, tmp_path, monkeypatch):
+    instance, _ = _performance_source(tmp_path)
+    _capture_uncached_generations(monkeypatch)
+    monkeypatch.setattr(perf_report_cache, "fcntl", None)
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _report_json(cache_directory, instance, group_by="first")
+    _report_json(cache_directory, instance, group_by="second")
+
+    assert len(scans) == 2
+    assert not (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).exists()
+
+
+_ALIKE_REPORT = b'{"report": []}'
+
+
+def _write_alike(cache_directory, *keys):
+    """Store entries whose files are byte for byte the same size."""
+    for key in keys:
+        perf_report_cache.write_entry(cache_directory, key, _ALIKE_REPORT)
+
+
+def _entry_of(cache_directory, key):
+    return cache_directory / f"{key}{perf_report_cache.ENTRY_SUFFIX}"
+
+
+def _hold_ledger(cache_directory, monkeypatch):
+    """Hold the size ledger as a stuck writer would; the caller closes it."""
+    monkeypatch.setattr(perf_report_cache, "MAX_SIZE_LEDGER_WAIT_SECONDS", 0)
+    holder = os.open(cache_directory / perf_report_cache.SIZE_LEDGER_NAME, os.O_RDWR)
+    perf_report_cache.fcntl.flock(holder, perf_report_cache.fcntl.LOCK_EX)
+    return holder
+
+
+@_needs_fcntl
+@pytest.mark.parametrize("over_by", [0, 1])
+def test_a_write_scans_once_it_passes_the_limit_by_a_byte(
+    cache_directory, monkeypatch, over_by
+):
+    _write_alike(cache_directory, "a", "b")
+    entry_bytes = _stored_bytes(cache_directory) // 2
+    _age_entry(_entry_of(cache_directory, "a"), seconds=10)
+    monkeypatch.setattr(
+        perf_report_cache,
+        "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
+        entry_bytes * 3 - over_by,
+    )
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _write_alike(cache_directory, "c")
+
+    assert len(scans) == over_by
+    kept = {"b", "c"} if over_by else {"a", "b", "c"}
+    assert _entries(cache_directory) == sorted(
+        _entry_of(cache_directory, key) for key in kept
+    )
+
+
+@_needs_fcntl
+def test_a_scan_under_the_budget_evicts_nothing(cache_directory, monkeypatch):
+    """So the ledger's over-count of a discarded entry never costs another."""
+    _write_alike(cache_directory, "a", "b", "c")
+    stored = _stored_bytes(cache_directory)
+    # Past the low-water mark, within the budget.
+    monkeypatch.setattr(
+        perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", int(stored / 0.95)
+    )
+    (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).write_bytes(b"")
+    body = _gzip_body_of(_entry_of(cache_directory, "a")).read_bytes()
+
+    perf_report_cache.write_gzip(cache_directory, "a", body)
+
+    assert len(_entries(cache_directory)) == 3
+    assert _ledger(cache_directory) == (stored, 1)
+
+
+def test_without_fcntl_a_write_evicts_only_to_the_budget(cache_directory, monkeypatch):
+    monkeypatch.setattr(perf_report_cache, "fcntl", None)
+    _write_alike(cache_directory, "a", "b")
+    entry_bytes = _stored_bytes(cache_directory) // 2
+    _age_entry(_entry_of(cache_directory, "a"), seconds=10)
+    monkeypatch.setattr(
+        perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", entry_bytes * 3 - 1
+    )
+
+    _write_alike(cache_directory, "c")
+
+    assert _entries(cache_directory) == [
+        _entry_of(cache_directory, "b"),
+        _entry_of(cache_directory, "c"),
+    ]
+
+
+@_needs_fcntl
+def test_an_unopenable_ledger_still_stores_the_entry(cache_directory, monkeypatch):
+    (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).mkdir(parents=True)
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _write_alike(cache_directory, "a")
+
+    assert len(scans) == 1
+    assert _entries(cache_directory) == [_entry_of(cache_directory, "a")]
+
+
+@_needs_fcntl
+def test_a_negative_ledger_is_treated_as_unset(cache_directory, monkeypatch):
+    _write_alike(cache_directory, "a")
+    (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).write_bytes(b"-100 1")
+    scans = _count_scans(monkeypatch, cache_directory)
+
+    _write_alike(cache_directory, "b")
+
+    assert len(scans) == 1
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 1)
+
+
+@_needs_fcntl
+def test_the_stale_mark_is_left_once_the_fallback_write_lands(
+    cache_directory, monkeypatch
+):
+    """A mark left first could be taken by a scan that misses the files after it."""
+    _write_alike(cache_directory, "a")
+    landed_when_marked = []
+    touch = Path.touch
+
+    def _touch(self, *args, **kwargs):
+        if self.name == perf_report_cache.SIZE_LEDGER_STALE_NAME:
+            landed_when_marked.append(_entry_of(cache_directory, "b").exists())
+        return touch(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "touch", _touch)
+    holder = _hold_ledger(cache_directory, monkeypatch)
+    try:
+        _write_alike(cache_directory, "b")
+    finally:
+        os.close(holder)
+
+    assert landed_when_marked == [True]
+
+
+@_needs_fcntl
+def test_a_fallback_write_that_fails_part_way_leaves_the_stale_mark(
+    cache_directory, monkeypatch
+):
+    """Its gzip body landed, uncounted, though its frame did not."""
+    _write_alike(cache_directory, "a")
+    swap_in = perf_report_cache._swap_in
+
+    def _frame_fails(directory, path, data):
+        if path.name.endswith(perf_report_cache.ENTRY_SUFFIX):
+            raise OSError(28, "No space left on device")
+        swap_in(directory, path, data)
+
+    monkeypatch.setattr(perf_report_cache, "_swap_in", _frame_fails)
+    holder = _hold_ledger(cache_directory, monkeypatch)
+    try:
+        _write_alike(cache_directory, "b")
+    finally:
+        os.close(holder)
+
+    assert (cache_directory / perf_report_cache.SIZE_LEDGER_STALE_NAME).exists()
+
+
+@_needs_fcntl
+def test_a_stale_mark_left_during_a_scan_outlives_it(cache_directory, monkeypatch):
+    """The holder takes the mark before its scan, so a fallback write landing after
+    the scan listed the directory leaves a mark for the next holder."""
+    _write_alike(cache_directory, "a")
+    stale_mark = cache_directory / perf_report_cache.SIZE_LEDGER_STALE_NAME
+    stale_mark.touch()
+    evict = perf_report_cache._evict_to_budget
+
+    def _a_fallback_write_lands_meanwhile(*args, **kwargs):
+        total = evict(*args, **kwargs)
+        stale_mark.touch()
+        return total
+
+    monkeypatch.setattr(
+        perf_report_cache, "_evict_to_budget", _a_fallback_write_lands_meanwhile
+    )
+
+    _write_alike(cache_directory, "b")
+
+    assert stale_mark.exists()
+
+
+_CONCURRENT_WRITER = """
+import sys
+import time
+from pathlib import Path
+
+from ttnn_visualizer import perf_report_cache
+
+directory, name, writes, start = sys.argv[1:]
+# No periodic scan, which would correct an unlocked writer's drift.
+perf_report_cache.WRITES_BETWEEN_SCANS = 1 << 30
+while not Path(start).exists():
+    time.sleep(0.001)
+for index in range(int(writes)):
+    perf_report_cache.write_entry(
+        Path(directory), f"{name}-{index}", b'{"report": [%d]}' % index
+    )
+"""
+
+
+@_needs_fcntl
+def test_concurrent_writers_keep_the_ledger_level_with_the_stored_bytes(
+    cache_directory, tmp_path
+):
+    """The ledger's flock serialises every writer's read, write and update."""
+    _write_alike(cache_directory, "seed")
+    start = tmp_path / "start"
+    writers = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _CONCURRENT_WRITER,
+                str(cache_directory),
+                f"writer-{index}",
+                "150",
+                str(start),
+            ]
+        )
+        for index in range(4)
+    ]
+    start.touch()
+    for writer in writers:
+        assert writer.wait(timeout=120) == 0
+
+    assert len(_entries(cache_directory)) == 4 * 150 + 1
+    assert _ledger(cache_directory)[0] == _stored_bytes(cache_directory)
+
+
 def test_the_route_stores_reports_under_the_app_data_directory(
     app, client, tmp_path, monkeypatch
 ):
@@ -786,3 +1229,101 @@ def test_the_header_check_rejects_an_all_zero_block_header_at_once():
     padded = frame[:blocks] + bytes(3) + frame[blocks:]
 
     assert perf_report_cache.frame_content_size(padded) is None
+
+
+# Removing a deleted report's entries (#2650).
+
+
+def _report_key(report_directory: Path, group_by=None) -> str:
+    source = FileSource(str(report_directory / "ops_perf_results.csv"), 1, 1, 1, 1)
+    return perf_report_cache.entry_key(
+        source, dataclasses.replace(LINKED_VIEW_OPTIONS, group_by=group_by)
+    )
+
+
+def _cached_files(cache_directory):
+    return sorted(
+        path.name
+        for path in cache_directory.iterdir()
+        if perf_report_cache._key_of(path.name) is not None
+    )
+
+
+def test_entry_keys_are_prefixed_by_the_report_folder(tmp_path):
+    first = _report_key(tmp_path / "a")
+    other_view = _report_key(tmp_path / "a", group_by="second")
+    other_report = _report_key(tmp_path / "b")
+
+    prefix = perf_report_cache.report_prefix(tmp_path / "a")
+    assert first.startswith(f"{prefix}-")
+    assert other_view.startswith(f"{prefix}-")
+    assert first != other_view
+    assert not other_report.startswith(f"{prefix}-")
+
+
+def test_removing_a_report_removes_both_encodings_and_only_its_entries(
+    cache_directory, tmp_path
+):
+    deleted, kept = tmp_path / "deleted", tmp_path / "kept"
+    for key in (_report_key(deleted), _report_key(deleted, "second")):
+        perf_report_cache.write_entry(cache_directory, key, b'{"report": []}')
+    kept_key = _report_key(kept)
+    perf_report_cache.write_entry(cache_directory, kept_key, b'{"report": []}')
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert _cached_files(cache_directory) == [
+        f"{kept_key}{perf_report_cache.GZIP_SUFFIX}",
+        f"{kept_key}{perf_report_cache.ENTRY_SUFFIX}",
+    ]
+
+
+@_needs_fcntl
+def test_removing_a_report_keeps_the_ledger_matching_the_stored_bytes(
+    cache_directory, tmp_path
+):
+    deleted, kept = tmp_path / "deleted", tmp_path / "kept"
+    perf_report_cache.write_entry(cache_directory, _report_key(deleted), b"{}" * 500)
+    perf_report_cache.write_entry(cache_directory, _report_key(kept), b'{"a": 1}')
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert _ledger(cache_directory) == (_stored_bytes(cache_directory), 2)
+
+
+def test_removing_a_report_leaves_temporary_files_to_the_sweep(
+    cache_directory, tmp_path
+):
+    key = _report_key(tmp_path / "deleted")
+    perf_report_cache.write_entry(cache_directory, key, b"{}")
+    temporary = cache_directory / f"{key}{perf_report_cache.ENTRY_SUFFIX}.abc.tmp"
+    temporary.write_bytes(b"partial")
+
+    perf_report_cache.remove_report_entries(cache_directory, tmp_path / "deleted")
+
+    assert _cached_files(cache_directory) == []
+    assert temporary.exists()
+
+
+@_needs_fcntl
+def test_a_failed_removal_logs_and_leaves_the_ledger_to_be_rebuilt(
+    cache_directory, tmp_path, monkeypatch, caplog
+):
+    deleted = tmp_path / "deleted"
+    perf_report_cache.write_entry(cache_directory, _report_key(deleted), b"{}")
+
+    def _refuse(self, missing_ok=False):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+
+    perf_report_cache.remove_report_entries(cache_directory, deleted)
+
+    assert "Could not remove the performance report cache entries" in caplog.text
+    assert (cache_directory / perf_report_cache.SIZE_LEDGER_NAME).read_bytes() == b""
+
+
+def test_removing_from_a_missing_cache_directory_is_a_no_op(tmp_path):
+    perf_report_cache.remove_report_entries(tmp_path / "absent", tmp_path / "report")
+
+    assert not (tmp_path / "absent").exists()

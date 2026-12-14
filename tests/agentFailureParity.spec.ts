@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { getAllocationFailureDiagnosis, parseAllocationFailure } from '../src/functions/parseAllocationFailure';
 import { getFailedDeviceOperationNames } from '../src/functions/scopeOutcomes';
 import { getDramFallbacks } from '../src/functions/getDramFallbacks';
+import { DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS, DramFallbackSignal } from '../src/definitions/DramFallback';
 import {
     buildL1PeakDecomposition,
     getTopL1PeakOperations,
@@ -65,6 +66,18 @@ describe('getDramFallbacks', () => {
         expect(byKey([...getDramFallbacks(typed, failures).entries()])).toEqual(
             byKey(fallbacks as [number, unknown][]),
         );
+    });
+
+    it('flags implicit requests for the same ops as the agent', () => {
+        // The golden holds one flagged case per op in the agent's list, so an op added to
+        // either list alone fails here.
+        const flagged = golden.dramFallbacks.flatMap(({ operations, fallbacks }) =>
+            (fallbacks as [number, { signal: string }][])
+                .filter(([, fallback]) => fallback.signal === DramFallbackSignal.IMPLICIT_REQUEST)
+                .map(([id]) => operations.find((operation) => operation.id === id)?.name),
+        );
+
+        expect(new Set(flagged)).toEqual(DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS);
     });
 });
 

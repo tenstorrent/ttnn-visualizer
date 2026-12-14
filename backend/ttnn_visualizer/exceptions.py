@@ -301,6 +301,15 @@ class PerformanceReportBuildFailed(Exception):
         self.reason = reason
 
 
+class NPEManifestTooLarge(Exception):
+    """An NPE manifest past the size the caller allowed, refused before it is parsed."""
+
+    def __init__(self, size: int, max_bytes: int):
+        super().__init__(f"{size:,} bytes, past {max_bytes:,}")
+        self.size = size
+        self.max_bytes = max_bytes
+
+
 class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
 

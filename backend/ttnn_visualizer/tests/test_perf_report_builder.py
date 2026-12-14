@@ -617,7 +617,7 @@ class TestOneBuildPerKey:
                 lambda: (b"{}", False),
             )
 
-        locks = list(directory.glob("*.lock"))
+        locks = list(directory.glob("build-*.lock"))
         assert 1 < len(locks) <= perf_report_builder.BUILD_LOCK_STRIPES
 
     @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
