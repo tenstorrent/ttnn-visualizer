@@ -89,6 +89,37 @@ def test_a_fractional_size_is_sent_as_it_reads(client, make_report):
     ]
 
 
+@pytest.mark.parametrize(
+    "size, expected",
+    [("1e20", 1e20), (str(1 << 63), 1 << 63), ("-1e20", None)],
+    ids=["past-64-bits", "within-64-bits", "negative"],
+)
+def test_a_whole_size_past_what_orjson_writes_as_an_int_is_sent_as_a_float(
+    client, make_report, size, expected
+):
+    # int(1e20) is past orjson's 64-bit integers, so sending it whole failed the route.
+    graph = _graph(
+        [
+            {
+                "node_type": "circular_buffer_allocate",
+                "params": {"address": 1000, "size": size},
+            }
+        ]
+    )
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.OK
+    assert [entry["size"] for entry in response.get_json()] == (
+        [] if expected is None else [expected]
+    )
+
+
 def test_an_empty_report_has_nothing(client, make_report):
     instance_id = make_report(schema_sql=SCHEMA_V2_1)
 

@@ -657,12 +657,17 @@ def dram_fallbacks(
     return response
 
 
+# The integers orjson writes; a whole float past them stays a float, which it writes.
+_SERIALISABLE_INTS = range(-(1 << 63), 1 << 64)
+
+
 def _whole(value: object) -> object:
-    """A float byte count or address as an int when it is one, and None when not finite."""
+    """A float byte count or address as an int when it is one orjson can write, and
+    None when not finite."""
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value.is_integer():
+        if value.is_integer() and int(value) in _SERIALISABLE_INTS:
             return int(value)
     return value
 
