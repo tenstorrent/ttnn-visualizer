@@ -375,7 +375,9 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
     assert lock.acquired == thread_count
 
 
-def test_passing_the_cap_warns_once_per_window(caplog):
+def test_passing_the_cap_warns_once_per_window_and_counts_the_held_back_between(
+    caplog,
+):
     levels, now = _levels_with_clock(warnings_per_window=1)
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
