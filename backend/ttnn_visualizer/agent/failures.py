@@ -244,8 +244,9 @@ def _graphs(
 def _graph_for(
     graphs: Dict[Tuple[int, int], str], operation: Operation
 ) -> List[object]:
-    """For `errors` and `l1_peak`, which read an unreadable graph as empty, where the
-    app would throw; `operation_detail` withholds what it would take from one."""
+    """For the readers that take an unreadable graph as empty (`errors`, `l1_peak` and
+    the allocation reports), where the app would throw; `operation_detail` withholds
+    what it would take from one."""
     raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
     if not raw:
         return []
@@ -515,6 +516,41 @@ def report_allocation_failures(
                 ),
             }
             for operation, failure in batch
+        )
+        del graphs
+    return entries
+
+
+def report_circular_buffer_allocations(
+    queries: DatabaseQueries, scope: RankScope
+) -> List[Dict[str, object]]:
+    """Every circular buffer the allocation-size histogram counts, in operation id
+    order, as `getCircularBufferAllocations` reads them from `/api/operations`. #2460
+
+    `GET /api/circular-buffer-allocations` serves it to the app. Graphs are read a
+    batch at a time behind the `ensure_graph_readable` guard, each reduced to its
+    buffers before the next, so the guard bounds what is held at once. An unreadable
+    graph counts none, where the app would throw.
+    """
+    operations = _operations(queries, scope)
+    entries: List[Dict[str, object]] = []
+    for start in range(0, len(operations), IDS_PER_READ):
+        batch = operations[start : start + IDS_PER_READ]
+        graphs = _graphs(
+            queries,
+            scope,
+            "circular buffer allocations",
+            operation_ids=[operation.operation_id for operation in batch],
+        )
+        entries.extend(
+            {"operation_id": operation.operation_id, "address": address, "size": size}
+            for operation in batch
+            for address, size in (
+                (_whole(address), _whole(size))
+                for address, size in circular_buffers.circular_buffer_allocations(
+                    _graph_for(graphs, operation)
+                )
+            )
         )
         del graphs
     return entries
@@ -1288,6 +1324,7 @@ __all__ = [
     "operation_failure_fields",
     "read_call_sites",
     "report_allocation_failures",
+    "report_circular_buffer_allocations",
     "report_dram_fallbacks",
     "report_l1_peak",
     "report_late_deallocations",

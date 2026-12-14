@@ -4,14 +4,18 @@
 
 import { QueryClient } from '@tanstack/react-query';
 import { AllocationKind, BUFFER_TYPE_BY_ALLOCATION_KIND, BufferAllocationKind } from '../definitions/AllocationSizes';
-import { BUFFERS_BY_OPERATION_QUERY_KEY, OPERATIONS_QUERY_KEY } from '../definitions/ReportQueryKeys';
-import { Allocation } from '../model/AllocationSizes';
-import { BuffersByOperation, OperationDescription } from '../model/APIData';
 import {
+    BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
+} from '../definitions/ReportQueryKeys';
+import { Allocation, CircularBufferAllocationResponseEntry } from '../model/AllocationSizes';
+import { BuffersByOperation } from '../model/APIData';
+import {
+    AllocatingOperation,
     BufferAllocationSource,
     getAllocatedTensorId,
     getBufferAllocations,
-    getCircularBufferAllocations,
 } from './allocationSizes';
 import { getUniqueBuffersByOperation } from './lateDeallocation';
 import memoiseLatest from './memoiseLatest';
@@ -19,12 +23,13 @@ import memoiseLatest from './memoiseLatest';
 /** Every allocation over the run, once per set of query results; held here so `dropReportCaches` can reset it without an import cycle. */
 const getRunAllocations = memoiseLatest(
     (
-        operations: OperationDescription[],
+        operations: (AllocatingOperation & { id: number })[],
         l1: BuffersByOperation[],
         l1Small: BuffersByOperation[],
         dram: BuffersByOperation[],
+        circularBuffers: CircularBufferAllocationResponseEntry[],
     ): Allocation[] => {
-        const operationsById = new Map<number, OperationDescription>(
+        const operationsById = new Map<number, AllocatingOperation>(
             operations.map((operation) => [operation.id, operation]),
         );
         const buffersByKind: [BufferAllocationKind, BuffersByOperation[]][] = [
@@ -47,12 +52,28 @@ const getRunAllocations = memoiseLatest(
             }),
         );
 
-        return [...getBufferAllocations(sources), ...getCircularBufferAllocations(operations)];
+        // Counted on the server by the port of `getCircularBufferAllocations`, so no graph is downloaded. #2460
+        const circularBufferAllocations = circularBuffers.map(
+            ({ operation_id: operationId, address, size }): Allocation => ({
+                kind: AllocationKind.CIRCULAR_BUFFER,
+                address,
+                size,
+                firstOperationId: operationId,
+                lastOperationId: operationId,
+                tensorId: null,
+            }),
+        );
+
+        return [...getBufferAllocations(sources), ...circularBufferAllocations];
     },
 );
 
 // The queries `useAllocationSizes` reads; a source added there belongs here too.
-const SOURCE_QUERY_KEYS: ReadonlySet<unknown> = new Set([OPERATIONS_QUERY_KEY, BUFFERS_BY_OPERATION_QUERY_KEY]);
+const SOURCE_QUERY_KEYS: ReadonlySet<unknown> = new Set([
+    OPERATION_RECORDS_QUERY_KEY,
+    BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
+]);
 
 // A success brings new data, and a setState is how `resetQueries` clears it without removing the query.
 const DATA_CHANGING_ACTIONS: ReadonlySet<string> = new Set(['success', 'setState']);

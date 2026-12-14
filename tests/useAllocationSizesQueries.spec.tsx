@@ -15,7 +15,11 @@ import { Provider, createStore } from 'jotai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Endpoints from '../src/definitions/Endpoints';
 import { ReportFolder } from '../src/definitions/Reports';
-import { BUFFERS_BY_OPERATION_QUERY_KEY, OPERATIONS_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import {
+    BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
+    OPERATION_RECORDS_QUERY_KEY,
+} from '../src/definitions/ReportQueryKeys';
 import getRunAllocations from '../src/functions/getRunAllocations';
 import { WHOLE_REPORT_GC_TIME_MS } from '../src/functions/reportQueryLifetimes';
 import { useAllocationSizes } from '../src/hooks/useAllocationSizes';
@@ -37,45 +41,51 @@ const BUFFER_BY_TYPE: Partial<Record<BufferType, [address: number, size: number]
     [BufferType.DRAM]: [300, 4096],
 };
 
+const getBody = (url: string, bufferType: BufferType | undefined): unknown => {
+    if (url === Endpoints.OPERATION_RECORDS) {
+        return {
+            operations: [
+                {
+                    id: 1,
+                    name: 'ttnn.op',
+                    arguments: [],
+                    inputs: [],
+                    outputs: [{ id: 7, address: 100, buffer_type: BufferType.L1 }],
+                },
+            ],
+            next_cursor: null,
+            has_more: false,
+            total_count: 1,
+        };
+    }
+
+    if (url === Endpoints.CIRCULAR_BUFFER_ALLOCATIONS) {
+        return [{ operation_id: 1, address: 400, size: 64 }];
+    }
+
+    const [address, size] = (bufferType === undefined ? undefined : BUFFER_BY_TYPE[bufferType]) ?? [0, 0];
+
+    return [{ id: 1, name: 'ttnn.op', buffers: [{ address, size, device_id: 0, buffer_type: bufferType }] }];
+};
+
 // Fresh bodies per request, as a refetch would bring.
 const answerRequests = () =>
-    vi.mocked(axiosInstance.get).mockImplementation((url, config) => {
-        const bufferType = (config?.params as { buffer_type: BufferType } | undefined)?.buffer_type;
-        const [address, size] = (bufferType === undefined ? undefined : BUFFER_BY_TYPE[bufferType]) ?? [0, 0];
-
-        return Promise.resolve({
-            data:
-                url === Endpoints.OPERATIONS_LIST
-                    ? [
-                          {
-                              id: 1,
-                              name: 'ttnn.op',
-                              stack_trace: '',
-                              arguments: [],
-                              inputs: [],
-                              outputs: [{ id: 7, address: 100, buffer_type: BufferType.L1 }],
-                              device_operations: [],
-                          },
-                      ]
-                    : [
-                          {
-                              id: 1,
-                              name: 'ttnn.op',
-                              buffers: [{ address, size, device_id: 0, buffer_type: bufferType }],
-                          },
-                      ],
+    vi.mocked(axiosInstance.get).mockImplementation((url, config) =>
+        Promise.resolve({
+            data: getBody(String(url), (config?.params as { buffer_type: BufferType } | undefined)?.buffer_type),
             headers: {},
-        });
-    });
+        }),
+    );
 
 const RUN_KEYS: QueryKey[] = [
-    [OPERATIONS_QUERY_KEY, REPORT.path],
+    [OPERATION_RECORDS_QUERY_KEY, REPORT.path],
     [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1, REPORT.path],
     [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1_SMALL, REPORT.path],
     [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, REPORT.path],
+    [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, REPORT.path],
 ];
 
-// Four real queries settle through React Query's own scheduling, which can outlast waitFor's 1 s default on a busy run.
+// Five real queries settle through React Query's own scheduling, which can outlast waitFor's 1 s default on a busy run.
 const WAIT_FOR_OPTIONS = { timeout: 5000 };
 
 afterEach(() => {
@@ -120,7 +130,8 @@ describe('useAllocationSizes over the real queries', () => {
         await vi.advanceTimersByTimeAsync(WHOLE_REPORT_GC_TIME_MS);
         vi.useRealTimers();
 
-        expect(queryClient.getQueryCache().find({ queryKey: [OPERATIONS_QUERY_KEY] })).toBeUndefined();
+        expect(queryClient.getQueryCache().find({ queryKey: [OPERATION_RECORDS_QUERY_KEY] })).toBeUndefined();
+        expect(queryClient.getQueryCache().find({ queryKey: [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY] })).toBeUndefined();
         expect(getRunAllocations(...payloads)).not.toBe(counted);
         getRunAllocations.reset();
 

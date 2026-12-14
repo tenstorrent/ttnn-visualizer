@@ -7,7 +7,10 @@
  * errors but draw no operation's captured graph, so they read `GET /api/operation-records`, never
  * the whole operations list with every graph and stack trace in it. #2460
  *
- * GraphTree and the Buffers Peak and Allocation sizes tabs still draw from every graph, and still read the whole list.
+ * The Buffers Allocation sizes tab reads the records, and the server's count of every graph's circular buffers,
+ * `GET /api/circular-buffer-allocations`.
+ *
+ * GraphTree and the Buffers Peak tab still draw from every graph, and still read the whole list.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -25,7 +28,8 @@ import ROUTES from '../src/definitions/Routes';
 import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { ReportLocation } from '../src/definitions/Reports';
 import { OperationRecordsResponse } from '../src/model/APIData';
-import { activeProfilerReportAtom, profilerReportLocationAtom } from '../src/store/app';
+import { TAB_IDS } from '../src/definitions/BufferSummary';
+import { activeProfilerReportAtom, profilerReportLocationAtom, selectedBufferSummaryTabAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { installCapturingResizeObserver } from './helpers/capturingResizeObserver';
 import { buildTensor } from './helpers/operationDetailsFixtures';
@@ -112,13 +116,14 @@ const serveReport = () =>
 
 const requestedUrls = () => vi.mocked(axiosInstance.get).mock.calls.map(([url]) => url);
 
-const renderRoute = (path: string, pattern: string, element: ReactElement) =>
+const renderRoute = (path: string, pattern: string, element: ReactElement, bufferTab = TAB_IDS.L1) =>
     render(
         <TestProviders
             initialEntries={[path]}
             initialAtomValues={[
                 [activeProfilerReportAtom, MEMORY_REPORT],
                 [profilerReportLocationAtom, ReportLocation.LOCAL],
+                [selectedBufferSummaryTabAtom, bufferTab],
             ]}
         >
             <Routes>
@@ -173,6 +178,17 @@ describe('routes that draw no graph', () => {
             expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
         },
     );
+
+    it('the Buffers Allocation sizes tab reads the records and the circular buffers, never the whole operations list', async () => {
+        const view = renderRoute(ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary />, TAB_IDS.ALLOCATION_SIZES);
+
+        await waitFor(() => {
+            expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS);
+            expect(requestedUrls()).toContain(Endpoints.CIRCULAR_BUFFER_ALLOCATIONS);
+        });
+        expect(await view.findByText(/records no allocations/i)).toBeInTheDocument();
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
 
     it('Tensors reads the records once, for its list and its producer labels alike', async () => {
         renderRoute(ROUTES.TENSORS, ROUTES.TENSORS, <Tensors />);
