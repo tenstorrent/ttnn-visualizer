@@ -41,6 +41,7 @@ from ttnn_visualizer.npe_index import (
     check_trace_size,
     ensure_index,
     fresh_index,
+    get_cached_index_path,
     get_index_path,
     indexed_link_demand,
     looks_like_trace,
@@ -371,6 +372,42 @@ def test_index_rebuilds_on_source_mtime_change(tmp_path):
     os.utime(npe_path, (future, future))
 
     assert read_summary(ensure_index(npe_path))["n_timesteps"] == 7
+
+
+def test_an_index_given_a_path_is_built_there_and_not_beside_the_trace(tmp_path):
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    cached = tmp_path / "cache" / "nested" / "trace.npeidx.sqlite"
+
+    assert ensure_index(npe_path, cached) == cached
+    assert read_summary(cached)["n_timesteps"] == 3
+    assert not get_index_path(npe_path).exists()
+
+
+def test_an_index_given_a_path_is_reused_while_fresh_and_rebuilt_when_not(tmp_path):
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    cached = tmp_path / "cache" / "trace.npeidx.sqlite"
+    ensure_index(npe_path, cached)
+    built_at = cached.stat().st_mtime_ns
+
+    ensure_index(npe_path, cached)
+    assert cached.stat().st_mtime_ns == built_at
+
+    Path(npe_path).write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+    future = time.time() + 10
+    os.utime(npe_path, (future, future))
+    assert read_summary(ensure_index(npe_path, cached))["n_timesteps"] == 7
+
+
+def test_a_cached_index_path_is_stable_and_differs_between_folders(tmp_path):
+    cache = tmp_path / "cache"
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = Path(_write_npe(tmp_path / "a", _make_npe_object()))
+    second = Path(_write_npe(tmp_path / "b", _make_npe_object()))
+
+    assert get_cached_index_path(first, cache) == get_cached_index_path(first, cache)
+    assert get_cached_index_path(first, cache) != get_cached_index_path(second, cache)
+    assert get_cached_index_path(first, cache).parent == cache
 
 
 def test_build_skips_transfer_without_id(tmp_path):

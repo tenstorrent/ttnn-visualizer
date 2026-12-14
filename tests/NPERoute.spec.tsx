@@ -12,9 +12,11 @@ import { minimalValidNpeData } from './helpers/npeFixtures';
 import { activeNpeOpTraceAtom } from '../src/store/app';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
-import { NPEValidationError } from '../src/definitions/NPEData';
+import { NPEValidationError, NpeTraceOrigin } from '../src/definitions/NPEData';
 
 interface MockNpeWindowedViewProps {
+    fileName: string | null;
+    origin: NpeTraceOrigin;
     loadAttempt: {
         id: number | null;
         complete: (attemptId: number) => void;
@@ -183,8 +185,42 @@ describe('NPE route windowed-view gate', () => {
         expect(lastUseNpeArg()).toBe('trace.json');
     });
 
-    it('keeps the whole-file path when viewing a saved report by filepath', () => {
+    it('mounts the windowed view for a performance report trace named by filepath (#2461)', () => {
         h.serverMode = false;
+        h.params = { filepath: '_ID7.npeviz.zst' };
+        renderRoute(null);
+
+        expect(screen.getByTestId(TEST_IDS.NPE_WINDOWED_VIEW)).toBeInTheDocument();
+        expect(h.windowedProps).toMatchObject({
+            fileName: '_ID7.npeviz.zst',
+            origin: NpeTraceOrigin.PERFORMANCE_REPORT,
+        });
+        // Neither whole-file fetch runs: past V8's string limit it could not parse.
+        expect(mockUseNPETimelineFile).toHaveBeenLastCalledWith(undefined);
+        expect(lastUseNpeArg()).toBeNull();
+        expect(screen.queryByTestId(TEST_IDS.NPE_VIEW)).toBeNull();
+    });
+
+    it('prefers the trace in the URL over an uploaded report', () => {
+        h.serverMode = false;
+        h.params = { filepath: '_ID7.npeviz.zst' };
+        renderRoute('trace.json');
+
+        expect(h.windowedProps).toMatchObject({
+            fileName: '_ID7.npeviz.zst',
+            origin: NpeTraceOrigin.PERFORMANCE_REPORT,
+        });
+    });
+
+    it('reads an upload through the windowed view as an upload', () => {
+        h.serverMode = false;
+        renderRoute('trace.json');
+
+        expect(h.windowedProps).toMatchObject({ fileName: 'trace.json', origin: NpeTraceOrigin.UPLOAD });
+    });
+
+    it('keeps the whole-file timeline for a filepath under SERVER_MODE (hosted)', () => {
+        h.serverMode = true;
         h.params = { filepath: 'saved-report.json' };
         mockUseNPETimelineFile.mockReturnValue({
             data: minimalValidNpeData,
@@ -194,6 +230,7 @@ describe('NPE route windowed-view gate', () => {
         renderRoute('trace.json');
 
         expect(screen.queryByTestId(TEST_IDS.NPE_WINDOWED_VIEW)).toBeNull();
+        expect(mockUseNPETimelineFile).toHaveBeenLastCalledWith('saved-report.json');
         expect(lastUseNpeArg()).toBeNull();
         expect(screen.getByTestId(TEST_IDS.NPE_VIEW)).toBeInTheDocument();
     });

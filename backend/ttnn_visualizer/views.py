@@ -129,12 +129,14 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
+    CACHED_INDEX_DIRECTORY_NAME,
     TraceChanged,
     TraceRefused,
     TraceSizeUnknown,
     TraceTooLarge,
     check_trace_size,
     ensure_index,
+    get_cached_index_path,
     read_summary,
     read_trace_json,
     read_window,
@@ -2116,6 +2118,9 @@ def get_npe_manifest(instance: Instance):
     return Response(orjson.dumps(content), mimetype="application/json")
 
 
+_NPE_TRACE_FILENAME_REFUSAL = "The filename must name an NPE trace file."
+
+
 @api.route("/performance/npe/timeline", methods=["GET"])
 @with_instance
 def get_npe_timeline(instance: Instance):
@@ -2126,7 +2131,7 @@ def get_npe_timeline(instance: Instance):
 
     filename = Path(filename).name
     if filename in ("", ".."):
-        return response_bad_request("The filename must name an NPE trace file.")
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
 
     try:
         content = NPEQueries.get_npe_timeline(
@@ -2135,7 +2140,7 @@ def get_npe_timeline(instance: Instance):
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
     except IsADirectoryError:
-        return response_bad_request("The filename must name an NPE trace file.")
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
     except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
     except zstd.Error as error:
@@ -3596,6 +3601,45 @@ def _npe_index_json_response(payload: dict) -> Response:
     )
 
 
+def _windowed_npe_trace(
+    instance: Instance,
+) -> tuple[Optional[Path], Optional[Path], Any]:
+    """The trace an NPE index route reads and where its index goes, or no trace and
+    the refusal to answer with.
+
+    Without `filename` it is the uploaded NPE report, indexed beside the upload. With
+    one, it is that trace in the performance report's `npe_viz` folder, indexed under
+    the app data directory: that folder may be the user's own TT-Metal tree, or
+    read-only. Presence of the parameter decides, so an empty one is refused rather
+    than falling back to the upload.
+    """
+    if "filename" not in request.args:
+        if not instance.npe_path or not Path(instance.npe_path).exists():
+            logger.error("NPE path is not set or file missing.")
+            return None, None, response_not_found()
+        return Path(instance.npe_path), None, None
+
+    filename = Path(request.args["filename"]).name
+    if filename in ("", ".."):
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+
+    if not instance.performance_path:
+        return None, None, response_not_found()
+
+    trace_folder = Path(instance.performance_path, NPEQueries.NPE_FOLDER)
+    trace = trace_folder / filename
+    if not trace.exists():
+        return None, None, response_not_found()
+    # A link in `npe_viz` must not point the build at a file elsewhere.
+    if trace.resolve().parent != trace_folder.resolve() or not trace.is_file():
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+
+    index_folder = (
+        Path(current_app.config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
+    )
+    return trace, get_cached_index_path(trace, index_folder), None
+
+
 def _resolve_npe_index(
     instance: Instance, reader: Callable[[Path], Optional[dict]]
 ) -> tuple[Optional[dict], Optional[Response]]:
@@ -3605,12 +3649,12 @@ def _resolve_npe_index(
     ensure_index() and the read under one except map means /summary and /window
     can't drift on status handling (they already diverged once on zstd.Error).
     """
-    if not instance.npe_path or not Path(instance.npe_path).exists():
-        logger.error("NPE path is not set or file missing.")
-        return None, response_not_found()
+    trace, index_path, refusal = _windowed_npe_trace(instance)
+    if trace is None:
+        return None, refusal
 
     try:
-        db_path = ensure_index(instance.npe_path)
+        db_path = ensure_index(str(trace), index_path)
         return reader(db_path), None
     except FileNotFoundError:
         return None, response_not_found()
@@ -3626,10 +3670,11 @@ def _resolve_npe_index(
 
 
 # @local_only: ensure_index() parses the whole report and writes a large sidecar
-# DB. The SPA calls these routes from any local (non-SERVER_MODE) build — dev and
-# local prod — behind the same SERVER_MODE gate, but the blueprint registers them
-# unconditionally, so on a hosted (SERVER_MODE) deploy an untrusted caller could
-# still reach ensure_index() directly — a DoS + disk-growth vector. The gate
+# DB — beside an uploaded report, or under the app data directory for a performance
+# report's trace named by `filename`. The SPA calls these routes from any local
+# (non-SERVER_MODE) build — dev and local prod — behind the same SERVER_MODE gate,
+# but the blueprint registers them unconditionally, so on a hosted (SERVER_MODE)
+# deploy an untrusted caller could still reach ensure_index() directly — a DoS + disk-growth vector. The gate
 # returns 403 under SERVER_MODE, matching the feature's local-only scope; hosted
 # promotion (build/RSS/disk quotas) is tracked in #1802.
 @api.route("/npe/summary", methods=["GET"])

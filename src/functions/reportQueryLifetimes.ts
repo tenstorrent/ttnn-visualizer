@@ -15,6 +15,7 @@ import {
 } from '../definitions/ReportQueryKeys';
 import { MLIR_QUERY_KEY } from '../definitions/MLIRData';
 import { releaseRunAllocationsWithQueries } from './getRunAllocations';
+import { limitNpeWindowCache } from './npeWindowCache';
 
 /**
  * How long a whole-report payload stays cached once nothing reads it. Long enough to
@@ -49,13 +50,20 @@ export const STANDALONE_PAYLOAD_QUERY_KEYS: ReadonlySet<string> = new Set([MLIR_
  * @description Gives the app's client its whole-report lifetimes. Set as query defaults
  * rather than on each hook, so a test's own client keeps the `gcTime` it chose.
  * `staleTime: Infinity` stays on the hooks: a cached report never goes stale, it is only
- * released sooner. A module cache derived from these queries is released with them; the
- * returned function stops that, for a test's own client.
+ * released sooner. A module cache derived from these queries is released with them, and
+ * NPE timestep windows are capped by count (`limitNpeWindowCache`); the returned function
+ * stops both, for a test's own client.
  */
 export const applyReportQueryLifetimes = (queryClient: QueryClient): (() => void) => {
     for (const key of [...WHOLE_REPORT_QUERY_KEYS, ...STANDALONE_PAYLOAD_QUERY_KEYS]) {
         queryClient.setQueryDefaults([key], { gcTime: WHOLE_REPORT_GC_TIME_MS });
     }
 
-    return releaseRunAllocationsWithQueries(queryClient);
+    const stopReleasingRunAllocations = releaseRunAllocationsWithQueries(queryClient);
+    const stopLimitingNpeWindows = limitNpeWindowCache(queryClient);
+
+    return () => {
+        stopReleasingRunAllocations();
+        stopLimitingNpeWindows();
+    };
 };

@@ -18,6 +18,7 @@ trace, is the reference the tests hold the streamed read to.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -143,6 +144,26 @@ def _truncate_noc(noc: dict) -> dict:
 
 def get_index_path(npe_path: str) -> Path:
     return Path(f"{npe_path}{INDEX_SUFFIX}")
+
+
+# Folder under the app data directory holding the indexes of traces the app does not
+# own: a performance report's `npe_viz` traces live in the report's folder, which may
+# be the user's own TT-Metal tree or read-only, so their index is not written beside them.
+CACHED_INDEX_DIRECTORY_NAME = "npe-indexes"
+
+# Hex digits of the resolved trace path's SHA-256 that name its cached index: 64 bits,
+# so two traces sharing one is negligible.
+_CACHED_INDEX_NAME_LENGTH = 16
+
+
+def get_cached_index_path(npe_path: Path, cache_directory: Path) -> Path:
+    """Where the index of `npe_path` goes when it is not written beside the trace.
+
+    Named by the resolved path, so a trace keeps one index however it is reached. A
+    trace rewritten in place is still caught by the index's stored mtime.
+    """
+    digest = hashlib.sha256(str(npe_path.resolve()).encode()).hexdigest()
+    return cache_directory / f"{digest[:_CACHED_INDEX_NAME_LENGTH]}{INDEX_SUFFIX}"
 
 
 @contextlib.contextmanager
@@ -908,15 +929,23 @@ def streamed_link_demand(text: str) -> StreamedLinkDemand:
     return StreamedLinkDemand(text)
 
 
-def ensure_index(npe_path: str) -> Path:
+def ensure_index(npe_path: str, db_path: Optional[Path] = None) -> Path:
+    """The path of a current index of `npe_path`, building it first if need be.
+
+    The index goes at `db_path`, or beside the trace when it is not given.
+    """
     source = Path(npe_path)
     if not source.exists():
         raise FileNotFoundError(npe_path)
 
-    db_path = get_index_path(npe_path)
+    if db_path is None:
+        db_path = get_index_path(npe_path)
     source_mtime_ns = source.stat().st_mtime_ns
     if _is_index_fresh(db_path, source_mtime_ns):
         return db_path
+
+    # A cached index's folder may not exist yet, and without fcntl nothing else makes it.
+    db_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Single-flight the expensive build. NpeWindowedView fires summary + window(0)
     # on mount, so two workers hit a cold cache concurrently; without this guard
