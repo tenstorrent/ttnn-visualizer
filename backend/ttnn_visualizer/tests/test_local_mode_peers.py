@@ -485,7 +485,13 @@ def test_a_fractional_window_is_logged_as_given(caplog):
         for peer in ["a", "b"]:
             levels.level_for(peer)
 
-    assert "Refused 1 new peers within 0.5 s;" in caplog.text
+    assert _notices(caplog, CAP_NOTICE) == [
+        (
+            logging.WARNING,
+            "Refused 1 new peers within 0.5 s; further refusals log at debug level "
+            "until that window ends",
+        )
+    ]
 
 
 def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
@@ -497,8 +503,13 @@ def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
         now[0] = 0.5
         levels.level_for("c")
 
-    held_back = "Refused 1 more new peers in a 0.5 s window that ended 0.0 s ago;"
-    assert held_back in caplog.text
+    assert _notices(caplog, HELD_BACK_NOTICE) == [
+        (
+            logging.WARNING,
+            "Refused 1 more new peers in a 0.5 s window that ended 0.0 s ago; those "
+            "refusals logged at debug level",
+        )
+    ]
 
 
 def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
