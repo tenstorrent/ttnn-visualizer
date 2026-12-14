@@ -417,7 +417,7 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
     assert _notices(caplog, HELD_BACK_NOTICE) == [
         (
             logging.WARNING,
-            "Refused 2 more new peers in a 60 s window that ended 15 s ago; those "
+            "Refused 2 more new peers in a 60 s window that ended 15.0 s ago; those "
             "refusals logged at debug level",
         )
     ]
@@ -431,6 +431,36 @@ def test_a_fractional_window_is_logged_as_given(caplog):
             levels.level_for(peer)
 
     assert "Refused 1 new peers within 0.5 s;" in caplog.text
+
+
+def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
+    levels, now = _levels_with_clock(warnings_per_window=1, window_seconds=0.5)
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["a", "b"]:
+            levels.level_for(peer)
+        now[0] = 0.5
+        levels.level_for("c")
+
+    assert "Refused 1 more new peers in a 0.5 s window that" in caplog.text
+
+
+def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
+    levels, now = _levels_with_clock(warnings_per_window=1)
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for peer in ["a", "b"]:
+            levels.level_for(peer)
+        now[0] = 60.3
+        levels.level_for("c")
+
+    assert _notices(caplog, HELD_BACK_NOTICE) == [
+        (
+            logging.WARNING,
+            "Refused 1 more new peers in a 60 s window that ended 0.3 s ago; those "
+            "refusals logged at debug level",
+        )
+    ]
 
 
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():

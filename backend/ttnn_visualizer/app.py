@@ -361,7 +361,7 @@ class _RefusalLogLevels:
             past_cap = self._first_refusals - self._warnings_per_window
         if held_back:
             logger.warning(
-                "Refused %d more new peers in a %g s window that ended %.0f s ago; "
+                "Refused %d more new peers in a %g s window that ended %.1f s ago; "
                 "those refusals logged at debug level",
                 held_back,
                 self._window_seconds,
