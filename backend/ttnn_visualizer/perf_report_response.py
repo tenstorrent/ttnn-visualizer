@@ -106,12 +106,17 @@ def not_modified(key: str) -> Optional[Response]:
 def report_response(
     report: ReportFrame, directory: Path, rebuild: Callable[[], ReportFrame]
 ) -> Response:
-    """`report` in the best encoding the client accepts.
+    """`report` in the best encoding the client accepts, or a 304 if the client
+    holds it: for `*`, or for a tag naming the key it turned out to be stored under
+    when that isn't the key it was asked for by (a range a CSV ignores). #2620
 
     `rebuild` builds it again if its stored entry turns out damaged. A degraded
     report (no key) is compressed for this response alone and carries no tag.
     """
-    if request.if_none_match.star_tag and report.key is not None:
+    if_none_match = request.if_none_match
+    if report.key is not None and (
+        if_none_match.star_tag or if_none_match.contains_weak(report.key)
+    ):
         response = Response(status=304)
         _set_caching_headers(response, report.key)
         return response

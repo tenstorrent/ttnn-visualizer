@@ -284,6 +284,27 @@ class TestBuiltInAChild:
         # Storing it again would have swapped in a new file.
         assert entry.stat().st_ino == stored
 
+    def test_a_worker_without_the_signposts_revalidates_a_copy_of_the_shared_report(
+        self, app, client, tmp_path, children_only
+    ):
+        """It keys the range as asked, so the copy is matched against the key its
+        child found the report under: a 304, not the whole report again."""
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+        [first] = _ranged(client, instance_id, "x0")
+
+        perf_report_builder.clear_child_signposts()
+        response = client.get(
+            REPORT_ENDPOINT,
+            query_string={"instanceId": instance_id, "start_signpost": "x1"},
+            headers={"If-None-Match": first.headers["ETag"]},
+        )
+
+        assert response.status_code == 304
+        assert response.data == b""
+        assert response.headers["ETag"] == first.headers["ETag"]
+        assert len(children_only) == 2
+
     @pytest.mark.parametrize(
         "worker_holds_signposts", [True, False], ids=["held", "not held"]
     )
