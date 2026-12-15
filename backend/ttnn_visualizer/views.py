@@ -873,8 +873,9 @@ def l1_peak_decomposition(instance: Instance):
     would make the work superlinear, or one still replaying its graphs after about
     10 s. A replay that finishes past then is answered: its work is already done.
 
-    The answer, or the refusal, is kept per database file state and rank
-    (`cached_l1_peak_answer`), so the replay runs once however often it is asked.
+    The answer, or the refusal, is kept per database file (its path, mtime, ctime,
+    inode and size) and rank (`cached_l1_peak_answer`), so the replay runs once
+    however often it is asked, and again once the file is rewritten or replaced.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:

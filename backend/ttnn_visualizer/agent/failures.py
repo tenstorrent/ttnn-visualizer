@@ -14,7 +14,6 @@ import threading
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 from types import MappingProxyType
 from typing import (
     Callable,
@@ -65,6 +64,7 @@ from ttnn_visualizer.agent.operations import (
 )
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.agent.tool_names import McpToolName
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import (
     L1_BUFFER_TYPES,
     BufferType,
@@ -896,7 +896,7 @@ class L1PeakAnswer(NamedTuple):
 
 
 # `GET /api/l1-peak` replays every captured graph inside the request, so its answer is
-# kept per database file state and rank: a reload, another tab or another user of the
+# kept per database file (its `FileSource`: path, mtime, ctime, inode and size) and rank: a reload, another tab or another user of the
 # same report pays for the replay once. A refusal is kept too, since reaching it can
 # cost as much as an answer. Bounded by entries and bytes. #2460
 _L1_PEAK_ANSWER_CACHE_SIZE = 8
@@ -913,11 +913,10 @@ def cached_l1_peak_answer(
     database_path: str, rank: Optional[int], build: Callable[[], L1PeakAnswer]
 ) -> L1PeakAnswer:
     """`build`'s answer for this database file as it now stands, built once per
-    modification and rank. Two requests that miss together both build: the cache
+    file source and rank: a file rewritten or replaced, even keeping its size and
+    mtime, is built again. Two requests that miss together both build: the cache
     never holds a request waiting on another's replay."""
-    path = Path(database_path)
-    stat = path.stat()
-    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, rank)
+    key = (FileSource.at(database_path), rank)
     with _l1_peak_answers_lock:
         cached = _l1_peak_answers.get(key)
         if cached is not None:

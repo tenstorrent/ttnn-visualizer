@@ -187,6 +187,36 @@ def test_a_changed_database_is_replayed_again(tmp_path):
     assert failures.cached_l1_peak_answer(str(database), None, build).body == b"2"
 
 
+@pytest.mark.parametrize("in_place", [True, False], ids=["rewritten", "replaced"])
+def test_a_database_swapped_keeping_its_size_and_mtime_is_replayed_again(
+    tmp_path, in_place
+):
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"first")
+    kept_mtime = database.stat().st_mtime_ns
+    answers = iter(
+        [
+            failures.L1PeakAnswer(body=b"1", refusal=None),
+            failures.L1PeakAnswer(body=b"2", refusal=None),
+        ]
+    )
+
+    def build():
+        return next(answers)
+
+    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
+    if in_place:
+        database.write_bytes(b"other")
+    else:
+        copy = tmp_path / "copy.sqlite"
+        copy.write_bytes(b"other")
+        os.replace(copy, database)
+    os.utime(database, ns=(kept_mtime, kept_mtime))
+    assert database.stat().st_mtime_ns == kept_mtime
+
+    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"2"
+
+
 def test_each_rank_keeps_its_own_answer(tmp_path):
     database = tmp_path / "db.sqlite"
     database.write_bytes(b"report")
