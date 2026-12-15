@@ -21,10 +21,12 @@ import {
     useAllocationFailureDetails,
     useBufferChunks,
     useBuffers,
+    useCircularBufferAllocations,
     useDevices,
     useDramFallbackMap,
     useGetClusterDescription,
     useGetL1SmallMarker,
+    useL1Peak,
     useOperationBuffers,
     useOperationDetailQuery,
     useOperationDetails,
@@ -38,7 +40,9 @@ import {
 } from '../src/hooks/useAPI';
 import {
     ALLOCATION_FAILURES_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
+    L1_PEAK_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_RECORDS_QUERY_KEY,
     OPERATION_SUMMARIES_QUERY_KEY,
@@ -50,6 +54,7 @@ import Endpoints from '../src/definitions/Endpoints';
 import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { isReportChangedError } from '../src/functions/memoryReportRequest';
 import { BufferType } from '../src/model/BufferType';
+import { L1PeakResponse } from '../src/model/L1PeakDecomposition';
 
 vi.mock('../src/libs/axiosInstance', () => ({
     default: {
@@ -81,6 +86,16 @@ const BODIES: Record<string, unknown> = {
     [Endpoints.DEVICES]: [{ device_id: 0 }],
     [Endpoints.ALLOCATION_FAILURES]: [],
     [Endpoints.DRAM_FALLBACKS]: [],
+    [Endpoints.L1_PEAK]: {
+        operations: [],
+        top: [],
+        peak: null,
+        capacity_bytes: null,
+        exceeds_capacity: false,
+        reconciled_away_count: 0,
+        unattributable_stale_address_count: 0,
+        device_count: 1,
+    },
     [Endpoints.CLUSTER_DESCRIPTOR]: { chips: {} },
     [Endpoints.MESH_DESCRIPTOR]: { chips: {} },
 };
@@ -125,6 +140,12 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
         [ALLOCATION_FAILURES_QUERY_KEY, REMOTE_REPORT.path],
     ],
     ['useDramFallbackMap', () => useDramFallbackMap(true), [DRAM_FALLBACKS_QUERY_KEY, REMOTE_REPORT.path]],
+    ['useL1Peak', () => useL1Peak(), [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path]],
+    [
+        'useCircularBufferAllocations',
+        () => useCircularBufferAllocations(),
+        [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, REMOTE_REPORT.path],
+    ],
     ['useReportMetadata', () => useReportMetadata(), [REPORT_METADATA_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportSourceFiles', () => useReportSourceFiles(), ['get-report-source-files', REMOTE_REPORT.path]],
     [
@@ -189,5 +210,62 @@ describe('useOperationSummaries given a paged answer', () => {
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    });
+});
+
+// The route sends the agent's snake_case, null for a non-finite figure; the tab reads camelCase and NaN.
+describe('useL1Peak', () => {
+    it('caches the answer as the app reads it', async () => {
+        vi.mocked(axiosInstance.get).mockResolvedValue({
+            data: {
+                ...(BODIES[Endpoints.L1_PEAK] as object),
+                operations: [
+                    {
+                        operation_id: 7,
+                        total_bytes: null,
+                        circular_buffer_bytes: 0,
+                        intermediate_tensor_bytes: 0,
+                        persistent_tensor_bytes: 0,
+                        stale_tensor_bytes: 0,
+                        precision: 'exact',
+                        reconciled_away_count: 0,
+                    },
+                ],
+                device_count: 2,
+            },
+            headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+        });
+        const queryClient = renderForRemoteReport(() => useL1Peak());
+        const queryKey = [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path];
+
+        await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('success'));
+        const data = queryClient.getQueryData<L1PeakResponse>(queryKey)!;
+        expect(data.operations[0].operationId).toBe(7);
+        expect(data.operations[0].totalBytes).toBeNaN();
+        expect(data.deviceCount).toBe(2);
+    });
+
+    // The server replays every graph per request and keeps no cache, so a remount must not ask again.
+    it('serves a remount from the cache rather than replaying again', async () => {
+        answerAs(REMOTE_REPORT.syncedName);
+        const store = createStore();
+        store.set(activeProfilerReportAtom, REMOTE_REPORT);
+        const queryClient = new QueryClient();
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+                <Provider store={store}>{children}</Provider>
+            </QueryClientProvider>
+        );
+        const l1PeakRequests = () =>
+            vi.mocked(axiosInstance.get).mock.calls.filter(([url]) => url === Endpoints.L1_PEAK).length;
+
+        const first = renderHook(() => useL1Peak(), { wrapper });
+        await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+        first.unmount();
+        const second = renderHook(() => useL1Peak(), { wrapper });
+
+        expect(second.result.current.isSuccess).toBe(true);
+        expect(second.result.current.isFetching).toBe(false);
+        expect(l1PeakRequests()).toBe(1);
     });
 });
