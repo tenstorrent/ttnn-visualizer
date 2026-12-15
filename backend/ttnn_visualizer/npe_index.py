@@ -458,20 +458,24 @@ def _build_guard(db_path: Path, is_fresh: Callable[[], bool]) -> Iterator[bool]:
     the index runs beside the build. On platforms without fcntl (Windows local installs,
     single-user) the threading lock is enough.
 
-    Both are polled, and neither is held between polls: an exclusive lock never gets in
-    while readers' shared holds overlap, and holding the in-process lock meanwhile would
-    stall every other build of the worker. A waiter stops once another worker has built
-    the index: the readers it waits behind are reading that index.
+    Without fcntl the threading lock is waited on, not polled: no other worker's lock
+    can starve the waiter, and a waiter checking freshness would hold the old index
+    open, which Windows refuses to let the build's swap replace.
+
+    With it, both locks are polled, and neither is held between polls: an exclusive
+    lock never gets in while readers' shared holds overlap, and holding the in-process
+    lock meanwhile would stall every other build of the worker. A waiter stops once
+    another worker has built the index: the readers it waits behind are reading it.
     """
-    if fcntl is not None:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        with _BUILD_LOCK:
+            yield not is_fresh()
+        return
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     delay = _LOCK_POLL_SECONDS
     while True:
         if _BUILD_LOCK.acquire(blocking=False):
             try:
-                if fcntl is None:
-                    yield not is_fresh()
-                    return
                 fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
                 if fd is not None:
                     try:
