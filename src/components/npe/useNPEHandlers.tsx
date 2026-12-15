@@ -7,6 +7,7 @@ import { LinkUtilization, NPEData, NPE_LINK, NoCID, NoCTransfer, NoCType, Select
 
 interface UseShowActiveTransfersParams {
     npeData: NPEData;
+    transferById: ReadonlyMap<NoCTransfer['id'], NoCTransfer>;
     selectedNode: SelectedNode | null;
     selectedTimestep: number;
     nocFilter: NoCType | null;
@@ -18,6 +19,7 @@ interface UseShowActiveTransfersParams {
 
 export const useShowActiveTransfers = ({
     npeData,
+    transferById,
     selectedNode,
     selectedTimestep,
     nocFilter,
@@ -50,7 +52,7 @@ export const useShowActiveTransfers = ({
 
             const activeTransfers = npeData.timestep_data[selectedTimestep].active_transfers
                 .map((transferId) => {
-                    const transfer = npeData.noc_transfers.find((tr) => tr.id === transferId);
+                    const transfer = transferById.get(transferId);
 
                     const routes = transfer?.route
                         ?.map((r) =>
@@ -77,6 +79,7 @@ export const useShowActiveTransfers = ({
         },
         [
             npeData,
+            transferById,
             selectedTimestep,
             selectedNode,
             nocFilter,

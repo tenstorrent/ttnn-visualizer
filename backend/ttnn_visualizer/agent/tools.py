@@ -89,6 +89,7 @@ from ttnn_visualizer.csv_queries import (
     read_signposts,
     signpost_range_ignored,
 )
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -539,7 +540,7 @@ def _signposts(registry: ReportRegistry, handle: str) -> ResolvedSignposts:
 
 def _resolve_signposts(instance: Instance) -> ResolvedSignposts:
     path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open(path, newline="") as csv_file:
+    with open_perf_csv(path) as csv_file:
         # In chunks: `load_report` reads this for every handle, and a whole-file
         # parse peaked at five times the CSV's size.
         return read_signposts(csv_file, low_memory=True)
@@ -1177,7 +1178,7 @@ def _require_distinct_captures(registry: ReportRegistry, handles: List[str]) -> 
 
 def _read_op_signatures(instance: Instance) -> Optional[op_signatures.Signatures]:
     path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open(path, newline="") as csv_file:
+    with open_perf_csv(path) as csv_file:
         return op_signatures.read_signatures(csv_file)
 
 
@@ -1201,7 +1202,7 @@ def _op_signatures(registry: ReportRegistry, handle: str) -> op_signatures.Signa
 
 def _read_hardware_counters(instance: Instance) -> hardware_counters.CounterTable:
     path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open(path, newline="") as csv_file:
+    with open_perf_csv(path) as csv_file:
         return hardware_counters.read_table(csv_file)
 
 
