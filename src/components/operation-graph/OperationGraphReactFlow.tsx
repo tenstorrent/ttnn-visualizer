@@ -41,7 +41,6 @@ import { createToast } from '../../functions/createToastNotification';
 import { ToastType } from '../../definitions/ToastType';
 import type { OperationDetailsData, OperationRecord, OperationSummary } from '../../model/APIData';
 import { operationDetailQueryOptions } from '../../hooks/useAPI';
-import { processInputsOutputs } from '../../functions/processMemoryAllocations';
 import type { PerfOverlaySource } from '../../functions/perfOverlay';
 import { type ReportScope, isSameReportScope } from '../../definitions/ReportScope';
 import {
@@ -65,7 +64,7 @@ import OpGraphInfoPanel from './OpGraphInfoPanel';
 import { buildHotOpRows, buildHotRankByNodeId, getMarkedHotOpRanks } from './opGraphHotOps';
 import OpGraphNode from './OpGraphNode';
 import OpGraphToolbar from './OpGraphToolbar';
-import { buildDeviceOperationSubgraph } from './opGraphDeviceSubgraph';
+import { buildDeviceOperationSubgraphFromDetail } from './opGraphDeviceSubgraph';
 import {
     OpGraphBlockExpansionContext,
     type OpGraphBlockToggleOptions,
@@ -326,6 +325,9 @@ const withoutBlockMembers = (
 };
 const NO_DEVICE_SUBGRAPHS: OpGraphDeviceSubgraph[] = [];
 const EMPTY_NODE_ID_BY_OP = new Map<number, string>();
+// Every expander reads the loading set through context, so an expand or collapse that leaves
+// nothing loading keeps this identity rather than re-rendering each of them. #2460
+const NO_LOADING_OPERATION_IDS: ReadonlySet<number> = new Set();
 const EMPTY_BLOCK_IDS: string[] = [];
 
 const areSameBlockSummaries = (left: OpGraphBlockSummary[], right: OpGraphBlockSummary[]): boolean => {
@@ -801,7 +803,7 @@ const OperationGraphInner = ({
                 }
             }
         });
-        return [loading as ReadonlySet<number>, failed];
+        return [loading.size === 0 ? NO_LOADING_OPERATION_IDS : (loading as ReadonlySet<number>), failed];
     }, [expandedDetailQueries, detailStates]);
 
     // A detail that could not be read leaves its operation drawn collapsed, and the anchor it
@@ -839,10 +841,7 @@ const OperationGraphInner = ({
             if (operationById.has(detail.id) && !collapsedMemberIds.has(detail.id)) {
                 let subgraph = deviceSubgraphCache.get(detail.id);
                 if (subgraph === undefined) {
-                    subgraph = buildDeviceOperationSubgraph({
-                        id: detail.id,
-                        processedConnections: processInputsOutputs(detail.device_operations),
-                    });
+                    subgraph = buildDeviceOperationSubgraphFromDetail(detail);
                     deviceSubgraphCache.set(detail.id, subgraph);
                 }
                 if (subgraph) {
@@ -1169,6 +1168,13 @@ const OperationGraphInner = ({
     useEffect(() => {
         loadingOperationIdsRef.current = loadingOperationIds;
     }, [loadingOperationIds]);
+    // Read by `toggleOperationExpansion` rather than listed in its dependencies: the array is
+    // rebuilt whenever any expanded detail changes, and the toggle reaches every expander
+    // through context, so depending on it re-rendered all of them on each expand. #2460
+    const failedOperationIdsRef = useRef<readonly number[]>(failedOperationIds);
+    useEffect(() => {
+        failedOperationIdsRef.current = failedOperationIds;
+    }, [failedOperationIds]);
 
     // Read from the committed array rather than `getNode`, which trails `setNodes`
     // by a tick and would translate against the pre-rebuild position.
@@ -1282,7 +1288,7 @@ const OperationGraphInner = ({
             // does not flip to a member.
             armViewportAnchor(nodeId, nodeId, fromKeyboard);
             // Drawn collapsed after its detail failed, so a click is a retry, not a collapse.
-            if (failedOperationIds.includes(targetOperationId)) {
+            if (failedOperationIdsRef.current.includes(targetOperationId)) {
                 pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
                 void queryClient.refetchQueries({
                     queryKey: operationDetailQueryOptions(targetOperationId, activeProfilerReport).queryKey,
@@ -1302,7 +1308,7 @@ const OperationGraphInner = ({
             // lose track of as expanding.
             pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
         },
-        [armViewportAnchor, reportScope, failedOperationIds, queryClient, activeProfilerReport],
+        [armViewportAnchor, reportScope, queryClient, activeProfilerReport],
     );
 
     const toggleBlockExpansion = useCallback(

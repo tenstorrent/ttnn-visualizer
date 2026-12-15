@@ -232,6 +232,35 @@ describe('operation graph device operations on demand', () => {
         expect(createToast).toHaveBeenCalledTimes(1);
     });
 
+    it('reports a failure once while another expanded detail changes', async () => {
+        renderGraph();
+        failingUrls.add(detailUrl(EXPANDABLE.id));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Show 2 device operations' }));
+        await waitFor(() => expect(createToast).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+        // The failed list is rebuilt as this one's detail goes from loading to drawn.
+        fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));
+        await landDetail(SECOND_EXPANDABLE);
+        await waitFor(() => expect(builtSubgraphIds()).toEqual([SECOND_EXPANDABLE.id]));
+
+        expect(createToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a retry that fails again', async () => {
+        renderGraph();
+        failingUrls.add(detailUrl(EXPANDABLE.id));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Show 2 device operations' }));
+        await waitFor(() => expect(createToast).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Show 2 device operations' }));
+
+        expect(await screen.findByRole('button', { name: 'Loading 2 device operations' })).toBeInTheDocument();
+        await waitFor(() => expect(createToast).toHaveBeenCalledTimes(2), { timeout: 2000 });
+        expect(screen.getByRole('button', { name: 'Show 2 device operations' })).toBeInTheDocument();
+    });
+
     it('stops drawing an expanded operation a narrowed range leaves out, and redraws it from the cache', async () => {
         const rerenderWith = renderGraph();
         fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));

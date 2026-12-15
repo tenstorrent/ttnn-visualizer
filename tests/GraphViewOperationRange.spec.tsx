@@ -62,11 +62,15 @@ const renderRoute = (
         data: [],
         isLoading: false,
     },
+    records: { data: OperationRecord[] | undefined; isLoading: boolean; error?: Error } = {
+        data: operations,
+        isLoading: false,
+    },
 ) => {
     const store = createStore();
     store.set(selectedOperationRangeAtom, range);
     mockUseOperationSummaries.mockReturnValue(summaries);
-    mockUseOperationRecords.mockReturnValue({ data: operations, isLoading: false });
+    mockUseOperationRecords.mockReturnValue(records);
     mockUseLinkedPerformanceReport.mockReturnValue({ data: undefined });
     mockUseMatchedPerfOps.mockReturnValue([]);
 
@@ -182,6 +186,8 @@ describe('GraphView summaries', () => {
         renderRoute(operationsFrom(1, 3), null, '/graphtree', { data: undefined, isLoading: true });
 
         expect(screen.queryByTestId('op-graph')).toBeNull();
+        expect(screen.getByRole('status', { name: 'Loading graph' })).toBeInTheDocument();
+        expect(screen.queryByText('Unable to load the graph')).toBeNull();
     });
 
     it('hands the graph each summary keyed by its operation id', () => {
@@ -204,5 +210,33 @@ describe('GraphView summaries', () => {
 
         expect(screen.getByText('Unable to load the graph')).toBeInTheDocument();
         expect(screen.queryByTestId('op-graph')).toBeNull();
+    });
+
+    it('says the graph could not load when the records fail', () => {
+        renderRoute(operationsFrom(1, 3), null, '/graphtree', undefined, {
+            data: undefined,
+            isLoading: false,
+            error: new Error('records unreadable'),
+        });
+
+        expect(screen.getByText('Unable to load the graph')).toBeInTheDocument();
+        expect(screen.queryByTestId('op-graph')).toBeNull();
+    });
+
+    // A background refetch failing after both landed leaves their data in place: the graph
+    // stays drawn rather than giving way to the error.
+    it('keeps drawing the graph when a refetch fails after the data landed', () => {
+        const operations = operationsFrom(1, 3);
+
+        renderRoute(
+            operations,
+            null,
+            '/graphtree',
+            { data: [], isLoading: false, error: new Error('summaries refetch failed') },
+            { data: operations, isLoading: false, error: new Error('records refetch failed') },
+        );
+
+        expect(screen.getByTestId('op-graph')).toBeInTheDocument();
+        expect(screen.queryByText('Unable to load the graph')).toBeNull();
     });
 });

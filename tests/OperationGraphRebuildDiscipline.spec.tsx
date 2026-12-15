@@ -280,6 +280,13 @@ vi.mock('@xyflow/react', async () => {
     };
 });
 
+// A failed detail is reported in a toast, which the expand tests below need not render. #2460
+vi.mock('../src/functions/createToastNotification', () => ({
+    default: vi.fn(),
+    createToast: vi.fn(),
+    dismissToast: vi.fn(),
+}));
+
 vi.mock('../src/components/operation-graph/useOpGraphLayoutWorker', async () => {
     const { useState } = await import('react');
     return {
@@ -4607,6 +4614,28 @@ describe('an expand still waiting on its detail', () => {
             rebuildWith(operations, subgraph === null ? [] : [subgraph]);
 
             expect(setViewport).toHaveBeenCalledTimes(1);
+        } finally {
+            get.mockRestore();
+        }
+    });
+    it('drops the anchor of an expand whose detail failed, rather than spending it on a later rebuild', async () => {
+        const get = vi.spyOn(axiosInstance, 'get').mockRejectedValue(new Error('detail unreadable'));
+        try {
+            renderGraph(operations);
+            queryClient.removeQueries({ queryKey: [OPERATION_DETAIL_QUERY_KEY] });
+            absolutePositionById.set('3', { x: 100 / PANNED_ZOOM, y: 100 / PANNED_ZOOM });
+            setViewport.mockClear();
+
+            fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            expect(screen.getByRole('button', { name: 'Loading 3 device operations' })).toBeInTheDocument();
+            // Past the detail's own retry backoff, so its last attempt has failed.
+            await act(() => vi.advanceTimersByTimeAsync(1000));
+            expect(screen.getByRole('button', { name: 'Show 3 device operations' })).toBeInTheDocument();
+
+            fireEvent.click(hideDeallocateSwitch());
+            replyWith(harness.sourceOperations ?? sourceFor(operations));
+
+            expect(setViewport).not.toHaveBeenCalled();
         } finally {
             get.mockRestore();
         }

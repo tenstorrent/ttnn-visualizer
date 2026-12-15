@@ -5,8 +5,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, screen } from '@testing-library/react';
 import { OpGraphBlockAction } from '../../src/definitions/OpGraphBlockAction';
-import { buildDeviceOperationSubgraph } from '../../src/components/operation-graph/opGraphDeviceSubgraph';
-import { processInputsOutputs } from '../../src/functions/processMemoryAllocations';
+import { buildDeviceOperationSubgraphFromDetail } from '../../src/components/operation-graph/opGraphDeviceSubgraph';
 import { operationDetailQueryOptions } from '../../src/hooks/useAPI';
 import {
     type Node,
@@ -95,7 +94,7 @@ export const summariesFor = (operations: readonly GraphFixtureOperation[]): Read
 
 /** The subgraph the view assembles once the operation's detail arrives. */
 export const deviceSubgraphOf = (op: GraphFixtureOperation) =>
-    buildDeviceOperationSubgraph({ id: op.id, processedConnections: processInputsOutputs(op.device_operations ?? []) });
+    buildDeviceOperationSubgraphFromDetail({ id: op.id, device_operations: op.device_operations ?? [] });
 
 export const detailFor = (op: GraphFixtureOperation): OperationDetailsData =>
     ({

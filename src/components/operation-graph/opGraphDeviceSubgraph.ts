@@ -4,7 +4,14 @@
 
 import { isExtendedDeviceOperation } from '../../functions/filterOperations';
 import { toReadableShape } from '../../functions/formatting';
-import { type DeviceOperationNode, type Node, NodeType, type OperationDescription } from '../../model/APIData';
+import { processInputsOutputs } from '../../functions/processMemoryAllocations';
+import {
+    type DeviceOperationNode,
+    type Node,
+    NodeType,
+    type OperationDescription,
+    type OperationDetailsData,
+} from '../../model/APIData';
 import type { OpGraphDeviceSubgraph } from './opGraphTypes';
 
 // Namespaced because operation ids and device-frame ids are both bare numbers in
@@ -328,3 +335,16 @@ export function buildDeviceOperationSubgraph(
         }),
     };
 }
+
+/**
+ * The subgraph an expanded operation draws once its detail arrives: the one step from a
+ * fetched `GET /api/operations/<id>` to frames, shared by the graph and the test fixtures
+ * that stand in for what it assembles. #2460
+ */
+export const buildDeviceOperationSubgraphFromDetail = (
+    detail: Pick<OperationDetailsData, 'id' | 'device_operations'>,
+): OpGraphDeviceSubgraph | null =>
+    buildDeviceOperationSubgraph({
+        id: detail.id,
+        processedConnections: processInputsOutputs(detail.device_operations),
+    });
