@@ -77,6 +77,22 @@ def signposted_rows() -> List[Dict[str, str]]:
     return rows
 
 
+def host_time_reversed_rows() -> List[Dict[str, str]]:
+    """The smoke rows with PERF_START twice, its later row the earlier by host time.
+
+    Positions: PERF_START at 4 and 15, PERF_END at 13. By host time a bound on
+    PERF_START is the one at 15, after the end; in file order, as tracing mode reads
+    it, the one at 4. So PERF_START..PERF_END holds rows only in tracing mode, and
+    PERF_END..PERF_START only without it.
+    """
+    rows = smoke_rows()
+    host_starts = [int(row["HOST START TS"]) for row in rows]
+    rows.insert(4, signpost("PERF_START", rows[4], max(host_starts) + 1000))
+    rows.insert(13, signpost("PERF_END", rows[13]))
+    rows.insert(15, signpost("PERF_START", rows[15], min(host_starts) - 1000))
+    return rows
+
+
 def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
     """Write `rows` as the directory's `ops_perf_results.csv`, in UTF-8 as tt-metal
     writes it, creating the directory."""
@@ -119,3 +135,16 @@ def append_unparsable_row(directory: Path) -> None:
     its lines pass a line scan, and pandas cannot tokenise it."""
     with (directory / "ops_perf_results.csv").open("a") as out:
         out.write('"unclosed,row\n')
+
+
+def write_unterminated_ops_perf(directory: Path) -> Path:
+    """Write a capture cut off inside a quoted cell as the directory's
+    `ops_perf_results.csv`, creating it: the signpost read itself can't parse it.
+
+    A merely ragged row would not do: that read keeps a few columns and tolerates an
+    extra field, so the failure would come from tt-perf-report instead.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / "ops_perf_results.csv"
+    destination.write_text('OP TYPE,OP CODE\nsignpost,"A\n')
+    return destination

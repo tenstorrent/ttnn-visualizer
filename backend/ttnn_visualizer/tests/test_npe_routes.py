@@ -25,6 +25,7 @@ from typing import Sequence, Tuple
 import orjson
 import pytest
 import zstd
+from ttnn_visualizer import npe_index, views
 from ttnn_visualizer.csv_queries import NPEQueries
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import NPEManifestTooLarge
@@ -33,8 +34,10 @@ from ttnn_visualizer.models import Instance, InstanceTable, ReportLocation
 from ttnn_visualizer.npe_index import (
     CACHED_INDEX_DIRECTORY_NAME,
     INDEX_SUFFIX,
+    IndexUnavailable,
     TraceChanged,
     TraceRefused,
+    get_cached_index_path,
     get_index_path,
 )
 from ttnn_visualizer.tests.npe_fixtures import padded_zst, unsized_frame
@@ -325,6 +328,70 @@ def test_a_performance_report_trace_is_indexed_in_the_app_data_directory(
     assert set(npe_viz.iterdir()) == before
     index_folder = app_data / CACHED_INDEX_DIRECTORY_NAME
     assert len(list(index_folder.glob(f"*{INDEX_SUFFIX}"))) == 1
+
+
+def test_the_app_data_indexes_are_bounded_by_the_configured_cap(
+    client, performance_trace, app, monkeypatch
+):
+    instance_id, npe_viz, app_data = performance_trace
+    (npe_viz / "_ID8.npeviz.json").write_bytes(
+        orjson.dumps(_make_npe_object(n_timesteps=4))
+    )
+    # Room for one index only: opening a second trace evicts the first's, which no
+    # longer counts as just used.
+    monkeypatch.setitem(app.config, "NPE_INDEX_CACHE_MAX_BYTES", 1)
+    monkeypatch.setattr(npe_index, "_RECENT_USE_SECONDS", 0)
+
+    for name in ("_ID7.npeviz.json", "_ID8.npeviz.json"):
+        response = _read_performance_trace_index(
+            client, "summary", instance_id, filename=name
+        )
+        assert response.status_code == 200
+
+    index_folder = app_data / CACHED_INDEX_DIRECTORY_NAME
+    assert [path.name for path in index_folder.glob(f"*{INDEX_SUFFIX}")] == [
+        get_cached_index_path(npe_viz / "_ID8.npeviz.json", index_folder).name
+    ]
+
+
+def test_the_cap_never_evicts_beside_uploaded_traces(
+    client, make_npe_instance, app, monkeypatch
+):
+    """Two uploads indexed in one folder: a cap applied there would evict the first."""
+    monkeypatch.setitem(app.config, "NPE_INDEX_CACHE_MAX_BYTES", 1)
+    monkeypatch.setattr(npe_index, "_RECENT_USE_SECONDS", 0)
+    first, second = (
+        make_npe_instance(orjson.dumps(_make_npe_object(n_timesteps=2)))
+        for _ in range(2)
+    )
+
+    for instance_id in (first, second):
+        response = client.get(
+            f"{API}/npe/summary", query_string={"instanceId": instance_id}
+        )
+        assert response.status_code == 200
+
+    with app.app_context():
+        npe_path = InstanceTable.query.filter_by(instance_id=first).one().npe_path
+    assert get_index_path(npe_path).exists()
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+def test_an_index_that_cannot_be_held_is_a_server_error(
+    client, performance_trace, monkeypatch, route
+):
+    instance_id, _, _ = performance_trace
+
+    def unavailable(*args, **kwargs):
+        raise IndexUnavailable("evicted as soon as it was built")
+
+    monkeypatch.setattr(views, "held_index", unavailable)
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename="_ID7.npeviz.json", t=0
+    )
+
+    assert response.status_code == 500
 
 
 @pytest.mark.skipif(
