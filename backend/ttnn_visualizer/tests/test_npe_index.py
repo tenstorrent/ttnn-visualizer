@@ -32,21 +32,26 @@ from ttnn_visualizer.npe_index import (
     INDEX_VERSION,
     TRACE_HEAD_BYTES,
     ZSTD_MAGIC,
+    NotATrace,
     TraceChanged,
     TraceRefused,
     TraceSizeUnknown,
     TraceTooLarge,
     _as_int,
+    _source_identity,
     _transfer_count,
+    cached_index_paths,
     check_trace_size,
     ensure_index,
     fresh_index,
+    get_cached_index_path,
     get_index_path,
     indexed_link_demand,
     looks_like_trace,
     read_summary,
     read_trace_json,
     read_window,
+    remove_cached_indexes,
     streamed_link_demand,
     trace_link_demand,
     trace_size,
@@ -358,8 +363,8 @@ def test_zst_source_round_trips(tmp_path):
 
 
 def test_index_rebuilds_on_source_mtime_change(tmp_path):
-    # The re-upload path: same filename, new contents. Freshness keys on
-    # source_mtime_ns, so a rewritten file must invalidate the cache even though
+    # The re-upload path: same filename, new contents. Freshness keys on the
+    # source's identity, so a rewritten file must invalidate the cache even though
     # INDEX_VERSION is unchanged.
     npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
     assert read_summary(ensure_index(npe_path))["n_timesteps"] == 3
@@ -371,6 +376,124 @@ def test_index_rebuilds_on_source_mtime_change(tmp_path):
     os.utime(npe_path, (future, future))
 
     assert read_summary(ensure_index(npe_path))["n_timesteps"] == 7
+
+
+def test_an_index_given_a_path_is_built_there_and_not_beside_the_trace(tmp_path):
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    cached = tmp_path / "cache" / "nested" / "trace.npeidx.sqlite"
+
+    assert ensure_index(npe_path, cached) == cached
+    assert read_summary(cached)["n_timesteps"] == 3
+    assert not get_index_path(npe_path).exists()
+
+
+def test_an_index_given_a_path_is_reused_while_fresh_and_rebuilt_when_not(tmp_path):
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    cached = tmp_path / "cache" / "trace.npeidx.sqlite"
+    ensure_index(npe_path, cached)
+    built_at = cached.stat().st_mtime_ns
+
+    ensure_index(npe_path, cached)
+    assert cached.stat().st_mtime_ns == built_at
+
+    Path(npe_path).write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+    future = time.time() + 10
+    os.utime(npe_path, (future, future))
+    assert read_summary(ensure_index(npe_path, cached))["n_timesteps"] == 7
+
+
+def test_a_cached_index_path_is_stable_and_differs_between_folders(tmp_path):
+    cache = tmp_path / "cache"
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first = Path(_write_npe(tmp_path / "a", _make_npe_object()))
+    second = Path(_write_npe(tmp_path / "b", _make_npe_object()))
+
+    assert get_cached_index_path(first, cache) == get_cached_index_path(first, cache)
+    assert get_cached_index_path(first, cache) != get_cached_index_path(second, cache)
+    assert get_cached_index_path(first, cache).parent == cache
+
+
+def test_a_trace_replaced_with_its_mtime_kept_is_rebuilt(tmp_path):
+    """As archive extraction, `cp -p` and `rsync -a` replace one: the mtime alone
+    would serve the old trace's index."""
+    folder = tmp_path / "npe_viz"
+    folder.mkdir()
+    cache = tmp_path / "cache"
+    npe_path = Path(_write_npe(folder, _make_npe_object(n_timesteps=7)))
+    cached = get_cached_index_path(npe_path, cache)
+    assert read_summary(ensure_index(str(npe_path), cached))["n_timesteps"] == 7
+    kept = npe_path.stat()
+
+    npe_path.unlink()
+    _write_npe(folder, _make_npe_object(n_timesteps=3))
+    os.utime(npe_path, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+    assert npe_path.stat().st_mtime_ns == kept.st_mtime_ns
+
+    assert read_summary(ensure_index(str(npe_path), cached))["n_timesteps"] == 3
+
+
+def test_a_link_and_its_target_share_one_cached_index(tmp_path):
+    folder = tmp_path / "npe_viz"
+    folder.mkdir()
+    target = Path(_write_npe(folder, _make_npe_object()))
+    link = folder / "link.json"
+    link.symlink_to(target.name)
+
+    assert get_cached_index_path(link, tmp_path) == get_cached_index_path(
+        target, tmp_path
+    )
+
+
+def test_traces_in_one_folder_get_distinct_full_length_index_names(tmp_path):
+    first = Path(_write_npe(tmp_path, _make_npe_object(), "a.json"))
+    second = Path(_write_npe(tmp_path, _make_npe_object(), "b.json"))
+    names = {get_cached_index_path(p, tmp_path / "cache").name for p in (first, second)}
+
+    assert len(names) == 2
+    assert all(len(name) == 16 + len(npe_index.INDEX_SUFFIX) for name in names)
+
+
+def test_cached_index_paths_names_each_trace_in_the_folder_once(tmp_path):
+    folder = tmp_path / "npe_viz"
+    folder.mkdir()
+    cache = tmp_path / "cache"
+    first = Path(_write_npe(folder, _make_npe_object(), "a.json"))
+    second = Path(_write_npe(folder, _make_npe_object(), "b.json"))
+    (folder / "to-a.json").symlink_to("a.json")
+    outside = Path(_write_npe(tmp_path, _make_npe_object(), "outside.json"))
+    (folder / "out.json").symlink_to(outside)
+    (folder / "sub").mkdir()
+
+    assert cached_index_paths(folder, cache) == sorted(
+        [get_cached_index_path(first, cache), get_cached_index_path(second, cache)]
+    )
+
+
+def test_cached_index_paths_is_empty_for_a_missing_folder(tmp_path):
+    assert cached_index_paths(tmp_path / "absent", tmp_path / "cache") == []
+
+
+def test_remove_cached_indexes_removes_each_index_and_its_lock(tmp_path):
+    cache = tmp_path / "cache"
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object()))
+    built = ensure_index(str(npe_path), get_cached_index_path(npe_path, cache))
+    Path(f"{built}.lock").touch()
+    kept = cache / f"other{npe_index.INDEX_SUFFIX}"
+    kept.touch()
+
+    remove_cached_indexes([built, cache / f"never-built{npe_index.INDEX_SUFFIX}"])
+
+    assert sorted(p.name for p in cache.iterdir()) == [kept.name]
+
+
+@pytest.mark.parametrize("top_level", [[], [1, 2], "text", 3])
+def test_a_trace_that_is_no_json_object_is_refused(tmp_path, top_level):
+    npe_path = tmp_path / "manifest.json"
+    npe_path.write_bytes(orjson.dumps(top_level))
+
+    with pytest.raises(NotATrace):
+        ensure_index(str(npe_path), tmp_path / "cache" / "index.sqlite")
 
 
 def test_build_skips_transfer_without_id(tmp_path):
@@ -473,8 +596,8 @@ _NOT_CURRENT = {
     "stale-version": lambda npe_path, db_path: _set_meta(
         db_path, "index_version", str(INDEX_VERSION - 1)
     ),
-    "other-source-mtime": lambda npe_path, db_path: _set_meta(
-        db_path, "source_mtime_ns", str(Path(npe_path).stat().st_mtime_ns + 1)
+    "other-source": lambda npe_path, db_path: _set_meta(
+        db_path, "source_identity", _source_identity(Path(npe_path).stat()) + "0"
     ),
     "not-sqlite": lambda npe_path, db_path: db_path.write_bytes(b"not an index " * 64),
     "empty-file": lambda npe_path, db_path: db_path.write_bytes(b""),
@@ -482,14 +605,14 @@ _NOT_CURRENT = {
         db_path, "index_version", "abc"
     ),
     "null-version": lambda npe_path, db_path: _set_meta(db_path, "index_version", None),
-    "text-source-mtime": lambda npe_path, db_path: _set_meta(
-        db_path, "source_mtime_ns", "abc"
+    "text-source": lambda npe_path, db_path: _set_meta(
+        db_path, "source_identity", "abc"
     ),
-    "null-source-mtime": lambda npe_path, db_path: _set_meta(
-        db_path, "source_mtime_ns", None
+    "null-source": lambda npe_path, db_path: _set_meta(
+        db_path, "source_identity", None
     ),
-    "no-source-mtime-row": lambda npe_path, db_path: execute(
-        db_path, "DELETE FROM meta WHERE key = 'source_mtime_ns'"
+    "no-source-row": lambda npe_path, db_path: execute(
+        db_path, "DELETE FROM meta WHERE key = 'source_identity'"
     ),
     "no-meta-table": lambda npe_path, db_path: execute(db_path, "DROP TABLE meta"),
     "trace-gone": lambda npe_path, db_path: Path(npe_path).unlink(),
@@ -544,7 +667,7 @@ def test_fresh_index_names_a_current_index_without_touching_it(tmp_path):
 
 
 @pytest.mark.parametrize("value", ["abc", None], ids=["text", "null"])
-@pytest.mark.parametrize("key", ["index_version", "source_mtime_ns"])
+@pytest.mark.parametrize("key", ["index_version", "source_identity"])
 def test_ensure_index_rebuilds_over_damaged_meta(tmp_path, monkeypatch, key, value):
     # int() of a damaged row used to raise out of every request on the report.
     npe_path = _write_npe(tmp_path, _make_npe_object())
