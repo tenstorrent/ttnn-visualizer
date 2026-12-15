@@ -1774,6 +1774,87 @@ def test_an_unbounded_replay_is_never_refused():
     l1_peak._WorkBudget(bounded=False).charge(10**12, 1)
 
 
+class _Clock:
+    """A clock that moves on only when told to, or by `step` seconds a reading."""
+
+    def __init__(self, step: float = 0.0) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(l1_peak, "_clock", clock)
+    return clock
+
+
+def test_a_bounded_replay_may_run_for_ten_seconds(clock):
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    clock.now = 10.0
+    budget.tick(1)
+    clock.now = 10.001
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="more than 10 s"):
+        budget.tick(1)
+
+
+def test_an_unbounded_replay_has_no_deadline(clock):
+    budget = l1_peak._WorkBudget(bounded=False)
+
+    clock.now = 10**9
+    budget.tick(1)
+
+
+_SKIPPED = {"node_type": "function_start", "params": {}}
+
+
+def test_the_deadline_is_checked_within_one_operations_nodes(clock):
+    """One large graph is enough to run past it: each 1,024th node checks. #2460"""
+    clock.step = 1.0
+    # One reading sets the deadline at 11, one is taken before the graph is read, then
+    # one per 1,024 nodes: the tenth of those reads 12.
+    _replay([[_SKIPPED] * (9 * 1_024)], bound_work=True)
+
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="operation 1 would take"):
+        _replay([[_SKIPPED] * (10 * 1_024)], bound_work=True)
+
+
+def test_the_deadline_is_checked_before_each_graph_is_read(clock):
+    clock.step = 1.0
+    reads = []
+
+    def graph(operation_id: int) -> List:
+        reads.append(operation_id)
+        return [_allocate(operation_id, 64)]
+
+    operations = [(index, partial(graph, index)) for index in range(1, 21)]
+    # The deadline is set at 11; the reading before the eleventh graph is 12.
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="operation 11 would take"):
+        l1_peak.build_l1_peak(operations, {}, {}, bound_work=True)
+    assert reads == list(range(1, 11))
+
+
+def test_the_deadline_is_checked_while_repeated_ids_are_read_ahead(clock):
+    """A repeated id makes the replay read every graph first, for its intermediates:
+    that pass is checked too, so it stops before reading all 20. #2460"""
+    clock.step = 1.0
+    reads = []
+
+    def graph(index: int) -> List:
+        reads.append(index)
+        return [_allocate(index, 64)]
+
+    operations = [(index % 5, partial(graph, index)) for index in range(20)]
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="would take longer"):
+        l1_peak.build_l1_peak(operations, {}, {}, bound_work=True)
+    assert reads == list(range(10))
+
+
 class _RecordedBudget(l1_peak._WorkBudget):
     budgets: List["_RecordedBudget"] = []
 
