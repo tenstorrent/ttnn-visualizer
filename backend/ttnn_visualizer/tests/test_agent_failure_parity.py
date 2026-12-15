@@ -1440,9 +1440,11 @@ def test_the_tool_s_replay_differs_only_in_the_residents_it_keeps():
         )
 
 
-def test_the_route_s_replay_keeps_each_operation_s_largest_resident():
-    """`GET /api/l1-peak` keeps every operation's first resident of the app's order
-    and the peak's whole list, and no figure moves. #2460"""
+@pytest.mark.parametrize("count", [1, 3, 10])
+def test_the_route_s_replay_keeps_each_listed_operation_s_largest_resident(count):
+    """`GET /api/l1-peak` keeps the first resident, in the app's order, of every
+    operation it lists among its top `count`, and the peak's whole list, and no figure
+    moves. #2460 An operation that can never be listed has none built."""
     rng = random.Random(_SEED)
     for case in _l1_peak_cases(rng):
         args = (
@@ -1455,17 +1457,91 @@ def test_the_route_s_replay_keeps_each_operation_s_largest_resident():
             "capacity_bytes": case["capacityBytes"],
         }
         full = l1_peak.build_l1_peak(*args, **kwargs, keep_contributors=True)
-        largest = l1_peak.build_l1_peak(*args, **kwargs, keep_largest_contributor=True)
+        largest = l1_peak.build_l1_peak(
+            *args, **kwargs, keep_largest_contributor_of_top=count
+        )
 
         for operation_id, entry in full.by_operation_id.items():
             kept = largest.by_operation_id[operation_id]
-            is_peak = largest.peak is not None and kept is largest.peak
-            assert kept.contributors == (
-                entry.contributors if is_peak else entry.contributors[:1]
-            )
+            if largest.peak is not None and kept is largest.peak:
+                assert kept.contributors == entry.contributors
             assert round_trip(
                 {**_app_decomposition(kept), "contributors": []}
             ) == round_trip({**_app_decomposition(entry), "contributors": []})
+        listed = l1_peak.top_compositions(largest.by_operation_id.values(), count)
+        for kept, _also_at in listed:
+            assert kept.contributors[:1] == (
+                full.by_operation_id[kept.operation_id].contributors[:1]
+            )
+
+
+def test_an_operation_that_can_never_be_listed_has_no_residents_built(monkeypatch):
+    """Two compositions rank ahead of the third operation from the start, so with two
+    listed its tightest instant is never rebuilt for its residents. #2460"""
+    rebuilt: List[int] = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilt.append(kwargs["operation_id"])
+        or rebuild(*args, **kwargs),
+    )
+    # Each tightest instant is mid-graph, so only a rebuild gives its residents.
+    graphs = [
+        [_allocate(1, 300), _free(1)],
+        [_allocate(2, 200), _free(2)],
+        [_allocate(3, 100), _free(3)],
+    ]
+
+    result = _replay(graphs, keep_largest_contributor_of_top=2)
+
+    assert 3 not in rebuilt
+    assert result.by_operation_id[3].contributors == []
+    assert result.by_operation_id[3].total_bytes == 100
+    assert result.by_operation_id[2].contributors[0].bytes == 200
+
+
+def test_a_repeated_layer_has_no_residents_built(monkeypatch):
+    """A later operation with an earlier one's composition is only ever listed in the
+    earlier one's `also_at`, however many are listed. #2460"""
+    rebuilt: List[int] = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilt.append(kwargs["operation_id"])
+        or rebuild(*args, **kwargs),
+    )
+    graphs = [
+        [_allocate(1, 300), _free(1)],
+        [_allocate(2, 100), _free(2)],
+        [_allocate(3, 100), _free(3)],
+    ]
+
+    result = _replay(graphs, keep_largest_contributor_of_top=10)
+
+    assert rebuilt == [1, 2]
+    assert result.by_operation_id[3].contributors == []
+    assert [
+        entry.operation_id
+        for entry, _ in l1_peak.top_compositions(result.by_operation_id.values(), 10)
+    ] == [1, 2]
+
+
+def test_the_largest_resident_is_the_first_of_the_largest_without_a_sort():
+    """Equal sizes keep the earlier resident, as the stable sort the peak's go through
+    does, and a NaN falls back to that sort so it orders as the peak's. #2460"""
+    first = l1_peak.Resident(1, 64, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    second = l1_peak.Resident(2, 64, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    smaller = l1_peak.Resident(3, 8, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    unknown = l1_peak.Resident(4, math.nan, l1_peak.ResidentKind.STALE_TENSOR, None)
+
+    assert l1_peak._largest([smaller, first, second]) is first
+    with_nan = [smaller, unknown, first, second]
+    assert (
+        l1_peak._largest(with_nan)
+        is sorted(with_nan, key=lambda resident: -resident.bytes)[0]
+    )
 
 
 def test_a_node_that_is_not_an_object_is_skipped():
@@ -1480,7 +1556,7 @@ def test_a_node_that_is_not_an_object_is_skipped():
 
 @pytest.mark.parametrize(
     "keep",
-    [{}, {"keep_largest_contributor": True}, {"keep_contributors": True}],
+    [{}, {"keep_largest_contributor_of_top": 10}, {"keep_contributors": True}],
     ids=["peak-only", "largest", "all"],
 )
 def test_an_operation_is_replayed_in_time_linear_in_its_nodes(monkeypatch, keep):
@@ -1515,7 +1591,7 @@ def test_an_operation_is_replayed_in_time_linear_in_its_nodes(monkeypatch, keep)
 
 _KEEP_OPTIONS = pytest.mark.parametrize(
     "keep",
-    [{}, {"keep_largest_contributor": True}, {"keep_contributors": True}],
+    [{}, {"keep_largest_contributor_of_top": 10}, {"keep_contributors": True}],
     ids=["peak-only", "largest", "all"],
 )
 

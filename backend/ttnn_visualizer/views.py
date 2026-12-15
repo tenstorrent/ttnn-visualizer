@@ -26,17 +26,18 @@ from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
-    L1PeakReport,
+    L1_PEAK_TOP_OPERATION_COUNT,
+    L1PeakAnswer,
     NoDevicesError,
     UnreadableCapturedGraphError,
-    l1_peak_resident,
-    l1_peak_totals,
+    cached_l1_peak_answer,
+    l1_peak_response,
     report_allocation_failures,
     report_circular_buffer_allocations,
     report_dram_fallbacks,
     report_l1_peak,
 )
-from ttnn_visualizer.agent.l1_peak import ReplayTooCostlyError, top_compositions
+from ttnn_visualizer.agent.l1_peak import ReplayTooCostlyError
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -849,43 +850,6 @@ def dram_fallbacks_list(instance: Instance):
         return Response(orjson.dumps(fallbacks), mimetype="application/json")
 
 
-# The Peak composition tab's "Tightest operations" table. #2460
-L1_PEAK_TOP_OPERATION_COUNT = 10
-
-
-def _l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
-    """What the Peak composition tab draws, in the tool's field names, as the other
-    #2460 routes send the agent's: every operation's totals for the chart, and the top
-    operations' with the largest resident of each. `also_at` is uncapped, as the app's
-    was. A non-finite figure is null."""
-    result = report.result
-    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
-    return {
-        "operations": [l1_peak_totals(entry) for entry in entries],
-        "top": [
-            {
-                **l1_peak_totals(entry),
-                "operation_name": report.names.get(entry.operation_id),
-                "also_at": also_at,
-                "largest_contributor": (
-                    l1_peak_resident(entry.contributors[0])
-                    if entry.contributors
-                    else None
-                ),
-            }
-            for entry, also_at in top_compositions(entries, L1_PEAK_TOP_OPERATION_COUNT)
-        ],
-        "peak": None if result.peak is None else l1_peak_totals(result.peak),
-        "capacity_bytes": result.capacity_bytes,
-        "exceeds_capacity": result.exceeds_capacity,
-        "reconciled_away_count": result.reconciled_away_count,
-        "unattributable_stale_address_count": (
-            report.lifetimes.unattributable_stale_address_count
-        ),
-        "device_count": report.device_count,
-    }
-
-
 @api.route("/l1-peak", methods=["GET"])
 @with_instance
 @timer
@@ -898,33 +862,43 @@ def l1_peak_decomposition(instance: Instance):
     operation's captured graph from `GET /operations`. A report without a devices row
     has no bank count or L1 size to replay against, and is refused with a 422, as is
     one with a captured graph that is not a JSON list, which the app's replay threw on
-    and the tool reads as empty. So is a replay that ties within rounding, between
-    fractional sizes or whole sizes past 2^53, would make superlinear or longer than a
-    few seconds, since it runs inside the request.
+    and the tool reads as empty. So is a replay whose ties within rounding, between
+    fractional sizes or whole sizes past 2^53, would make it superlinear or spend more
+    than a few seconds summing afresh, since it runs inside the request.
+
+    The answer, or the refusal, is kept per database file state and rank
+    (`cached_l1_peak_answer`), so the replay runs once however often it is asked.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
         scope, rejected = _agent_rank_scope(db, rank)
         if scope is None:
             return rejected
-        try:
-            report = report_l1_peak(
-                db,
-                scope,
-                keep_largest_contributor=True,
-                refuse_unreadable_graphs=True,
-                bound_replay_work=True,
+
+        def replay() -> L1PeakAnswer:
+            try:
+                report = report_l1_peak(
+                    db,
+                    scope,
+                    keep_largest_contributor_of_top=L1_PEAK_TOP_OPERATION_COUNT,
+                    refuse_unreadable_graphs=True,
+                    bound_replay_work=True,
+                )
+            except (
+                GraphTooLargeError,
+                NoDevicesError,
+                ReplayTooCostlyError,
+                UnreadableCapturedGraphError,
+            ) as error:
+                return L1PeakAnswer(body=None, refusal=str(error))
+            return L1PeakAnswer(
+                body=orjson.dumps(l1_peak_response(report)), refusal=None
             )
-        except (
-            GraphTooLargeError,
-            NoDevicesError,
-            ReplayTooCostlyError,
-            UnreadableCapturedGraphError,
-        ) as error:
-            return response_unprocessable_entity(str(error))
-        return Response(
-            orjson.dumps(_l1_peak_response(report)), mimetype="application/json"
-        )
+
+        answer = cached_l1_peak_answer(str(instance.profiler_path), scope.rank, replay)
+    if answer.refusal is not None:
+        return response_unprocessable_entity(answer.refusal)
+    return Response(answer.body, mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])

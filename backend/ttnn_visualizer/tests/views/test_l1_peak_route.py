@@ -9,10 +9,11 @@ port's replay so it need not download ``GET /api/operations``. #2460
 That it answers as the app did from the full list is pinned by
 ``test_agent_failure_adapter_parity.py``. These pin the route's own edges: its shape,
 the largest resident per top operation, an empty report, a missing devices row, an
-unreadable graph, the rank and the graph guard.
+unreadable graph, the rank, the graph guard and the answer kept between requests.
 """
 
 import json
+import os
 import sqlite3
 from http import HTTPStatus
 from typing import Dict, List
@@ -74,6 +75,153 @@ _REPORT = (
 
 def _get(client, instance_id: str, **params: object):
     return client.get(_ROUTE, query_string={"instanceId": instance_id, **params})
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_answers():
+    # A temporary database can reuse a path an earlier test's answer was kept under.
+    failures._l1_peak_answers.clear()
+    yield
+    failures._l1_peak_answers.clear()
+
+
+def test_the_body_is_sent_in_the_app_s_field_names(client, make_report):
+    """The keys `l1PeakResponse.ts` reads: a renamed one reads back as NaN there, which
+    no other test here would catch. #2460"""
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+
+    body = _get(client, instance_id).get_json()
+
+    assert set(body) == {
+        "operations",
+        "top",
+        "peak",
+        "capacity_bytes",
+        "exceeds_capacity",
+        "reconciled_away_count",
+        "unattributable_stale_address_count",
+        "device_count",
+    }
+    totals = {
+        "operation_id",
+        "total_bytes",
+        "circular_buffer_bytes",
+        "intermediate_tensor_bytes",
+        "persistent_tensor_bytes",
+        "stale_tensor_bytes",
+        "precision",
+        "reconciled_away_count",
+    }
+    assert all(set(entry) == totals for entry in body["operations"])
+    assert set(body["peak"]) == totals
+    assert all(
+        set(row) == totals | {"operation_name", "also_at", "largest_contributor"}
+        for row in body["top"]
+    )
+    assert set(body["top"][0]["largest_contributor"]) == {
+        "address",
+        "bytes",
+        "kind",
+        "last_used_by_operation_id",
+    }
+
+
+def test_the_answer_is_replayed_once_however_often_it_is_asked(
+    client, make_report, monkeypatch
+):
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+    replays = []
+    replay = failures.report_l1_peak
+    monkeypatch.setattr(
+        "ttnn_visualizer.views.report_l1_peak",
+        lambda *args, **kwargs: replays.append(1) or replay(*args, **kwargs),
+    )
+
+    first = _get(client, instance_id)
+    second = _get(client, instance_id)
+
+    assert first.status_code == second.status_code == HTTPStatus.OK
+    assert second.get_json() == first.get_json()
+    assert len(replays) == 1
+
+
+def test_a_refusal_is_kept_too(client, make_report, monkeypatch):
+    # Reaching one can cost as much as an answer.
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);", schema_sql=SCHEMA_V2_1
+    )
+    replays = []
+    replay = failures.report_l1_peak
+    monkeypatch.setattr(
+        "ttnn_visualizer.views.report_l1_peak",
+        lambda *args, **kwargs: replays.append(1) or replay(*args, **kwargs),
+    )
+
+    first = _get(client, instance_id)
+    second = _get(client, instance_id)
+
+    assert first.status_code == second.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert second.get_json() == first.get_json()
+    assert len(replays) == 1
+
+
+def test_a_changed_database_is_replayed_again(tmp_path):
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"first")
+    answers = iter(
+        [
+            failures.L1PeakAnswer(body=b"1", refusal=None),
+            failures.L1PeakAnswer(body=b"2", refusal=None),
+        ]
+    )
+
+    def build():
+        return next(answers)
+
+    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
+    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
+    database.write_bytes(b"second run")
+    stat = database.stat()
+    os.utime(database, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+
+    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"2"
+
+
+def test_each_rank_keeps_its_own_answer(tmp_path):
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"report")
+
+    def answer(body: bytes):
+        return lambda: failures.L1PeakAnswer(body=body, refusal=None)
+
+    failures.cached_l1_peak_answer(str(database), 0, answer(b"rank 0"))
+    kept = failures.cached_l1_peak_answer(str(database), 1, answer(b"rank 1"))
+
+    assert kept.body == b"rank 1"
+    assert failures.cached_l1_peak_answer(str(database), 0, answer(b"x")).body == (
+        b"rank 0"
+    )
+
+
+def test_the_kept_answers_are_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(failures, "_L1_PEAK_ANSWER_CACHE_SIZE", 2)
+    paths = []
+    for index in range(3):
+        database = tmp_path / f"db{index}.sqlite"
+        database.write_bytes(b"report")
+        paths.append(str(database))
+        failures.cached_l1_peak_answer(
+            paths[-1], None, lambda: failures.L1PeakAnswer(b"body", None)
+        )
+
+    assert len(failures._l1_peak_answers) == 2
+    rebuilt = []
+    failures.cached_l1_peak_answer(
+        paths[0],
+        None,
+        lambda: rebuilt.append(1) or failures.L1PeakAnswer(b"body", None),
+    )
+    assert rebuilt == [1]
 
 
 def test_every_operation_is_listed_by_id_without_its_residents(client, make_report):
@@ -159,7 +307,7 @@ def test_each_top_operation_names_its_largest_resident(client, make_report):
         "kind": "circular-buffer",
         "last_used_by_operation_id": None,
     }
-    # Not the peak, so only `keep_largest_contributor` keeps this one.
+    # Not the peak, so only `keep_largest_contributor_of_top` keeps this one.
     assert top[1]["largest_contributor"]["address"] == 2000
     assert top[1]["largest_contributor"]["bytes"] == 1024
 

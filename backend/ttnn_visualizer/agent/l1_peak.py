@@ -595,8 +595,9 @@ _REPLAYED_EVENT_COST = 2
 _MEASURED_RESIDENT_COST = 5
 # Summing afresh is allowed this many units per carried-in resident and per node that
 # changed occupancy, and at least `_FRESH_WORK_FLOOR`, so the bounded replay stays
-# linear in its input; and never more than `_FRESH_WORK_LIMIT`, about 4 s, so one
-# request cannot hold its worker for long whatever its input.
+# linear in its input; and never more than `_FRESH_WORK_LIMIT`, about 4 s. That bounds
+# the summing afresh only: the linear pass itself grows with the report, which is why
+# `GET /api/l1-peak` keeps its answer per report (`cached_l1_peak_answer`).
 _FRESH_WORK_RATIO = 64
 _FRESH_WORK_FLOOR = 5_000_000
 _FRESH_WORK_LIMIT = 40_000_000
@@ -636,6 +637,55 @@ class _WorkBudget:
             )
 
 
+class _TopContenders:
+    """The best-ranked operation of each of the `count` best-ranked compositions so far,
+    as `top_compositions` would pick them from every operation replayed yet.
+
+    A composition's best rank only improves as operations are replayed, and two
+    operations never rank equal, since the rank ends in the id. So once `count`
+    compositions each rank strictly ahead of an operation, or its own composition does,
+    it can never be listed: its residents need not be built. #2460
+    """
+
+    def __init__(self, count: int) -> None:
+        self._count = count
+        self._best: Dict[Tuple[object, ...], Tuple[bool, float, int]] = {}
+
+    def admits(self, entry: Decomposition) -> bool:
+        if self._count <= 0:
+            return False
+        rank = _ranked(entry)
+        best = self._best.get(_composition(entry))
+        if best is not None:
+            return rank < best
+        return len(self._best) < self._count or rank < max(self._best.values())
+
+    def record(self, entry: Decomposition) -> None:
+        if self._count <= 0:
+            return
+        rank = _ranked(entry)
+        key = _composition(entry)
+        best = self._best.get(key)
+        if best is not None:
+            self._best[key] = min(best, rank)
+        elif len(self._best) < self._count:
+            self._best[key] = rank
+        else:
+            worst = max(self._best, key=self._best.__getitem__)
+            if rank < self._best[worst]:
+                del self._best[worst]
+                self._best[key] = rank
+
+
+def _largest(contributors: List[Resident]) -> Resident:
+    """The first of `contributors` once sorted largest first, as the peak's are, without
+    sorting them: the first of the largest, since the sort is stable. A NaN orders
+    against nothing, so a list holding one is sorted, as the peak's is, to match."""
+    if any(math.isnan(resident.bytes) for resident in contributors):
+        return sorted(contributors, key=lambda resident: -resident.bytes)[0]
+    return max(contributors, key=lambda resident: resident.bytes)
+
+
 @dataclass
 class L1PeakResult:
     by_operation_id: Dict[int, Decomposition]
@@ -653,7 +703,7 @@ def build_l1_peak(
     bank_count: Optional[int] = None,
     capacity_bytes: Optional[int] = None,
     keep_contributors: bool = False,
-    keep_largest_contributor: bool = False,
+    keep_largest_contributor_of_top: int = 0,
     bound_work: bool = False,
 ) -> L1PeakResult:
     """Replay each operation's graph, in execution order, keeping its tightest instant.
@@ -666,8 +716,10 @@ def build_l1_peak(
     Only the peak keeps its `contributors` unless `keep_contributors`: the tool reads
     no other operation's, and every operation's runs to hundreds of thousands of
     residents on a large capture. The app keeps them all, so the parity test asks to.
-    `keep_largest_contributor` keeps each other operation's largest resident too, as
-    `contributors[0]`: what `GET /api/l1-peak` lists beside its top operations (#2460).
+    `keep_largest_contributor_of_top` keeps, as `contributors[0]`, the largest resident
+    of each operation that `top_compositions` could list among that many: what
+    `GET /api/l1-peak` shows beside its top operations (#2460). Any other operation's
+    residents are never built, nor sorted, unless it is the peak.
 
     Each instant is compared on running totals (`_Totals.estimate`), and summed afresh
     only when it comes within rounding of the tightest, so the figures match the app's
@@ -684,9 +736,18 @@ def build_l1_peak(
     )
     state = _State()
     budget = _WorkBudget(bound_work)
+    # A repeated id replaces its earlier entry, which could leave a contender ranked
+    # that is no longer listed, so every operation is admitted then.
+    contenders = _TopContenders(
+        keep_largest_contributor_of_top if shared_intermediates is None else 0
+    )
+    keeps_every_largest = (
+        keep_largest_contributor_of_top > 0 and shared_intermediates is not None
+    )
     by_operation_id: Dict[int, Decomposition] = {}
     reconciled_away = 0
     peak: Optional[Decomposition] = None
+    peak_keeps_largest = False
 
     for operation_id, read in operations:
         nodes = read()
@@ -780,35 +841,40 @@ def build_l1_peak(
         best_total = after.total_bytes if after_is_tighter else tightest_total
         # Strictly greater, so the peak names the first operation to reach it.
         is_peak = best_total > 0 and (peak is None or best_total > peak.total_bytes)
+        # Built from the running figures alone, without its residents.
+        from_figures = False
         if after_is_tighter:
             best = after
         elif pending is None:
             best = tightest
         elif pending.built is not None:
             best = pending.built
-        elif (
-            is_peak
-            or keep_contributors
-            or keep_largest_contributor
-            or pending.figures is None
-        ):
+        elif is_peak or keep_contributors or pending.figures is None:
             best = rebuild(pending.event_count)
         else:
             best = pending.decomposition(operation_id)
+            from_figures = True
+        # Judged on the figures, so only an operation that could be listed has its
+        # residents built for its largest.
+        keeps_largest = keeps_every_largest or contenders.admits(best)
+        if keeps_largest and from_figures:
+            assert pending is not None
+            best = rebuild(pending.event_count)
+        contenders.record(best)
         best.reconciled_away_count = reconciled_here
         by_operation_id[operation_id] = best
         if is_peak:
             if peak is not None and not keep_contributors:
-                peak.contributors = (
-                    peak.contributors[:1] if keep_largest_contributor else []
-                )
+                peak.contributors = peak.contributors[:1] if peak_keeps_largest else []
             peak = best
-        if is_peak or keep_contributors or keep_largest_contributor:
+            peak_keeps_largest = keeps_largest
+        if is_peak or keep_contributors:
             best.contributors.sort(key=lambda resident: -resident.bytes)
-        if not (is_peak or keep_contributors):
-            # Sorted as the peak's are first, so a NaN orders as it does there.
+        else:
             best.contributors = (
-                best.contributors[:1] if keep_largest_contributor else []
+                [_largest(best.contributors)]
+                if keeps_largest and best.contributors
+                else []
             )
 
     return L1PeakResult(

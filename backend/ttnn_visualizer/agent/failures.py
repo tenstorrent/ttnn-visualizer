@@ -10,12 +10,16 @@ what the app shows for the same report.
 """
 
 import math
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from types import MappingProxyType
 from typing import (
+    Callable,
     Dict,
+    Hashable,
     Iterable,
     List,
     NamedTuple,
@@ -722,23 +726,38 @@ def _decomposition(
     return shown
 
 
+# The Peak composition tab's "Tightest operations" table. #2460
+L1_PEAK_TOP_OPERATION_COUNT = 10
+
+
 def _top_operations(
-    by_operation_id: Dict[int, peak_replay.Decomposition],
+    entries: Iterable[peak_replay.Decomposition],
     names: Dict[int, str],
     count: int,
+    *,
+    for_app: bool = False,
 ) -> List[Dict[str, object]]:
-    """Largest first, one entry per distinct composition: repeated layers are identical."""
-    return [
-        {
-            **_decomposition(entry, contributors=False),
+    """Largest first, one entry per distinct composition: repeated layers are identical.
+
+    The tool's rows cap `also_at` and count it. `GET /api/l1-peak`'s (`for_app`) send it
+    whole, as the app's were, with each operation's largest resident in place of the
+    count (#2460)."""
+    rows: List[Dict[str, object]] = []
+    for entry, also_at in peak_replay.top_compositions(entries, count):
+        row: Dict[str, object] = {
+            **l1_peak_totals(entry),
             "operation_name": names.get(entry.operation_id),
-            "also_at": also_at[:MAX_REPEAT_OPERATION_IDS],
-            "also_at_count": len(also_at),
         }
-        for entry, also_at in peak_replay.top_compositions(
-            by_operation_id.values(), count
-        )
-    ]
+        if for_app:
+            row["also_at"] = also_at
+            row["largest_contributor"] = (
+                l1_peak_resident(entry.contributors[0]) if entry.contributors else None
+            )
+        else:
+            row["also_at"] = also_at[:MAX_REPEAT_OPERATION_IDS]
+            row["also_at_count"] = len(also_at)
+        rows.append(row)
+    return rows
 
 
 class NoDevicesError(ValueError):
@@ -759,14 +778,15 @@ class L1PeakReport:
 def report_l1_peak(
     queries: DatabaseQueries,
     scope: RankScope,
-    keep_largest_contributor: bool = False,
+    keep_largest_contributor_of_top: int = 0,
     refuse_unreadable_graphs: bool = False,
     bound_replay_work: bool = False,
 ) -> L1PeakReport:
     """The replay, the address lifetimes it read, and the device it was judged against.
 
-    `keep_largest_contributor` is `build_l1_peak`'s: each operation keeps its largest
-    resident, for `GET /api/l1-peak`. The tool's cached replay leaves it off.
+    `keep_largest_contributor_of_top` is `build_l1_peak`'s: each operation that could be
+    listed among that many top operations keeps its largest resident, for
+    `GET /api/l1-peak`. The tool's cached replay leaves it off.
 
     `refuse_unreadable_graphs` raises `UnreadableCapturedGraphError` for a graph that is
     not a JSON list, for `GET /api/l1-peak`, where the tool reads one as empty and says
@@ -776,7 +796,8 @@ def report_l1_peak(
     `bound_replay_work` is `build_l1_peak`'s `bound_work`, for `GET /api/l1-peak`,
     which replays inside the request: it raises `ReplayTooCostlyError` rather than let
     ties within rounding, between fractional sizes or whole sizes past 2^53, make the
-    replay superlinear or hold the worker for more than a few seconds."""
+    replay superlinear or spend more than a few seconds summing afresh. The linear pass
+    itself is not bounded; the route keeps its answer instead."""
     devices = scoped_devices(queries, scope)
     if not devices:
         raise NoDevicesError(
@@ -832,7 +853,7 @@ def report_l1_peak(
         lifetimes.last_use_by_address,
         bank_count=device.l1_num_banks,
         capacity_bytes=device.worker_l1_size,
-        keep_largest_contributor=keep_largest_contributor,
+        keep_largest_contributor_of_top=keep_largest_contributor_of_top,
         bound_work=bound_replay_work,
     )
     return L1PeakReport(
@@ -843,6 +864,77 @@ def report_l1_peak(
         device_count=len(devices),
         bank_count=device.l1_num_banks,
     )
+
+
+def l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
+    """What the Peak composition tab draws, in the tool's field names, as the other
+    #2460 routes send the agent's: every operation's totals for the chart, and the top
+    operations' with the largest resident of each. A non-finite figure is null."""
+    result = report.result
+    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
+    return {
+        "operations": [l1_peak_totals(entry) for entry in entries],
+        "top": _top_operations(
+            entries, report.names, L1_PEAK_TOP_OPERATION_COUNT, for_app=True
+        ),
+        "peak": None if result.peak is None else l1_peak_totals(result.peak),
+        "capacity_bytes": result.capacity_bytes,
+        "exceeds_capacity": result.exceeds_capacity,
+        "reconciled_away_count": result.reconciled_away_count,
+        "unattributable_stale_address_count": (
+            report.lifetimes.unattributable_stale_address_count
+        ),
+        "device_count": report.device_count,
+    }
+
+
+class L1PeakAnswer(NamedTuple):
+    """`GET /api/l1-peak`'s body, or the reason it refused, as kept between requests."""
+
+    body: Optional[bytes]
+    refusal: Optional[str]
+
+
+# `GET /api/l1-peak` replays every captured graph inside the request, so its answer is
+# kept per database file state and rank: a reload, another tab or another user of the
+# same report pays for the replay once. A refusal is kept too, since reaching it can
+# cost as much as an answer. Bounded by entries and bytes. #2460
+_L1_PEAK_ANSWER_CACHE_SIZE = 8
+_L1_PEAK_ANSWER_CACHE_BYTES = 64 * 1024 * 1024
+_l1_peak_answers: "OrderedDict[Hashable, L1PeakAnswer]" = OrderedDict()
+_l1_peak_answers_lock = threading.Lock()
+
+
+def _answer_size(answer: L1PeakAnswer) -> int:
+    return len(answer.body or b"") + len(answer.refusal or "")
+
+
+def cached_l1_peak_answer(
+    database_path: str, rank: Optional[int], build: Callable[[], L1PeakAnswer]
+) -> L1PeakAnswer:
+    """`build`'s answer for this database file as it now stands, built once per
+    modification and rank. Two requests that miss together both build: the cache
+    never holds a request waiting on another's replay."""
+    path = Path(database_path)
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, rank)
+    with _l1_peak_answers_lock:
+        cached = _l1_peak_answers.get(key)
+        if cached is not None:
+            _l1_peak_answers.move_to_end(key)
+            return cached
+    answer = build()
+    if _answer_size(answer) > _L1_PEAK_ANSWER_CACHE_BYTES:
+        return answer
+    with _l1_peak_answers_lock:
+        _l1_peak_answers[key] = answer
+        _l1_peak_answers.move_to_end(key)
+        while len(_l1_peak_answers) > _L1_PEAK_ANSWER_CACHE_SIZE or (
+            sum(map(_answer_size, _l1_peak_answers.values()))
+            > _L1_PEAK_ANSWER_CACHE_BYTES
+        ):
+            _l1_peak_answers.popitem(last=False)
+    return answer
 
 
 def l1_peak(
@@ -920,7 +1012,7 @@ def l1_peak(
             "operation_name": report.names.get(result.peak.operation_id),
         }
         response["top_operations"] = _top_operations(
-            result.by_operation_id, report.names, count
+            result.by_operation_id.values(), report.names, count
         )
     response.update(caveat_field(scope, *caveats))
     return response
@@ -1409,13 +1501,17 @@ __all__ = [
     "MAX_REPEAT_OPERATION_IDS",
     "STACK_TRACE_IDS_PER_READ",
     "STACK_TRACE_SCAN_IDS",
+    "L1_PEAK_TOP_OPERATION_COUNT",
     "DramFallbackReport",
+    "L1PeakAnswer",
     "L1PeakReport",
     "LateDeallocationReport",
+    "cached_l1_peak_answer",
     "call_site_entry",
     "dram_fallbacks",
     "errors",
     "l1_peak",
+    "l1_peak_response",
     "late_deallocations",
     "operation_failure_fields",
     "read_call_sites",
