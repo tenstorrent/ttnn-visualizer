@@ -82,12 +82,14 @@ A `TTNN_VISUALIZER_URL` that is not an http(s) URL with a host gives no links at
 rather than links to the default.
 
 They open only in a visualizer running locally; a hosted one does not open a report by
-path, and neither does one framed inside another page. A local one opens a linked directory
-without asking, as long as it holds the files a report needs, so follow links you got from
-your own agent. A page that plants a `db.sqlite` in a folder you can reach, such as
-Downloads, could link the visualizer to it too. An answer read at a rank other than 0
-carries no link, because the visualizer shows every operation at rank 0 and would open
-another rank's operation under the same id.
+path, and neither does one framed inside another page. The visualizer refuses to be shown
+inside another page at all, so an iframe preview such as VS Code's Simple Browser or a
+notebook `IFrame` shows a blank pane; open it in a normal browser tab instead. A local one
+opens a linked directory without asking, as long as it holds the files a report needs, so
+follow links you got from your own agent. A page that plants a `db.sqlite` in a folder you
+can reach, such as Downloads, could link the visualizer to it too. An answer read at a
+rank other than 0 carries no link, because the visualizer shows every operation at rank 0
+and would open another rank's operation under the same id.
 
 ## The tools
 
@@ -872,9 +874,8 @@ five allocation failures — out of memory, out of memory after considering depe
 an interleaved L1 buffer below the interleaved address limit, circular buffers beyond L1,
 circular buffers clashing with an L1 buffer —
 `allocation_failure` carries its figures and `diagnosis` says why it did not fit, with the
-reasons [Allocation failures](allocation-failures.md) describes. Only a message's first
-32,768 characters are read for one, several times the longest real message, and its
-`core_range` is cut like a message. `requested_bytes` is the whole request across
+reasons [Allocation failures](allocation-failures.md) describes. A circular-buffer
+failure's `core_range` is cut like a message. `requested_bytes` is the whole request across
 `num_banks`; the other bank figures are per bank. `address_limit` and `allocated_address`
 are byte addresses. An unattached error's `operation_id` can
 name an unrelated operation, so it is not one to open with `app_link_template`. A report
