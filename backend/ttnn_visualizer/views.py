@@ -139,8 +139,8 @@ from ttnn_visualizer.npe_index import (
     TraceTooLarge,
     cached_index_paths,
     check_trace_size,
-    ensure_index,
     get_cached_index_path,
+    held_index,
     looks_like_trace,
     read_summary,
     read_trace_json,
@@ -3691,7 +3691,7 @@ def _resolve_npe_index(
     """Shared path-check + index build + error mapping for the NPE index routes.
 
     Returns (payload, None) on success or (None, error_response). Keeping
-    ensure_index() and the read under one except map means /summary and /window
+    held_index() and the read under one except map means /summary and /window
     can't drift on status handling (they already diverged once on zstd.Error).
     """
     trace, index_path, refusal = _windowed_npe_trace(instance)
@@ -3699,8 +3699,13 @@ def _resolve_npe_index(
         return None, refusal
 
     try:
-        db_path = ensure_index(str(trace), index_path)
-        return reader(db_path), None
+        max_cache_bytes = (
+            None
+            if index_path is None
+            else current_app.config["NPE_INDEX_CACHE_MAX_BYTES"]
+        )
+        with held_index(str(trace), index_path, max_cache_bytes) as db_path:
+            return reader(db_path), None
     except FileNotFoundError:
         return None, response_not_found()
     except (orjson.JSONDecodeError, zstd.Error, NotATrace):

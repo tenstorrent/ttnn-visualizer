@@ -29,6 +29,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.settings import (
     _DEFAULT_MAX_NPE_TRACE_BYTES,
+    _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -1177,6 +1178,49 @@ def test_a_setting_with_no_coercible_type_is_reported_and_discarded(
 # ``dict``, so a new derived string or constant that nobody classified would silently
 # become configurable. Deleting a name from here without deleting the setting fails too,
 # which is what the old ``_REQUIRED_ENV_OVERRIDE_SKIPS`` list existed to catch.
+def test_the_npe_index_cache_cap_defaults_to_4_gib():
+    # A literal, not the constant: the default is a policy decision, room for several
+    # of the largest traces' indexes, and a change to it should fail here.
+    assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_env_override_sets_the_npe_index_cache_cap(env_value, monkeypatch):
+    monkeypatch.setenv("NPE_INDEX_CACHE_MAX_BYTES", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.NPE_INDEX_CACHE_MAX_BYTES == 1048576
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "4GiB", "", "   "])
+def test_an_unusable_npe_index_cache_cap_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero or a negative cap would evict every index but the one just built.
+    monkeypatch.setenv("NPE_INDEX_CACHE_MAX_BYTES", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.NPE_INDEX_CACHE_MAX_BYTES == DefaultConfig.NPE_INDEX_CACHE_MAX_BYTES
+    assert "NPE_INDEX_CACHE_MAX_BYTES" in caplog.text
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "4GiB", "", "   "])
+def test_importing_settings_substitutes_the_default_npe_index_cache_cap(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.NPE_INDEX_CACHE_MAX_BYTES)",
+        NPE_INDEX_CACHE_MAX_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+
+
 _OVERRIDABLE_SETTINGS = frozenset(
     {
         "BASE_PATH",
@@ -1192,6 +1236,7 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "NPE_INDEX_CACHE_MAX_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",
