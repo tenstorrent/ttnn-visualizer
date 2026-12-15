@@ -7,10 +7,22 @@ long configs shaped to make its patterns backtrack."""
 
 import math
 import timeit
+from pathlib import Path
 from typing import Callable, Tuple
 
 import pytest
-from ttnn_visualizer.utils import parse_memory_config, parse_memory_config_buffer_type
+from ttnn_visualizer.tests.frontend_parity import typescript_raw_string_constant
+from ttnn_visualizer.utils import (
+    SHARD_SPEC_PATTERN,
+    parse_memory_config,
+    parse_memory_config_buffer_type,
+)
+
+_PARSE_MEMORY_CONFIG_DEVICE = (
+    Path(__file__).resolve().parents[3] / "src/functions/parseMemoryConfigDevice.ts"
+)
+
+# This timing harness is mirrored in tests/parseMemoryConfigDevice.spec.ts; change both.
 
 # Small enough that a parse whose cost grows with the square of the length fails each
 # check in seconds.
@@ -288,6 +300,14 @@ def test_parse_memory_config_reads_each_printer_form(memory_config, expected):
 )
 def test_a_grid_holding_its_delimiter_reads_as_no_shard_spec(memory_config):
     assert parse_memory_config(memory_config) == _UNSHARDED
+
+
+def test_the_older_grid_fragment_matches_the_apps_copy():
+    fragment = typescript_raw_string_constant(
+        _PARSE_MEMORY_CONFIG_DEVICE, "OLDER_GRID_SOURCE"
+    )
+
+    assert SHARD_SPEC_PATTERN.pattern.startswith(rf"shard_spec=ShardSpec\({fragment},")
 
 
 @pytest.mark.parametrize(
