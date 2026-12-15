@@ -17,7 +17,6 @@ from unittest.mock import patch
 
 import pytest
 from ttnn_visualizer.agent import (
-    allocation_failures,
     bounds,
     captured_graph,
     failures,
@@ -25,10 +24,21 @@ from ttnn_visualizer.agent import (
     linking,
     server,
 )
+from ttnn_visualizer.agent.allocation_failures import AllocationFailureKind
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.tests.allocation_failure_messages import (
+    BEYOND_L1_HEAD,
+    CIRCULAR_BUFFER_MESSAGES,
+    CORE_RANGE,
+    LONG_CORE_RANGE_UNIT,
+    assert_reads_in_linear_time,
+    beyond_l1_message,
+    core_range_past,
+    repeated,
+)
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph, circular_buffer
-from ttnn_visualizer.tests.memory_report_db import load_memory_report
+from ttnn_visualizer.tests.memory_report_db import load_memory_report, routes_answer
 
 _SCHEMA = """
 CREATE TABLE operations (operation_id int UNIQUE, name text, duration float);
@@ -64,6 +74,10 @@ _OUT_OF_MEMORY = (
     "largest free block: 300000 B)\nbacktrace:\n --- tt::tt_metal::Allocator::allocate"
 )
 _L1_CONFIG = "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::L1,shard_spec=std::nullopt)"
+_CIRCULAR_BUFFER_CASES = [
+    pytest.param(builder.build, builder.kind, id=builder.name)
+    for builder in CIRCULAR_BUFFER_MESSAGES
+]
 
 
 def _report(
@@ -380,43 +394,114 @@ class TestErrors:
         assert len(error["error_message"]) == failures.MAX_ERROR_TEXT_CHARS
         assert error["error_message_full_length"] == len(blob)
 
-    def test_a_message_is_read_for_a_failure_only_up_to_the_bound(self, tmp_path):
-        """The patterns cost the square of a crafted message's length. The port reads
-        the whole message, as the app does; the tool reads a prefix."""
-        padded = "x" * failures.MAX_PARSED_MESSAGE_CHARS + _OUT_OF_MEMORY
-        registry, handle = _report(
+    @pytest.mark.parametrize(
+        ("message", "kind"),
+        [
+            pytest.param(
+                _OUT_OF_MEMORY,
+                AllocationFailureKind.BANK_OUT_OF_MEMORY,
+                id="out of memory",
+            ),
+            *(
+                pytest.param(
+                    builder.build(CORE_RANGE),
+                    builder.kind,
+                    id=f"circular buffers {builder.name}",
+                )
+                for builder in CIRCULAR_BUFFER_MESSAGES
+            ),
+        ],
+    )
+    def test_a_failure_past_32_kib_is_found(self, tmp_path, message, kind):
+        """A message is read whole, as the app reads it, by the tool and the hosted
+        route alike. #2195"""
+        padded = "x" * 32_768 + message
+        report = _report(
             tmp_path,
-            operations=[(1, "ttnn.conv2d"), (2, "ttnn.conv2d")],
-            errors=[
-                (1, "ttnn.conv2d", "TT_THROW", padded),
-                (2, "ttnn.conv2d", "TT_THROW", _OUT_OF_MEMORY),
-            ],
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", padded)],
         )
 
-        cut, whole = failures.errors(registry, handle)["errors"]
+        (error,) = failures.errors(*report)["errors"]
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
 
-        assert "allocation_failure" not in cut
-        assert whole["allocation_failure"]["kind"] == "bank_out_of_memory"
-        assert allocation_failures.parse_allocation_failure(padded) is not None
+        assert error["allocation_failure"]["kind"] == kind
+        assert listed["failure"] == error["allocation_failure"]
 
-    def test_a_long_core_range_is_cut_like_a_message(self, tmp_path):
-        core_range = "{(x=0,y=0) - (x=7,y=7)}" * 100
+    def test_a_figure_past_int_s_digit_limit_is_no_failure(self, tmp_path):
+        """`int` refuses a run past 4,300 digits, which no figure tt-metal writes
+        reaches, so the error is listed as one the parse does not know. #2195"""
         message = (
-            f"Statically allocated circular buffers on core range {core_range} grow to "
-            "1600000 B which is beyond max L1 size of 1499136 B"
+            f"{BEYOND_L1_HEAD}{CORE_RANGE} grow to {'9' * 40_000} B which is beyond "
+            "max L1 size of 1499136 B"
         )
-        registry, handle = _report(
+        report = _report(
             tmp_path,
             operations=[(1, "ttnn.conv2d")],
             errors=[(1, "ttnn.conv2d", "TT_THROW", message)],
         )
 
-        error = failures.errors(registry, handle)["errors"][0]
+        (error,) = failures.errors(*report)["errors"]
+
+        assert error["attached"] is True
+        assert "allocation_failure" not in error
+        assert routes_answer(report, failures.report_allocation_failures) == []
+
+    def test_a_long_core_range_is_cut_by_the_tool_and_listed_whole(self, tmp_path):
+        """The tool cuts it like a message; the hosted route sends the app every core
+        range a real message can hold whole. #2195"""
+        core_range = LONG_CORE_RANGE_UNIT * 100
+        report = _report(
+            tmp_path,
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", beyond_l1_message(core_range))],
+        )
+
+        error = failures.errors(*report)["errors"][0]
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
 
         failure = error["allocation_failure"]
         assert failure["core_range"] == core_range[: failures.MAX_ERROR_TEXT_CHARS]
-        assert failure["core_range_full_length"] == len(core_range)
+        assert failure["core_range_full_length"] == 2300
         assert error["diagnosis"]["reason"] == "beyond_end_of_l1"
+        assert listed["failure"]["core_range"] == core_range
+        assert "core_range_full_length" not in listed["failure"]
+
+    def test_the_route_s_core_range_bound_is_32_kib(self):
+        """The bound tests take their lengths from it and pass at any value; this one
+        states the value."""
+        assert failures.MAX_LISTED_CORE_RANGE_CHARS == 32_768
+
+    @pytest.mark.parametrize(("message", "kind"), _CIRCULAR_BUFFER_CASES)
+    @pytest.mark.parametrize(
+        "length",
+        [
+            pytest.param(failures.MAX_LISTED_CORE_RANGE_CHARS, id="at the bound"),
+            pytest.param(failures.MAX_LISTED_CORE_RANGE_CHARS + 1, id="one past it"),
+        ],
+    )
+    def test_the_route_cuts_a_core_range_only_past_its_bound(
+        self, tmp_path, message, kind, length
+    ):
+        """A crafted core range can be as long as its message, so the route cuts one
+        past its bound, giving its full length, and lists one at the bound whole."""
+        limit = failures.MAX_LISTED_CORE_RANGE_CHARS
+        core_range = core_range_past(limit)[:length]
+        report = _report(
+            tmp_path,
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", message(core_range))],
+        )
+
+        (listed,) = routes_answer(report, failures.report_allocation_failures)
+
+        failure = listed["failure"]
+        assert failure["kind"] == kind
+        assert failure["core_range"] == core_range[:limit]
+        if length > limit:
+            assert failure["core_range_full_length"] == length
+        else:
+            assert "core_range_full_length" not in failure
 
     def test_an_interleaved_buffer_below_the_address_limit_gives_both_addresses(
         self, tmp_path
@@ -1095,6 +1180,38 @@ class TestHowTheDatabaseIsRead:
 
         assert result["errors"][0]["failed_device_operations"] == ["Conv2d"]
         assert peak["rank"] == 0
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(failures.report_allocation_failures, id="allocation failures"),
+            pytest.param(failures.report_dram_fallbacks, id="DRAM fallbacks"),
+        ],
+    )
+    def test_every_operation_s_crafted_message_is_read_in_linear_time(
+        self, tmp_path, build
+    ):
+        """The hosted routes read every operation's whole message, so a crafted one must
+        be read in linear time. #2195"""
+
+        def report_of_size(size: int) -> Tuple[ReportRegistry, str]:
+            crafted = repeated(BEYOND_L1_HEAD, size)
+            directory = tmp_path / str(size)
+            directory.mkdir()
+            return _report(
+                directory,
+                operations=[(operation_id, "ttnn.conv2d") for operation_id in (1, 2)],
+                errors=[
+                    (operation_id, "ttnn.conv2d", "TT_THROW", crafted)
+                    for operation_id in (1, 2)
+                ],
+            )
+
+        # A coarse guard: opening the database and its queries dominate, so the ratio
+        # stays well under the limit, yet a quadratic parse still fails it.
+        assert_reads_in_linear_time(
+            lambda report: routes_answer(report, build), report_of_size
+        )
 
 
 class TestOperationDetail:
