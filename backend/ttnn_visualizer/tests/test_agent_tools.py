@@ -77,6 +77,7 @@ from ttnn_visualizer.tests.smoke_capture import (
     signposted_rows,
     smoke_rows,
     write_ops_perf,
+    write_unterminated_ops_perf,
 )
 from ttnn_visualizer.tests.test_device_log_columns import (
     MODERN_HEADER,
@@ -2220,10 +2221,7 @@ class TestSignpostRangeEndToEnd:
         where a capture pandas cannot tokenise is first met. An unterminated quote
         fails that read itself; a merely ragged row would not."""
         directory = tmp_path / "unterminated"
-        directory.mkdir()
-        (directory / "ops_perf_results.csv").write_text(
-            'OP TYPE,OP CODE\nsignpost,"A\n'
-        )
+        write_unterminated_ops_perf(directory)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
 

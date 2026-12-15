@@ -43,18 +43,23 @@ export interface InterleavedAddressLimitFailure extends AllocationFailureOperati
     allocatedAddress: number;
 }
 
-/** Static circular buffers that grow past the end of L1. */
-export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperation {
-    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
+/** A circular-buffer failure's core range. */
+export interface CircularBufferCoreRange {
     coreRange: string;
+    /** The core range's length when the server cut `coreRange`; absent when it is whole. */
+    coreRangeFullLength?: number;
+}
+
+/** Static circular buffers that grow past the end of L1. */
+export interface CircularBuffersBeyondL1Failure extends AllocationFailureOperation, CircularBufferCoreRange {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
     circularBufferRegionEnd: number;
     maxL1Bytes: number;
 }
 
 /** Static circular buffers that run into an L1 buffer. */
-export interface CircularBuffersClashFailure extends AllocationFailureOperation {
+export interface CircularBuffersClashFailure extends AllocationFailureOperation, CircularBufferCoreRange {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
-    coreRange: string;
     circularBufferRegionEnd: number;
     l1BufferAddress: number;
 }
@@ -112,18 +117,23 @@ export interface InterleavedAddressLimitFailureResponse {
     allocated_address: number;
 }
 
-/** A circular-buffer failure past the end of L1, as the route serves it. */
-export interface CircularBuffersBeyondL1FailureResponse {
-    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
+/** A circular-buffer failure's core range, as the route serves it. */
+export interface CircularBufferCoreRangeResponse {
     core_range: string;
+    /** The core range's length, sent only when the route cut it. */
+    core_range_full_length?: number;
+}
+
+/** A circular-buffer failure past the end of L1, as the route serves it. */
+export interface CircularBuffersBeyondL1FailureResponse extends CircularBufferCoreRangeResponse {
+    kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1;
     circular_buffer_region_end: number;
     max_l1_bytes: number;
 }
 
 /** A circular-buffer clash with an L1 buffer, as the route serves it. */
-export interface CircularBuffersClashFailureResponse {
+export interface CircularBuffersClashFailureResponse extends CircularBufferCoreRangeResponse {
     kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH;
-    core_range: string;
     circular_buffer_region_end: number;
     l1_buffer_address: number;
 }

@@ -20,6 +20,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    gunicorn_bind_address,
     is_loopback_host,
     is_running_in_container,
     parse_bool,
@@ -333,9 +334,10 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
 _DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
 
 
-def _require_max_npe_trace_bytes(env_value: str) -> int:
-    """Strict half, for the override loop: a whole number of bytes above zero, else
-    ``ValueError``, which the loop reports before keeping the declared cap."""
+def _require_positive_byte_count(env_value: str) -> int:
+    """Strict half of a byte cap, for the override loop: a whole number of bytes above
+    zero, else ``ValueError``, which the loop reports before keeping the declared cap.
+    """
     cap = int(env_value, 10)
     if cap < 1:
         raise ValueError(f"cap {cap} is not a positive byte count")
@@ -343,16 +345,22 @@ def _require_max_npe_trace_bytes(env_value: str) -> int:
     return cap
 
 
-def _parse_max_npe_trace_bytes(env_value: Optional[str]) -> int:
-    """Lenient half, for the class body: anything unusable is the default, which still
-    caps every trace, so a typo can't lift the cap."""
+def _parse_byte_cap(env_value: Optional[str], default: int) -> int:
+    """Lenient half of a byte cap, for the class body: anything unusable is `default`,
+    which still caps, so a typo can't lift the cap."""
     if env_value is None or not env_value.strip():
-        return _DEFAULT_MAX_NPE_TRACE_BYTES
+        return default
 
     try:
-        return _require_max_npe_trace_bytes(env_value)
+        return _require_positive_byte_count(env_value)
     except ValueError:
-        return _DEFAULT_MAX_NPE_TRACE_BYTES
+        return default
+
+
+# Most bytes of NPE trace indexes kept under the app data directory, for the traces of
+# performance reports (#2461). An index is about the size of its trace's JSON, so this
+# keeps several of the largest traces: an 845 MiB trace's index is about 0.9 GB.
+_DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
 # Settings whose class body parses more richly than their type. Keyed by name because
@@ -362,7 +370,8 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SSH_DEFAULT_PORT": require_tcp_port,
     "MAX_CONTENT_LENGTH": _parse_max_content_length,
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
-    "MAX_NPE_TRACE_BYTES": _require_max_npe_trace_bytes,
+    "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
+    "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
 }
 
 # Booleans an unreadable value must stop the app over rather than warn about. Registered
@@ -604,7 +613,14 @@ class DefaultConfig(object):
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
     # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
-    MAX_NPE_TRACE_BYTES = _parse_max_npe_trace_bytes(os.getenv("MAX_NPE_TRACE_BYTES"))
+    MAX_NPE_TRACE_BYTES = _parse_byte_cap(
+        os.getenv("MAX_NPE_TRACE_BYTES"), _DEFAULT_MAX_NPE_TRACE_BYTES
+    )
+    # Most bytes the app data directory's NPE trace indexes may hold before the least
+    # recently used are removed. #2461
+    NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_cap(
+        os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+    )
 
     # Path Settings
     DB_VERSION = "0.113.0"  # App version when DB schema last changed
@@ -679,7 +695,7 @@ class DefaultConfig(object):
 
     ALLOWED_ORIGINS = _AllowedOrigins()
 
-    GUNICORN_BIND = f"{HOST}:{PORT}"
+    GUNICORN_BIND = gunicorn_bind_address(HOST, PORT)
     GUNICORN_APP_MODULE = os.getenv(
         "GUNICORN_APP_MODULE", "ttnn_visualizer.app:create_app()"
     )
@@ -823,7 +839,7 @@ class DefaultConfig(object):
         db_file_path = str(Path(self.APP_DATA_DIRECTORY) / f"ttnn_{self.DB_VERSION}.db")
         self.SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_file_path}"
 
-        self.GUNICORN_BIND = f"{self.HOST}:{self.PORT}"
+        self.GUNICORN_BIND = gunicorn_bind_address(self.HOST, self.PORT)
         self.SESSION_COOKIE_SECURE = self.SERVER_MODE
         self.MAX_CONTENT_LENGTH = get_effective_max_content_length(
             self.SERVER_MODE,
