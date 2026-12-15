@@ -139,17 +139,17 @@ const getReadableOlderGrid = (grid: string): string => {
 };
 
 /**
- * The older printer's `shard_spec=ShardSpec(...)` anywhere in `text`, or null when it holds none with a shape, which
+ * The older printer's first `shard_spec=ShardSpec(...)` in `text`, or null unless it has the grid, shape and orientation
  * the backend's pattern requires. Shared with `parseMemoryConfig`, whose TT-NN arguments print this form too.
  */
 export const parseOlderShardSpec = (text: string): ShardSpec | null => {
     const match = text.match(OLDER_SHARD_SPEC_PATTERN);
-    if (!match || match[2] === undefined) {
+    if (!match || match[1] === undefined || match[2] === undefined || match[4] === undefined) {
         return null;
     }
 
     return {
-        grid: match[1] !== undefined ? getReadableOlderGrid(match[1]) : undefined,
+        grid: getReadableOlderGrid(match[1]),
         shape: [parseInt(match[2], 10), parseInt(match[3], 10)],
         orientation: match[4],
         halo: match[5] !== undefined ? parseInt(match[5], 10) : undefined,

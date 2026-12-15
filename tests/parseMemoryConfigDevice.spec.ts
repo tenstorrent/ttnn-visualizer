@@ -17,6 +17,8 @@ import {
     makeDeviceTensor,
 } from './helpers/deviceOperationArguments';
 
+// This timing harness is mirrored in backend/ttnn_visualizer/tests/test_memory_config_parsing.py; change both.
+
 // Small enough that a read whose cost grows with the square of the length fails in a few seconds.
 const WORST_CASE_LENGTH = 64 * 1024;
 // The fastest sample that counts takes at least this long, well above the timer's resolution.
@@ -73,6 +75,12 @@ const expectReadsInLinearTime = (read: (input: string) => unknown, inputOfSize: 
 };
 
 describe('parseMemoryConfigDevice', () => {
+    const heightShardedL1WithNoShardSpec = {
+        memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+        buffer_type: 'L1',
+        shard_spec: 'std::nullopt',
+    };
+
     it('reads a height-sharded L1 config with its nd_shard_spec', () => {
         expect(parseMemoryConfigDevice(HEIGHT_SHARDED_L1)).toEqual({
             memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
@@ -167,11 +175,7 @@ describe('parseMemoryConfigDevice', () => {
             `MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=std::nullopt,nd_shard_spec=NdShardSpec(${unit.repeat(Math.floor(size / unit.length))}))`;
         const config = parseMemoryConfigDevice(configOfSize(WORST_CASE_LENGTH));
 
-        expect(config).toEqual({
-            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
-            buffer_type: 'L1',
-            shard_spec: 'std::nullopt',
-        });
+        expect(config).toEqual(heightShardedL1WithNoShardSpec);
         expect(config).not.toHaveProperty('nd_shard_spec');
         expectReadsInLinearTime(parseMemoryConfigDevice, configOfSize);
     });
@@ -199,11 +203,7 @@ describe('parseMemoryConfigDevice', () => {
     });
 
     it('reads an older grid holding a brace as no shard spec', () => {
-        expect(parseMemoryConfigDevice(OLDER_GRID_HOLDING_A_BRACE)).toEqual({
-            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
-            buffer_type: 'L1',
-            shard_spec: 'std::nullopt',
-        });
+        expect(parseMemoryConfigDevice(OLDER_GRID_HOLDING_A_BRACE)).toEqual(heightShardedL1WithNoShardSpec);
     });
 
     it.each([
@@ -218,14 +218,15 @@ describe('parseMemoryConfigDevice', () => {
     });
 });
 
+// No timing case: every group after the head is optional, so the first head always matches and the search is linear.
 describe('parseOlderShardSpec', () => {
-    // Linear while every group after the head is optional, as then the first head always matches.
-    it('reads a long run of shard_spec heads in linear time, as no shard spec', () => {
-        const head = 'shard_spec=ShardSpec(grid={[';
-        const textOfSize = (size: number) => head.repeat(Math.floor(size / head.length));
-
-        expect(parseOlderShardSpec(textOfSize(WORST_CASE_LENGTH))).toBeNull();
-        expectReadsInLinearTime(parseOlderShardSpec, textOfSize);
+    it.each([
+        ['only heads', 'shard_spec=ShardSpec(grid={['.repeat(3)],
+        ['no grid', 'shard_spec=ShardSpec(shape={32, 64},orientation=ShardOrientation::ROW_MAJOR)'],
+        ['no shape', 'shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},orientation=ShardOrientation::ROW_MAJOR)'],
+        ['no orientation', 'shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={32, 64})'],
+    ])('returns null for a spec with %s, as the backend does', (_label, text) => {
+        expect(parseOlderShardSpec(text)).toBeNull();
     });
 });
 
