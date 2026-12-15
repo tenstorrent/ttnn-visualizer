@@ -531,3 +531,21 @@ def test_a_replay_past_its_work_limit_is_unprocessable(
 
     assert response.status_code == 422
     assert "within rounding" in response.get_json()["error"]
+
+
+def test_a_replay_past_its_deadline_is_unprocessable(client, make_report, monkeypatch):
+    readings = iter([0.0, 11.0])
+    monkeypatch.setattr(
+        "ttnn_visualizer.agent.l1_peak._clock", lambda: next(readings, 11.0)
+    )
+    instance_id = make_report(
+        _device()
+        + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (1, '{_graph([_l1_allocate(1000, 3)])}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "more than 10 s" in response.get_json()["error"]

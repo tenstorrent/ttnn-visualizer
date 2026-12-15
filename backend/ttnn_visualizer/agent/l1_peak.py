@@ -11,6 +11,7 @@ peak comes from replaying the captured graph.
 
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
@@ -579,11 +580,13 @@ def _rebuild(
 
 class ReplayTooCostlyError(ValueError):
     """The replay would sum residents afresh far more often than its input is long, or
-    for longer than a request may take.
+    would take longer than a request may.
 
     Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
     can leave instants within rounding of each other, and each such tie is summed
-    afresh. A non-finite total is compared exactly, so never ties. #2460
+    afresh. A non-finite total is compared exactly, so never ties. The main pass is
+    linear, but in graphs that may run to 2^30 characters each, so it is bounded by
+    time alone. #2460
     """
 
 
@@ -595,12 +598,21 @@ _REPLAYED_EVENT_COST = 2
 _MEASURED_RESIDENT_COST = 5
 # Summing afresh is allowed this many units per carried-in resident and per node that
 # changed occupancy, and at least `_FRESH_WORK_FLOOR`, so the bounded replay stays
-# linear in its input; and never more than `_FRESH_WORK_LIMIT`, about 4 s. That bounds
-# the summing afresh only: the linear pass itself grows with the report, which is why
-# `GET /api/l1-peak` keeps its answer per report (`cached_l1_peak_answer`).
+# linear in its input; and never more than `_FRESH_WORK_LIMIT`, about 4 s of ties.
+# The units bound only the ties: the main pass parses and applies every node, about
+# 80 ns a character of graph, so the whole bounded replay also stops at
+# `_REPLAY_DEADLINE_SECONDS`. It is checked before each graph is read and every
+# `_DEADLINE_CHECK_NODES` nodes, so one graph's parse, up to about 11 s at
+# `MAX_CAPTURED_GRAPH_CHARS`, can run past it; the request still ends well inside a
+# worker's 60 s timeout. `GET /api/l1-peak` keeps its answer per report
+# (`cached_l1_peak_answer`), so it pays for a replay once.
 _FRESH_WORK_RATIO = 64
 _FRESH_WORK_FLOOR = 5_000_000
 _FRESH_WORK_LIMIT = 40_000_000
+_REPLAY_DEADLINE_SECONDS = 10.0
+_DEADLINE_CHECK_NODES = 1024
+# Patched by tests.
+_clock = time.monotonic
 _TIES_CAUSE = (
     "fractional sizes, or whole sizes past 2^53, leave too many instants within "
     "rounding of each other"
@@ -612,6 +624,16 @@ class _WorkBudget:
         self._bounded = bounded
         self._linear = 0
         self._fresh = 0
+        self._deadline = _clock() + _REPLAY_DEADLINE_SECONDS if bounded else math.inf
+
+    def tick(self, operation_id: int) -> None:
+        """Refuse once the bounded replay has run past its deadline."""
+        if self._bounded and _clock() > self._deadline:
+            raise ReplayTooCostlyError(
+                f"replaying L1 up to operation {operation_id} would take longer than "
+                f"a request may: its captured graphs take more than "
+                f"{_REPLAY_DEADLINE_SECONDS:g} s to replay"
+            )
 
     def replayed(self, count: int) -> None:
         """Count carried-in residents, or nodes that changed occupancy: a node that
@@ -724,18 +746,24 @@ def build_l1_peak(
     Each instant is compared on running totals (`_Totals.estimate`), and summed afresh
     only when it comes within rounding of the tightest, so the figures match the app's
     insertion-order sums bit for bit. `bound_work` raises `ReplayTooCostlyError` when
-    such ties would make the replay superlinear or take longer than a request may, as
-    only a request needs.
+    such ties would make the replay superlinear, or when the replay, main pass
+    included, runs past `_REPLAY_DEADLINE_SECONDS`, as only a request needs.
     """
     banks = bank_count if bank_count is not None else DEFAULT_BANK_COUNT
     operation_ids = [operation_id for operation_id, _ in operations]
+    budget = _WorkBudget(bound_work)
+
+    def read_all() -> Iterable[Tuple[int, Sequence[object]]]:
+        for operation_id, read in operations:
+            budget.tick(operation_id)
+            yield operation_id, read()
+
     shared_intermediates = (
-        _intermediates((operation_id, read()) for operation_id, read in operations)
+        _intermediates(read_all())
         if len(set(operation_ids)) < len(operation_ids)
         else None
     )
     state = _State()
-    budget = _WorkBudget(bound_work)
     # A repeated id replaces its earlier entry, which could leave a contender ranked
     # that is no longer listed, so every operation is admitted then.
     contenders = _TopContenders(
@@ -750,6 +778,7 @@ def build_l1_peak(
     peak_keeps_largest = False
 
     for operation_id, read in operations:
+        budget.tick(operation_id)
         nodes = read()
         intermediates = (
             shared_intermediates
@@ -773,7 +802,9 @@ def build_l1_peak(
         tightest_estimate = _Estimate.of(tightest.total_bytes)
         # Set once a node's instant is tighter than the one carried in.
         pending: Optional[_Instant] = None
-        for node in nodes:
+        for index, node in enumerate(nodes):
+            if index % _DEADLINE_CHECK_NODES == _DEADLINE_CHECK_NODES - 1:
+                budget.tick(operation_id)
             if not _apply(node, state, operation_id, banks, intermediates):
                 continue
             budget.replayed(1)

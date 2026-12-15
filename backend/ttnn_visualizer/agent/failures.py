@@ -796,8 +796,8 @@ def report_l1_peak(
     `bound_replay_work` is `build_l1_peak`'s `bound_work`, for `GET /api/l1-peak`,
     which replays inside the request: it raises `ReplayTooCostlyError` rather than let
     ties within rounding, between fractional sizes or whole sizes past 2^53, make the
-    replay superlinear or spend more than a few seconds summing afresh. The linear pass
-    itself is not bounded; the route keeps its answer instead."""
+    replay superlinear, or let its graphs hold the worker past about 10 s. The route
+    keeps its answer, so a report is replayed once (`cached_l1_peak_answer`)."""
     devices = scoped_devices(queries, scope)
     if not devices:
         raise NoDevicesError(
