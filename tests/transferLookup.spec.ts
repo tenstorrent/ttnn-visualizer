@@ -20,6 +20,25 @@ describe('getTransferLookup', () => {
     });
 });
 
+describe('getActiveTransfersInTraceOrder with a repeated id', () => {
+    const transfers = [transfer(7, 1), transfer(3), transfer(7, 2), transfer(5), transfer(7, 3)];
+    const lookup = getTransferLookup(transfers);
+
+    it('keeps every transfer of the id, as a filter of the whole list does', () => {
+        const activeIds = [5, 7];
+
+        expect(getActiveTransfersInTraceOrder(transfers, lookup, activeIds)).toEqual(
+            transfers.filter((tr) => activeIds.includes(tr.id)),
+        );
+    });
+
+    it('still finds the first transfer of the id by id', () => {
+        expect(lookup.transferById.get(7)).toBe(transfers[0]);
+        expect(lookup.repeatIndicesById.get(7)).toEqual([2, 4]);
+        expect(lookup.repeatIndicesById.has(3)).toBe(false);
+    });
+});
+
 describe('getActiveTransfersInTraceOrder', () => {
     const transfers = [transfer(10), transfer(20), transfer(30), transfer(40)];
     const lookup = getTransferLookup(transfers);

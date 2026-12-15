@@ -44,6 +44,7 @@ from typing import (
 
 import orjson
 import zstd
+from ttnn_visualizer.file_source import FileSource
 
 try:
     import fcntl
@@ -65,7 +66,9 @@ INDEX_SUFFIX = ".npeidx.sqlite"
 #    survives the windowed path as well as the whole-file one. #1776
 # 6: carries `has_fabric_events` in meta, so the windowed event filter is decided
 #    for the whole trace rather than per window. #2356
-INDEX_VERSION = 6
+# 7: keyed by the trace's whole identity, not only its mtime, so another trace
+#    copied to the same path with the same mtime is not read from the old index.
+INDEX_VERSION = 7
 
 _TRANSFER_INSERT_BATCH = 5000
 
@@ -160,10 +163,46 @@ def get_cached_index_path(npe_path: Path, cache_directory: Path) -> Path:
     """Where the index of `npe_path` goes when it is not written beside the trace.
 
     Named by the resolved path, so a trace keeps one index however it is reached. A
-    trace rewritten in place is still caught by the index's stored mtime.
+    trace rewritten or replaced in place is still caught by the index's stored identity.
     """
     digest = hashlib.sha256(str(npe_path.resolve()).encode()).hexdigest()
     return cache_directory / f"{digest[:_CACHED_INDEX_NAME_LENGTH]}{INDEX_SUFFIX}"
+
+
+def cached_index_paths(trace_folder: Path, cache_directory: Path) -> List[Path]:
+    """The cached index of every trace in `trace_folder`, whether built or not.
+
+    Worked out while the folder exists, since an index is named by its trace's resolved
+    path. A link out of the folder is left out: the routes refuse it, so it has no index.
+    """
+    try:
+        folder = trace_folder.resolve()
+        entries = list(folder.iterdir()) if folder.is_dir() else []
+    except OSError:
+        return []
+    paths = set()
+    for entry in entries:
+        try:
+            if entry.resolve().parent == folder and entry.is_file():
+                paths.add(get_cached_index_path(entry, cache_directory))
+        except OSError:
+            continue
+    return sorted(paths)
+
+
+def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
+    """Remove these cached indexes and their build locks. Never raises: the report they
+    belonged to is already gone, and a file left behind only holds space.
+
+    A build still running for one of them swaps its index in afterwards; that index's
+    trace is gone, so it is never read again.
+    """
+    for db_path in db_paths:
+        for path in (db_path, Path(f"{db_path}.lock")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning(f"Could not remove cached NPE index file {path}")
 
 
 @contextlib.contextmanager
@@ -350,6 +389,10 @@ class TraceChanged(TraceRefused):
     """A trace that grew while it was read, so the bytes read are not all of it."""
 
 
+class NotATrace(ValueError):
+    """A file that parses but whose top level is not a JSON object, so is no trace."""
+
+
 def _refuse_stored_past(stored: int, max_bytes: int, *, compressed: bool) -> None:
     if stored > max_bytes:
         raise TraceTooLarge(stored, max_bytes, compressed=compressed)
@@ -399,7 +442,15 @@ def _read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def _is_index_fresh(db_path: Path, source_mtime_ns: int) -> bool:
+def _source_identity(found: os.stat_result) -> str:
+    """What an index stores of the trace it was built from: its mtime, ctime, inode and
+    size, as `FileSource` pins a file. The mtime alone misses a trace replaced by one
+    whose mtime was kept, as archive extraction, `cp -p` and `rsync -a` do."""
+    source = FileSource.of("", found)
+    return f"{source.modified_ns}:{source.changed_ns}:{source.inode}:{source.size}"
+
+
+def _is_index_fresh(db_path: Path, source_identity: str) -> bool:
     if not db_path.exists():
         return False
     try:
@@ -408,22 +459,24 @@ def _is_index_fresh(db_path: Path, source_mtime_ns: int) -> bool:
             version = conn.execute(
                 "SELECT value FROM meta WHERE key = 'index_version'"
             ).fetchone()
-            mtime = conn.execute(
-                "SELECT value FROM meta WHERE key = 'source_mtime_ns'"
+            identity = conn.execute(
+                "SELECT value FROM meta WHERE key = 'source_identity'"
             ).fetchone()
         finally:
             conn.close()
-        if not version or not mtime:
+        if not version or not identity:
             return False
-        return int(version[0]) == INDEX_VERSION and int(mtime[0]) == source_mtime_ns
+        return int(version[0]) == INDEX_VERSION and identity[0] == source_identity
     # A damaged meta row is a stale index, not a failed request.
     except (sqlite3.Error, TypeError, ValueError):
         return False
 
 
-def _build_index(npe_path: Path, db_path: Path, source_mtime_ns: int) -> None:
+def _build_index(npe_path: Path, db_path: Path, source_identity: str) -> None:
     logger.info(f"Building NPE index for {npe_path} -> {db_path}")
     obj = load_npe_object(npe_path)
+    if not isinstance(obj, dict):
+        raise NotATrace(f"{npe_path} holds a JSON {type(obj).__name__}, not an object")
 
     transfers = obj.get("noc_transfers", [])
     timesteps = obj.get("timestep_data", [])
@@ -439,7 +492,7 @@ def _build_index(npe_path: Path, db_path: Path, source_mtime_ns: int) -> None:
 
     try:
         conn = sqlite3.connect(tmp_path)
-        _write_index(conn, obj, transfers, timesteps, source_mtime_ns)
+        _write_index(conn, obj, transfers, timesteps, source_identity)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -467,7 +520,7 @@ def _write_index(
     obj: dict,
     transfers: list,
     timesteps: list,
-    source_mtime_ns: int,
+    source_identity: str,
 ) -> None:
     try:
         # PoC build-time pragmas: durability is irrelevant for a derived cache.
@@ -495,7 +548,7 @@ def _write_index(
             "INSERT INTO meta (key, value) VALUES (?, ?)",
             [
                 ("index_version", str(INDEX_VERSION)),
-                ("source_mtime_ns", str(source_mtime_ns)),
+                ("source_identity", source_identity),
                 ("n_timesteps", str(len(timesteps))),
                 ("common_info", orjson.dumps(obj.get("common_info", {}))),
                 # Optional; `null` when the report supplies none. Stored rather than
@@ -597,10 +650,10 @@ def fresh_index(npe_path: str) -> Optional[Path]:
     a reader that must not write beside the trace."""
     db_path = get_index_path(npe_path)
     try:
-        source_mtime_ns = Path(npe_path).stat().st_mtime_ns
+        source_identity = _source_identity(Path(npe_path).stat())
     except OSError:
         return None
-    return db_path if _is_index_fresh(db_path, source_mtime_ns) else None
+    return db_path if _is_index_fresh(db_path, source_identity) else None
 
 
 # What an index replaced or damaged after `fresh_index` checked it raises while read.
@@ -940,8 +993,8 @@ def ensure_index(npe_path: str, db_path: Optional[Path] = None) -> Path:
 
     if db_path is None:
         db_path = get_index_path(npe_path)
-    source_mtime_ns = source.stat().st_mtime_ns
-    if _is_index_fresh(db_path, source_mtime_ns):
+    source_identity = _source_identity(source.stat())
+    if _is_index_fresh(db_path, source_identity):
         return db_path
 
     # A cached index's folder may not exist yet, and without fcntl nothing else makes it.
@@ -952,8 +1005,8 @@ def ensure_index(npe_path: str, db_path: Optional[Path] = None) -> Path:
     # both parse the whole report and race on the output file.
     with _build_guard(db_path):
         # Re-check under the guard — another worker may have built it while we waited.
-        if not _is_index_fresh(db_path, source_mtime_ns):
-            _build_index(source, db_path, source_mtime_ns)
+        if not _is_index_fresh(db_path, source_identity):
+            _build_index(source, db_path, source_identity)
     return db_path
 
 

@@ -132,16 +132,20 @@ from ttnn_visualizer.models import (
 )
 from ttnn_visualizer.npe_index import (
     CACHED_INDEX_DIRECTORY_NAME,
+    NotATrace,
     TraceChanged,
     TraceRefused,
     TraceSizeUnknown,
     TraceTooLarge,
+    cached_index_paths,
     check_trace_size,
     ensure_index,
     get_cached_index_path,
+    looks_like_trace,
     read_summary,
     read_trace_json,
     read_window,
+    remove_cached_indexes,
 )
 from ttnn_visualizer.operation_summaries import (
     GraphSummary,
@@ -1879,10 +1883,15 @@ def delete_performance_report(performance_name, instance: Instance):
     if path.exists() and path.is_dir():
         # Resolved while it exists, as its report's cache keys were (#2650).
         report_directory = path.resolve()
+        # Named by their traces' resolved paths, so worked out before the folder goes.
+        trace_indexes = cached_index_paths(
+            report_directory / NPEQueries.NPE_FOLDER, _npe_index_folder()
+        )
         shutil.rmtree(path)
         remove_report_entries(
             performance_report_cache_directory(current_app.config), report_directory
         )
+        remove_cached_indexes(trace_indexes)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -3628,6 +3637,11 @@ def _npe_index_json_response(payload: dict) -> Response:
     )
 
 
+def _npe_index_folder() -> Path:
+    """Where the indexes of performance reports' `npe_viz` traces go."""
+    return Path(current_app.config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
+
+
 def _windowed_npe_trace(
     instance: Instance,
 ) -> tuple[Optional[Path], Optional[Path], Any]:
@@ -3655,16 +3669,20 @@ def _windowed_npe_trace(
 
     trace_folder = Path(instance.performance_path, NPEQueries.NPE_FOLDER)
     trace = trace_folder / filename
-    if not trace.exists():
-        return None, None, response_not_found()
-    # A link in `npe_viz` must not point the build at a file elsewhere.
-    if trace.resolve().parent != trace_folder.resolve() or not trace.is_file():
+    try:
+        if not trace.exists():
+            return None, None, response_not_found()
+        # A link in `npe_viz` must not point the build at a file elsewhere.
+        if trace.resolve().parent != trace_folder.resolve() or not trace.is_file():
+            return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    except OSError:
+        # A name the filesystem refuses outright, such as one past its length limit.
         return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    # Another file of the report, such as its `manifest.json`, as the upload refuses it.
+    if not looks_like_trace(trace):
+        return None, None, response_unprocessable_entity()
 
-    index_folder = (
-        Path(current_app.config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
-    )
-    return trace, get_cached_index_path(trace, index_folder), None
+    return trace, get_cached_index_path(trace, _npe_index_folder()), None
 
 
 def _resolve_npe_index(
@@ -3685,9 +3703,9 @@ def _resolve_npe_index(
         return reader(db_path), None
     except FileNotFoundError:
         return None, response_not_found()
-    except (orjson.JSONDecodeError, zstd.Error):
-        # A corrupt/truncated upload — bad JSON or an undecodable .zst — is a
-        # malformed report (422), not a server fault. zstd.Error is NOT a
+    except (orjson.JSONDecodeError, zstd.Error, NotATrace):
+        # A corrupt/truncated upload — bad JSON, an undecodable .zst or JSON that is
+        # no object — is a malformed report (422), not a server fault. zstd.Error is NOT a
         # ValueError, so it must be named or it falls through to the 500 arm.
         logger.exception("Malformed NPE report while building index")
         return None, response_unprocessable_entity()

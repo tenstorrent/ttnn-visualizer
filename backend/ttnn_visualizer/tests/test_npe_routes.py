@@ -390,6 +390,40 @@ def test_the_index_routes_refuse_a_link_in_npe_viz_to_a_file_elsewhere(
     assert not get_index_path(str(outside)).exists()
 
 
+@pytest.mark.parametrize("route", ["summary", "window"])
+@pytest.mark.parametrize(
+    "content",
+    [b'[{"name": "_ID7.npeviz.json"}]', zstd.compress(b"[1, 2]")],
+    ids=["json-array", "zst-array"],
+)
+def test_the_index_routes_answer_a_report_file_that_is_no_trace_with_422(
+    client, performance_trace, route, content
+):
+    """Such as the report's own `manifest.json`, which is a JSON array."""
+    instance_id, npe_viz, _ = performance_trace
+    name = "manifest.json" if content.startswith(b"[") else "manifest.npeviz.zst"
+    (npe_viz / name).write_bytes(content)
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename=name, t=0
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+def test_the_index_routes_refuse_a_filename_past_the_filesystems_limit(
+    client, performance_trace, route
+):
+    instance_id, _, _ = performance_trace
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename="a" * 4096, t=0
+    )
+
+    assert response.status_code == 400
+
+
 def test_the_index_routes_answer_a_missing_performance_report_trace_with_404(
     client, performance_trace
 ):

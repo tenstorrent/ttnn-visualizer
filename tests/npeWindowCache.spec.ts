@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { QueryClient, QueryKey, QueryObserver } from '@tanstack/react-query';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NPE_WINDOW_CACHE_LIMIT, limitNpeWindowCache } from '../src/functions/npeWindowCache';
 import { applyReportQueryLifetimes } from '../src/functions/reportQueryLifetimes';
 import { NPE_SUMMARY_QUERY_KEY, NPE_WINDOW_QUERY_KEY } from '../src/definitions/NPEData';
@@ -94,6 +94,20 @@ describe('limitNpeWindowCache', () => {
         expect(cachedTimesteps(queryClient)).toEqual(['trace.json', 'report', 1]);
     });
 
+    it('forgets windows removed elsewhere, as a report switch removes them', () => {
+        const queryClient = makeClient();
+        [0, 1, 2].forEach((t) => queryClient.setQueryData(uploadWindow(t), { t }));
+        queryClient.removeQueries({ queryKey: [NPE_WINDOW_QUERY_KEY] });
+        const remove = vi.spyOn(queryClient.getQueryCache(), 'remove');
+
+        [3, 4, 5].forEach((t) => queryClient.setQueryData(uploadWindow(t), { t }));
+
+        // Still counted, the removed windows would be evicted again, holding the cap's slots.
+        expect(remove).not.toHaveBeenCalled();
+        queryClient.setQueryData(uploadWindow(6), { t: 6 });
+        expect(cachedTimesteps(queryClient)).toEqual([4, 5, 6]);
+    });
+
     it("is part of the app client's report lifetimes", () => {
         const queryClient = new QueryClient();
         stops.push(applyReportQueryLifetimes(queryClient));
@@ -103,5 +117,16 @@ describe('limitNpeWindowCache', () => {
         }
 
         expect(queryClient.getQueryCache().getAll()).toHaveLength(NPE_WINDOW_CACHE_LIMIT);
+    });
+
+    it("stops capping when the report lifetimes' stop is called", () => {
+        const queryClient = new QueryClient();
+        applyReportQueryLifetimes(queryClient)();
+
+        for (let t = 0; t <= NPE_WINDOW_CACHE_LIMIT; t += 1) {
+            queryClient.setQueryData(uploadWindow(t), { t });
+        }
+
+        expect(queryClient.getQueryCache().getAll()).toHaveLength(NPE_WINDOW_CACHE_LIMIT + 1);
     });
 });
