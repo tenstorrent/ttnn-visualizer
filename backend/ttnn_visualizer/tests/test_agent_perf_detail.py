@@ -37,6 +37,7 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
     with_misread_text,
 )
 from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
     MARKED_STARTS,
     signposted_rows,
     smoke_rows,
@@ -1046,6 +1047,9 @@ _NOT_UTF_8 = (
     f"OP CODE,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
     "Matmul \u00b5s,a,True\n"
 ).encode("latin-1")
+_HEADER_ONLY = (
+    f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
+).encode("utf-8")
 
 
 class TestProgramCacheInventory:
@@ -1078,12 +1082,19 @@ class TestProgramCacheInventory:
             pytest.param(b",\n", "empty", id="comma-only"),
             # The encoding named is UTF-8, which `top_ops` decodes the CSV as too.
             pytest.param(_NOT_UTF_8, "not utf-8 text", id="not-utf-8"),
+            pytest.param(_HEADER_ONLY, "no data rows", id="header-only"),
+            # The mark is read past as pandas reads past it, and a bad byte after it is
+            # still named a UTF-8 error: `utf-8-sig` reports its errors as `utf-8`.
+            pytest.param(BYTE_ORDER_MARK, "empty", id="byte-order-mark-only"),
             pytest.param(
-                f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n".encode(
-                    "utf-8"
-                ),
+                BYTE_ORDER_MARK + _HEADER_ONLY,
                 "no data rows",
-                id="header-only",
+                id="byte-order-mark-then-header-only",
+            ),
+            pytest.param(
+                BYTE_ORDER_MARK + _NOT_UTF_8,
+                "not utf-8 text",
+                id="byte-order-mark-then-not-utf-8",
             ),
             pytest.param(
                 f"OP CODE,OP TYPE,GLOBAL CALL COUNT,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\nMatmul,tt_dnn_device,1,a,True\n".encode(

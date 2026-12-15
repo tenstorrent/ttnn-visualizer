@@ -241,15 +241,23 @@ def test_generation_matches_golden(tmp_path):
         assert generated[key] == expected, f"{key} no longer matches the golden"
 
 
-@pytest.mark.parametrize("options_name", ["route", "agent"])
 @pytest.mark.parametrize(
-    "case, answer",
+    "case, answer, options_name",
     [
-        pytest.param("smoke", "report", id="smoke"),
-        # Small enough for the report's own line count to decide: it refuses a
-        # header-only CSV and skips the stacked report of one row.
-        pytest.param("one-row", "report", id="one-row"),
-        pytest.param("header-only", "error", id="header-only"),
+        *(
+            pytest.param(case, answer, options_name, id=f"{case}-{options_name}")
+            for case, answer in [
+                ("smoke", "report"),
+                # Small enough for the report's own line count to decide: it refuses a
+                # header-only CSV and skips the stacked report of one row.
+                ("one-row", "report"),
+                ("header-only", "error"),
+            ]
+            for options_name in ["route", "agent"]
+        ),
+        pytest.param("signposted", "report", "ranged", id="signposted-ranged"),
+        pytest.param("counters", "report", "route", id="counters-route"),
+        pytest.param("crlf", "report", "route", id="crlf-route"),
     ],
 )
 @pytest.mark.parametrize("start", MARKED_STARTS)
@@ -263,7 +271,7 @@ def test_a_byte_order_mark_changes_no_report(
     marked = write_marked_copy(unmarked, tmp_path / "marked", BYTE_ORDER_MARK)
 
     unmarked_report, marked_report = (
-        _generated(path, _OPTIONS[options_name]) for path in (unmarked, marked)
+        _generated(path, _options_named(options_name)) for path in (unmarked, marked)
     )
     assert answer in unmarked_report
     assert marked_report == unmarked_report
