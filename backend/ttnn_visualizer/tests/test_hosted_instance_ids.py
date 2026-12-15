@@ -14,7 +14,11 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from ttnn_visualizer.decorators import INVALID_HOSTED_INSTANCE_ID, MISSING_INSTANCE_ID
+from ttnn_visualizer.decorators import (
+    INSTANCE_ID_MALFORMED,
+    INVALID_HOSTED_INSTANCE_ID,
+    MISSING_INSTANCE_ID,
+)
 from ttnn_visualizer.extensions import db, socketio
 from ttnn_visualizer.instances import create_random_instance_id
 from ttnn_visualizer.models import InstanceTable
@@ -52,7 +56,10 @@ _UPLOAD_ROUTES = [
     "/api/local/upload/profiler",
 ]
 
-_MALFORMED_ID_REFUSAL = {"error": INVALID_HOSTED_INSTANCE_ID}
+_MALFORMED_ID_REFUSAL = {
+    "error": INVALID_HOSTED_INSTANCE_ID,
+    "reason": INSTANCE_ID_MALFORMED,
+}
 
 
 def _request(client, route, instance_id):

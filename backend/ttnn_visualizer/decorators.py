@@ -48,11 +48,13 @@ ACTIVE_MEMORY_REPORT_HEADER = "X-Active-Memory-Report"
 # frontend matches it to start the tab afresh on a new instance ID.
 INSTANCE_NOT_OWNED = "instance_not_owned"
 
-# What a hosted request naming an instance ID the app could not have made is told.
+# What a hosted request naming an instance ID the app could not have made is told, and
+# the `reason` the frontend matches to start the tab afresh on a new instance ID.
 INVALID_HOSTED_INSTANCE_ID = (
     f"instanceId must be 1 to {MAX_HOSTED_INSTANCE_ID_LENGTH} letters, digits, "
     "hyphens or underscores."
 )
+INSTANCE_ID_MALFORMED = "instance_id_malformed"
 
 MISSING_INSTANCE_ID = "Missing required query parameter: instanceId"
 
@@ -107,7 +109,9 @@ def _owned_hosted_instance(
     An ID the app could not have made is refused before anything is stored.
     """
     if not is_valid_hosted_instance_id(instance_id):
-        return None, response_bad_request(INVALID_HOSTED_INSTANCE_ID)
+        return None, response_bad_request(
+            INVALID_HOSTED_INSTANCE_ID, reason=INSTANCE_ID_MALFORMED
+        )
     instance = _hosted_instance_for_session(instance_id)
     if instance is None:
         logger.warning("Refusing a hosted request for another session's instance")
