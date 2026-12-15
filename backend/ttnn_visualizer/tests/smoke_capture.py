@@ -41,6 +41,8 @@ BYTE_ORDER_MARK = codecs.BOM_UTF8
 # reads past, alone or before a line pandas skips. #2473
 MARKED_STARTS = [
     pytest.param(BYTE_ORDER_MARK, id="byte-order-mark"),
+    # Read as plain UTF-8, the bare mark still passes the counter, op-signature,
+    # sum-profiling and report tests: only this start, a marked blank line, fails them.
     pytest.param(BYTE_ORDER_MARK + b" \t \n", id="byte-order-mark-then-blank-line"),
 ]
 

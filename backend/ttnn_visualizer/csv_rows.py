@@ -2,8 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""The performance CSV's rows as tt-perf-report's `pandas.read_csv` counts them, which
-is how a report row's id names its CSV position. #2388"""
+"""How the performance CSV is opened and decoded (`open_perf_csv`), and its rows as
+tt-perf-report's `pandas.read_csv` counts them, which is how a report row's id names
+its CSV position. #2388 #2473"""
 
 import csv
 from pathlib import Path
