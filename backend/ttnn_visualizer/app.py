@@ -292,8 +292,8 @@ def _is_dev_debug_requested() -> bool:
 def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
     """The address the connection comes from, or ``None`` when it can't be read.
 
-    gunicorn's ``--proxy-protocol`` sets ``REMOTE_ADDR`` from a header the client writes,
-    so ask gunicorn's socket, and read ``REMOTE_ADDR`` under any other server.
+    gunicorn's ``--proxy-protocol`` sets ``REMOTE_ADDR`` from the client, so ask its
+    socket; CONVENTIONS.md, "Where the guard reads the peer", has every server's source.
     """
     sock = environ.get("gunicorn.socket")
     if sock is None:
