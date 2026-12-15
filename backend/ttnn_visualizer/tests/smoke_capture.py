@@ -2,7 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""The smoke performance capture, and the signposted copy of it the range tests share.
+"""The smoke performance capture, the signposted copy of it the range tests share, and
+the byte-order-mark starts and marked-copy writer the mark tests share.
 
 Anchored on this file rather than the working directory, so a test run from
 anywhere but the repo root fails or skips for a reason rather than skipping
@@ -10,6 +11,7 @@ silently. The HTTP route's signpost tests and the agent tools' read the same
 window, so its positions are stated once here.
 """
 
+import codecs
 import csv
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -32,6 +34,17 @@ SMOKE_CAPTURE = SMOKE_CAPTURE_DIR / "ops_perf_results.csv"
 SIGNPOST_START_POSITION = 4
 SIGNPOST_END_POSITION = 13
 SIGNPOSTED_WINDOW_IDS = range(7, 15)
+
+BYTE_ORDER_MARK = codecs.BOM_UTF8
+
+# How a CSV re-saved as Excel's "CSV UTF-8" starts: with the byte-order mark pandas
+# reads past, alone or before a line pandas skips. #2473
+MARKED_STARTS = [
+    pytest.param(BYTE_ORDER_MARK, id="byte-order-mark"),
+    # Read as plain UTF-8, the bare mark still passes the counter, op-signature,
+    # sum-profiling and report tests: only this start, a marked blank line, fails them.
+    pytest.param(BYTE_ORDER_MARK + b" \t \n", id="byte-order-mark-then-blank-line"),
+]
 
 
 def smoke_rows() -> List[Dict[str, str]]:
@@ -65,13 +78,28 @@ def signposted_rows() -> List[Dict[str, str]]:
 
 
 def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
-    """Write `rows` as the directory's `ops_perf_results.csv`, creating it."""
+    """Write `rows` as the directory's `ops_perf_results.csv`, in UTF-8 as tt-metal
+    writes it, creating the directory."""
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / "ops_perf_results.csv"
-    with destination.open("w", newline="") as out:
+    with destination.open("w", encoding="utf-8", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
+    return destination
+
+
+def after_mark(start: bytes) -> bytes:
+    """What one of `MARKED_STARTS` holds after its byte-order mark."""
+    return start.removeprefix(BYTE_ORDER_MARK)
+
+
+def write_marked_copy(csv_path: Path, directory: Path, start: bytes) -> Path:
+    """Copy `csv_path` into `directory` under its own name, with `start` before its
+    first byte, creating the directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / csv_path.name
+    destination.write_bytes(start + csv_path.read_bytes())
     return destination
 
 
