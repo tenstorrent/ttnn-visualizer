@@ -15,6 +15,7 @@ from typing import Any, Dict
 
 from ttnn_visualizer.settings import (
     _DEFAULT_MAX_NPE_TRACE_BYTES,
+    _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
     _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
     DEFAULT_SECRET_KEY,
     MIN_HOSTED_SECRET_KEY_BYTES,
@@ -44,6 +45,7 @@ PINNED_ENV_SETTINGS = frozenset(
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "NPE_INDEX_CACHE_MAX_BYTES",
         "SECRET_KEY",
         "SERVER_MODE",
         "SESSION_MAX_UPLOADED_REPORTS",
@@ -112,6 +114,7 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         # exists to displace: it binds at import from the environment.
         "SESSION_MAX_UPLOADED_REPORTS": _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
         "MAX_NPE_TRACE_BYTES": _DEFAULT_MAX_NPE_TRACE_BYTES,
+        "NPE_INDEX_CACHE_MAX_BYTES": _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
         "SSH_DEFAULT_PERFORMANCE_PATH": "",
