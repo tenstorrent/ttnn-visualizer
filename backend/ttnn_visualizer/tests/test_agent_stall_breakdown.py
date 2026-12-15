@@ -20,6 +20,7 @@ from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     OpsPerformanceReportQueries,
 )
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.tests.hardware_counter_capture import (
     stat_column,
     write_device_log,
@@ -72,16 +73,18 @@ def _perf_id(position):
     return str(position + REPORT_ROW_ID_OFFSET)
 
 
-def _ops_csv_unreadable_once():
-    """An `open` for `csv_queries` that refuses its first open of the ops CSV, which
-    only the sum-profiling scan makes, as a passing permission error would."""
+def _ops_csv_unreadable_once(registry, handle):
+    """An `open_perf_csv` for `csv_queries` that refuses its first open of the ops CSV,
+    as a passing permission error would. The handle's report, which opens it there too,
+    is generated first, so the open refused is the sum-profiling scan's."""
+    tools.canonical_report(registry, handle)
     denied = []
 
     def opener(path, *args, **kwargs):
         if not denied and Path(path).name.startswith("ops_perf_results"):
             denied.append(path)
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
-        return open(path, *args, **kwargs)
+        return open_perf_csv(path, *args, **kwargs)
 
     return opener, denied
 
@@ -557,9 +560,9 @@ class TestCapture:
         """Kept, a passing read error would read as "no sum profiling", naming the flag,
         for the capture's lifetime."""
         registry, handle = captured
-        opener, denied = _ops_csv_unreadable_once()
+        opener, denied = _ops_csv_unreadable_once(registry, handle)
 
-        with patch("ttnn_visualizer.csv_queries.open", side_effect=opener, create=True):
+        with patch("ttnn_visualizer.csv_queries.open_perf_csv", side_effect=opener):
             with pytest.raises(PermissionError):
                 stall_breakdown.stall_breakdown(registry, handle)
             scan = csv_queries._sum_profiled.cache_info()
@@ -735,9 +738,9 @@ class TestTransport:
     def test_a_failed_sum_profiling_read_comes_back_as_a_tool_error(self, captured):
         """Not as an answer without sum profiling."""
         registry, handle = captured
-        opener, _ = _ops_csv_unreadable_once()
+        opener, _ = _ops_csv_unreadable_once(registry, handle)
 
-        with patch("ttnn_visualizer.csv_queries.open", side_effect=opener, create=True):
+        with patch("ttnn_visualizer.csv_queries.open_perf_csv", side_effect=opener):
             response = server.handle_message(
                 {
                     "jsonrpc": "2.0",

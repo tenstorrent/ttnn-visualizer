@@ -30,7 +30,13 @@ from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import NPEManifestTooLarge
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import Instance, InstanceTable, ReportLocation
-from ttnn_visualizer.npe_index import TraceChanged, TraceRefused, get_index_path
+from ttnn_visualizer.npe_index import (
+    CACHED_INDEX_DIRECTORY_NAME,
+    INDEX_SUFFIX,
+    TraceChanged,
+    TraceRefused,
+    get_index_path,
+)
 from ttnn_visualizer.tests.npe_fixtures import padded_zst, unsized_frame
 from ttnn_visualizer.utils import NPE_UPLOAD_EXTENSIONS, NPE_UPLOADS_SESSION_KEY
 
@@ -252,6 +258,219 @@ def test_window_forbidden_under_server_mode(client, make_npe_instance, app):
         f"{API}/npe/window", query_string={"instanceId": instance_id, "t": 1}
     )
     assert resp.status_code == 403
+
+
+@pytest.fixture
+def performance_trace(app, tmp_path, monkeypatch):
+    """Register an instance whose performance report holds one NPE trace.
+
+    Returns the instance id, the report's `npe_viz` folder and the app data directory
+    the cached indexes go under, both inside `tmp_path`.
+    """
+    app_data = tmp_path / "app-data"
+    monkeypatch.setitem(app.config, "APP_DATA_DIRECTORY", str(app_data))
+    report = tmp_path / "perf-run"
+    npe_viz = report / NPEQueries.NPE_FOLDER
+    npe_viz.mkdir(parents=True)
+    (npe_viz / "_ID7.npeviz.json").write_bytes(
+        orjson.dumps(_make_npe_object(n_timesteps=4))
+    )
+    instance_id = f"pytest-npe-perf-{tmp_path.name}"
+    with app.app_context():
+        db.session.add(
+            InstanceTable(
+                instance_id=instance_id,
+                active_report={},
+                performance_path=str(report),
+            )
+        )
+        db.session.commit()
+    return instance_id, npe_viz, app_data
+
+
+def _read_performance_trace_index(client, route: str, instance_id: str, **params):
+    return client.get(
+        f"{API}/npe/{route}", query_string={"instanceId": instance_id, **params}
+    )
+
+
+def test_both_index_routes_read_a_performance_report_trace_named_by_filename(
+    client, performance_trace
+):
+    instance_id, _, _ = performance_trace
+
+    summary = _read_performance_trace_index(
+        client, "summary", instance_id, filename="_ID7.npeviz.json"
+    )
+    window = _read_performance_trace_index(
+        client, "window", instance_id, filename="_ID7.npeviz.json", t=1
+    )
+
+    assert summary.status_code == 200
+    assert summary.get_json()["n_timesteps"] == 4
+    assert window.status_code == 200
+    assert window.get_json()["timestep"]["active_transfers"] == [0, 1, 2]
+
+
+def test_a_performance_report_trace_is_indexed_in_the_app_data_directory(
+    client, performance_trace
+):
+    instance_id, npe_viz, app_data = performance_trace
+    before = set(npe_viz.iterdir())
+
+    _read_performance_trace_index(
+        client, "summary", instance_id, filename="_ID7.npeviz.json"
+    )
+
+    assert set(npe_viz.iterdir()) == before
+    index_folder = app_data / CACHED_INDEX_DIRECTORY_NAME
+    assert len(list(index_folder.glob(f"*{INDEX_SUFFIX}"))) == 1
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that bind the caller",
+)
+def test_a_performance_report_trace_in_a_read_only_folder_is_indexed(
+    client, performance_trace
+):
+    instance_id, npe_viz, _ = performance_trace
+    npe_viz.chmod(0o555)
+    try:
+        response = _read_performance_trace_index(
+            client, "summary", instance_id, filename="_ID7.npeviz.json"
+        )
+    finally:
+        npe_viz.chmod(0o755)
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+@pytest.mark.parametrize("filename", ["", ".", "..", "npe_viz/.."])
+def test_the_index_routes_refuse_a_filename_that_names_no_trace(
+    client, performance_trace, route, filename
+):
+    instance_id, _, _ = performance_trace
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename=filename, t=0
+    )
+
+    assert response.status_code == 400
+
+
+def test_the_index_routes_refuse_a_filename_that_names_a_folder(
+    client, performance_trace
+):
+    instance_id, npe_viz, _ = performance_trace
+    (npe_viz / "sub").mkdir()
+
+    response = _read_performance_trace_index(
+        client, "summary", instance_id, filename="sub"
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_the_index_routes_refuse_a_link_in_npe_viz_to_a_file_elsewhere(
+    client, performance_trace, tmp_path
+):
+    instance_id, npe_viz, _ = performance_trace
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(orjson.dumps(_make_npe_object(n_timesteps=2)))
+    (npe_viz / "linked.json").symlink_to(outside)
+
+    response = _read_performance_trace_index(
+        client, "summary", instance_id, filename="linked.json"
+    )
+
+    assert response.status_code == 400
+    assert not get_index_path(str(outside)).exists()
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+@pytest.mark.parametrize(
+    "content",
+    [b'[{"name": "_ID7.npeviz.json"}]', zstd.compress(b"[1, 2]")],
+    ids=["json-array", "zst-array"],
+)
+def test_the_index_routes_answer_a_report_file_that_is_no_trace_with_422(
+    client, performance_trace, route, content
+):
+    """Such as the report's own `manifest.json`, which is a JSON array."""
+    instance_id, npe_viz, _ = performance_trace
+    name = "manifest.json" if content.startswith(b"[") else "manifest.npeviz.zst"
+    (npe_viz / name).write_bytes(content)
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename=name, t=0
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+def test_the_index_routes_refuse_a_filename_past_the_filesystems_limit(
+    client, performance_trace, route
+):
+    instance_id, _, _ = performance_trace
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename="a" * 4096, t=0
+    )
+
+    assert response.status_code == 400
+
+
+def test_the_index_routes_answer_a_missing_performance_report_trace_with_404(
+    client, performance_trace
+):
+    instance_id, _, _ = performance_trace
+
+    response = _read_performance_trace_index(
+        client, "summary", instance_id, filename="absent.json"
+    )
+
+    assert response.status_code == 404
+
+
+def test_the_index_routes_answer_a_filename_without_a_performance_report_with_404(
+    client, make_npe_instance
+):
+    instance_id = make_npe_instance(orjson.dumps(_make_npe_object(n_timesteps=2)))
+
+    response = _read_performance_trace_index(
+        client, "summary", instance_id, filename="_ID7.npeviz.json"
+    )
+
+    assert response.status_code == 404
+
+
+def test_an_uploaded_trace_is_still_indexed_beside_it(client, make_npe_instance, app):
+    instance_id = make_npe_instance(orjson.dumps(_make_npe_object(n_timesteps=2)))
+
+    client.get(f"{API}/npe/summary", query_string={"instanceId": instance_id})
+
+    with app.app_context():
+        npe_path = InstanceTable.query.filter_by(instance_id=instance_id).one().npe_path
+    assert get_index_path(npe_path).exists()
+
+
+@pytest.mark.parametrize("route", ["summary", "window"])
+def test_a_performance_report_trace_is_still_refused_under_server_mode(
+    client, performance_trace, app, route
+):
+    instance_id, _, app_data = performance_trace
+    app.config["SERVER_MODE"] = True
+
+    response = _read_performance_trace_index(
+        client, route, instance_id, filename="_ID7.npeviz.json", t=0
+    )
+
+    assert response.status_code == 403
+    assert not (app_data / CACHED_INDEX_DIRECTORY_NAME).exists()
 
 
 def _post_npe(client, instance_id: str, files: Sequence[Tuple[bytes, str]]):
