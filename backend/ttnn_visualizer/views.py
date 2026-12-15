@@ -37,7 +37,7 @@ from ttnn_visualizer.agent.failures import (
     report_dram_fallbacks,
     report_l1_peak,
 )
-from ttnn_visualizer.agent.l1_peak import ReplayTooCostlyError
+from ttnn_visualizer.agent.l1_peak import ReplayDeadlineError, ReplayTooCostlyError
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -89,6 +89,7 @@ from ttnn_visualizer.exceptions import (
     response_not_found,
     response_unprocessable_entity,
 )
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.file_uploads import (
     discard_uploaded_files,
     extract_uploaded_name,
@@ -876,9 +877,18 @@ def l1_peak_decomposition(instance: Instance):
 
     The answer, or the refusal, is kept per database file (its path, mtime, ctime,
     inode and size) and rank (`cached_l1_peak_answer`), so the replay runs once
-    however often it is asked, and again once the file is rewritten or replaced.
+    however often it is asked, and again once the file is rewritten or replaced. A
+    refusal at the deadline is not kept: it depends on how busy the machine was.
     """
     rank = _rank_query_param()
+    # Before the database opens: SQLite keeps reading the file it opened. A report
+    # not loaded, or not found, is refused by `DatabaseQueries` as on every route.
+    try:
+        source = (
+            FileSource.at(instance.profiler_path) if instance.profiler_path else None
+        )
+    except OSError:
+        source = None
     with DatabaseQueries(instance) as db:
         scope, rejected = _agent_rank_scope(db, rank)
         if scope is None:
@@ -893,6 +903,8 @@ def l1_peak_decomposition(instance: Instance):
                     refuse_unreadable_graphs=True,
                     bound_replay_work=True,
                 )
+            except ReplayDeadlineError as error:
+                return L1PeakAnswer(body=None, refusal=str(error), keep=False)
             except (
                 GraphTooLargeError,
                 NoDevicesError,
@@ -904,7 +916,11 @@ def l1_peak_decomposition(instance: Instance):
                 body=orjson.dumps(l1_peak_response(report)), refusal=None
             )
 
-        answer = cached_l1_peak_answer(str(instance.profiler_path), scope.rank, replay)
+        answer = (
+            replay()
+            if source is None
+            else cached_l1_peak_answer(source, scope.rank, replay)
+        )
     if answer.refusal is not None:
         return response_unprocessable_entity(answer.refusal)
     return Response(answer.body, mimetype="application/json")

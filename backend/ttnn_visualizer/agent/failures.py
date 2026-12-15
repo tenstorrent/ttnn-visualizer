@@ -889,16 +889,21 @@ def l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
 
 
 class L1PeakAnswer(NamedTuple):
-    """`GET /api/l1-peak`'s body, or the reason it refused, as kept between requests."""
+    """`GET /api/l1-peak`'s body, or the reason it refused, as kept between requests.
+
+    `keep` is False for an answer that depends on more than the report, such as a
+    refusal at the replay's deadline: the next request replays again."""
 
     body: Optional[bytes]
     refusal: Optional[str]
+    keep: bool = True
 
 
 # `GET /api/l1-peak` replays every captured graph inside the request, so its answer is
-# kept per database file (its `FileSource`: path, mtime, ctime, inode and size) and rank: a reload, another tab or another user of the
-# same report pays for the replay once. A refusal is kept too, since reaching it can
-# cost as much as an answer. Bounded by entries and bytes. #2460
+# kept per database file (its `FileSource`: path, mtime, ctime, inode and size) and
+# rank: a reload, another tab or another user of the same report pays for the replay
+# once. A refusal is kept too, since reaching it can cost as much as an answer, unless
+# it depends on how busy the machine was. Bounded by entries and bytes. #2460
 _L1_PEAK_ANSWER_CACHE_SIZE = 8
 _L1_PEAK_ANSWER_CACHE_BYTES = 64 * 1024 * 1024
 _l1_peak_answers: "OrderedDict[Hashable, L1PeakAnswer]" = OrderedDict()
@@ -909,21 +914,34 @@ def _answer_size(answer: L1PeakAnswer) -> int:
     return len(answer.body or b"") + len(answer.refusal or "")
 
 
+def _still_source(source: FileSource) -> bool:
+    try:
+        return FileSource.at(source.path) == source
+    except OSError:
+        return False
+
+
 def cached_l1_peak_answer(
-    database_path: str, rank: Optional[int], build: Callable[[], L1PeakAnswer]
+    source: FileSource, rank: Optional[int], build: Callable[[], L1PeakAnswer]
 ) -> L1PeakAnswer:
-    """`build`'s answer for this database file as it now stands, built once per
-    file source and rank: a file rewritten or replaced, even keeping its size and
-    mtime, is built again. Two requests that miss together both build: the cache
-    never holds a request waiting on another's replay."""
-    key = (FileSource.at(database_path), rank)
+    """`build`'s answer for the database file `source` names, built once per file
+    source and rank: a file rewritten or replaced, even keeping its size and mtime, is
+    built again. Take `source` before opening the file, since SQLite keeps reading the
+    file it opened: an answer is kept only if the file still is `source` once built.
+    Two requests that miss together both build: the cache never holds a request
+    waiting on another's replay."""
+    key = (source, rank)
     with _l1_peak_answers_lock:
         cached = _l1_peak_answers.get(key)
         if cached is not None:
             _l1_peak_answers.move_to_end(key)
             return cached
     answer = build()
-    if _answer_size(answer) > _L1_PEAK_ANSWER_CACHE_BYTES:
+    if (
+        not answer.keep
+        or _answer_size(answer) > _L1_PEAK_ANSWER_CACHE_BYTES
+        or not _still_source(source)
+    ):
         return answer
     with _l1_peak_answers_lock:
         _l1_peak_answers[key] = answer

@@ -585,9 +585,14 @@ class ReplayTooCostlyError(ValueError):
     Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
     can leave instants within rounding of each other, and each such tie is summed
     afresh. A non-finite total is compared exactly, so never ties. The main pass is
-    linear, but in graphs that may run to 2^30 characters each, so it is bounded by
-    time alone. #2460
+    linear, but over graphs that may run to 2^30 characters together, so it is bounded
+    by time alone (`ReplayDeadlineError`). #2460
     """
+
+
+class ReplayDeadlineError(ReplayTooCostlyError):
+    """The bounded replay ran past its deadline: unlike the other refusals, an answer
+    to how busy the machine was, not to the report alone. #2460"""
 
 
 # Work is counted in units of one resident summed afresh, about 0.1 µs. Pinning an
@@ -631,7 +636,7 @@ class _WorkBudget:
     def tick(self, operation_id: int) -> None:
         """Refuse once the bounded replay has run past its deadline."""
         if self._bounded and _clock() > self._deadline:
-            raise ReplayTooCostlyError(
+            raise ReplayDeadlineError(
                 f"replaying L1 up to operation {operation_id} would take longer than "
                 f"a request may: its captured graphs take more than "
                 f"{_REPLAY_DEADLINE_SECONDS:g} s to replay"
@@ -1011,6 +1016,7 @@ __all__ = [
     "Decomposition",
     "L1PeakResult",
     "Precision",
+    "ReplayDeadlineError",
     "ReplayTooCostlyError",
     "Resident",
     "ResidentKind",

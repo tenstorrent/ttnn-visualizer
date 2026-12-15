@@ -15,12 +15,14 @@ unreadable graph, the rank, the graph guard and the answer kept between requests
 import json
 import os
 import sqlite3
+import time
 from http import HTTPStatus
 from typing import Dict, List
 
 import pytest
 from ttnn_visualizer.agent import failures
 from ttnn_visualizer.agent.operations import rank_scope
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.views.test_operation_summaries import (
@@ -165,6 +167,14 @@ def test_a_refusal_is_kept_too(client, make_report, monkeypatch):
     assert len(replays) == 1
 
 
+def _kept(path, rank, build):
+    return failures.cached_l1_peak_answer(FileSource.at(path), rank, build)
+
+
+def _answer(body: bytes):
+    return lambda: failures.L1PeakAnswer(body=body, refusal=None)
+
+
 def test_a_changed_database_is_replayed_again(tmp_path):
     database = tmp_path / "db.sqlite"
     database.write_bytes(b"first")
@@ -178,13 +188,13 @@ def test_a_changed_database_is_replayed_again(tmp_path):
     def build():
         return next(answers)
 
-    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
-    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
+    assert _kept(database, None, build).body == b"1"
+    assert _kept(database, None, build).body == b"1"
     database.write_bytes(b"second run")
     stat = database.stat()
     os.utime(database, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
 
-    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"2"
+    assert _kept(database, None, build).body == b"2"
 
 
 @pytest.mark.parametrize("in_place", [True, False], ids=["rewritten", "replaced"])
@@ -204,7 +214,8 @@ def test_a_database_swapped_keeping_its_size_and_mtime_is_replayed_again(
     def build():
         return next(answers)
 
-    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"1"
+    assert _kept(database, None, build).body == b"1"
+    kept_ctime = database.stat().st_ctime_ns
     if in_place:
         database.write_bytes(b"other")
     else:
@@ -212,9 +223,16 @@ def test_a_database_swapped_keeping_its_size_and_mtime_is_replayed_again(
         copy.write_bytes(b"other")
         os.replace(copy, database)
     os.utime(database, ns=(kept_mtime, kept_mtime))
+    # Written in place, only ctime tells the two apart, and a kernel may stamp it only
+    # once a tick: wait for it to move on.
+    deadline = time.monotonic() + 2
+    while database.stat().st_ctime_ns == kept_ctime and time.monotonic() < deadline:
+        time.sleep(0.001)
+        os.utime(database, ns=(kept_mtime, kept_mtime))
     assert database.stat().st_mtime_ns == kept_mtime
+    assert database.stat().st_ctime_ns != kept_ctime
 
-    assert failures.cached_l1_peak_answer(str(database), None, build).body == b"2"
+    assert _kept(database, None, build).body == b"2"
 
 
 def test_each_rank_keeps_its_own_answer(tmp_path):
@@ -224,13 +242,11 @@ def test_each_rank_keeps_its_own_answer(tmp_path):
     def answer(body: bytes):
         return lambda: failures.L1PeakAnswer(body=body, refusal=None)
 
-    failures.cached_l1_peak_answer(str(database), 0, answer(b"rank 0"))
-    kept = failures.cached_l1_peak_answer(str(database), 1, answer(b"rank 1"))
+    _kept(database, 0, answer(b"rank 0"))
+    kept = _kept(database, 1, answer(b"rank 1"))
 
     assert kept.body == b"rank 1"
-    assert failures.cached_l1_peak_answer(str(database), 0, answer(b"x")).body == (
-        b"rank 0"
-    )
+    assert _kept(database, 0, answer(b"x")).body == (b"rank 0")
 
 
 def test_the_kept_answers_are_bounded(tmp_path, monkeypatch):
@@ -240,18 +256,72 @@ def test_the_kept_answers_are_bounded(tmp_path, monkeypatch):
         database = tmp_path / f"db{index}.sqlite"
         database.write_bytes(b"report")
         paths.append(str(database))
-        failures.cached_l1_peak_answer(
-            paths[-1], None, lambda: failures.L1PeakAnswer(b"body", None)
-        )
+        _kept(paths[-1], None, lambda: failures.L1PeakAnswer(b"body", None))
 
     assert len(failures._l1_peak_answers) == 2
     rebuilt = []
-    failures.cached_l1_peak_answer(
+    _kept(
         paths[0],
         None,
         lambda: rebuilt.append(1) or failures.L1PeakAnswer(b"body", None),
     )
     assert rebuilt == [1]
+
+
+def test_a_database_replaced_while_it_replays_keeps_no_answer(tmp_path):
+    # SQLite reads the file it opened, so the answer is the old file's.
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"old")
+    source = FileSource.at(database)
+
+    def build():
+        replacement = tmp_path / "new.sqlite"
+        replacement.write_bytes(b"new")
+        os.replace(replacement, database)
+        return failures.L1PeakAnswer(body=b"old answer", refusal=None)
+
+    assert failures.cached_l1_peak_answer(source, None, build).body == b"old answer"
+    assert not failures._l1_peak_answers
+    assert _kept(database, None, _answer(b"new answer")).body == b"new answer"
+
+
+def test_an_answer_past_the_byte_bound_is_not_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(failures, "_L1_PEAK_ANSWER_CACHE_BYTES", 10)
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"report")
+    _kept(database, 0, _answer(b"kept"))
+
+    _kept(database, 1, _answer(b"x" * 11))
+    _kept(database, 2, lambda: failures.L1PeakAnswer(body=None, refusal="y" * 11))
+
+    # Nor does it push out the answers already kept.
+    assert [key[1] for key in failures._l1_peak_answers] == [0]
+
+
+def test_the_kept_answers_stay_within_the_byte_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(failures, "_L1_PEAK_ANSWER_CACHE_BYTES", 10)
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"report")
+
+    for rank in range(3):
+        _kept(database, rank, _answer(b"x" * 4))
+
+    assert [key[1] for key in failures._l1_peak_answers] == [1, 2]
+    _kept(database, 3, lambda: failures.L1PeakAnswer(body=b"", refusal="y" * 4))
+    assert [key[1] for key in failures._l1_peak_answers] == [2, 3]
+
+
+def test_a_kept_answer_asked_for_again_is_evicted_last(tmp_path, monkeypatch):
+    monkeypatch.setattr(failures, "_L1_PEAK_ANSWER_CACHE_SIZE", 2)
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"report")
+
+    _kept(database, 0, _answer(b"0"))
+    _kept(database, 1, _answer(b"1"))
+    _kept(database, 0, _answer(b"rebuilt"))
+    _kept(database, 2, _answer(b"2"))
+
+    assert [key[1] for key in failures._l1_peak_answers] == [0, 2]
 
 
 def test_every_operation_is_listed_by_id_without_its_residents(client, make_report):
@@ -579,3 +649,25 @@ def test_a_replay_past_its_deadline_is_unprocessable(client, make_report, monkey
 
     assert response.status_code == 422
     assert "more than 10 s" in response.get_json()["error"]
+
+
+def test_a_refusal_at_the_deadline_is_not_kept(client, make_report, monkeypatch):
+    # The deadline depends on how busy the machine was, not on the report alone.
+    readings = iter([0.0, 11.0])
+    monkeypatch.setattr(
+        "ttnn_visualizer.agent.l1_peak._clock", lambda: next(readings, 0.0)
+    )
+    instance_id = make_report(
+        _device()
+        + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (1, '{_graph([_l1_allocate(1000, 3)])}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    refused = _get(client, instance_id)
+    answered = _get(client, instance_id)
+    kept = _get(client, instance_id)
+
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert answered.status_code == kept.status_code == HTTPStatus.OK
+    assert kept.get_json() == answered.get_json()
