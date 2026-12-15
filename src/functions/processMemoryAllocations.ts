@@ -275,12 +275,16 @@ export function processMemoryAllocations(
     return { peakMemoryLoad, memoryAllocationList, cbPressureByOpId, cbFanout };
 }
 
+const isNodeObject = (node: unknown): node is Node => typeof node === 'object' && node !== null && !Array.isArray(node);
+
 export const processInputsOutputs = (graph: Node[]): DeviceOperationNode[] => {
     if (!Array.isArray(graph)) {
         return [];
     }
     const operations: DeviceOperationNode[] = [];
-    const nodeByNodeId = new Map<number, Node>(graph.map((op) => [op.id, { ...op }]));
+    // A captured graph is the report's own JSON: skip any entry that is not a node object,
+    // as the backend's operation summaries do, rather than throw on it. #2460
+    const nodeByNodeId = new Map<number, Node>(graph.filter(isNodeObject).map((op) => [op.id, { ...op }]));
 
     const connected = (node: Node): Node[] =>
         (node.connections ?? []).map((id) => nodeByNodeId.get(id)).filter((n): n is Node => Boolean(n));

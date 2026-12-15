@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildDeviceOperationSubgraph,
+    buildDeviceOperationSubgraphFromDetail,
     countDeviceOperations,
     getDeviceNodeId,
 } from '../src/components/operation-graph/opGraphDeviceSubgraph';
@@ -295,6 +296,31 @@ describe('buildDeviceOperationSubgraph', () => {
             expect(subgraph?.entryFallbackNodeId).toBe(nodeId(1));
             // Two sinks: anything but the boundary would invent a connection.
             expect(subgraph?.exitFallbackNodeId).toBeNull();
+        });
+    });
+
+    describe('from a fetched detail', () => {
+        it('skips a captured graph entry that is not a node rather than throw', () => {
+            const rawFrame = (id: number, name: string, end: number) => ({
+                id,
+                node_type: NodeType.function_start,
+                params: { name },
+                connections: [end],
+                input_tensors: [],
+            });
+            const graph = [
+                null,
+                rawFrame(1, 'AlphaDeviceOperation', 2),
+                { id: 2, node_type: NodeType.function_end, params: {}, connections: [3] },
+                7,
+                'node',
+                [1],
+                { ...tensor(3), connections: [] },
+            ] as unknown as Node[];
+
+            const subgraph = buildDeviceOperationSubgraphFromDetail({ id: OPERATION_ID, device_operations: graph });
+
+            expect(subgraph?.nodes.map((node) => node.id)).toEqual([nodeId(1)]);
         });
     });
 });
