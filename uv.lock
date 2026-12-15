@@ -3330,17 +3330,19 @@ wheels = [
 
 [[package]]
 name = "tt-perf-report"
-version = "1.5.0"
+version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pandas" },
+    { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/88/8db19b4b8e4e0732276cfed55654b22fe5ec42a133ba024815eb4230b936/tt_perf_report-1.5.0.tar.gz", hash = "sha256:ee5912e09a3d63e2ca1f89e75ef36c3f862061d811431ffaf76d06b50dc3c2f3", size = 104249, upload-time = "2026-10-28T16:01:07.199Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8a/ae/1f4b26d4529d2a0cb3fe5aa79e39eae81368b35b9d17afcac24807116a43/tt_perf_report-1.6.0.tar.gz", hash = "sha256:ce120ad8e5bf696e971f204ee6b80a5c7a865ed7270fb01e74a47d4fae313691", size = 108267, upload-time = "2026-12-14T21:17:33.458Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1b/21/8c96117c362f700d11e02d577c9019054e74e7456093ec9b887500bb4e23/tt_perf_report-1.5.0-py3-none-any.whl", hash = "sha256:3ffd2c33a9f3ec3dd0cee3e9400ce0af4a7ac3307bac0aea8c5718c320559e41", size = 63763, upload-time = "2026-10-28T16:01:05.846Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/f3/ae192229415ecd0a1e6f88a4928a539f7c0a58f4156a56794280ded8c868/tt_perf_report-1.6.0-py3-none-any.whl", hash = "sha256:63a95da3dc9330cc6c29a32f92459aa8f05f18589c5377e231b28497f320333d", size = 64791, upload-time = "2026-12-14T21:17:32.281Z" },
 ]
 
 [[package]]
@@ -3400,7 +3402,7 @@ requires-dist = [
     { name = "pydantic-core", specifier = "==2.41.5" },
     { name = "python-dotenv", specifier = "==1.2.2" },
     { name = "pyyaml", specifier = ">=6.0.0,<7.0" },
-    { name = "tt-perf-report", specifier = "==1.5.0" },
+    { name = "tt-perf-report", specifier = "==1.6.0" },
     { name = "zstd", specifier = ">=1.5.7.2,<2.0" },
 ]
 

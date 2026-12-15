@@ -6,15 +6,18 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AxiosError, HttpStatusCode } from 'axios';
 import { getDefaultStore, useSetAtom } from 'jotai';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestProviders } from './helpers/TestProviders';
 import { minimalValidNpeData } from './helpers/npeFixtures';
-import { activeNpeOpTraceAtom } from '../src/store/app';
+import { activeNpeOpTraceAtom, activePerformanceReportAtom } from '../src/store/app';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { ReportKind, ReportLoadFailureReason, ReportSource } from '../src/definitions/EventLogEvent';
-import { NPEValidationError } from '../src/definitions/NPEData';
+import { NPEValidationError, NpeTraceOrigin } from '../src/definitions/NPEData';
 
 interface MockNpeWindowedViewProps {
+    fileName: string | null;
+    origin: NpeTraceOrigin;
     loadAttempt: {
         id: number | null;
         complete: (attemptId: number) => void;
@@ -40,6 +43,7 @@ const h = vi.hoisted(() => ({
     params: {} as { filepath?: string },
     useNpeArgs: [] as (string | null)[],
     windowedProps: null as MockNpeWindowedViewProps | null,
+    windowedMounts: 0,
 }));
 
 const { mockUseNpe, mockUseNPETimelineFile, recordReportLoaded, recordReportLoadFailed } = vi.hoisted(() => ({
@@ -73,8 +77,11 @@ vi.mock('../src/hooks/useAPI', async () => {
     };
 });
 vi.mock('../src/components/npe/NpeWindowedView', () => ({
-    default: (props: NonNullable<typeof h.windowedProps>) => {
+    default: function MockNpeWindowedView(props: NonNullable<typeof h.windowedProps>) {
         h.windowedProps = props;
+        useEffect(() => {
+            h.windowedMounts += 1;
+        }, []);
         return <div data-testid={TEST_IDS.NPE_WINDOWED_VIEW} />;
     },
 }));
@@ -154,6 +161,7 @@ beforeEach(() => {
     h.params = {};
     h.useNpeArgs = [];
     h.windowedProps = null;
+    h.windowedMounts = 0;
     mockUseNpe.mockReturnValue(settledNpe);
     mockUseNPETimelineFile.mockReturnValue(idleTimeline);
 });
@@ -183,8 +191,62 @@ describe('NPE route windowed-view gate', () => {
         expect(lastUseNpeArg()).toBe('trace.json');
     });
 
-    it('keeps the whole-file path when viewing a saved report by filepath', () => {
+    it('mounts the windowed view for a performance report trace named by filepath (#2461)', () => {
         h.serverMode = false;
+        h.params = { filepath: '_ID7.npeviz.zst' };
+        renderRoute(null);
+
+        expect(screen.getByTestId(TEST_IDS.NPE_WINDOWED_VIEW)).toBeInTheDocument();
+        expect(h.windowedProps).toMatchObject({
+            fileName: '_ID7.npeviz.zst',
+            origin: NpeTraceOrigin.PERFORMANCE_REPORT,
+        });
+        // Neither whole-file fetch runs: past V8's string limit it could not parse.
+        expect(mockUseNPETimelineFile).toHaveBeenLastCalledWith(undefined);
+        expect(lastUseNpeArg()).toBeNull();
+        expect(screen.queryByTestId(TEST_IDS.NPE_VIEW)).toBeNull();
+    });
+
+    it('prefers the trace in the URL over an uploaded report', () => {
+        h.serverMode = false;
+        h.params = { filepath: '_ID7.npeviz.zst' };
+        renderRoute('trace.json');
+
+        expect(h.windowedProps).toMatchObject({
+            fileName: '_ID7.npeviz.zst',
+            origin: NpeTraceOrigin.PERFORMANCE_REPORT,
+        });
+    });
+
+    it('remounts the windowed view when another performance report holds a trace of the same name', () => {
+        h.serverMode = false;
+        h.params = { filepath: '_ID7.npeviz.zst' };
+        const SwitchReport = () => {
+            const setReport = useSetAtom(activePerformanceReportAtom);
+            return <button onClick={() => setReport({ path: 'run-b', reportName: 'run-b' })}>switch-report</button>;
+        };
+        render(
+            <TestProviders initialAtomValues={[[activePerformanceReportAtom, { path: 'run-a', reportName: 'run-a' }]]}>
+                <NPE />
+                <SwitchReport />
+            </TestProviders>,
+        );
+        expect(h.windowedMounts).toBe(1);
+
+        fireEvent.click(screen.getByText('switch-report'));
+
+        expect(h.windowedMounts).toBe(2);
+    });
+
+    it('reads an upload through the windowed view as an upload', () => {
+        h.serverMode = false;
+        renderRoute('trace.json');
+
+        expect(h.windowedProps).toMatchObject({ fileName: 'trace.json', origin: NpeTraceOrigin.UPLOAD });
+    });
+
+    it('keeps the whole-file timeline for a filepath under SERVER_MODE (hosted)', () => {
+        h.serverMode = true;
         h.params = { filepath: 'saved-report.json' };
         mockUseNPETimelineFile.mockReturnValue({
             data: minimalValidNpeData,
@@ -194,6 +256,7 @@ describe('NPE route windowed-view gate', () => {
         renderRoute('trace.json');
 
         expect(screen.queryByTestId(TEST_IDS.NPE_WINDOWED_VIEW)).toBeNull();
+        expect(mockUseNPETimelineFile).toHaveBeenLastCalledWith('saved-report.json');
         expect(lastUseNpeArg()).toBeNull();
         expect(screen.getByTestId(TEST_IDS.NPE_VIEW)).toBeInTheDocument();
     });
