@@ -1695,6 +1695,14 @@ def test_the_cli_hands_gunicorn_a_bracketed_ipv6_host(monkeypatch):
     assert config.GUNICORN_BIND == "[0:0::1]:8000"
 
 
+def test_server_mode_hands_gunicorn_a_bracketed_ipv6_wildcard(monkeypatch):
+    # Server mode keeps a wide HOST, and gunicorn can't parse ``:::8000`` unbracketed.
+    config = _cli_config(monkeypatch, host="::", server=True)
+
+    assert config.SERVER_MODE is True
+    assert config.GUNICORN_BIND == "[::]:8000"
+
+
 def test_an_explicit_host_without_server_still_binds_loopback(monkeypatch):
     # ``--host`` alone leaves ``SERVER_MODE`` off, so it must not open local mode to
     # the network the way ``--server --host`` legitimately does.
