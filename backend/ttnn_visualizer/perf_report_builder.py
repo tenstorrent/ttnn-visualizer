@@ -435,13 +435,7 @@ def _build_once_across_workers(
     if builds_inline(source):
         with _cross_worker_lock(directory, key):
             # Another worker may have stored it while this one waited for the lock.
-            frame = read_entry(directory, key)
-            if frame is not None:
-                return ReportFrame(frame, key)
-            report_json, healthy = build_inline()
-            if healthy:
-                return ReportFrame(write_entry(directory, key, report_json), key)
-            return ReportFrame(compress_report(report_json), None)
+            return _stored_or_built(directory, key, build_inline)
 
     # A worker holds a slot only with the lock, and the lock only while it builds:
     # it waits for each holding neither, so waiting on another key's build in the
@@ -472,6 +466,18 @@ def _build_once_across_workers(
             raise _PrebuildYielded("this worker's build slot is busy")
         with slots:
             pass
+
+
+def _stored_or_built(directory: Path, key: str, build: InlineBuild) -> ReportFrame:
+    """`key`'s stored report, or one `build` makes now: stored if healthy, else
+    returned with no key and never stored. For a build in the worker or a child."""
+    frame = read_entry(directory, key)
+    if frame is not None:
+        return ReportFrame(frame, key)
+    report_json, healthy = build()
+    if healthy:
+        return ReportFrame(write_entry(directory, key, report_json), key)
+    return ReportFrame(compress_report(report_json), None)
 
 
 def _build_sharing_failure(
@@ -766,8 +772,9 @@ def _child_report(source: FileSource, workspace: Path, returncode: int) -> Repor
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
     frame = (workspace / _FRAME_FILE_NAME).read_bytes()
-    # Not always the key asked for: a range the CSV ignores is under the one all share.
-    return ReportFrame(frame, result["key"] if result["healthy"] else None)
+    # Not always the key asked for: a range the CSV ignores is under the one all
+    # share, and a degraded report, never stored, has none.
+    return ReportFrame(frame, result["key"])
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:
@@ -889,24 +896,20 @@ def _build(args: argparse.Namespace) -> int:
             # As the worker checks a range once it holds `record`, so both answer
             # alike and a range the CSV ignores is stored under the key all share.
             options = range_checked_against(record, options)
-        key = entry_key(source, options)
-        # A worker without `record` keyed the range as asked, so the shared key may
-        # hold this report already.
-        frame = read_entry(args.cache_directory, key) if key != args.key else None
-        healthy = True
-        if frame is None:
-            report_json, healthy = build_report_json(source, options)
-            if healthy:
-                frame = write_entry(args.cache_directory, key, report_json)
-            else:
-                frame = compress_report(report_json)
+        # Its worker looked under the key it asked for; a worker without `record`
+        # asks for the range as named, so the shared key may hold the report already.
+        report = _stored_or_built(
+            args.cache_directory,
+            entry_key(source, options),
+            lambda: build_report_json(source, options),
+        )
     except InvalidSignpostRange as error:
         result = {"outcome": _Outcome.INVALID_SIGNPOST_RANGE, "message": str(error)}
     except DataFormatError as error:
         result = {"outcome": _Outcome.DATA_FORMAT, "message": str(error)}
     else:
-        (args.workspace / _FRAME_FILE_NAME).write_bytes(frame)
-        result = {"outcome": _Outcome.OK, "healthy": healthy, "key": key}
+        (args.workspace / _FRAME_FILE_NAME).write_bytes(report.frame)
+        result = {"outcome": _Outcome.OK, "key": report.key}
 
     (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
     return 0

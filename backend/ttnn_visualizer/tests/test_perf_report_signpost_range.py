@@ -257,6 +257,10 @@ ROWS_PER_CHUNK = 8_192
 CHUNKED_ROW_COUNT = 12_000
 
 
+# Every column the read answers from typed apart at once.
+ALL_ODD = {"odd_host_time": "oops", "odd_device_id": "host", "numeric_names": True}
+
+
 def _wide_csv(odd_host_time=None, odd_device_id=None, numeric_names=False):
     """Eight devices' rows, with an odd value past the first chunk if asked for, or
     only numeric names there: one blank, and the end signpost named by its row."""
@@ -293,6 +297,7 @@ def _wide_csv(odd_host_time=None, odd_device_id=None, numeric_names=False):
         ({"odd_device_id": "host"}, {"START", "END"}, 8),
         # Text too, as the first chunk's "x" keeps it: the end is "11990", not 11990.0.
         ({"numeric_names": True}, {"START", "11990"}, 8),
+        (ALL_ODD, {"START", "11990"}, 8),
     ],
 )
 def test_a_chunked_parse_types_each_column_as_the_whole_file_does(
@@ -336,24 +341,27 @@ def test_the_wide_csv_spans_chunks_that_type_its_odd_column_apart(odd, column):
         ({"odd_host_time": "oops"}, ["HOST START TS"]),
         ({"odd_device_id": "host"}, ["DEVICE ID"]),
         ({"numeric_names": True}, ["OP CODE"]),
+        (ALL_ODD, ["OP CODE", "HOST START TS", "DEVICE ID"]),
     ],
 )
-def test_only_a_column_typed_apart_is_read_again_and_in_chunks(odd, read_again):
-    """A whole-file re-read brought back the peak `low_memory` is there to avoid."""
+def test_only_the_columns_typed_apart_are_read_again_in_one_chunked_pass(
+    odd, read_again
+):
+    """A whole-file re-read brought back the peak `low_memory` is there to avoid, and
+    a pass per column made three of them."""
     raw = _wide_csv(**odd)
     header = raw.split("\n", 1)[0].split(",")
 
     with mock.patch.object(pd, "read_csv", wraps=pd.read_csv) as read:
         resolve_signposts(StringIO(raw), low_memory=True)
 
-    calls = read.call_args_list
-    assert [call.kwargs["low_memory"] for call in calls] == [True] * (
-        1 + len(read_again)
-    )
-    assert [
-        [name for name in header if call.kwargs["usecols"](name)] for call in calls[1:]
-    ] == [[name] for name in read_again]
-    assert all(call.kwargs["dtype"] is str for call in calls[1:])
+    first, *again = read.call_args_list
+    assert first.kwargs["low_memory"] is True
+    assert len(again) == (1 if read_again else 0)
+    for call in again:
+        assert call.kwargs["low_memory"] is True
+        assert call.kwargs["dtype"] is str
+        assert [name for name in header if call.kwargs["usecols"](name)] == read_again
 
 
 class TestSignpostListing:

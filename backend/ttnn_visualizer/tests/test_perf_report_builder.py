@@ -284,6 +284,31 @@ class TestBuiltInAChild:
         # Storing it again would have swapped in a new file.
         assert entry.stat().st_ino == stored
 
+    @pytest.mark.parametrize(
+        "worker_holds_signposts", [True, False], ids=["held", "not held"]
+    )
+    def test_a_damaged_shared_entry_is_rebuilt_under_the_shared_key(
+        self, app, client, tmp_path, children_only, worker_holds_signposts
+    ):
+        """Whether the worker or its child found the damaged frame, the rebuild goes
+        to the key all ignored ranges share, and nothing under either name's own."""
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+        [first] = _ranged(client, instance_id, "x0")
+        [entry] = _entries(_cache_directory(app))
+        entry.write_bytes(b"not a zstd frame")
+
+        if not worker_holds_signposts:
+            perf_report_builder.clear_child_signposts()
+        [second] = _ranged(client, instance_id, "x1")
+
+        assert second.status_code == 200
+        assert second.get_json() == first.get_json()
+        assert _entries(_cache_directory(app)) == [entry]
+        assert zstd.uncompress(entry.read_bytes()) == second.data
+        # Then the rebuild's child, after the one that found the damage if any.
+        assert len(children_only) == (2 if worker_holds_signposts else 3)
+
     def test_a_name_kept_at_two_positions_still_bounds_both_ends(
         self, app, client, tmp_path, children_only
     ):
@@ -308,7 +333,8 @@ class TestBuiltInAChild:
     def test_a_csv_with_too_many_names_to_keep_leaves_each_range_to_a_child(
         self, app, client, tmp_path, children_only
     ):
-        """No record to check against, so the build refuses it, as before #2620."""
+        """No record to check against, so the build refuses it, as before #2620
+        (#2695 tracks refusing it first)."""
         rows = smoke_rows()
         named = [
             signpost(f"S{index}", rows[0])
@@ -633,7 +659,7 @@ class TestChildMain:
         status, _, workspace = self._main(tmp_path, options, source)
 
         assert status == 0
-        assert _result(workspace) == {"outcome": "ok", "healthy": True, "key": shared}
+        assert _result(workspace) == {"outcome": "ok", "key": shared}
         assert (workspace / "report.json.zst").read_bytes() == stored
 
     def test_the_child_refuses_a_range_from_the_signposts_it_hands_on(
@@ -656,15 +682,45 @@ class TestChildMain:
         assert "no signpost named 'NO_SUCH'" in result["message"]
         assert _entries(directory) == []
 
-    def test_a_degraded_build_is_returned_but_never_stored(self, tmp_path, built):
+    def test_the_child_refuses_a_range_on_a_csv_it_cannot_read_without_building(
+        self, tmp_path, monkeypatch
+    ):
+        """With the reason its worker will give from the record afterwards."""
+        source = FileSource.at(write_unterminated_ops_perf(tmp_path / "unterminated"))
+        options = OpsPerformanceReportQueries._report_options(start_signpost="A")
+        monkeypatch.setattr(
+            "ttnn_visualizer.csv_queries.build_report_json", _never_built
+        )
+
+        status, directory, workspace = self._main(tmp_path, options, source)
+
+        result = _result(workspace)
+        assert status == 0
+        assert result["outcome"] == "data_format"
+        assert "could not read the report's signposts" in result["message"]
+        assert _entries(directory) == []
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            LINKED_VIEW_OPTIONS,
+            OpsPerformanceReportQueries._report_options(start_signpost="x0"),
+        ],
+        ids=["whole", "a range the csv ignores"],
+    )
+    def test_a_degraded_build_is_returned_but_never_stored(
+        self, tmp_path, built, options
+    ):
+        """Under the key it was asked for or the one a range moves to."""
         built(False)
-        status, directory, workspace = self._main(tmp_path)
+        source = _source(tmp_path)
+        status, directory, workspace = self._main(tmp_path, options, source)
 
         assert status == 0
         assert _entries(directory) == []
-        assert zstd.uncompress((workspace / "report.json.zst").read_bytes()) == (
-            b'{"report":[]}'
-        )
+        report = perf_report_builder._child_report(source, workspace, status)
+        assert report.key is None
+        assert zstd.uncompress(report.frame) == b'{"report":[]}'
 
 
 def test_an_abandoned_workspace_is_removed_and_a_live_one_kept(tmp_path):
@@ -741,60 +797,72 @@ def test_a_workspace_is_made_elsewhere_on_a_nearly_full_disk(tmp_path, monkeypat
         shutil.rmtree(elsewhere, ignore_errors=True)
 
 
+def _handed_on(record, tracing_mode=False):
+    """What a child writes to `signposts.json`."""
+    return orjson.dumps({"tracing_mode": tracing_mode, "record": record})
+
+
 @pytest.mark.parametrize(
     "handed_on",
     [
-        None,
-        b"not json",
-        orjson.dumps({"tracing_mode": False}),
-        orjson.dumps({"record": {}}),
-        orjson.dumps({"tracing_mode": "false", "record": {}}),
-        orjson.dumps({"tracing_mode": False, "record": []}),
-        orjson.dumps({"tracing_mode": False, "record": {"error": 1}}),
-        orjson.dumps({"tracing_mode": False, "record": {"positions_by_name": {}}}),
-        orjson.dumps(
-            {
-                "tracing_mode": False,
-                "record": {"positions_by_name": {"A": []}, "sorted_by_host_time": True},
-            }
+        pytest.param(None, id="no file"),
+        pytest.param(b"not json", id="not json"),
+        pytest.param(orjson.dumps({"tracing_mode": False}), id="no record"),
+        pytest.param(orjson.dumps({"record": {}}), id="no tracing mode"),
+        pytest.param(_handed_on({}, "false"), id="tracing mode not a bool"),
+        pytest.param(_handed_on([]), id="record not an object"),
+        pytest.param(_handed_on({"error": 1}), id="error not text"),
+        pytest.param(_handed_on({"positions_by_name": {}}), id="no order"),
+        pytest.param(
+            _handed_on({"positions_by_name": {"A": []}, "sorted_by_host_time": True}),
+            id="a name with no position",
         ),
-        orjson.dumps(
-            {
-                "tracing_mode": False,
-                "record": {
-                    "positions_by_name": {"A": ["0"]},
+        pytest.param(
+            _handed_on(
+                {"positions_by_name": {"A": ["0"]}, "sorted_by_host_time": True}
+            ),
+            id="a position not a number",
+        ),
+        pytest.param(
+            _handed_on(
+                {"positions_by_name": {"A": [True]}, "sorted_by_host_time": True}
+            ),
+            id="a position that is a bool",
+        ),
+        pytest.param(
+            _handed_on(
+                {
+                    "error": "EOF inside string",
+                    "positions_by_name": {"A": [0]},
                     "sorted_by_host_time": True,
-                },
-            }
+                }
+            ),
+            id="an error beside names",
         ),
-    ],
-    ids=[
-        "no file",
-        "not json",
-        "no record",
-        "no tracing mode",
-        "tracing mode not a bool",
-        "record not an object",
-        "error not text",
-        "no order",
-        "a name with no position",
-        "a position not a number",
     ],
 )
-def test_signposts_a_child_could_not_hand_on_are_not_kept(tmp_path, handed_on):
-    """No file is what a child whose CSV changed leaves, and the build's 422 follows.
-    A record no range can be checked against, kept, would fail every one with a 500
-    until evicted."""
+def test_signposts_a_child_could_not_hand_on_are_not_kept(tmp_path, handed_on, caplog):
+    """No file is what a child whose CSV changed leaves, and the build's 422 follows,
+    so it's not worth a warning. A record no range can be checked against, kept, would
+    fail every one with a 500 until evicted."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     if handed_on is not None:
         (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).write_bytes(handed_on)
     source = _source(tmp_path)
 
-    perf_report_builder._keep_child_signposts(source, workspace)
+    with caplog.at_level(logging.WARNING, logger=perf_report_builder.__name__):
+        perf_report_builder._keep_child_signposts(source, workspace)
 
     assert perf_report_builder.child_signposts(source, False) is None
     assert perf_report_builder.child_signposts(source, True) is None
+    warned = [
+        record
+        for record in caplog.records
+        if record.name == perf_report_builder.__name__
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warned) == (0 if handed_on is None else 1)
 
 
 @pytest.mark.parametrize(
@@ -810,7 +878,7 @@ def test_each_kind_of_record_a_child_hands_on_is_kept_as_written(tmp_path, recor
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).write_bytes(
-        orjson.dumps({"tracing_mode": True, "record": record})
+        _handed_on(record, tracing_mode=True)
     )
     source = _source(tmp_path)
 
@@ -1813,7 +1881,7 @@ def _date_failure(directory, key, failed_ns):
 
 def _write_ok_result(workspace, key):
     """A healthy child's result: its report stored under `key`."""
-    result = {"outcome": "ok", "healthy": True, "key": key}
+    result = {"outcome": "ok", "key": key}
     (workspace / "result.json").write_bytes(orjson.dumps(result))
 
 

@@ -2941,8 +2941,8 @@ def resolve_signposts(
     A chunk can type a column apart from the rest, though -- one non-numeric host
     time leaves ints and strings that cannot be sorted together, and a chunk of
     numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
-    read that way is read again as text, still in chunks: the text a whole-file
-    parse keeps for a column it cannot type.
+    read that way is read again as text, in one more chunked pass for all of them:
+    the text a whole-file parse keeps for a column it cannot type.
     """
     wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
 
@@ -2961,11 +2961,17 @@ def resolve_signposts(
     rows = read(wanted)
     if low_memory:
         # The three the answer depends on: the sort, the names and the device count.
-        for column in (_HOST_START_COLUMN, _OP_CODE_COLUMN, _DEVICE_ID_COLUMN):
-            if column in rows.columns and pd.api.types.infer_dtype(
-                rows[column], skipna=True
-            ).startswith("mixed"):
-                rows[column] = read({column}, as_text=True)[column]
+        mixed = {
+            column
+            for column in (_HOST_START_COLUMN, _OP_CODE_COLUMN, _DEVICE_ID_COLUMN)
+            if column in rows.columns
+            and pd.api.types.infer_dtype(rows[column], skipna=True).startswith("mixed")
+        }
+        if mixed:
+            # All in one more pass, however many there are.
+            as_text = read(mixed, as_text=True)
+            for column in mixed:
+                rows[column] = as_text[column]
     csv_file.seek(0)
 
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
@@ -3262,6 +3268,8 @@ def _held_signposts(
     """
     if builds_inline(source):
         return _read_signposts_once(source, tracing_mode)
+    # None until a child of this worker has read the CSV, so a first range goes to
+    # one: #2695 tracks refusing it before any build.
     return child_signposts(source, tracing_mode)
 
 
