@@ -1261,7 +1261,7 @@ Keep this the only list of each server's peer source; `_connection_peer` points 
 
 #### A relay on this machine is the last hop
 
-Unless the server rewrites `REMOTE_ADDR` from a header, as uvicorn does by default for a proxy on `127.0.0.1`, the peer is the last hop: a request relayed by a tunnel or proxy on this machine arrives from loopback and is served, whatever client its PROXY line or `X-Forwarded-For` names, and a unix-socket bind reports no IP address and is refused (#2678).
+Unless the server rewrites `REMOTE_ADDR` from a header, as uvicorn does by default for a proxy on `127.0.0.1`, the peer is the last hop: a request relayed by a tunnel or proxy on this machine arrives from loopback and is served, whatever client its PROXY line or `X-Forwarded-For` names, and a unix-socket bind reports no IP address and is refused (#2678). The guard can't tell an SSH tunnel from a relay on this machine that accepts other machines' connections, so it serves those too: a service-mesh sidecar such as Istio's Envoy (which delivers from `127.0.0.6`), `kubectl port-forward --address 0.0.0.0`, a tunnel such as ngrok or cloudflared, or a VS Code port forwarded with public visibility. A deployment behind one must run with `--server`.
 
 #### Refusals log at a bounded rate
 
