@@ -21,6 +21,7 @@ import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 
 import orjson
 import pytest
@@ -1191,17 +1192,48 @@ def test_a_spooled_part_remakes_a_spool_folder_removed_meanwhile(tmp_path):
     assert list(spool.iterdir()) == []
 
 
-def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(tmp_path):
-    stat = os.statvfs(tmp_path)
+def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(
+    tmp_path, monkeypatch
+):
+    # Every field differs, so taking the wrong one shows: what an unprivileged writer
+    # may use rather than all that is free, in the unit the volume allocates in rather
+    # than its preferred I/O size. A real volume moves too much to pin this.
+    asked = []
 
+    def _statvfs(path):
+        asked.append(path)
+        return SimpleNamespace(
+            f_bsize=1 << 20,
+            f_frsize=4096,
+            f_blocks=1000,
+            f_bfree=600,
+            f_bavail=500,
+            f_files=900,
+            f_ffree=400,
+            f_favail=300,
+        )
+
+    monkeypatch.setattr(hosted_uploads.os, "statvfs", _statvfs, raising=False)
+
+    assert hosted_uploads.measure_volume(tmp_path) == Volume(
+        total_bytes=1000 * 4096,
+        free_bytes=500 * 4096,
+        total_inodes=900,
+        free_inodes=300,
+        block_bytes=4096,
+    )
+    assert asked == [tmp_path]
+
+
+@pytest.mark.skipif(not hasattr(os, "statvfs"), reason="needs statvfs")
+def test_a_real_volume_is_measured_consistently(tmp_path):
+    # Its free space and inodes move with every write on the machine, and on APFS so
+    # does its inode total, so only what one reading must agree on is compared.
     measured = hosted_uploads.measure_volume(tmp_path)
 
-    # Free space and inodes move between the two reads, so only by a little.
-    assert measured.total_bytes == stat.f_blocks * stat.f_frsize
-    assert measured.total_inodes == stat.f_files
-    assert measured.block_bytes == stat.f_frsize
-    assert abs(measured.free_bytes - stat.f_bavail * stat.f_frsize) < 64 << 20
-    assert abs(measured.free_inodes - stat.f_favail) < 10_000
+    assert 0 <= measured.free_bytes <= measured.total_bytes
+    assert 0 <= measured.free_inodes <= measured.total_inodes
+    assert measured.block_bytes == os.statvfs(tmp_path).f_frsize
 
 
 def test_refusals_are_logged_at_most_once_a_minute(hosted_app, volume, caplog):
