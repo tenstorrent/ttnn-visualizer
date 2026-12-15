@@ -4,6 +4,7 @@
 
 import { AllocationFailureKind } from '../../src/definitions/AllocationFailure';
 import { DramFallbackSignal } from '../../src/definitions/DramFallback';
+import assertNever from '../../src/functions/assertNever';
 import { getAllocationFailureDetail } from '../../src/functions/parseAllocationFailure';
 import {
     AllocationFailureDetail,
@@ -91,20 +92,25 @@ export const toDramFallbackResponse = (fallback: DramFallback): DramFallbackResp
         output_count: fallback.outputCount,
     };
 
-    if (fallback.signal === DramFallbackSignal.ARGUMENT_MISMATCH) {
-        return {
-            ...outputs,
-            signal: fallback.signal,
-            requested_buffer_type: BufferType[fallback.requestedBufferType] as keyof typeof BufferType,
-        };
+    switch (fallback.signal) {
+        case DramFallbackSignal.ARGUMENT_MISMATCH:
+            return {
+                ...outputs,
+                signal: fallback.signal,
+                requested_buffer_type: BufferType[fallback.requestedBufferType] as keyof typeof BufferType,
+            };
+        case DramFallbackSignal.RETRY_AFTER_FAILURE:
+            return {
+                ...outputs,
+                signal: fallback.signal,
+                failed_operation_id: fallback.failedOperationId,
+                failed_operation_name: fallback.failedOperationName,
+            };
+        case DramFallbackSignal.IMPLICIT_REQUEST:
+            return { ...outputs, signal: fallback.signal };
+        default:
+            return assertNever(fallback);
     }
-
-    return {
-        ...outputs,
-        signal: fallback.signal,
-        failed_operation_id: fallback.failedOperationId,
-        failed_operation_name: fallback.failedOperationName,
-    };
 };
 
 /**
