@@ -352,3 +352,34 @@ def test_an_unexpected_error_is_not_passed_off_as_unprocessable(
     monkeypatch.setattr("ttnn_visualizer.views.report_l1_peak", _broken)
 
     assert _get(client, instance_id).status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+
+
+def test_a_replay_past_its_work_limit_is_unprocessable(
+    client, make_report, monkeypatch
+):
+    # Each reallocation ties the tightest instant within rounding, so is summed afresh.
+    nodes = [_l1_allocate(address, 3) for address in range(1000, 1020)]
+    for _ in range(20):
+        nodes.append(
+            {
+                "node_type": "buffer_deallocate",
+                "params": {"type": "L1", "address": "1000"},
+            }
+        )
+        nodes.append(_l1_allocate(1000, 3))
+    graph = _graph(nodes).replace(
+        '"max_size_per_bank": "3"', '"max_size_per_bank": "1.5"'
+    )
+    instance_id = make_report(
+        _device()
+        + "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (1, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+    monkeypatch.setattr("ttnn_visualizer.agent.l1_peak._FRESH_WORK_FLOOR", 0)
+    monkeypatch.setattr("ttnn_visualizer.agent.l1_peak._FRESH_WORK_RATIO", 1)
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "within rounding" in response.get_json()["error"]

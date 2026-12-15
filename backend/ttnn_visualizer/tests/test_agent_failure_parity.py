@@ -14,6 +14,7 @@ change on either side then fails a test instead of drifting.
     pnpm run agent:parity-golden    <- regenerates tests/data/agentFailureParity.json
 """
 
+import dataclasses
 import math
 import random
 from functools import partial
@@ -1510,6 +1511,165 @@ def test_an_operation_is_replayed_in_time_linear_in_its_nodes(monkeypatch, keep)
     assert len(result.peak.contributors) == 500
     # Seeded, after the snapshot, and the tightest instant rebuilt.
     assert len(measured) == 3
+
+
+_KEEP_OPTIONS = pytest.mark.parametrize(
+    "keep",
+    [{}, {"keep_largest_contributor": True}, {"keep_contributors": True}],
+    ids=["peak-only", "largest", "all"],
+)
+
+
+def _allocate(address: int, size: object) -> Dict:
+    params = {"address": address, "type": "L1", "max_size_per_bank": size}
+    return {"node_type": "buffer_allocate", "params": params}
+
+
+def _free(address: int) -> Dict:
+    params = {"address": address, "type": "L1"}
+    return {"node_type": "buffer_deallocate", "params": params}
+
+
+def _circular_buffer(address: int, size: object) -> Dict:
+    params = {"address": address, "size": size}
+    return {"node_type": "circular_buffer_allocate", "params": params}
+
+
+def _replay(graphs: List[List], **kwargs) -> l1_peak.L1PeakResult:
+    return l1_peak.build_l1_peak(
+        [(index + 1, partial(list, nodes)) for index, nodes in enumerate(graphs)],
+        {},
+        {},
+        **kwargs,
+    )
+
+
+def _fingerprint(result: l1_peak.L1PeakResult) -> str:
+    # `repr` tells -0.0 from 0.0 and keeps every bit of a float.
+    return repr(dataclasses.asdict(result))
+
+
+_HUGE = 1 << 53
+
+
+# Each case breaks if one branch of the running-total comparison does: the figure the
+# app's insertion-order sums give, and what the wrong branch would report instead.
+_RUNNING_TOTAL_CASES = {
+    # A circular buffer reallocated in place is subtracted first: not 150.
+    "cb-replaced-in-place": (
+        [[_circular_buffer(1, 100), _circular_buffer(1, 50)]],
+        100,
+    ),
+    # A later instant that only equals the tightest does not replace it.
+    "equal-instant": ([[_allocate(1, 100), _free(1), _allocate(2, 100)]], 100),
+    # A rise found on an interval is kept: not 100.
+    "fractional-rise": ([[_allocate(1, 100), _allocate(2, 1.5)]], 101.5),
+    # A fractional size is not whole: not "no L1 activity".
+    "fractional-freed": ([[_allocate(1, 0.5), _free(1)]], 0.5),
+    # Past 2^53 the order of additions decides, so the app reads 2^53: not 2^53 + 2.
+    "past-2^53": (
+        [
+            [_allocate(1, _HUGE * 2), _free(1)],
+            [_allocate(10, _HUGE - 1), _allocate(11, 1), _allocate(12, 1)]
+            + [_allocate(13, 1)],
+        ],
+        None,
+    ),
+}
+
+
+@_KEEP_OPTIONS
+@pytest.mark.parametrize(
+    "graphs, peak_bytes", _RUNNING_TOTAL_CASES.values(), ids=_RUNNING_TOTAL_CASES
+)
+def test_each_running_total_branch_gives_the_apps_figure(graphs, peak_bytes, keep):
+    result = _replay(graphs, **keep)
+
+    assert result.peak is not None
+    if peak_bytes is None:
+        assert result.by_operation_id[2].total_bytes == float(_HUGE)
+    else:
+        assert result.peak.total_bytes == peak_bytes
+    if graphs[0][-1] == _allocate(2, 100) and result.peak.contributors:
+        # The first instant to reach the tightest names its resident.
+        assert result.peak.contributors[0].address == 1
+
+
+def _random_graph(rng: random.Random) -> List:
+    sizes: List[object] = rng.choice(
+        [
+            [32, 64, 1024, 4096],
+            [1.5, 0.5, 163840 / 27, 0.1, 0.2, 0.3, 3.0],
+            [_HUGE, _HUGE - 1, _HUGE + 2, 1 << 60, 1, 2, 3],
+            ["7", None, "nan", math.inf, -math.inf, -32, 0, -0.0, 1e308, 5e-324],
+        ]
+    )
+    nodes: List = [{"node_type": "function_start", "params": {}}]
+    live: List[int] = []
+    for _ in range(rng.randint(0, 30)):
+        roll = rng.random()
+        address = rng.choice([100, 200, 300, 400, 500])
+        size = rng.choice(sizes)
+        if roll < 0.35:
+            nodes.append(_allocate(address, size))
+            live.append(address)
+        elif roll < 0.6 and live:
+            nodes.append(_free(live.pop(rng.randrange(len(live)))))
+        elif roll < 0.9:
+            nodes.append(_circular_buffer(address, size))
+        else:
+            nodes.append({"node_type": "circular_buffer_deallocate_all", "params": {}})
+    return nodes
+
+
+@_KEEP_OPTIONS
+def test_the_running_totals_match_summing_every_instant_afresh(monkeypatch, keep):
+    """Summing every resident afresh at each node is what the app does; with no
+    estimate, the replay does just that. #2460"""
+    cases = [
+        [_random_graph(rng) for _ in range(rng.randint(1, 4))]
+        for rng in map(random.Random, range(400))
+    ]
+    replayed = [_fingerprint(_replay(graphs, **keep)) for graphs in cases]
+
+    monkeypatch.setattr(l1_peak._Totals, "estimate", lambda _self: None)
+
+    assert [_fingerprint(_replay(graphs, **keep)) for graphs in cases] == replayed
+
+
+def _ties(live: int, cycles: int) -> List:
+    """`live` fractional allocations, then one freed and reallocated `cycles` times:
+    each reallocation ties the tightest instant within rounding."""
+    nodes = [_allocate(address, 163840 / 27) for address in range(live)]
+    for _ in range(cycles):
+        nodes += [_free(0), _allocate(0, 163840 / 27)]
+    return nodes
+
+
+def test_a_bounded_replay_refuses_ties_past_its_work_limit(monkeypatch):
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_FLOOR", 0)
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_RATIO", 1)
+
+    unbounded = _replay([_ties(20, 20)])
+
+    assert unbounded.peak is not None
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="within rounding"):
+        _replay([_ties(20, 20)], bound_work=True)
+
+
+def test_a_bounded_replay_of_fractional_sizes_without_ties_is_not_refused(monkeypatch):
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_FLOOR", 0)
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_RATIO", 1)
+    monkeypatch.setattr(
+        l1_peak, "_total_bytes", lambda *_args: pytest.fail("summed afresh")
+    )
+
+    result = _replay(
+        [[_allocate(address, 163840 / 27) for address in range(500)]], bound_work=True
+    )
+
+    assert result.peak is not None
+    assert len(result.peak.contributors) == 500
 
 
 @pytest.mark.parametrize("nodes", [{"node_type": "function_start"}, "Matmul", None, 7])

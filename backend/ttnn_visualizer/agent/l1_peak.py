@@ -13,6 +13,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from typing import (
     Callable,
     Dict,
@@ -23,6 +24,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    cast,
 )
 
 from ttnn_visualizer.agent.js_values import MISSING, js_divide, js_number, js_truthy
@@ -148,6 +150,60 @@ class _Tensor:
 # Integers below this add to the same double in any order, so a running total of them
 # is the figure the app gets by summing every resident afresh in insertion order.
 _EXACT_LIMIT = 1 << 53
+# Every finite double is a whole multiple of 2^-1074, so scaled by 2^1074 any sum of
+# them is an exact integer.
+_SCALE = 1074
+# Past this magnitude a sum of finite sizes may overflow to an infinity part way.
+_OVERFLOW_GUARD = 1 << (1020 + _SCALE)
+
+
+def _scaled(size: float) -> Optional[int]:
+    """`size` times 2^1074, exactly; None for a non-finite size."""
+    if isinstance(size, int):
+        return size << _SCALE
+    if not math.isfinite(size):
+        return None
+    numerator, denominator = size.as_integer_ratio()
+    return numerator << (_SCALE + 1 - denominator.bit_length())
+
+
+@dataclass(frozen=True)
+class _Estimate:
+    """Where the app's total for an instant lies: `value` when it is known, else
+    within [`low`, `high`], scaled by 2^1074."""
+
+    low: int = 0
+    high: int = 0
+    value: Optional[float] = None
+
+    @staticmethod
+    def of(total: float) -> "_Estimate":
+        scaled = _scaled(total)
+        if scaled is None:
+            return _Estimate(value=total)
+        return _Estimate(scaled, scaled, total)
+
+
+def _rises(candidate: Optional[_Estimate], tightest: _Estimate) -> Optional[bool]:
+    """Whether the candidate's total is above the tightest's, as the app's `>` decides;
+    None when the estimates cannot tell, so the candidate must be summed afresh."""
+    if tightest.value is not None and not math.isfinite(tightest.value):
+        if not tightest.value < 0:
+            # Nothing is above NaN or infinity.
+            return False
+        if candidate is None:
+            return None
+        return candidate.value is None or candidate.value > tightest.value
+    if candidate is None:
+        return None
+    if candidate.value is not None and not math.isfinite(candidate.value):
+        # Infinity is above any finite total; NaN and minus infinity are above none.
+        return candidate.value > 0
+    if candidate.low > tightest.high:
+        return True
+    if candidate.high <= tightest.low:
+        return False
+    return None
 
 
 class _Totals:
@@ -168,6 +224,12 @@ class _Totals:
         self._by_kind = {kind: 0 for kind in ResidentKind}
         self._magnitude = 0
         self._inexact = 0
+        # Every finite size, exactly, scaled by 2^1074: the sum and its magnitude.
+        self._sum = 0
+        self._scaled_magnitude = 0
+        self._finite = 0
+        self._nan = 0
+        self._infinite = {1: 0, -1: 0}
 
     def kind(self, address: float, tensor: _Tensor) -> ResidentKind:
         return _kind(tensor, self._last_use_by_address.get(address), self._operation_id)
@@ -183,10 +245,41 @@ class _Totals:
             self._magnitude += sign * abs(whole)
         else:
             self._inexact += sign
+        scaled = _scaled(size)
+        if scaled is not None:
+            self._sum += sign * scaled
+            self._scaled_magnitude += sign * abs(scaled)
+            self._finite += sign
+        elif math.isnan(size):
+            self._nan += sign
+        else:
+            self._infinite[1 if size > 0 else -1] += sign
 
     @property
     def exact(self) -> bool:
         return self._inexact == 0 and self._magnitude < _EXACT_LIMIT
+
+    def estimate(self) -> Optional[_Estimate]:
+        """The app's total for this instant, or the interval it lies in; None when a
+        sum near overflow leaves even that unknown.
+
+        The app adds every resident afresh in insertion order, so a fractional size
+        makes its figure depend on that order. Each of its additions rounds by at most
+        2^-53 of the magnitude summed, so the figure lies within `count + 3` such
+        roundings of the exact sum; this allows four times that, and the rounding of a
+        whole size past 2^53 to a double. Only an instant whose interval meets the
+        tightest's needs summing afresh.
+        """
+        if self._scaled_magnitude >= _OVERFLOW_GUARD:
+            return None
+        if self._nan or (self._infinite[1] and self._infinite[-1]):
+            return _Estimate(value=math.nan)
+        if self._infinite[1] or self._infinite[-1]:
+            return _Estimate(value=math.inf if self._infinite[1] else -math.inf)
+        if self.exact:
+            return _Estimate.of(_total(dict(zip(ResidentKind, self.figures()))))
+        error = (((self._finite + 4) * self._scaled_magnitude) >> 51) + 1
+        return _Estimate(self._sum - error, self._sum + error)
 
     def figures(self) -> Tuple[float, float, float, float]:
         """Circular buffer, intermediate, persistent and stale bytes, as `_total` adds them."""
@@ -401,15 +494,19 @@ def _precision(resident_count: int) -> Precision:
 
 @dataclass
 class _Instant:
-    """The tightest instant so far, kept as figures; its residents are rebuilt only
-    if they are needed (`_rebuild`)."""
+    """The tightest instant so far, known by its estimate; its residents, and its
+    total when only an interval is known, are rebuilt only if needed (`_rebuild`)."""
 
     node_index: int
-    figures: Tuple[float, float, float, float]
-    total_bytes: float
     resident_count: int
+    # Known when the sizes are whole, or the instant was summed afresh.
+    total_bytes: Optional[float]
+    # Known only when the sizes are whole.
+    figures: Optional[Tuple[float, float, float, float]]
+    built: Optional[Decomposition] = None
 
     def decomposition(self, operation_id: int) -> Decomposition:
+        assert self.figures is not None and self.total_bytes is not None
         circular, intermediate, persistent, stale = self.figures
         return Decomposition(
             operation_id=operation_id,
@@ -426,6 +523,7 @@ class _Instant:
 def _rebuild(
     carried_in: Tuple[Dict[float, _Tensor], Dict[float, float]],
     nodes: Sequence[object],
+    *,
     operation_id: int,
     bank_count: int,
     intermediates: Set[Tuple[int, float, int]],
@@ -438,6 +536,43 @@ def _rebuild(
     for node in nodes:
         _apply(node, state, operation_id, bank_count, intermediates)
     return _measure(state, operation_id, last_use_by_address)
+
+
+class ReplayTooCostlyError(ValueError):
+    """The replay would sum residents afresh far more often than its input is long.
+
+    Only a request bounds it (`bound_work`): fractional or non-finite sizes can leave
+    instants within rounding of each other, and each such tie is summed afresh. #2460
+    """
+
+
+# Summing afresh is allowed this many residents per resident and node replayed, and
+# at least `_FRESH_WORK_FLOOR`, so the bounded replay stays linear in its input.
+_FRESH_WORK_RATIO = 64
+_FRESH_WORK_FLOOR = 5_000_000
+
+
+class _WorkBudget:
+    def __init__(self, bounded: bool) -> None:
+        self._bounded = bounded
+        self._linear = 0
+        self._fresh = 0
+
+    def replayed(self, residents: int) -> None:
+        self._linear += residents
+
+    def charge(self, residents: int, operation_id: int) -> None:
+        self._fresh += residents
+        if (
+            self._bounded
+            and self._fresh > _FRESH_WORK_FLOOR
+            and self._fresh > _FRESH_WORK_RATIO * self._linear
+        ):
+            raise ReplayTooCostlyError(
+                f"replaying L1 up to operation {operation_id} would sum its residents "
+                f"afresh more than {_FRESH_WORK_RATIO} times over: fractional or "
+                "non-finite sizes leave too many instants within rounding of each other"
+            )
 
 
 @dataclass
@@ -458,6 +593,7 @@ def build_l1_peak(
     capacity_bytes: Optional[int] = None,
     keep_contributors: bool = False,
     keep_largest_contributor: bool = False,
+    bound_work: bool = False,
 ) -> L1PeakResult:
     """Replay each operation's graph, in execution order, keeping its tightest instant.
 
@@ -471,6 +607,11 @@ def build_l1_peak(
     residents on a large capture. The app keeps them all, so the parity test asks to.
     `keep_largest_contributor` keeps each other operation's largest resident too, as
     `contributors[0]`: what `GET /api/l1-peak` lists beside its top operations (#2460).
+
+    Each instant is compared on running totals (`_Totals.estimate`), and summed afresh
+    only when it comes within rounding of the tightest, so the figures match the app's
+    insertion-order sums bit for bit. `bound_work` raises `ReplayTooCostlyError` when
+    such ties would make the replay superlinear, as only a request needs.
     """
     banks = bank_count if bank_count is not None else DEFAULT_BANK_COUNT
     operation_ids = [operation_id for operation_id, _ in operations]
@@ -480,6 +621,7 @@ def build_l1_peak(
         else None
     )
     state = _State()
+    budget = _WorkBudget(bound_work)
     by_operation_id: Dict[int, Decomposition] = {}
     reconciled_away = 0
     peak: Optional[Decomposition] = None
@@ -493,28 +635,58 @@ def build_l1_peak(
         )
         state.allocations_seen.clear()
         carried_in = (dict(state.tensors), dict(state.circular_buffers))
+        budget.replayed(state.resident_count + len(nodes))
+        rebuild = partial(
+            _rebuild,
+            carried_in,
+            operation_id=operation_id,
+            bank_count=banks,
+            intermediates=intermediates,
+            last_use_by_address=last_use_by_address,
+        )
         # Seeded from the state carried in, so a first node that frees is measured too.
         tightest = _measure(state, operation_id, last_use_by_address)
-        tightest_total = tightest.total_bytes
-        # Set while the tightest instant is known only by its figures.
+        tightest_estimate = _Estimate.of(tightest.total_bytes)
+        # Set once a node's instant is tighter than the one carried in.
         pending: Optional[_Instant] = None
         totals = state.track(operation_id, last_use_by_address)
         for index, node in enumerate(nodes):
             if not _apply(node, state, operation_id, banks, intermediates):
                 continue
-            if totals.exact:
-                figures = totals.figures()
-                total = _total(dict(zip(ResidentKind, figures)))
-                if total > tightest_total:
-                    tightest_total = total
-                    pending = _Instant(index, figures, total, state.resident_count)
-            elif (
-                _total_bytes(state, operation_id, last_use_by_address) > tightest_total
-            ):
-                tightest = _measure(state, operation_id, last_use_by_address)
-                tightest_total = tightest.total_bytes
-                pending = None
+            candidate = totals.estimate()
+            rises = _rises(candidate, tightest_estimate)
+            if rises is None and pending is not None and pending.total_bytes is None:
+                # Too close to call on an interval: pin the tightest down first.
+                budget.charge(
+                    len(carried_in[0]) + len(carried_in[1]) + index, operation_id
+                )
+                pending.built = rebuild(nodes[: pending.node_index + 1])
+                pending.total_bytes = pending.built.total_bytes
+                tightest_estimate = _Estimate.of(pending.total_bytes)
+                rises = _rises(candidate, tightest_estimate)
+            if rises is None:
+                budget.charge(state.resident_count, operation_id)
+                total = _total_bytes(state, operation_id, last_use_by_address)
+                candidate = _Estimate.of(total)
+                rises = total > cast(float, tightest_estimate.value)
+            if rises:
+                assert candidate is not None
+                pending = _Instant(
+                    index,
+                    state.resident_count,
+                    candidate.value,
+                    totals.figures() if totals.exact else None,
+                )
+                tightest_estimate = candidate
         state.totals = None
+        if pending is not None and pending.total_bytes is None:
+            pending.built = rebuild(nodes[: pending.node_index + 1])
+            pending.total_bytes = pending.built.total_bytes
+        tightest_total = (
+            tightest.total_bytes
+            if pending is None
+            else cast(float, pending.total_bytes)
+        )
 
         # The snapshot is what survived: the graph under-reports frees (#2025).
         snapshot = snapshot_by_operation_id.get(operation_id)
@@ -547,15 +719,15 @@ def build_l1_peak(
             best = after
         elif pending is None:
             best = tightest
-        elif is_peak or keep_contributors or keep_largest_contributor:
-            best = _rebuild(
-                carried_in,
-                nodes[: pending.node_index + 1],
-                operation_id,
-                banks,
-                intermediates,
-                last_use_by_address,
-            )
+        elif pending.built is not None:
+            best = pending.built
+        elif (
+            is_peak
+            or keep_contributors
+            or keep_largest_contributor
+            or pending.figures is None
+        ):
+            best = rebuild(nodes[: pending.node_index + 1])
         else:
             best = pending.decomposition(operation_id)
         best.reconciled_away_count = reconciled_here
@@ -674,6 +846,7 @@ __all__ = [
     "Decomposition",
     "L1PeakResult",
     "Precision",
+    "ReplayTooCostlyError",
     "Resident",
     "ResidentKind",
     "build_l1_peak",

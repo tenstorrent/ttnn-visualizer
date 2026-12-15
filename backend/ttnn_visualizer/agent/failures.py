@@ -694,6 +694,7 @@ def report_l1_peak(
     scope: RankScope,
     keep_largest_contributor: bool = False,
     refuse_unreadable_graphs: bool = False,
+    bound_replay_work: bool = False,
 ) -> L1PeakReport:
     """The replay, the address lifetimes it read, and the device it was judged against.
 
@@ -703,7 +704,11 @@ def report_l1_peak(
     `refuse_unreadable_graphs` raises `UnreadableCapturedGraphError` for a graph that is
     not a JSON list, for `GET /api/l1-peak`, where the tool reads one as empty and says
     nothing of it: a figure without that operation's allocations must not reach the
-    tab as a measurement."""
+    tab as a measurement.
+
+    `bound_replay_work` is `build_l1_peak`'s `bound_work`, for `GET /api/l1-peak`,
+    which replays inside the request: it raises `ReplayTooCostlyError` rather than let
+    ties between fractional sizes make the replay superlinear."""
     devices = scoped_devices(queries, scope)
     if not devices:
         raise NoDevicesError(
@@ -760,6 +765,7 @@ def report_l1_peak(
         bank_count=device.l1_num_banks,
         capacity_bytes=device.worker_l1_size,
         keep_largest_contributor=keep_largest_contributor,
+        bound_work=bound_replay_work,
     )
     return L1PeakReport(
         result=result,

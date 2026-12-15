@@ -35,7 +35,7 @@ from ttnn_visualizer.agent.failures import (
     report_dram_fallbacks,
     report_l1_peak,
 )
-from ttnn_visualizer.agent.l1_peak import top_compositions
+from ttnn_visualizer.agent.l1_peak import ReplayTooCostlyError, top_compositions
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -872,7 +872,8 @@ def l1_peak_decomposition(instance: Instance):
     operation's captured graph from `GET /operations`. A report without a devices row
     has no bank count or L1 size to replay against, and is refused with a 422, as is
     one with a captured graph that is not a JSON list, which the app's replay threw on
-    and the tool reads as empty.
+    and the tool reads as empty. A replay that ties between fractional sizes would make
+    superlinear is refused with a 422 too, since it runs inside the request.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
@@ -881,11 +882,16 @@ def l1_peak_decomposition(instance: Instance):
             return rejected
         try:
             report = report_l1_peak(
-                db, scope, keep_largest_contributor=True, refuse_unreadable_graphs=True
+                db,
+                scope,
+                keep_largest_contributor=True,
+                refuse_unreadable_graphs=True,
+                bound_replay_work=True,
             )
         except (
             GraphTooLargeError,
             NoDevicesError,
+            ReplayTooCostlyError,
             UnreadableCapturedGraphError,
         ) as error:
             return response_unprocessable_entity(str(error))
