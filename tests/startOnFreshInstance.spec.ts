@@ -19,6 +19,17 @@ const refusal = (status: number, data: unknown) =>
 const notOwned = () =>
     refusal(403, { error: 'This instance belongs to another session.', reason: 'instance_not_owned' });
 
+const malformed = () =>
+    refusal(400, {
+        error: 'instanceId must be 1 to 64 letters, digits, hyphens or underscores.',
+        reason: 'instance_id_malformed',
+    });
+
+const REFUSED_INSTANCES = [
+    ['as another session', notOwned],
+    ['as malformed', malformed],
+] as const;
+
 beforeEach(() => {
     sessionStorage.clear();
     sessionStorage.setItem('instanceId', 'stale');
@@ -28,10 +39,10 @@ beforeEach(() => {
 afterEach(() => window.history.replaceState(null, '', '/'));
 
 describe('startOnFreshInstance', () => {
-    it('drops the refused instance ID and reloads without it', () => {
+    it.each(REFUSED_INSTANCES)('drops an instance ID refused %s and reloads without it', (_label, refused) => {
         const reload = vi.fn();
 
-        expect(startOnFreshInstance(notOwned(), reload, 1_000_000)).toBe(true);
+        expect(startOnFreshInstance(refused(), reload, 1_000_000)).toBe(true);
 
         expect(sessionStorage.getItem('instanceId')).toBeNull();
         expect(reload).toHaveBeenCalledOnce();
@@ -46,6 +57,9 @@ describe('startOnFreshInstance', () => {
 
         expect(startOnFreshInstance(refusal(403, { error: 'Endpoint not accessible' }), reload)).toBe(false);
         expect(startOnFreshInstance(refusal(500, { reason: 'instance_not_owned' }), reload)).toBe(false);
+        expect(startOnFreshInstance(refusal(400, { error: 'Missing reportName' }), reload)).toBe(false);
+        expect(startOnFreshInstance(refusal(400, { reason: 'instance_not_owned' }), reload)).toBe(false);
+        expect(startOnFreshInstance(refusal(403, { reason: 'instance_id_malformed' }), reload)).toBe(false);
         expect(startOnFreshInstance(new Error('network'), reload)).toBe(false);
 
         expect(reload).not.toHaveBeenCalled();
@@ -73,12 +87,12 @@ describe('startOnFreshInstance', () => {
         expect(new URL(window.location.href).searchParams.has('instanceId')).toBe(false);
     });
 
-    it('runs on a refused request sent through the app client', async () => {
+    it.each(REFUSED_INSTANCES)('runs on a request the app client sends that is refused %s', async (_label, refused) => {
         // Within the minute, so the refusal drops the ID without navigating the test page.
         sessionStorage.setItem('freshInstanceAt', String(Date.now()));
 
         await expect(
-            axiosInstance.get('/api/instance', { adapter: () => Promise.reject(notOwned()) }),
+            axiosInstance.get('/api/instance', { adapter: () => Promise.reject(refused()) }),
         ).rejects.toBeInstanceOf(AxiosError);
 
         expect(sessionStorage.getItem('instanceId')).toBeNull();
