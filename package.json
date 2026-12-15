@@ -22,6 +22,8 @@
     "build:docs": "uv run --no-default-groups --group docs sphinx-build docs docs/output",
     "build:wheel": "pnpm run build && uv build --wheel",
     "build": "vite build",
+    "cycode:auth": "scripts/cycode-precommit.sh --auth-only",
+    "cycode:scan": "scripts/cycode-precommit.sh --repo",
     "dev:server": "VITE_SERVER_MODE=1 vite",
     "dev": "vite",
     "flask:format": "uv run isort backend/ttnn_visualizer && uv run black backend/ttnn_visualizer",
