@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""The memory-config parse on each form the demo reports print, and in linear time on
+long configs shaped to make its patterns backtrack."""
+
+import math
+import timeit
+from typing import Callable
+
+import pytest
+from ttnn_visualizer.utils import parse_memory_config, parse_memory_config_buffer_type
+
+# Small enough that a parse whose cost grows with the square of the length fails each
+# check in two minutes or less, not hours.
+_WORST_CASE_LENGTH = 64 << 10
+# Enough parses that a timed sample takes a millisecond or more, well above a timer's
+# noise.
+_PARSES_PER_SAMPLE = 25
+_TIMED_SAMPLES = 5
+
+_HEAD = (
+    "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+    "buffer_type=BufferType::L1,"
+)
+_OLDER_SHARD_SPEC = (
+    "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={32, 64},"
+    "orientation=ShardOrientation::ROW_MAJOR"
+)
+_NEWER_SHARD_SPEC = (
+    'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":7,"y":7}], '
+    "shape=[32, 64], orientation=ShardOrientation::ROW_MAJOR}"
+)
+_UNSHARDED = {
+    "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
+    "shard_spec": "std::nullopt",
+}
+_SHARDED = {
+    "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
+    "shard_spec": {
+        "grid": "(0,0) – (7,7)",
+        "shape": [32, 64],
+        "orientation": "ROW_MAJOR",
+    },
+}
+
+# Verbatim from the demo reports, one of each form they print.
+_PRINTER_FORMS = [
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=3,y=7)]},shape={32, 64},"
+        "orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,"
+        "physical_shard_shape=std::nullopt))",
+        {
+            "memory_layout": "TensorMemoryLayout::BLOCK_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (3,7)",
+                "shape": [32, 64],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="older",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::WIDTH_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=2)]},shape={32, 64},"
+        "orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,"
+        "physical_shard_shape=std::nullopt),nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::WIDTH_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (7,2)",
+                "shape": [32, 64],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="older, nd_shard_spec=std::nullopt",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::WIDTH_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=2)]},shape={32, 64},"
+        "orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,"
+        "physical_shard_shape=std::nullopt),"
+        "nd_shard_spec=NdShardSpec(shard_shape=Shape([32, 64]),"
+        "grid={[(x=0,y=0) - (x=7,y=2)]},orientation=ShardOrientation::ROW_MAJOR,"
+        "shard_distribution_strategy=ShardDistributionStrategy::ROUND_ROBIN_1D),"
+        "created_with_nd_shard_spec=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::WIDTH_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (7,2)",
+                "shape": [32, 64],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="older, older nd_shard_spec",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::WIDTH_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=2)], [(x=0,y=3) - (x=2,y=3)]},"
+        "shape={32, 96},orientation=ShardOrientation::ROW_MAJOR,"
+        "mode=ShardMode::PHYSICAL,physical_shard_shape=std::nullopt),"
+        "nd_shard_spec=NdShardSpec(shard_shape=Shape([32, 96]),"
+        "grid={[(x=0,y=0) - (x=7,y=2)], [(x=0,y=3) - (x=2,y=3)]},"
+        "orientation=ShardOrientation::ROW_MAJOR,"
+        "shard_distribution_strategy=ShardDistributionStrategy::ROUND_ROBIN_1D),"
+        "created_with_nd_shard_spec=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::WIDTH_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (7,2), (0,3) – (2,3)",
+                "shape": [32, 96],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="older, older nd_shard_spec, two ranges",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":7,"y":7}],'
+        " shape=[512, 32], orientation=ShardOrientation::ROW_MAJOR},"
+        "nd_shard_spec=std::nullopt,created_with_nd_shard_spec=0,per_core_allocation=0,"
+        "range_lockstep_allocation=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::BLOCK_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (7,7)",
+                "shape": [512, 32],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="newer, nd_shard_spec=std::nullopt",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":10,"y":8},'
+        ' {"start":{"x":0,"y":9},"end":{"x":8,"y":9}], shape=[64, 256],'
+        " orientation=ShardOrientation::ROW_MAJOR},nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0,per_core_allocation=0,"
+        "range_lockstep_allocation=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (10,8), (0,9) – (8,9)",
+                "shape": [64, 256],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="newer, nd_shard_spec=std::nullopt, two ranges",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":7,"y":7}],'
+        " shape=[32, 64], orientation=ShardOrientation::ROW_MAJOR},"
+        'nd_shard_spec={"shard_shape":[32, 64],'
+        '"grid":[{"start":{"x":0,"y":0},"end":{"x":7,"y":7}}],'
+        '"orientation":"ShardOrientation::ROW_MAJOR",'
+        '"shard_distribution_strategy":"ShardDistributionStrategy::GRID_2D"},'
+        "created_with_nd_shard_spec=0,per_core_allocation=0,"
+        "range_lockstep_allocation=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::BLOCK_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (7,7)",
+                "shape": [32, 64],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="newer, nd_shard_spec",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
+        "buffer_type=BufferType::L1,"
+        'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":10,"y":8},'
+        ' {"start":{"x":0,"y":9},"end":{"x":8,"y":9}], shape=[608, 16],'
+        " orientation=ShardOrientation::ROW_MAJOR},"
+        'nd_shard_spec={"shard_shape":[608, 16],'
+        '"grid":[{"start":{"x":0,"y":0},"end":{"x":10,"y":8}},'
+        ' {"start":{"x":0,"y":9},"end":{"x":8,"y":9}}],'
+        '"orientation":"ShardOrientation::ROW_MAJOR",'
+        '"shard_distribution_strategy":"ShardDistributionStrategy::ROUND_ROBIN_1D"},'
+        "created_with_nd_shard_spec=0,per_core_allocation=0,"
+        "range_lockstep_allocation=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
+            "shard_spec": {
+                "grid": "(0,0) – (10,8), (0,9) – (8,9)",
+                "shape": [608, 16],
+                "orientation": "ROW_MAJOR",
+            },
+        },
+        id="newer, nd_shard_spec, two ranges",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,"
+        "buffer_type=BufferType::L1,shard_spec=std::nullopt)",
+        {
+            "memory_layout": "TensorMemoryLayout::INTERLEAVED",
+            "shard_spec": "std::nullopt",
+        },
+        id="interleaved",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,"
+        "buffer_type=BufferType::L1,shard_spec=std::nullopt,nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::INTERLEAVED",
+            "shard_spec": "std::nullopt",
+        },
+        id="interleaved, nd_shard_spec=std::nullopt",
+    ),
+    pytest.param(
+        "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,"
+        "buffer_type=BufferType::L1,shard_spec=std::nullopt,nd_shard_spec=std::nullopt,"
+        "created_with_nd_shard_spec=0,per_core_allocation=0,"
+        "range_lockstep_allocation=0)",
+        {
+            "memory_layout": "TensorMemoryLayout::INTERLEAVED",
+            "shard_spec": "std::nullopt",
+        },
+        id="interleaved, range_lockstep_allocation",
+    ),
+]
+
+
+def _sample_seconds(config: str) -> float:
+    return timeit.timeit(lambda: parse_memory_config(config), number=_PARSES_PER_SAMPLE)
+
+
+def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
+    """Holds the parse to linear time by how it grows from a quarter of the length to
+    all of it, which does not depend on the runner's speed."""
+    quarter_config = config_of_size(_WORST_CASE_LENGTH // 4)
+    whole_config = config_of_size(_WORST_CASE_LENGTH)
+    quarter = whole = math.inf
+    # In turns, so load that comes or goes slows both alike; the fastest of each, since
+    # load only ever slows a sample down.
+    for _ in range(_TIMED_SAMPLES):
+        quarter = min(quarter, _sample_seconds(quarter_config))
+        whole = min(whole, _sample_seconds(whole_config))
+    # Four times the input takes four times as long in linear time, 16 in quadratic.
+    assert whole < 8 * quarter, f"a quarter in {quarter:.4f} s, all in {whole:.4f} s"
+
+
+@pytest.mark.parametrize(("memory_config", "expected"), _PRINTER_FORMS)
+def test_parse_memory_config_reads_each_printer_form(memory_config, expected):
+    assert parse_memory_config(memory_config) == expected
+    assert parse_memory_config_buffer_type(memory_config) == "L1"
+
+
+@pytest.mark.parametrize(
+    ("unit", "tail", "expected"),
+    [
+        pytest.param("shard_spec=ShardSpec(grid={[", "", _UNSHARDED, id="older heads"),
+        pytest.param(
+            _OLDER_SHARD_SPEC.removesuffix("ROW_MAJOR"),
+            "",
+            _UNSHARDED,
+            id="older near misses",
+        ),
+        pytest.param(
+            "shard_spec=ShardSpec(grid={[",
+            _OLDER_SHARD_SPEC,
+            _SHARDED,
+            id="older heads, then a shard spec",
+        ),
+        pytest.param("shard_spec=ShardSpec{grid=[", "", _UNSHARDED, id="newer heads"),
+        pytest.param(
+            _NEWER_SHARD_SPEC.removesuffix("ROW_MAJOR}"),
+            "",
+            _UNSHARDED,
+            id="newer near misses",
+        ),
+        pytest.param(
+            "shard_spec=ShardSpec{grid=[",
+            _NEWER_SHARD_SPEC,
+            _SHARDED,
+            id="newer heads, then a shard spec",
+        ),
+    ],
+)
+def test_a_long_config_parses_in_linear_time(unit, tail, expected):
+    def config_of_size(size: int) -> str:
+        return f"{_HEAD}{unit * (size // len(unit))}{tail})"
+
+    assert parse_memory_config(config_of_size(_WORST_CASE_LENGTH)) == expected
+    _assert_parses_in_linear_time(config_of_size)
+
+
+def test_a_long_config_that_never_closes_reads_as_none_in_linear_time():
+    # `re.match` tries one start, where a search would try each of the heads.
+    def config_of_size(size: int) -> str:
+        return "MemoryConfig(" * (size // len("MemoryConfig("))
+
+    assert parse_memory_config(config_of_size(_WORST_CASE_LENGTH)) is None
+    _assert_parses_in_linear_time(config_of_size)
