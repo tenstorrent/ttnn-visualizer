@@ -19,7 +19,7 @@ from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import (
@@ -63,7 +63,17 @@ from ttnn_visualizer.exceptions import (
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import read_trace_json
-from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
+from ttnn_visualizer.perf_report_builder import (
+    KEPT_POSITIONS_PER_NAME,
+    MAX_CHECKED_SIGNPOST_NAME_CHARS,
+    MAX_CHECKED_SIGNPOST_NAMES,
+    SignpostsRecord,
+    builds_inline,
+    child_signposts,
+    clear_child_signposts,
+    report_frame,
+    start_prebuild,
+)
 from ttnn_visualizer.perf_report_cache import ReportFrame, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
 
@@ -290,6 +300,15 @@ MAX_KEPT_ZONE_INTERVALS = 4_000_000
 
 # Whether each CSV ran with sum profiling, one bool per file the counters route reads.
 MAX_CACHED_SUM_PROFILING_FACTS = 64
+
+# Signposts a report range is checked against before building, one read per CSV and
+# tracing mode, so a refusal or a hit costs no read. Each is bounded as every record
+# is: one past `MAX_CHECKED_SIGNPOST_NAMES` keeps none, and its build checks the range.
+MAX_CACHED_SIGNPOST_READS = 64
+
+# How a report with no signposts keys and builds any range: tt-perf-report ignores the
+# names, so one stands for all. Still a range, so the report says it was ignored. #2620
+IGNORED_SIGNPOST_RANGE: Tuple[str, None] = ("(ignored)", None)
 
 # Ceiling on distinct `DEVICE ID`s in a performance CSV. Two tt-perf-report passes
 # cost rows x devices: `merge_device_rows` walks every device for each op it
@@ -2385,9 +2404,11 @@ class OpsPerformanceReportQueries:
         A degraded report is served with no key and never stored, and a build that
         raises stores nothing. The frame is not decoded here, so a damaged entry
         surfaces in `decoded_report`. #2333
+
+        A signpost range is checked first; see `_range_checked_options`.
         """
         source = cls.report_source(instance)
-        options = cls._report_options(**kwargs)
+        options = cls._range_checked_options(source, **kwargs)
         return report_frame(
             source,
             options,
@@ -2399,8 +2420,10 @@ class OpsPerformanceReportQueries:
     @classmethod
     def report_entry_key(cls, instance, **kwargs) -> str:
         """The key a healthy report of `instance` built with `kwargs` is stored
-        under, without building it: what a client's cached copy is validated by."""
-        return entry_key(cls.report_source(instance), cls._report_options(**kwargs))
+        under, without building it: what a client's cached copy is validated by.
+        Raises as `generate_report_frame` would for a range the report can't honour."""
+        source = cls.report_source(instance)
+        return entry_key(source, cls._range_checked_options(source, **kwargs))
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2436,6 +2459,25 @@ class OpsPerformanceReportQueries:
             detail_columns=kwargs.get("detail_columns", cls.DEFAULT_DETAIL_COLUMNS),
             device_row_ids=kwargs.get("device_row_ids", cls.DEFAULT_DEVICE_ROW_IDS),
         )
+
+    @classmethod
+    def _range_checked_options(
+        cls, source: FileSource, **kwargs
+    ) -> _PerformanceReportOptions:
+        """`_report_options`, with a signpost range checked against `source` first.
+
+        A range the report can't honour is refused before anything is built or
+        looked up, and a report with no signposts keys any range as
+        `IGNORED_SIGNPOST_RANGE`. A range on a CSV whose signposts this worker
+        doesn't hold is left to its build's child, which checks it the same way. #2620
+        """
+        options = cls._report_options(**kwargs)
+        if not (options.start_signpost or options.end_signpost):
+            return options
+        record = _held_signposts(source, options.tracing_mode)
+        if record is None:
+            return options
+        return range_checked_against(record, options)
 
     @classmethod
     def _generate_report_uncached(
@@ -2846,9 +2888,10 @@ def resolve_signposts(
     `low_memory` parses in chunks, as tt-perf-report does not: on every local
     capture it resolves the same positions, and peaks at a fraction of the memory.
     A chunk can type a column apart from the rest, though -- one non-numeric host
-    time leaves ints and strings that cannot be sorted together -- so a host time
-    or device id read that way is read again as text, still in chunks: the text a
-    whole-file parse keeps for a column it cannot type.
+    time leaves ints and strings that cannot be sorted together, and a chunk of
+    numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
+    read that way is read again as text, in one more chunked pass for all of them:
+    the text a whole-file parse keeps for a column it cannot type.
     """
     wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
 
@@ -2866,12 +2909,20 @@ def resolve_signposts(
 
     rows = read(wanted)
     if low_memory:
-        # The two the answer depends on: the sort, and the distinct-device count.
-        for column in (_HOST_START_COLUMN, _DEVICE_ID_COLUMN):
-            if column in rows.columns and pd.api.types.infer_dtype(
-                rows[column], skipna=True
-            ).startswith("mixed"):
-                rows[column] = read({column}, as_text=True)[column]
+        # The three the answer depends on: the sort, the names and the device count.
+        mixed = {
+            column
+            for column in (_HOST_START_COLUMN, _OP_CODE_COLUMN, _DEVICE_ID_COLUMN)
+            if column in rows.columns
+            and pd.api.types.infer_dtype(rows[column], skipna=True).startswith("mixed")
+        }
+        if mixed:
+            # One pass for all, as each parses the whole file again; the chunk-typed
+            # columns go first, so they are never held beside their text.
+            rows = rows.drop(columns=list(mixed))
+            as_text = read(mixed, as_text=True)
+            for column in mixed:
+                rows[column] = as_text[column]
     csv_file.seek(0)
 
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
@@ -3086,8 +3137,114 @@ def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
         raise PerformanceSourceChanged(subject=Path(source.path).name)
 
 
-def clear_sum_profiling_cache() -> None:
+def clear_csv_read_caches() -> None:
+    """Forget what this process has read of CSVs: whether each ran with sum
+    profiling, and the signposts a report range is checked against."""
     _sum_profiled.cache_clear()
+    _read_signposts_once.cache_clear()
+    clear_child_signposts()
+
+
+def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
+    """`source`'s signposts as a report range is checked against them: each name's
+    first two positions, nothing if there are too many names to keep, or why they
+    can't be read.
+
+    Opened as the build opens it, so names read alike, and read in chunks.
+    """
+    with open_perf_csv(source.path, newline=None) as csv_file:
+        _require_unchanged(source, csv_file)
+        try:
+            signposts = read_signposts(csv_file, tracing_mode, low_memory=True)
+        except DataFormatError as error:
+            record: SignpostsRecord = {"error": str(error)}
+        else:
+            record = _checkable(signposts)
+        # As the build checks: a rewrite in place during the read mixes two captures.
+        _require_unchanged(source, csv_file)
+    return record
+
+
+def _checkable(signposts: ResolvedSignposts) -> SignpostsRecord:
+    positions_by_name = signposts.positions_by_name
+    if (
+        len(positions_by_name) > MAX_CHECKED_SIGNPOST_NAMES
+        or sum(map(len, positions_by_name)) > MAX_CHECKED_SIGNPOST_NAME_CHARS
+    ):
+        return {}
+    # A range needs no occurrence past a name's second: the end, when it names both.
+    return {
+        "positions_by_name": {
+            name: positions[:KEPT_POSITIONS_PER_NAME]
+            for name, positions in positions_by_name.items()
+        },
+        "sorted_by_host_time": signposts.sorted_by_host_time,
+    }
+
+
+def range_checked_against(
+    record: SignpostsRecord, options: _PerformanceReportOptions
+) -> _PerformanceReportOptions:
+    """`options` as a report of the CSV whose signposts `record` holds is keyed and
+    built: a range it can't honour refused, and any range on a report with no
+    signposts made `IGNORED_SIGNPOST_RANGE`. One of too many names checks nothing.
+
+    The worker checks with it before building, and a build's child with the record
+    it hands on, so the two answer a range alike. #2620
+    """
+    start, end = options.start_signpost, options.end_signpost
+    if not (start or end):
+        return options
+    if "error" in record:
+        raise DataFormatError(record["error"])
+    if "positions_by_name" not in record:
+        return options
+    signposts = ResolvedSignposts(
+        record["positions_by_name"], record["sorted_by_host_time"]
+    )
+    check_signpost_range(signposts, start, end)
+    if not signpost_range_ignored(signposts, start, end):
+        return options
+    return _range_ignored(options)
+
+
+def ignored_range_key(
+    source: FileSource, options: _PerformanceReportOptions
+) -> Optional[str]:
+    """The key a ranged report of `source` is stored under once its CSV proves to
+    have no signposts, or None for a report asked for whole: besides the key it was
+    asked for, the only one a build child may store a report under. #2620"""
+    if not (options.start_signpost or options.end_signpost):
+        return None
+    return entry_key(source, _range_ignored(options))
+
+
+def _range_ignored(options: _PerformanceReportOptions) -> _PerformanceReportOptions:
+    ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
+    return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
+
+
+def _held_signposts(
+    source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
+    """What a range on `source` is checked against before building, or None to leave
+    it to the build.
+
+    Read here only for a CSV this worker would build itself: a larger one is parsed
+    only in a build's child, so its signposts are those such a child handed on.
+    """
+    if builds_inline(source):
+        return _read_signposts_once(source, tracing_mode)
+    # None until a child of this worker has read the CSV, so a first range goes to
+    # one: #2695 tracks refusing it before any build.
+    return child_signposts(source, tracing_mode)
+
+
+# A CSV that can't be parsed is cached too, as a record; one that changed is raised
+# and read again.
+@lru_cache(maxsize=MAX_CACHED_SIGNPOST_READS)
+def _read_signposts_once(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
+    return signposts_record(source, tracing_mode)
 
 
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)

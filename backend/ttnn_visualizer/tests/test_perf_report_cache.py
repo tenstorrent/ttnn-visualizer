@@ -165,7 +165,11 @@ def test_explicit_defaults_share_the_omitted_defaults_entry(
 def test_every_generation_option_participates_in_the_key(
     cache_directory, option, value, tmp_path, monkeypatch
 ):
-    instance, _ = _performance_source(tmp_path)
+    instance, source_path = _performance_source(tmp_path)
+    # Named, so a range is honoured: one on a report without signposts is keyed alike.
+    source_path.write_text(
+        "OP TYPE,OP CODE\nsignpost,start\ntt_dnn_device,Matmul\nsignpost,end\n"
+    )
     calls = _capture_uncached_generations(monkeypatch)
 
     _report_json(cache_directory, instance)
