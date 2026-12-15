@@ -2968,7 +2968,9 @@ def resolve_signposts(
             and pd.api.types.infer_dtype(rows[column], skipna=True).startswith("mixed")
         }
         if mixed:
-            # All in one more pass, however many there are.
+            # One pass for all, as each parses the whole file again; the chunk-typed
+            # columns go first, so they are never held beside their text.
+            rows = rows.drop(columns=list(mixed))
             as_text = read(mixed, as_text=True)
             for column in mixed:
                 rows[column] = as_text[column]

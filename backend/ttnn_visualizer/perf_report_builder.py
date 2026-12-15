@@ -60,6 +60,7 @@ from ttnn_visualizer.perf_report_cache import (
     clear_failure,
     compress_report,
     entry_key,
+    is_entry_key,
     read_entry,
     read_failure,
     write_entry,
@@ -258,11 +259,14 @@ def clear_child_signposts() -> None:
         _child_signposts.clear()
 
 
-def _keep_child_signposts(source: FileSource, workspace: Path) -> None:
-    """Keep the signposts a child handed on, if it did: one whose CSV changed hands
-    on none, and the build reports why."""
+def _keep_child_signposts(
+    source: FileSource, tracing_mode: bool, workspace: Path
+) -> None:
+    """Keep the signposts a child handed on, if it did, under the tracing mode this
+    worker asked it for: one whose CSV changed hands on none, and the build says why.
+    """
     try:
-        handed_on = orjson.loads((workspace / _SIGNPOSTS_FILE_NAME).read_bytes())
+        record = orjson.loads((workspace / _SIGNPOSTS_FILE_NAME).read_bytes())
     except FileNotFoundError:
         return
     except (OSError, orjson.JSONDecodeError):
@@ -270,19 +274,15 @@ def _keep_child_signposts(source: FileSource, workspace: Path) -> None:
             "Could not read the signposts a build of %s handed on", source.path
         )
         return
-    if not (
-        isinstance(handed_on, dict)
-        and isinstance(handed_on.get("tracing_mode"), bool)
-        and _is_signposts_record(handed_on.get("record"))
-    ):
+    if not _is_signposts_record(record):
         # Kept, it would fail every range checked against it until evicted.
         logger.warning(
             "Ignoring malformed signposts a build of %s handed on", source.path
         )
         return
-    key = (source, handed_on["tracing_mode"])
+    key = (source, tracing_mode)
     with _child_signposts_lock:
-        _child_signposts[key] = handed_on["record"]
+        _child_signposts[key] = record
         _child_signposts.move_to_end(key)
         while len(_child_signposts) > MAX_KEPT_CHILD_SIGNPOSTS:
             _child_signposts.popitem(last=False)
@@ -726,13 +726,18 @@ def _build_in_child(
             # Ctrl+C reached the child with the launcher that prebuilt it (#2649):
             # a shutdown, not a failure worth a traceback or a failure record.
             raise _PrebuildYielded("interrupted")
-        return _child_report(source, workspace, completed.returncode)
+        return _child_report(
+            source, key, options.tracing_mode, workspace, completed.returncode
+        )
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
-def _child_report(source: FileSource, workspace: Path, returncode: int) -> ReportFrame:
-    """The report a child that exited with `returncode` left in `workspace`."""
+def _child_report(
+    source: FileSource, key: str, tracing_mode: bool, workspace: Path, returncode: int
+) -> ReportFrame:
+    """The report a child asked to build `key` in `tracing_mode` left in `workspace`,
+    having exited with `returncode`."""
     stderr_path = workspace / _STDERR_FILE_NAME
     if returncode == _PAST_DEADLINE_EXIT_CODE:
         _past_deadline(source, stderr_path)
@@ -754,7 +759,7 @@ def _child_report(source: FileSource, workspace: Path, returncode: int) -> Repor
             "Performance report build of %s warned: %s", source.path, stderr_tail
         )
 
-    _keep_child_signposts(source, workspace)
+    _keep_child_signposts(source, tracing_mode, workspace)
     result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
     outcome = result["outcome"]
     if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
@@ -771,10 +776,17 @@ def _child_report(source: FileSource, workspace: Path, returncode: int) -> Repor
     if outcome == _Outcome.DATA_FORMAT:
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
-    frame = (workspace / _FRAME_FILE_NAME).read_bytes()
     # Not always the key asked for: a range the CSV ignores is under the one all
-    # share, and a degraded report, never stored, has none.
-    return ReportFrame(frame, result["key"])
+    # share, and a degraded report, never stored, has none. It names cache files.
+    stored_under = result["key"]
+    if stored_under not in (None, key) and not is_entry_key(stored_under, source):
+        logger.error(
+            "Performance report build of %s named no key of its CSV: %r",
+            source.path,
+            stored_under,
+        )
+        raise PerformanceReportBuildFailed("returned a malformed cache key")
+    return ReportFrame((workspace / _FRAME_FILE_NAME).read_bytes(), stored_under)
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:
@@ -896,8 +908,8 @@ def _build(args: argparse.Namespace) -> int:
             # As the worker checks a range once it holds `record`, so both answer
             # alike and a range the CSV ignores is stored under the key all share.
             options = range_checked_against(record, options)
-        # Its worker looked under the key it asked for; a worker without `record`
-        # asks for the range as named, so the shared key may hold the report already.
+        # Always read first: a cheap miss under the key its worker just found empty,
+        # but a range moved to the shared key may find the report already there.
         report = _stored_or_built(
             args.cache_directory,
             entry_key(source, options),
@@ -924,8 +936,7 @@ def _hand_on_signposts(
 
     try:
         record = signposts_record(source, tracing_mode)
-        handed_on = {"tracing_mode": tracing_mode, "record": record}
-        (workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(handed_on))
+        (workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(record))
     except (DataFormatError, OSError) as error:
         logger.warning("Not handing on the signposts of %s: %s", source.path, error)
         return None

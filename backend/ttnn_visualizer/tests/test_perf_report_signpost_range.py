@@ -822,7 +822,8 @@ class TestReportRoute:
     def test_a_csv_too_many_names_to_keep_leaves_its_range_to_the_build(
         self, app, client, tmp_path
     ):
-        """No refusal of its own, so a capture with more names is answered as before."""
+        """No refusal of its own, so a capture with more names is answered as before
+        (#2695 tracks refusing it first)."""
         rows = smoke_rows()
         named = [
             signpost(f"S{index}", rows[0])
