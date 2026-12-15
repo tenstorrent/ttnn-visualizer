@@ -115,8 +115,10 @@ def _parse_ssh_config_file(
 
     visited.add(resolved)
 
+    # OpenSSH reads bytes, so a Latin-1 comment is valid to it. Replacing keeps every
+    # ASCII keyword intact; a strict decode would 500 the whole picker over one comment.
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return
     except OSError as exc:

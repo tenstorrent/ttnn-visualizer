@@ -272,6 +272,42 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     assert "Unable to read SSH config" in caplog.text
 
 
+def test_load_ssh_config_hosts_tolerates_non_utf8_bytes(tmp_path: Path):
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"# Caf\xe9 lab, saved as Latin-1\n"
+        b"Host lab\n"
+        b"    HostName lab.example.com\n"
+        b"    User alice\n"
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    assert [(host.host, host.hostName, host.user) for host in result.hosts] == [
+        ("lab", "lab.example.com", "alice")
+    ]
+
+
+def test_load_ssh_config_hosts_tolerates_non_utf8_bytes_in_an_include(tmp_path: Path):
+    included = tmp_path / "extra"
+    included.write_bytes(b"# M\xfcller's box\nHost included-host\n    User carol\n")
+    config = _write_config(
+        tmp_path,
+        f"""
+Include {included}
+
+Host main
+    HostName main.example.com
+""",
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    assert {host.host for host in result.hosts} == {"included-host", "main"}
+
+
 def test_load_ssh_config_hosts_ignores_match_blocks(tmp_path: Path):
     config = _write_config(
         tmp_path,
