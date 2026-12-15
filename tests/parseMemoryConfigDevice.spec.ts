@@ -12,6 +12,44 @@ import {
     makeDeviceTensor,
 } from './helpers/deviceOperationArguments';
 
+// Small enough that a read whose cost grows with the square of the length fails in about a second.
+const WORST_CASE_LENGTH = 64 * 1024;
+// Each sample runs enough reads to take at least this long, well above the timer's resolution and a loaded runner's jitter.
+const MIN_SAMPLE_MS = 5;
+const TIMED_SAMPLES = 5;
+// Four times the input takes four times as long in linear time, 16 in quadratic.
+const MAX_LINEAR_GROWTH = 8;
+
+const timeReads = (read: (input: string) => unknown, input: string, reads: number): number => {
+    const start = performance.now();
+    for (let index = 0; index < reads; index++) {
+        read(input);
+    }
+    return performance.now() - start;
+};
+
+/** Holds `read` to linear time by how it grows from a quarter of the length to all of it, as the backend's tests do. */
+const expectReadsInLinearTime = (read: (input: string) => unknown, inputOfSize: (size: number) => string) => {
+    const quarterInput = inputOfSize(WORST_CASE_LENGTH / 4);
+    const wholeInput = inputOfSize(WORST_CASE_LENGTH);
+    let reads = 1;
+    while (timeReads(read, quarterInput, reads) < MIN_SAMPLE_MS) {
+        reads *= 2;
+    }
+
+    let quarter = Infinity;
+    let whole = Infinity;
+    // In turns, so load that comes or goes slows both alike; the fastest of each, since load only ever slows a sample.
+    for (let sample = 0; sample < TIMED_SAMPLES; sample++) {
+        quarter = Math.min(quarter, timeReads(read, quarterInput, reads));
+        whole = Math.min(whole, timeReads(read, wholeInput, reads));
+    }
+
+    expect(whole, `a quarter in ${quarter.toFixed(1)} ms, all in ${whole.toFixed(1)} ms`).toBeLessThan(
+        MAX_LINEAR_GROWTH * quarter,
+    );
+};
+
 describe('parseMemoryConfigDevice', () => {
     it('reads a height-sharded L1 config with its nd_shard_spec', () => {
         expect(parseMemoryConfigDevice(HEIGHT_SHARDED_L1)).toEqual({
@@ -97,6 +135,23 @@ describe('parseMemoryConfigDevice', () => {
         );
 
         expect(parseMemoryConfigDevice(withStrategy)?.nd_shard_spec?.shard_distribution_strategy).toBe('GRID_2D');
+    });
+
+    it.each([
+        ['grid heads', 'grid={['],
+        ['grids missing their closing brace', 'grid={[(x=0,y=0) - (x=7,y=7)],'],
+    ])('reads a long older NdShardSpec(...) of %s in linear time, with no nd_shard_spec', (_label, unit) => {
+        const configOfSize = (size: number) =>
+            `MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=std::nullopt,nd_shard_spec=NdShardSpec(${unit.repeat(Math.floor(size / unit.length))}))`;
+        const config = parseMemoryConfigDevice(configOfSize(WORST_CASE_LENGTH));
+
+        expect(config).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            buffer_type: 'L1',
+            shard_spec: 'std::nullopt',
+        });
+        expect(config).not.toHaveProperty('nd_shard_spec');
+        expectReadsInLinearTime(parseMemoryConfigDevice, configOfSize);
     });
 
     it.each([

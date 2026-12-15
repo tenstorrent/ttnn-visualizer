@@ -22,14 +22,17 @@ const SHARD_ORIENTATION_PATTERN = /orientation=ShardOrientation::(\w+)/;
 // One core range, matched without its own closing brace, which the printer omits.
 const CORE_RANGE_PATTERN = /\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*\{"x":(\d+),"y":(\d+)\}/g;
 
+// No older grid holds a brace, so `[^{}]*` keeps each search linear. OLDER_SHARD_SPEC_PATTERN is mirrored by
+// `SHARD_SPEC_PATTERN` in backend/ttnn_visualizer/utils.py; change both.
+const OLDER_GRID = String.raw`grid=\{(\[[^{}]*\])\}`;
 // The older printer's forms: `ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={1600, 96},...)` and
 // `NdShardSpec(shard_shape=Shape([1600, 96]),grid={[...]},orientation=...[,shard_distribution_strategy=...])`.
-const OLDER_SHARD_SPEC_PATTERN =
-    /shard_spec=ShardSpec\((?:grid=\{(\[[^{}]*\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
+const OLDER_SHARD_SPEC_PATTERN = new RegExp(
+    String.raw`shard_spec=ShardSpec\((?:${OLDER_GRID},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?`,
+);
 const OLDER_ND_SHARD_SPEC_MARKER = 'nd_shard_spec=NdShardSpec(';
 const OLDER_ND_SHARD_SHAPE_PATTERN = /shard_shape=Shape\(\[([\d,\s]+)\]\)/;
-// No older grid holds a brace, so `[^{}]*`, here and in OLDER_SHARD_SPEC_PATTERN, keeps each search linear.
-const OLDER_GRID_PATTERN = /grid=\{(\[[^{}]*\])\}/;
+const OLDER_GRID_PATTERN = new RegExp(OLDER_GRID);
 const SHARD_DISTRIBUTION_STRATEGY_PATTERN = /shard_distribution_strategy=ShardDistributionStrategy::(\w+)/;
 // One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
 const OLDER_CORE_RANGE_PATTERN = /\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)/g;
