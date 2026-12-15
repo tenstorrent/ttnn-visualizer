@@ -13,11 +13,11 @@ import pytest
 from ttnn_visualizer.utils import parse_memory_config, parse_memory_config_buffer_type
 
 # Small enough that a parse whose cost grows with the square of the length fails each
-# check in two minutes or less, not hours.
+# check in seconds.
 _WORST_CASE_LENGTH = 64 << 10
-# Enough parses that a timed sample takes a millisecond or more, well above a timer's
-# noise.
-_PARSES_PER_SAMPLE = 25
+# Each sample runs enough parses to take at least this long, well above a timer's noise
+# and a loaded runner's jitter; `timeit` keeps the garbage collector off while it times.
+_MIN_SAMPLE_SECONDS = 0.005
 _TIMED_SAMPLES = 5
 
 _HEAD = (
@@ -38,7 +38,8 @@ _UNSHARDED = {
     "shard_spec": "std::nullopt",
 }
 
-# Verbatim from the demo reports, one of each form they print.
+# Verbatim from the demo reports, one of each form they print; add a new form here. The
+# cases in test_utils.py pin particular fields and edge cases of the same parse.
 _PRINTER_FORMS = [
     pytest.param(
         "MemoryConfig(memory_layout=TensorMemoryLayout::BLOCK_SHARDED,"
@@ -226,8 +227,8 @@ _PRINTER_FORMS = [
 ]
 
 
-def _sample_seconds(config: str) -> float:
-    return timeit.timeit(lambda: parse_memory_config(config), number=_PARSES_PER_SAMPLE)
+def _sample_seconds(config: str, parses: int) -> float:
+    return timeit.timeit(lambda: parse_memory_config(config), number=parses)
 
 
 def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
@@ -235,12 +236,15 @@ def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
     all of it, which does not depend on the runner's speed."""
     quarter_config = config_of_size(_WORST_CASE_LENGTH // 4)
     whole_config = config_of_size(_WORST_CASE_LENGTH)
+    parses = 1
+    while _sample_seconds(quarter_config, parses) < _MIN_SAMPLE_SECONDS:
+        parses *= 2
     quarter = whole = math.inf
     # In turns, so load that comes or goes slows both alike; the fastest of each, since
     # load only ever slows a sample down.
     for _ in range(_TIMED_SAMPLES):
-        quarter = min(quarter, _sample_seconds(quarter_config))
-        whole = min(whole, _sample_seconds(whole_config))
+        quarter = min(quarter, _sample_seconds(quarter_config, parses))
+        whole = min(whole, _sample_seconds(whole_config, parses))
     # Four times the input takes four times as long in linear time, 16 in quadratic.
     assert whole < 8 * quarter, f"a quarter in {quarter:.4f} s, all in {whole:.4f} s"
 
@@ -249,6 +253,25 @@ def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
 def test_parse_memory_config_reads_each_printer_form(memory_config, expected):
     assert parse_memory_config(memory_config) == expected
     assert parse_memory_config_buffer_type(memory_config) == "L1"
+
+
+@pytest.mark.parametrize(
+    "memory_config",
+    [
+        pytest.param(
+            _HEAD + "shard_spec=ShardSpec(grid={[(x=0,y=0){]},shape={32, 64},"
+            "orientation=ShardOrientation::ROW_MAJOR))",
+            id="an older grid holding a brace",
+        ),
+        pytest.param(
+            _HEAD + 'shard_spec=ShardSpec{grid=[{"start":[0]}], shape=[32, 32], '
+            "orientation=ShardOrientation::ROW_MAJOR})",
+            id="a newer grid holding a bracket",
+        ),
+    ],
+)
+def test_a_grid_holding_its_delimiter_reads_as_no_shard_spec(memory_config):
+    assert parse_memory_config(memory_config) == _UNSHARDED
 
 
 @pytest.mark.parametrize(

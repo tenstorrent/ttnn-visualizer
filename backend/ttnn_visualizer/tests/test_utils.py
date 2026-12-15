@@ -1095,6 +1095,8 @@ def test_ranked_family_completeness_counts_rather_than_enumerating(tmp_path):
     assert path.name == "cluster_descriptor.yaml"
 
 
+# Particular fields and edge cases of the memory-config parse. One verbatim config per
+# printer form is in test_memory_config_parsing.py; add a new form there.
 _INTERLEAVED_L1_SMALL = (
     "MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,"
     "buffer_type=BufferType::L1_SMALL,shard_spec=std::nullopt)"

@@ -1375,8 +1375,8 @@ def update_last_synced(directory: Path) -> None:
 MEMORY_CONFIG_PATTERN = re.compile(r"(?:tt::tt_metal::)?MemoryConfig\((.*)\)$")
 MEMORY_LAYOUT_PATTERN = re.compile(r"memory_layout=([A-Za-z_:]+)")
 MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
-# The older printer, whose later reports drop `halo` for `mode=`, so only the fields
-# up to orientation are required. No grid holds a brace, so `[^{}]*` keeps it linear.
+# The older printer; later reports drop `halo`. Grids hold no brace: `[^{}]*` is linear.
+# Mirrored by OLDER_SHARD_SPEC_PATTERN in parseMemoryConfigDevice.ts; change both.
 SHARD_SPEC_PATTERN = re.compile(
     r"shard_spec=ShardSpec\(grid=\{(\[[^{}]*\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
 )
