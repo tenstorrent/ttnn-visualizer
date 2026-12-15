@@ -10,7 +10,6 @@ from logging import getLogger
 from pathlib import Path
 from typing import Optional
 
-from flask import request
 from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
 from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
 from ttnn_visualizer.extensions import db
@@ -558,25 +557,6 @@ def get_or_create_instance(
         return None
 
 
-def get_instance():
-    """
-    Middleware to retrieve or create a tab instance based on the instance_id.
-    """
-    instance_id = request.args.get("instanceId", None)
-
-    current_app.logger.info(f"get_instance: Received instance_id: {instance_id}")
-    if not instance_id:
-        current_app.logger.error("get_instance: No instance_id found")
-        return jsonify({"error": "instanceId is required"}), 400
-
-    active_report = get_or_create_instance(instance_id)
-    current_app.logger.info(
-        f"get_instance: active report retrieved: {active_report.active_report}"
-    )
-
-    return jsonify({"active_report": active_report.active_report}), 200
-
-
 def get_instances(instance_ids):
     instances = []
 
@@ -586,14 +566,6 @@ def get_instances(instance_ids):
             instances.append(instance)
 
     return instances
-
-
-def init_instances(app):
-    """
-    Initializes instance middleware and hooks it into Flask.
-    """
-    app.before_request(get_instance)
-    app.logger.info("Instances middleware initialized.")
 
 
 def create_random_instance_id():

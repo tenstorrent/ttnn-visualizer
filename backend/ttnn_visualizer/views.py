@@ -26,11 +26,18 @@ from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
+    L1_PEAK_TOP_OPERATION_COUNT,
+    L1PeakAnswer,
+    NoDevicesError,
     UnreadableCapturedGraphError,
+    cached_l1_peak_answer,
+    l1_peak_response,
     report_allocation_failures,
     report_circular_buffer_allocations,
     report_dram_fallbacks,
+    report_l1_peak,
 )
+from ttnn_visualizer.agent.l1_peak import ReplayDeadlineError, ReplayTooCostlyError
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
@@ -82,6 +89,7 @@ from ttnn_visualizer.exceptions import (
     response_not_found,
     response_unprocessable_entity,
 )
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.file_uploads import (
     discard_uploaded_files,
     extract_uploaded_name,
@@ -848,6 +856,74 @@ def dram_fallbacks_list(instance: Instance):
             for operation_id in sorted(report.by_operation_id)
         ]
         return Response(orjson.dumps(fallbacks), mimetype="application/json")
+
+
+@api.route("/l1-peak", methods=["GET"])
+@with_instance
+@timer
+def l1_peak_decomposition(instance: Instance):
+    """The memory report's L1 peak per bank, decomposed per operation. #2460
+
+    The answer is `report_l1_peak`, the agent's port of the app's
+    `buildL1PeakDecomposition`, with each operation's largest resident kept for the
+    top operations. It lets the Peak composition tab draw without downloading every
+    operation's captured graph from `GET /operations`. A report without a devices row
+    has no bank count or L1 size to replay against, and is refused with a 422, as is
+    one with a captured graph that is not a JSON list, which the app's replay threw on
+    and the tool reads as empty. Since the replay runs inside the request, so is one in
+    which ties within rounding, between fractional sizes or whole sizes past 2^53,
+    would make the work superlinear, or one still replaying its graphs after about
+    10 s. A replay that finishes past then is answered: its work is already done.
+
+    The answer, or the refusal, is kept per database file (its path, mtime, ctime,
+    inode and size) and rank (`cached_l1_peak_answer`), so the replay runs once
+    however often it is asked, and again once the file is rewritten or replaced. A
+    refusal at the deadline is not kept: it depends on how busy the machine was.
+    """
+    rank = _rank_query_param()
+    # Before the database opens: SQLite keeps reading the file it opened. A report
+    # not loaded, or not found, is refused by `DatabaseQueries` as on every route.
+    try:
+        source = (
+            FileSource.at(instance.profiler_path) if instance.profiler_path else None
+        )
+    except OSError:
+        source = None
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+
+        def replay() -> L1PeakAnswer:
+            try:
+                report = report_l1_peak(
+                    db,
+                    scope,
+                    keep_largest_contributor_of_top=L1_PEAK_TOP_OPERATION_COUNT,
+                    refuse_unreadable_graphs=True,
+                    bound_replay_work=True,
+                )
+            except ReplayDeadlineError as error:
+                return L1PeakAnswer(body=None, refusal=str(error), keep=False)
+            except (
+                GraphTooLargeError,
+                NoDevicesError,
+                ReplayTooCostlyError,
+                UnreadableCapturedGraphError,
+            ) as error:
+                return L1PeakAnswer(body=None, refusal=str(error))
+            return L1PeakAnswer(
+                body=orjson.dumps(l1_peak_response(report)), refusal=None
+            )
+
+        answer = (
+            replay()
+            if source is None
+            else cached_l1_peak_answer(source, scope.rank, replay)
+        )
+    if answer.refusal is not None:
+        return response_unprocessable_entity(answer.refusal)
+    return Response(answer.body, mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])

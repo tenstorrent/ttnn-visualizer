@@ -241,7 +241,8 @@ def test_a_malformed_descriptor_does_not_quote_its_path(
 ):
     # PyYAML's error mark names the file it was reading, which is the server's
     # absolute report path, and hosted users can upload a malformed one (ITSEC-595).
-    instance_id = f"test-malformed-{file_name}"
+    # The stem: hosted instance IDs are letters, digits, hyphens and underscores.
+    instance_id = f"test-malformed-{Path(file_name).stem}"
     with tempfile.TemporaryDirectory() as tmp:
         report_dir = Path(tmp)
         (report_dir / file_name).write_text("chips: [unclosed\n", encoding="utf-8")

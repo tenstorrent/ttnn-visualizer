@@ -66,6 +66,8 @@ import {
 } from '../functions/performanceReportQueryKey';
 import { OperationHardwareCounters } from '../model/HardwareCounters';
 import { L1PressureResult } from '../model/L1Pressure';
+import { L1PeakResponse, L1PeakResponsePayload } from '../model/L1PeakDecomposition';
+import { toL1PeakResponse } from '../functions/l1PeakResponse';
 import { buildL1PressureResult } from '../functions/l1Pressure';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
 import { getDeviceOperationNames } from '../functions/linkableDeviceOperations';
@@ -123,6 +125,7 @@ import {
     DEVICES_QUERY_KEY,
     DEVICE_META_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
+    L1_PEAK_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
     NPE_PERFORMANCE_SUMMARY_QUERY_KEY,
@@ -892,6 +895,24 @@ export const useDramFallbackMap = (enabled: boolean) => {
         queryFn: () => fetchDramFallbacks(getFolderReportId(activeProfilerReport)),
         queryKey: [DRAM_FALLBACKS_QUERY_KEY, activeProfilerReport?.path],
         enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
+const fetchL1Peak = async (reportId: string | null): Promise<L1PeakResponse> =>
+    toL1PeakResponse(await fetchMemoryReportData<L1PeakResponsePayload>(Endpoints.L1_PEAK, reportId));
+
+/**
+ * @description The active memory report's L1 peak, decomposed per operation. The server replays
+ * the captured graphs, so none is downloaded. #2460
+ */
+export const useL1Peak = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<L1PeakResponse, AxiosError>({
+        queryFn: () => fetchL1Peak(getFolderReportId(activeProfilerReport)),
+        queryKey: [L1_PEAK_QUERY_KEY, activeProfilerReport?.path],
+        enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
         staleTime: Infinity,
     });

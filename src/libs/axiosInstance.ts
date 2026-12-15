@@ -23,21 +23,28 @@ const axiosInstance = axios.create({
 // read plus a `URLSearchParams` allocation per row, per scroll tick.
 let cachedInstanceId: string | null = null;
 
+// `utils.is_valid_hosted_instance_id`: a hosted server refuses any other ID.
+const HOSTED_INSTANCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+const isUsableInstanceId = (instanceId: string | null): instanceId is string =>
+    !!instanceId && (!serverConfig?.SERVER_MODE || HOSTED_INSTANCE_ID_PATTERN.test(instanceId));
+
+// 0 in base 36 is "0", which has no fraction digits to take, so it would add nothing to the ID.
+const randomIdPart = () => Math.random().toString(36).substring(2, 15) || '0';
+
 const resolveInstanceId = () => {
     const urlInstanceId = new URLSearchParams(window.location.search).get('instanceId');
     let instanceId = sessionStorage.getItem('instanceId');
 
-    if (urlInstanceId) {
+    if (isUsableInstanceId(urlInstanceId)) {
         instanceId = urlInstanceId;
         sessionStorage.setItem('instanceId', instanceId);
+    } else if (!isUsableInstanceId(instanceId)) {
+        instanceId = null;
     }
 
     if (!instanceId) {
-        instanceId =
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15);
+        instanceId = randomIdPart() + randomIdPart() + randomIdPart() + randomIdPart();
         sessionStorage.setItem('displayInitialMessage', 'true');
         sessionStorage.setItem('instanceId', instanceId);
     }
@@ -70,17 +77,31 @@ axiosInstance.interceptors.request.use(
     },
 );
 
-// `decorators.INSTANCE_NOT_OWNED`: the two must change together.
+// `decorators.INSTANCE_NOT_OWNED` and `decorators.INSTANCE_ID_MALFORMED`: each pair must change together.
 const INSTANCE_NOT_OWNED = 'instance_not_owned';
+const INSTANCE_ID_MALFORMED = 'instance_id_malformed';
 const FRESH_INSTANCE_AT_KEY = 'freshInstanceAt';
 const FRESH_INSTANCE_COOLDOWN_MS = 60_000;
 
+const isRefusedInstance = (error: unknown): boolean => {
+    if (!isAxiosError(error)) {
+        return false;
+    }
+
+    const { status, data } = error.response ?? {};
+
+    return (
+        (status === 403 && data?.reason === INSTANCE_NOT_OWNED) ||
+        (status === 400 && data?.reason === INSTANCE_ID_MALFORMED)
+    );
+};
+
 /**
  * Starts the tab afresh when a hosted server refuses its instance as another session's, as it does
- * once the session cookie that created it is lost. Every request would fail the same way, so the ID
- * is dropped and the tab reloads onto a new one. It reloads at most once a minute, so a browser that
- * never keeps the cookie can't reload forever; within that minute the ID is still dropped, so a
- * manual reload starts on a fresh one.
+ * once the session cookie that created it is lost, or refuses its ID as one the app could not have
+ * made. Every request would fail the same way, so the ID is dropped and the tab reloads onto a new
+ * one. It reloads at most once a minute, so a browser that never keeps the cookie can't reload
+ * forever; within that minute the ID is still dropped, so a manual reload starts on a fresh one.
  * @returns whether the tab is reloading.
  */
 export const startOnFreshInstance = (
@@ -88,7 +109,7 @@ export const startOnFreshInstance = (
     reload: (url: URL) => void = (url) => window.location.replace(url),
     now: number = Date.now(),
 ): boolean => {
-    if (!isAxiosError(error) || error.response?.status !== 403 || error.response.data?.reason !== INSTANCE_NOT_OWNED) {
+    if (!isRefusedInstance(error)) {
         return false;
     }
 
