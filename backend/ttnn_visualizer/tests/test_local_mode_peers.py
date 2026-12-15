@@ -33,6 +33,7 @@ from ttnn_visualizer.app import (
     REFUSAL_WARNING_WINDOW_SECONDS,
     REFUSAL_WARNINGS_PER_WINDOW,
     REFUSALS_HELD_BACK_NOTICE,
+    REFUSED_PEER_KEY_CHARS,
     _RecentPeers,
     _RefusalLimiter,
     create_app,
@@ -570,6 +571,19 @@ def test_recent_peers_forgets_the_least_recently_seen():
 
     # "c" pushes out "b", the peer seen least recently, so "b" is new again.
     assert seen == [True, True, False, True, False, True]
+
+
+def test_recent_peers_know_a_peer_by_a_bounded_prefix():
+    # A server that sets REMOTE_ADDR from a header can report a peer of any length, but
+    # the widest address, scoped to a 15-character interface name, is kept whole.
+    peers = _RecentPeers(4)
+    widest_address = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%" + "i" * 15
+    padding = "x" * REFUSED_PEER_KEY_CHARS
+
+    assert peers.is_new(widest_address) is True
+    assert peers.is_new(widest_address[:-1] + "j") is True
+    assert peers.is_new(padding + "a") is True
+    assert peers.is_new(padding + "b") is False
 
 
 def test_server_mode_serves_another_machine(app, client):

@@ -97,6 +97,9 @@ OTHER_MACHINE_REMEDY = (
 )
 # Peers each worker remembers refusing; only a peer's first refusal logs a warning.
 REFUSED_PEERS_REMEMBERED = 1024
+# How much of each remembered peer is kept: an IPv6 address with its scope id fits,
+# and a peer a server took from a header can't grow the memory past the bound.
+REFUSED_PEER_KEY_CHARS = 64
 # First refusals each worker logs as warnings per window; the rest log at debug level.
 REFUSAL_WARNINGS_PER_WINDOW = 20
 REFUSAL_WARNING_WINDOW_SECONDS = 60
@@ -316,7 +319,10 @@ def _connection_peer(environ: Mapping[str, Any]) -> Optional[str]:
 
 
 class _RecentPeers:
-    """The peers seen most recently, at most *size* of them, oldest forgotten first."""
+    """The peers seen most recently, at most *size* of them, oldest forgotten first.
+
+    Each is known by its first ``REFUSED_PEER_KEY_CHARS`` characters.
+    """
 
     def __init__(self, size: int) -> None:
         self._size = size
@@ -325,11 +331,12 @@ class _RecentPeers:
 
     def is_new(self, peer: Optional[str]) -> bool:
         """Remember *peer*, and say whether it was forgotten or never seen."""
+        key = None if peer is None else peer[:REFUSED_PEER_KEY_CHARS]
         with self._lock:
-            if peer in self._seen:
-                self._seen.move_to_end(peer)
+            if key in self._seen:
+                self._seen.move_to_end(key)
                 return False
-            self._seen[peer] = None
+            self._seen[key] = None
             if len(self._seen) > self._size:
                 self._seen.popitem(last=False)
             return True
