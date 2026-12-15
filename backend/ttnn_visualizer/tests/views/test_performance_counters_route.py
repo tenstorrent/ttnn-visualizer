@@ -26,17 +26,25 @@ from ttnn_visualizer.hardware_counters import CounterStat
 from ttnn_visualizer.models import Instance, InstanceTable
 from ttnn_visualizer.tests.frontend_parity import typescript_interface_keys
 from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
     PERCENT_LABELS,
     UNKNOWN_LABEL,
     WORMHOLE_PREAMBLE,
     counter_rows,
     is_counted,
     label_values,
+    misread_label,
     stat_column,
+    with_misread_text,
     write_counter_capture,
     write_device_log,
 )
-from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
+from ttnn_visualizer.tests.smoke_capture import (
+    MARKED_STARTS,
+    smoke_rows,
+    write_marked_copy,
+    write_ops_perf,
+)
 from ttnn_visualizer.tests.stall_capture import (
     CB_RESERVE_BACK,
     CB_WAIT_FRONT,
@@ -242,12 +250,48 @@ def test_a_blank_line_shifts_no_later_rows_counters_for_the_panel_or_the_agent(
         assert table.reader(position)("FPU Util", CounterStat.AVG) == average
 
 
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_shifts_no_rows_counters(app, client, tmp_path, start):
+    """tt-perf-report's pandas read reads past the mark, so each id still names the row
+    it names without it. #2473"""
+    plain = write_counter_capture(tmp_path / "plain")
+    marked = write_counter_capture(tmp_path / "marked")
+    write_marked_copy(plain, marked.parent, start)
+    plain_id, marked_id = _mount(app, plain.parent), _mount(app, marked.parent)
+    row_count = len(counter_rows())
+
+    for position in range(row_count):
+        response = _get(client, marked_id, position + REPORT_ROW_ID_OFFSET)
+        assert response.status_code == HTTPStatus.OK
+        expected = _get(client, plain_id, position + REPORT_ROW_ID_OFFSET).get_json()
+        assert response.get_json() == expected
+    past = _get(client, marked_id, row_count + REPORT_ROW_ID_OFFSET)
+    assert past.status_code == HTTPStatus.NOT_FOUND
+
+
 def test_a_label_this_version_does_not_know_is_listed_under_other(client, counted):
     body = _get(client, counted, COUNTED_POSITION + REPORT_ROW_ID_OFFSET).get_json()
 
     assert [metric["label"] for metric in _families(body)["other"]["metrics"]] == [
         UNKNOWN_LABEL
     ]
+
+
+@pytest.mark.parametrize("text", CP1252_MISREADS)
+def test_a_cp1252_locale_reads_the_row_as_utf_8(
+    app, client, tmp_path, text, cp1252_locale
+):
+    """Not in the locale's encoding, which would garble a label or refuse the row. #2473"""
+    write_ops_perf(tmp_path / "misread", with_misread_text(counter_rows(), text))
+    write_device_log(tmp_path / "misread")
+    instance_id = _mount(app, tmp_path / "misread")
+
+    response = _get(client, instance_id, COUNTED_POSITION + REPORT_ROW_ID_OFFSET)
+
+    assert response.status_code == HTTPStatus.OK
+    assert [
+        metric["label"] for metric in _families(response.get_json())["other"]["metrics"]
+    ] == [UNKNOWN_LABEL, misread_label(text)]
 
 
 def test_the_full_grid_columns_come_apart_from_the_units(client, counted):
