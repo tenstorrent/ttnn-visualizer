@@ -26,7 +26,9 @@ from pydantic import ValidationError
 from ttnn_visualizer import hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
+    UnreadableCapturedGraphError,
     report_allocation_failures,
+    report_circular_buffer_allocations,
     report_dram_fallbacks,
 )
 from ttnn_visualizer.agent.operations import RankScope, rank_scope
@@ -129,15 +131,21 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
+    CACHED_INDEX_DIRECTORY_NAME,
+    NotATrace,
     TraceChanged,
     TraceRefused,
     TraceSizeUnknown,
     TraceTooLarge,
+    cached_index_paths,
     check_trace_size,
     ensure_index,
+    get_cached_index_path,
+    looks_like_trace,
     read_summary,
     read_trace_json,
     read_window,
+    remove_cached_indexes,
 )
 from ttnn_visualizer.operation_summaries import (
     GraphSummary,
@@ -791,6 +799,31 @@ def allocation_failures_list(instance: Instance):
         except GraphTooLargeError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(failures), mimetype="application/json")
+
+
+@api.route("/circular-buffer-allocations", methods=["GET"])
+@with_instance
+@timer
+def circular_buffer_allocations_list(instance: Instance):
+    """Every circular buffer the Buffers view's allocation-size histogram counts, as
+    `{operation_id, address, size}` in operation id order. #2460
+
+    The answer is `report_circular_buffer_allocations`, the agent's port of the app's
+    `getCircularBufferAllocations`. It lets the Allocation sizes tab count circular
+    buffers without downloading every operation's captured graph from `GET /operations`.
+    A captured graph that is not a JSON list, which the app threw on, is refused with a
+    422 rather than counted as none.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        try:
+            allocations = report_circular_buffer_allocations(db, scope)
+        except (GraphTooLargeError, UnreadableCapturedGraphError) as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(allocations), mimetype="application/json")
 
 
 @api.route("/dram-fallbacks", methods=["GET"])
@@ -1850,10 +1883,15 @@ def delete_performance_report(performance_name, instance: Instance):
     if path.exists() and path.is_dir():
         # Resolved while it exists, as its report's cache keys were (#2650).
         report_directory = path.resolve()
+        # Named by their traces' resolved paths, so worked out before the folder goes.
+        trace_indexes = cached_index_paths(
+            report_directory / NPEQueries.NPE_FOLDER, _npe_index_folder()
+        )
         shutil.rmtree(path)
         remove_report_entries(
             performance_report_cache_directory(current_app.config), report_directory
         )
+        remove_cached_indexes(trace_indexes)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -2116,6 +2154,9 @@ def get_npe_manifest(instance: Instance):
     return Response(orjson.dumps(content), mimetype="application/json")
 
 
+_NPE_TRACE_FILENAME_REFUSAL = "The filename must name an NPE trace file."
+
+
 @api.route("/performance/npe/timeline", methods=["GET"])
 @with_instance
 def get_npe_timeline(instance: Instance):
@@ -2126,7 +2167,7 @@ def get_npe_timeline(instance: Instance):
 
     filename = Path(filename).name
     if filename in ("", ".."):
-        return response_bad_request("The filename must name an NPE trace file.")
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
 
     try:
         content = NPEQueries.get_npe_timeline(
@@ -2135,7 +2176,7 @@ def get_npe_timeline(instance: Instance):
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
     except IsADirectoryError:
-        return response_bad_request("The filename must name an NPE trace file.")
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
     except TraceRefused as refusal:
         return _refused_npe_trace(refusal)
     except zstd.Error as error:
@@ -3596,6 +3637,54 @@ def _npe_index_json_response(payload: dict) -> Response:
     )
 
 
+def _npe_index_folder() -> Path:
+    """Where the indexes of performance reports' `npe_viz` traces go."""
+    return Path(current_app.config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
+
+
+def _windowed_npe_trace(
+    instance: Instance,
+) -> tuple[Optional[Path], Optional[Path], Any]:
+    """The trace an NPE index route reads and where its index goes, or no trace and
+    the refusal to answer with.
+
+    Without `filename` it is the uploaded NPE report, indexed beside the upload. With
+    one, it is that trace in the performance report's `npe_viz` folder, indexed under
+    the app data directory: that folder may be the user's own TT-Metal tree, or
+    read-only. Presence of the parameter decides, so an empty one is refused rather
+    than falling back to the upload.
+    """
+    if "filename" not in request.args:
+        if not instance.npe_path or not Path(instance.npe_path).exists():
+            logger.error("NPE path is not set or file missing.")
+            return None, None, response_not_found()
+        return Path(instance.npe_path), None, None
+
+    filename = Path(request.args["filename"]).name
+    if filename in ("", ".."):
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+
+    if not instance.performance_path:
+        return None, None, response_not_found()
+
+    trace_folder = Path(instance.performance_path, NPEQueries.NPE_FOLDER)
+    trace = trace_folder / filename
+    try:
+        if not trace.exists():
+            return None, None, response_not_found()
+        # A link in `npe_viz` must not point the build at a file elsewhere.
+        if trace.resolve().parent != trace_folder.resolve() or not trace.is_file():
+            return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    except OSError:
+        # A name the filesystem refuses outright, such as one past its length limit.
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    # Another file of the report, such as its `manifest.json`, as the upload refuses it.
+    if not looks_like_trace(trace):
+        return None, None, response_unprocessable_entity()
+
+    return trace, get_cached_index_path(trace, _npe_index_folder()), None
+
+
 def _resolve_npe_index(
     instance: Instance, reader: Callable[[Path], Optional[dict]]
 ) -> tuple[Optional[dict], Optional[Response]]:
@@ -3605,18 +3694,18 @@ def _resolve_npe_index(
     ensure_index() and the read under one except map means /summary and /window
     can't drift on status handling (they already diverged once on zstd.Error).
     """
-    if not instance.npe_path or not Path(instance.npe_path).exists():
-        logger.error("NPE path is not set or file missing.")
-        return None, response_not_found()
+    trace, index_path, refusal = _windowed_npe_trace(instance)
+    if trace is None:
+        return None, refusal
 
     try:
-        db_path = ensure_index(instance.npe_path)
+        db_path = ensure_index(str(trace), index_path)
         return reader(db_path), None
     except FileNotFoundError:
         return None, response_not_found()
-    except (orjson.JSONDecodeError, zstd.Error):
-        # A corrupt/truncated upload — bad JSON or an undecodable .zst — is a
-        # malformed report (422), not a server fault. zstd.Error is NOT a
+    except (orjson.JSONDecodeError, zstd.Error, NotATrace):
+        # A corrupt/truncated upload — bad JSON, an undecodable .zst or JSON that is
+        # no object — is a malformed report (422), not a server fault. zstd.Error is NOT a
         # ValueError, so it must be named or it falls through to the 500 arm.
         logger.exception("Malformed NPE report while building index")
         return None, response_unprocessable_entity()
@@ -3626,10 +3715,11 @@ def _resolve_npe_index(
 
 
 # @local_only: ensure_index() parses the whole report and writes a large sidecar
-# DB. The SPA calls these routes from any local (non-SERVER_MODE) build — dev and
-# local prod — behind the same SERVER_MODE gate, but the blueprint registers them
-# unconditionally, so on a hosted (SERVER_MODE) deploy an untrusted caller could
-# still reach ensure_index() directly — a DoS + disk-growth vector. The gate
+# DB — beside an uploaded report, or under the app data directory for a performance
+# report's trace named by `filename`. The SPA calls these routes from any local
+# (non-SERVER_MODE) build — dev and local prod — behind the same SERVER_MODE gate,
+# but the blueprint registers them unconditionally, so on a hosted (SERVER_MODE)
+# deploy an untrusted caller could still reach ensure_index() directly — a DoS + disk-growth vector. The gate
 # returns 403 under SERVER_MODE, matching the feature's local-only scope; hosted
 # promotion (build/RSS/disk quotas) is tracked in #1802.
 @api.route("/npe/summary", methods=["GET"])

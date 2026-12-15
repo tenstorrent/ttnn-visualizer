@@ -116,6 +116,7 @@ import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     BUFFER_CHUNKS_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     CLUSTER_DESCRIPTION_QUERY_KEY,
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
@@ -123,6 +124,8 @@ import {
     DRAM_FALLBACKS_QUERY_KEY,
     MEMORY_REPORT_QUERY_KEYS,
     NPE_MANIFEST_QUERY_KEY,
+    NPE_PERFORMANCE_SUMMARY_QUERY_KEY,
+    NPE_PERFORMANCE_WINDOW_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_BUFFERS_QUERY_KEY,
@@ -139,7 +142,13 @@ import {
     TENSORS_QUERY_KEY,
 } from '../definitions/ReportQueryKeys';
 import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
-import { NPE_QUERY_KEY, NPE_SUMMARY_QUERY_KEY, NPE_WINDOW_QUERY_KEY, NpeClientErrorKind } from '../definitions/NPEData';
+import {
+    NPE_QUERY_KEY,
+    NPE_SUMMARY_QUERY_KEY,
+    NPE_WINDOW_QUERY_KEY,
+    NpeClientErrorKind,
+    NpeTraceOrigin,
+} from '../definitions/NPEData';
 import Endpoints from '../definitions/Endpoints';
 import { ReportFolder, ReportLocation, SINGLE_HOST_WORLD_SIZE } from '../definitions/Reports';
 import { PerfComparisonCandidates } from '../model/Reports';
@@ -163,6 +172,7 @@ import { formatFrameLabel, getOperationFileIdentifier } from '../functions/stack
 import { toAllocationFailureDetail, toDramFallback } from '../functions/failureResponses';
 import { AllocationFailureDetail, AllocationFailureResponseEntry } from '../model/AllocationFailure';
 import { DramFallback, DramFallbackResponseEntry } from '../model/DramFallback';
+import { CircularBufferAllocationResponseEntry } from '../model/AllocationSizes';
 import {
     getSourceFileAvailabilityReportKey,
     resetSourceFileAvailability,
@@ -844,6 +854,26 @@ export const useAllocationFailureDetails = (enabled: boolean) => {
     });
 };
 
+const fetchCircularBufferAllocations = async (
+    reportId: string | null,
+): Promise<CircularBufferAllocationResponseEntry[]> =>
+    fetchMemoryReportData<CircularBufferAllocationResponseEntry[]>(Endpoints.CIRCULAR_BUFFER_ALLOCATIONS, reportId);
+
+/**
+ * @description Every circular buffer the allocation-size histogram counts in the active memory
+ * report. The server reads them from the captured graphs, so none is downloaded. #2460
+ */
+export const useCircularBufferAllocations = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<CircularBufferAllocationResponseEntry[], AxiosError>({
+        queryFn: () => fetchCircularBufferAllocations(getFolderReportId(activeProfilerReport)),
+        queryKey: [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, activeProfilerReport?.path],
+        enabled: activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
 const fetchDramFallbacks = async (reportId: string | null): Promise<Map<number, DramFallback>> => {
     const entries = await fetchMemoryReportData<DramFallbackResponseEntry[]>(Endpoints.DRAM_FALLBACKS, reportId);
 
@@ -905,8 +935,44 @@ export const useNpe = (fileName: string | null) => {
     });
 };
 
-const fetchNpeSummary = async (signal?: AbortSignal): Promise<NpeSummary> => {
-    const response = await axiosInstance.get<NpeSummary>(Endpoints.NPE_SUMMARY, { signal });
+// Names the trace a windowed read is of. An uploaded trace is the instance's own;
+// a performance report's is a file in that report's `npe_viz` folder, so the route
+// is told its name and the report is in the key: another report's trace of the
+// same name is another file (#2461).
+interface NpeTraceQuery {
+    summaryKey: readonly unknown[];
+    windowKeyPrefix: readonly unknown[];
+    params: { filename?: string };
+}
+
+const useNpeTraceQuery = (fileName: string | null, origin: NpeTraceOrigin): NpeTraceQuery => {
+    const activePerformanceReport = useAtomValue(activePerformanceReportAtom);
+    const location = useAtomValue(performanceReportLocationAtom);
+    const instanceId = getOrCreateInstanceId();
+
+    return useMemo(() => {
+        if (origin === NpeTraceOrigin.PERFORMANCE_REPORT) {
+            const trace = [instanceId, location, activePerformanceReport?.path, fileName];
+
+            return {
+                summaryKey: [NPE_PERFORMANCE_SUMMARY_QUERY_KEY, ...trace],
+                windowKeyPrefix: [NPE_PERFORMANCE_WINDOW_QUERY_KEY, ...trace],
+                params: fileName === null ? {} : { filename: fileName },
+            };
+        }
+
+        // instanceId is part of the key because staleTime is Infinity — a bare basename
+        // key would serve one instance's cached report to another on a name collision.
+        return {
+            summaryKey: [NPE_SUMMARY_QUERY_KEY, instanceId, fileName],
+            windowKeyPrefix: [NPE_WINDOW_QUERY_KEY, instanceId, fileName],
+            params: {},
+        };
+    }, [activePerformanceReport?.path, fileName, instanceId, location, origin]);
+};
+
+const fetchNpeSummary = async (params: NpeTraceQuery['params'], signal?: AbortSignal): Promise<NpeSummary> => {
+    const response = await axiosInstance.get<NpeSummary>(Endpoints.NPE_SUMMARY, { params, signal });
     const { data } = response;
     const shapeError = validateNpeSummary(data);
     if (shapeError) {
@@ -917,21 +983,21 @@ const fetchNpeSummary = async (signal?: AbortSignal): Promise<NpeSummary> => {
 
 // #861 windowed loading: per-step aggregates for the whole trace, small enough
 // to load once; transfers/link_demand come from useNpeWindow per visited step.
-// instanceId is part of the key because staleTime is Infinity — a bare basename
-// key would serve one instance's cached report to another on a name collision.
-export const useNpeSummary = (fileName: string | null) => {
+export const useNpeSummary = (fileName: string | null, origin: NpeTraceOrigin) => {
+    const { summaryKey, params } = useNpeTraceQuery(fileName, origin);
+
     return useQuery<NpeSummary, AxiosError>({
-        queryFn: ({ signal }) => fetchNpeSummary(signal),
-        queryKey: [NPE_SUMMARY_QUERY_KEY, getOrCreateInstanceId(), fileName],
+        queryFn: ({ signal }) => fetchNpeSummary(params, signal),
+        queryKey: summaryKey,
         retry: false,
         staleTime: Infinity,
         enabled: fileName !== null,
     });
 };
 
-const fetchNpeWindow = async (t: number, signal?: AbortSignal): Promise<NpeWindow> => {
+const fetchNpeWindow = async (params: NpeTraceQuery['params'], t: number, signal?: AbortSignal): Promise<NpeWindow> => {
     const response = await axiosInstance.get<NpeWindow>(Endpoints.NPE_WINDOW, {
-        params: { t },
+        params: { ...params, t },
         // React Query aborts this signal when the query is superseded; passing it
         // lets axios cancel abandoned seeks during play/scrub instead of letting a
         // storm of in-flight /npe/window requests all resolve and churn the cache.
@@ -945,10 +1011,12 @@ const fetchNpeWindow = async (t: number, signal?: AbortSignal): Promise<NpeWindo
     return data;
 };
 
-export const useNpeWindow = (fileName: string | null, t: number | null) => {
+export const useNpeWindow = (fileName: string | null, origin: NpeTraceOrigin, t: number | null) => {
+    const { windowKeyPrefix, params } = useNpeTraceQuery(fileName, origin);
+
     return useQuery<NpeWindow, AxiosError>({
-        queryFn: ({ signal }) => fetchNpeWindow(t!, signal),
-        queryKey: [NPE_WINDOW_QUERY_KEY, getOrCreateInstanceId(), fileName, t],
+        queryFn: ({ signal }) => fetchNpeWindow(params, t!, signal),
+        queryKey: [...windowKeyPrefix, t],
         retry: false,
         staleTime: Infinity,
         // Keep the previous window visible while a seek's fetch is in flight so
