@@ -9,6 +9,7 @@ much room there is. Bodies are built by hand to know their `Content-Length`, whi
 what an upload reserves before anything reads it.
 """
 
+import os
 import shlex
 import subprocess
 import sys
@@ -25,19 +26,24 @@ from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.hosted_uploads import (
     HOSTED_MAX_FORM_MEMORY_SIZE,
-    MAX_RESERVATION_SECONDS,
+    HOSTED_MAX_FORM_PARTS,
+    MAX_HOSTED_UPLOAD_FOLDERS,
     UNBOUNDED_UPLOAD_RESERVATION_BYTES,
+    UPLOAD_COPIES,
     UPLOAD_STORAGE_FULL,
     UPLOAD_STORAGE_FULL_MESSAGE,
+    Reservation,
     Volume,
     expected_upload_bytes,
     reservations_path,
+    reserve,
     upload_spool_directory,
 )
 
 _FLOOR = 1 << 30
 _VOLUME_BYTES = 1 << 40
 _PLENTY = 1 << 39
+_BLOCK = 4096
 # Inodes enough that only a test about inodes ever runs short of them.
 _INODES = 10**9
 
@@ -66,20 +72,40 @@ def hosted_app(app):
     return app
 
 
+@pytest.fixture(autouse=True)
+def _no_reservations_of_our_own(monkeypatch):
+    """Each test starts with no request of this process in flight."""
+    monkeypatch.setattr(hosted_uploads, "_own_tokens", set())
+
+
 class _FakeVolume:
     """The upload volume as `hosted_uploads.measure_volume` reports it, and every
     folder it was measured at."""
 
     def __init__(self, monkeypatch):
         self.measured: list = []
-        self._volume = Volume(_VOLUME_BYTES, _PLENTY, _INODES, _INODES)
+        self._volume = Volume(_VOLUME_BYTES, _PLENTY, _INODES, _INODES, _BLOCK)
+        self._unmeasurable = False
         monkeypatch.setattr(hosted_uploads, "measure_volume", self._measure)
 
-    def __call__(self, free_bytes, free_inodes=_INODES, total_inodes=_INODES):
-        self._volume = Volume(_VOLUME_BYTES, free_bytes, total_inodes, free_inodes)
+    def __call__(
+        self,
+        free_bytes,
+        free_inodes=_INODES,
+        total_inodes=_INODES,
+        block_bytes=_BLOCK,
+    ):
+        self._volume = Volume(
+            _VOLUME_BYTES, free_bytes, total_inodes, free_inodes, block_bytes
+        )
+
+    def unmeasurable(self):
+        self._unmeasurable = True
 
     def _measure(self, path):
         self.measured.append(Path(path))
+        if self._unmeasurable:
+            raise OSError("statvfs failed")
         return self._volume
 
 
@@ -87,6 +113,30 @@ class _FakeVolume:
 def volume(monkeypatch):
     """A volume with plenty of room until a test calls `volume(free_bytes, ...)`."""
     return _FakeVolume(monkeypatch)
+
+
+@pytest.fixture
+def other_worker():
+    """The pid of another process that runs throughout the test, like another worker."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        yield process.pid
+    finally:
+        process.kill()
+        process.wait()
+
+
+def _ended_process_id() -> int:
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    return process.pid
+
+
+def _room_for(upload_bytes, block_bytes=_BLOCK) -> int:
+    """What a hosted upload of `upload_bytes` reserves at the default 1,000 parts: two
+    copies, and a block for every file and folder it may make."""
+    entries = UPLOAD_COPIES * HOSTED_MAX_FORM_PARTS + MAX_HOSTED_UPLOAD_FOLDERS
+    return UPLOAD_COPIES * upload_bytes + entries * block_bytes
 
 
 def _multipart(parts, fields=None):
@@ -105,6 +155,13 @@ def _multipart(parts, fields=None):
         )
     chunks.append(f"--{_BOUNDARY}--\r\n".encode())
     return b"".join(chunks)
+
+
+_CHUNKED = {
+    "CONTENT_LENGTH": "",
+    "HTTP_TRANSFER_ENCODING": "chunked",
+    "wsgi.input_terminated": True,
+}
 
 
 def _post(client, kind, body, instance_id="mine", **kwargs):
@@ -131,10 +188,7 @@ def _saved(app, kind) -> list:
 
 def _reservations(app) -> dict:
     path = reservations_path(app.config)
-    if not path.exists():
-        return {}
-    contents = path.read_bytes()
-    return orjson.loads(contents) if contents else {}
+    return orjson.loads(path.read_bytes()) if path.exists() else {}
 
 
 def _hold(app, *reservations) -> None:
@@ -155,23 +209,31 @@ def _ok(response) -> bool:
     return "status" not in body or body["status"] == ConnectionTestStates.OK.value
 
 
-def _record_tokens(monkeypatch) -> list:
-    granted = []
+def _refused(response) -> bool:
+    return response.status_code == HTTPStatus.INSUFFICIENT_STORAGE and (
+        response.get_json()
+        == {"error": UPLOAD_STORAGE_FULL_MESSAGE, "reason": UPLOAD_STORAGE_FULL}
+    )
+
+
+def _record_reservations(monkeypatch) -> list:
+    """Every (need, token) a hosted upload asks `reserve` for, as it was answered."""
+    asked = []
     real_reserve = hosted_uploads.reserve
 
-    def _recording_reserve(*args, **kwargs):
-        token = real_reserve(*args, **kwargs)
-        granted.append(token)
+    def _recording_reserve(path, need, *args, **kwargs):
+        token = real_reserve(path, need, *args, **kwargs)
+        asked.append((need, token))
         return token
 
     monkeypatch.setattr(hosted_uploads, "reserve", _recording_reserve)
-    return granted
+    return asked
 
 
 @pytest.mark.parametrize("kind", sorted(_UPLOADS))
 def test_an_upload_with_room_for_two_copies_is_saved(hosted_app, volume, kind):
     body = _multipart(_UPLOADS[kind])
-    volume(_FLOOR + 2 * len(body))
+    volume(_FLOOR + _room_for(len(body)))
 
     response = _post(hosted_app.test_client(), kind, body)
 
@@ -185,7 +247,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
     hosted_app, volume, monkeypatch, kind
 ):
     body = _multipart(_UPLOADS[kind])
-    volume(_FLOOR + 2 * len(body) - 1)
+    volume(_FLOOR + _room_for(len(body)) - 1)
 
     def _never(*args, **kwargs):
         raise AssertionError("the refused upload's body was read")
@@ -195,11 +257,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
 
     response = _post(hosted_app.test_client(), kind, body)
 
-    assert response.status_code == HTTPStatus.INSUFFICIENT_STORAGE
-    assert response.get_json() == {
-        "error": UPLOAD_STORAGE_FULL_MESSAGE,
-        "reason": UPLOAD_STORAGE_FULL,
-    }
+    assert _refused(response), response.get_data(as_text=True)
     assert _saved(hosted_app, kind) == []
     assert _reservations(hosted_app) == {}
 
@@ -224,6 +282,26 @@ def test_the_floor_is_measured_on_the_upload_volume(hosted_app, volume):
     )
 
 
+def test_an_upload_reserves_for_its_parts_and_folders_however_few_it_sends():
+    # Literals: each bounds how many files and folders one hosted upload may make, and
+    # its reservation counts a block and an inode for each.
+    assert HOSTED_MAX_FORM_PARTS == 1000
+    assert MAX_HOSTED_UPLOAD_FOLDERS == 128
+
+
+@pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
+@pytest.mark.parametrize("block_bytes", [4096, 65536])
+def test_a_reservation_counts_a_block_for_every_file_and_folder(
+    hosted_app, volume, block_bytes, room, accepted
+):
+    body = _multipart(_UPLOADS["profiler"])
+    volume(_FLOOR + _room_for(len(body), block_bytes) + room, block_bytes=block_bytes)
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert _ok(response) is accepted, response.get_data(as_text=True)
+
+
 @pytest.mark.parametrize(
     "room, accepted", [(0, True), (-1, False)], ids=["two copies", "a byte short"]
 )
@@ -232,25 +310,25 @@ def test_a_scanned_upload_needs_room_for_two_copies_too(
 ):
     hosted_app.config["MALWARE_SCANNER"] = "true"
     body = _multipart(_UPLOADS["profiler"])
-    volume(_FLOOR + 2 * len(body) + room)
+    volume(_FLOOR + _room_for(len(body)) + room)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
     assert _ok(response) is accepted, response.get_data(as_text=True)
     if not accepted:
-        assert response.status_code == HTTPStatus.INSUFFICIENT_STORAGE
+        assert _refused(response)
 
 
 @pytest.mark.parametrize(
     "free_inodes, accepted",
-    [(52_000, True), (51_999, False)],
+    [(52_128, True), (52_127, False)],
     ids=["floor left", "below the floor"],
 )
 def test_an_upload_leaves_a_twentieth_of_the_inodes_free(
     hosted_app, volume, free_inodes, accepted
 ):
-    # A twentieth of a million is 50,000, and an upload takes an inode per part for
-    # each of its two copies: 2,000 at the default 1,000 parts.
+    # A twentieth of a million is 50,000, and an upload may make two files per part
+    # and its folders: 2,128 at the default 1,000 parts.
     assert hosted_app.config["MAX_FORM_PARTS"] == 1000
     volume(_PLENTY, free_inodes=free_inodes, total_inodes=1_000_000)
 
@@ -273,14 +351,13 @@ def test_a_volume_that_counts_no_inodes_is_held_to_bytes_alone(hosted_app, volum
 
 @pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
 def test_uploads_in_flight_elsewhere_count_against_the_room(
-    hosted_app, volume, room, accepted
+    hosted_app, volume, other_worker, room, accepted
 ):
-    held = hosted_uploads.Reservation(
-        bytes=12_345, inodes=0, pid=hosted_uploads.os.getpid(), created=time.time()
-    )
+    held = Reservation(bytes=12_345, inodes=3, pid=other_worker, created=time.time())
     _hold(hosted_app, held)
     body = _multipart(_UPLOADS["profiler"])
-    volume(_FLOOR + 2 * len(body) + held.bytes + room)
+    held_room = held.bytes + held.inodes * _BLOCK
+    volume(_FLOOR + _room_for(len(body)) + held_room + room)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -289,37 +366,24 @@ def test_uploads_in_flight_elsewhere_count_against_the_room(
     assert _reservations(hosted_app) == {"held-0": list(held)}
 
 
-def _ended_process_id() -> int:
-    process = subprocess.Popen([sys.executable, "-c", "pass"])
-    process.wait()
-    return process.pid
-
-
 @pytest.mark.parametrize(
-    "pid, age",
+    "pid",
     [
-        (_ended_process_id, 0),
+        _ended_process_id,
         # Signalling pid 0 would reach this whole process group and find it running.
-        (lambda: 0, 0),
-        (hosted_uploads.os.getpid, MAX_RESERVATION_SECONDS + 5),
-        (hosted_uploads.os.getpid, -(MAX_RESERVATION_SECONDS + 5)),
+        lambda: 0,
+        # This process holds no such request: it was never given back.
+        os.getpid,
     ],
-    ids=[
-        "its worker has gone",
-        "it names no worker",
-        "over an hour old",
-        "an hour in the future",
-    ],
+    ids=["its worker has gone", "it names no worker", "its request has ended"],
 )
-def test_a_stale_reservation_stops_counting(hosted_app, volume, pid, age):
+def test_a_reservation_whose_request_has_ended_stops_counting(hosted_app, volume, pid):
     _hold(
         hosted_app,
-        hosted_uploads.Reservation(
-            bytes=_PLENTY, inodes=0, pid=pid(), created=time.time() - age
-        ),
+        Reservation(bytes=_PLENTY, inodes=0, pid=pid(), created=time.time()),
     )
     body = _multipart(_UPLOADS["profiler"])
-    volume(_FLOOR + 2 * len(body))
+    volume(_FLOOR + _room_for(len(body)))
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -327,12 +391,14 @@ def test_a_stale_reservation_stops_counting(hosted_app, volume, pid, age):
     assert _reservations(hosted_app) == {}
 
 
-def test_a_reservation_under_an_hour_old_still_counts(hosted_app, volume):
-    held = hosted_uploads.Reservation(
-        bytes=_PLENTY,
-        inodes=0,
-        pid=hosted_uploads.os.getpid(),
-        created=time.time() - MAX_RESERVATION_SECONDS + 60,
+@pytest.mark.parametrize(
+    "age", [2 * 60 * 60, -2 * 60 * 60], ids=["hours old", "hours ahead"]
+)
+def test_a_running_workers_reservation_counts_however_old(
+    hosted_app, volume, other_worker, age
+):
+    held = Reservation(
+        bytes=_PLENTY, inodes=0, pid=other_worker, created=time.time() - age
     )
     _hold(hosted_app, held)
     volume(_PLENTY)
@@ -341,20 +407,166 @@ def test_a_reservation_under_an_hour_old_still_counts(hosted_app, volume):
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
     )
 
-    assert response.status_code == HTTPStatus.INSUFFICIENT_STORAGE
+    assert _refused(response), response.get_data(as_text=True)
     assert _reservations(hosted_app) == {"held-0": list(held)}
 
 
-def test_an_unreadable_reservations_file_is_started_afresh(hosted_app, volume):
+def test_a_reservation_this_worker_never_gave_back_stops_counting_at_its_next_upload(
+    hosted_app, volume, monkeypatch
+):
+    real_release = hosted_uploads.release
+
+    def _release_that_cannot_rewrite(path, token):
+        # As when another worker held the reservations too long: the request has ended,
+        # but its reservation is still in the file.
+        hosted_uploads._own_tokens.discard(token)
+
+    monkeypatch.setattr(hosted_uploads, "release", _release_that_cannot_rewrite)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+    assert _ok(_post(client, "profiler", body))
+    assert len(_reservations(hosted_app)) == 1
+    monkeypatch.setattr(hosted_uploads, "release", real_release)
+    volume(_FLOOR + _room_for(len(body)))
+
+    response = _post(client, "profiler", body)
+
+    assert _ok(response), response.get_data(as_text=True)
+    assert _reservations(hosted_app) == {}
+
+
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_a_release_that_cannot_rewrite_still_ends_the_request(tmp_path):
+    path = tmp_path / "upload-reservations.json"
+    need = Reservation(bytes=1, inodes=0, pid=os.getpid(), created=time.time())
+    room = Volume(_VOLUME_BYTES, _PLENTY, 0, 0, _BLOCK)
+    token = reserve(path, need, lambda: room, 1)
+    assert token in hosted_uploads._own_tokens
+    lock = tmp_path / "upload-reservations.json.lock"
+    lock.unlink()
+    lock.mkdir()
+
+    hosted_uploads.release(path, token)
+
+    assert token not in hosted_uploads._own_tokens
+    assert token in orjson.loads(path.read_bytes())
+
+
+def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
+    hosted_app, volume, caplog
+):
     path = reservations_path(hosted_app.config)
     path.write_bytes(b'{"cut short')
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("ERROR", logger=hosted_uploads.__name__):
+        response = _post(client, "profiler", body)
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert path.read_bytes() == b'{"cut short'
+    assert str(path) in caplog.text
+    path.unlink()
+    assert _ok(_post(client, "profiler", body))
+
+
+def test_the_reservations_file_is_replaced_whole(hosted_app, volume, other_worker):
+    held = Reservation(bytes=1, inodes=0, pid=other_worker, created=time.time())
+    _hold(hosted_app, held)
+    path = reservations_path(hosted_app.config)
+    before = path.stat().st_ino
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
     )
 
     assert _ok(response), response.get_data(as_text=True)
-    assert _reservations(hosted_app) == {}
+    assert path.stat().st_ino != before
+    assert path.with_name(path.name + ".lock").exists()
+
+
+def test_a_rewrite_cut_short_leaves_the_last_full_file_and_refuses(
+    hosted_app, volume, other_worker, monkeypatch
+):
+    held = Reservation(bytes=1, inodes=0, pid=other_worker, created=time.time())
+    _hold(hosted_app, held)
+    path = reservations_path(hosted_app.config)
+    before = path.read_bytes()
+
+    def _killed_mid_write(*args):
+        raise OSError("the worker died here")
+
+    monkeypatch.setattr(hosted_uploads.os, "replace", _killed_mid_write)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert path.read_bytes() == before
+
+
+def test_an_upload_is_refused_when_the_volume_cannot_be_measured(hosted_app, volume):
+    volume.unmeasurable()
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, "profiler") == []
+
+
+_LOCK_HOLDER = textwrap.dedent("""
+    import fcntl
+    import sys
+    import time
+
+    with open(sys.argv[1], "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        print("held", flush=True)
+        time.sleep(120)
+    """)
+
+
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_long(
+    hosted_app, volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_uploads, "MAX_RESERVATIONS_WAIT_SECONDS", 0.2)
+    path = reservations_path(hosted_app.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _LOCK_HOLDER, str(path.with_name(path.name + ".lock"))],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+
+        response = _post(
+            hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+        )
+    finally:
+        holder.kill()
+        holder.wait()
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, "profiler") == []
+
+
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_an_upload_is_refused_when_the_reservations_cannot_be_locked(
+    hosted_app, volume
+):
+    path = reservations_path(hosted_app.config)
+    path.with_name(path.name + ".lock").mkdir(parents=True)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
 
 
 _RESERVING_WORKER = textwrap.dedent("""
@@ -370,7 +582,7 @@ _RESERVING_WORKER = textwrap.dedent("""
     granted = 0
     for _ in range(int(attempts)):
         need = Reservation(bytes=1000, inodes=0, pid=int(holder), created=time.time())
-        volume = Volume(10**12, 1 + int(room) * 1000, 0, 0)
+        volume = Volume(10**12, 1 + int(room) * 1000, 0, 0, 4096)
         if reserve(Path(path), need, lambda: volume, 1) is not None:
             granted += 1
     print(granted)
@@ -380,7 +592,7 @@ _RESERVING_WORKER = textwrap.dedent("""
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
 def test_workers_reserving_at_once_never_take_more_room_than_there_is(tmp_path):
     """Four processes race for room for exactly 100 reservations."""
-    path = tmp_path / "upload-reservations.lock"
+    path = tmp_path / "upload-reservations.json"
     start = tmp_path / "start"
     workers = [
         subprocess.Popen(
@@ -389,7 +601,7 @@ def test_workers_reserving_at_once_never_take_more_room_than_there_is(tmp_path):
                 "-c",
                 _RESERVING_WORKER,
                 str(path),
-                str(hosted_uploads.os.getpid()),
+                str(os.getpid()),
                 "60",
                 str(start),
                 "100",
@@ -423,20 +635,36 @@ def test_an_undeclared_size_reserves_the_request_cap():
 @pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
 def test_a_chunked_upload_reserves_the_request_cap(hosted_app, volume, room, accepted):
     hosted_app.config["MAX_CONTENT_LENGTH"] = 1 << 20
-    volume(_FLOOR + 2 * (1 << 20) + room)
+    volume(_FLOOR + _room_for(1 << 20) + room)
 
     response = _post(
         hosted_app.test_client(),
         "profiler",
         _multipart(_UPLOADS["profiler"]),
-        environ_overrides={
-            "CONTENT_LENGTH": "",
-            "HTTP_TRANSFER_ENCODING": "chunked",
-            "wsgi.input_terminated": True,
-        },
+        environ_overrides=_CHUNKED,
     )
 
     assert _ok(response) is accepted, response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize(
+    "part_bytes, status",
+    [(1024, HTTPStatus.OK), (5000, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)],
+    ids=["within its reservation", "past it"],
+)
+def test_an_uncapped_chunked_upload_ends_where_its_reservation_does(
+    hosted_app, volume, monkeypatch, part_bytes, status
+):
+    hosted_app.config["MAX_CONTENT_LENGTH"] = None
+    monkeypatch.setattr(hosted_uploads, "UNBOUNDED_UPLOAD_RESERVATION_BYTES", 4096)
+    body = _multipart([("report/db.sqlite", b"x" * part_bytes)])
+
+    response = _post(
+        hosted_app.test_client(), "profiler", body, environ_overrides=_CHUNKED
+    )
+
+    assert response.status_code == status, response.get_data(as_text=True)
+    assert _reservations(hosted_app) == {}
 
 
 def test_an_upload_over_the_request_cap_still_gets_werkzeugs_413(hosted_app, volume):
@@ -448,6 +676,73 @@ def test_an_upload_over_the_request_cap_still_gets_werkzeugs_413(hosted_app, vol
     )
 
     assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+
+@pytest.mark.parametrize(
+    "server_mode, status",
+    [(True, HTTPStatus.REQUEST_ENTITY_TOO_LARGE), (False, HTTPStatus.OK)],
+    ids=["hosted", "local"],
+)
+def test_a_hosted_upload_has_a_bounded_number_of_parts_whatever_the_config(
+    hosted_app, volume, monkeypatch, server_mode, status
+):
+    hosted_app.config["SERVER_MODE"] = server_mode
+    hosted_app.config["MAX_FORM_PARTS"] = None
+    asked = _record_reservations(monkeypatch)
+    parts = [("report/db.sqlite", b"sqlite")]
+    parts += [(f"report/part-{index}.txt", b"x") for index in range(1000)]
+
+    response = _post(hosted_app.test_client(), "profiler", _multipart(parts))
+
+    assert response.status_code == status, response.get_data(as_text=True)
+    if server_mode:
+        ((need, _),) = asked
+        assert need.inodes == UPLOAD_COPIES * 1000 + MAX_HOSTED_UPLOAD_FOLDERS
+
+
+def _folders_upload(count, depth=1):
+    """A memory report whose parts make `count` new folders below the report's own, each
+    `depth` levels deep."""
+    parts = [("report/db.sqlite", b"sqlite")]
+    for index in range(count // depth):
+        nested = "/".join(f"d{index}-{level}" for level in range(depth))
+        parts.append((f"report/{nested}/f.txt", b"x"))
+    return _multipart(parts)
+
+
+@pytest.mark.parametrize(
+    "server_mode, count, depth, status",
+    [
+        # The report's own folder is one of them.
+        (True, MAX_HOSTED_UPLOAD_FOLDERS - 1, 1, HTTPStatus.OK),
+        (True, MAX_HOSTED_UPLOAD_FOLDERS, 1, HTTPStatus.BAD_REQUEST),
+        (
+            True,
+            MAX_HOSTED_UPLOAD_FOLDERS,
+            MAX_HOSTED_UPLOAD_FOLDERS,
+            HTTPStatus.BAD_REQUEST,
+        ),
+        (False, MAX_HOSTED_UPLOAD_FOLDERS, 1, HTTPStatus.OK),
+    ],
+    ids=["hosted at the limit", "hosted over it", "hosted, one deep path", "local"],
+)
+def test_a_hosted_upload_may_make_a_bounded_number_of_folders(
+    hosted_app, volume, server_mode, count, depth, status
+):
+    hosted_app.config["SERVER_MODE"] = server_mode
+    _upload_directory(hosted_app, "profiler").mkdir(parents=True, exist_ok=True)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _folders_upload(count, depth)
+    )
+
+    assert response.status_code == status, response.get_data(as_text=True)
+    if status == HTTPStatus.BAD_REQUEST:
+        assert response.get_json() == {
+            "error": "An upload may make at most 128 folders."
+        }
+        assert _saved(hosted_app, "profiler") == []
+    assert _reservations(hosted_app) == {}
 
 
 def _failed_save(error):
@@ -494,13 +789,14 @@ def test_the_reserved_room_goes_back_however_the_upload_ends(
     parts, save_error, status = _OUTCOMES[outcome]
     if save_error is not None:
         monkeypatch.setattr(views, "save_uploaded_files", _failed_save(save_error))
-    granted = _record_tokens(monkeypatch)
+    asked = _record_reservations(monkeypatch)
 
     response = _post(hosted_app.test_client(), "profiler", _multipart(parts))
 
     assert response.status_code == status, response.get_data(as_text=True)
-    assert len(granted) == 1 and granted[0] is not None
+    assert len(asked) == 1 and asked[0][1] is not None
     assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
 
 
 def test_an_upload_refused_for_its_instance_reserves_nothing(
@@ -508,7 +804,7 @@ def test_an_upload_refused_for_its_instance_reserves_nothing(
 ):
     owner = hosted_app.test_client()
     assert _ok(_post(owner, "npe", _multipart(_UPLOADS["npe"]), instance_id="taken"))
-    granted = _record_tokens(monkeypatch)
+    asked = _record_reservations(monkeypatch)
 
     response = _post(
         hosted_app.test_client(),
@@ -518,7 +814,7 @@ def test_an_upload_refused_for_its_instance_reserves_nothing(
     )
 
     assert response.status_code == HTTPStatus.FORBIDDEN
-    assert granted == []
+    assert asked == []
 
 
 def _record_spool_files(monkeypatch) -> list:
@@ -566,13 +862,14 @@ def test_a_spooled_part_remakes_a_spool_folder_removed_meanwhile(tmp_path):
 
 
 def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(tmp_path):
-    stat = hosted_uploads.os.statvfs(tmp_path)
+    stat = os.statvfs(tmp_path)
 
     measured = hosted_uploads.measure_volume(tmp_path)
 
     # Free space and inodes move between the two reads, so only by a little.
     assert measured.total_bytes == stat.f_blocks * stat.f_frsize
     assert measured.total_inodes == stat.f_files
+    assert measured.block_bytes == stat.f_frsize
     assert abs(measured.free_bytes - stat.f_bavail * stat.f_frsize) < 64 << 20
     assert abs(measured.free_inodes - stat.f_favail) < 10_000
 
@@ -641,6 +938,8 @@ def test_a_part_waits_for_the_scanner_in_the_spool_only_when_hosted(
     scanned = Path(record.read_text().strip())
     spool = upload_spool_directory(hosted_app.config)
     assert scanned.parent == (spool if server_mode else system_temp)
+    # Named after the worker that made it, so a sweep spares a scan still running.
+    assert scanned.name.startswith(f"scan-{os.getpid()}-") is server_mode
     assert not scanned.exists()
     if server_mode:
         assert list(spool.iterdir()) == []
@@ -676,23 +975,29 @@ def test_a_scanned_part_is_saved_by_rename_so_it_adds_no_copy(
     assert int(record.read_text()) == saved.stat().st_ino
 
 
-def test_a_scanner_copy_left_by_a_dead_worker_is_swept(hosted_app, volume):
+def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
+    hosted_app, volume, other_worker
+):
     spool = upload_spool_directory(hosted_app.config)
     spool.mkdir(parents=True)
-    stale = spool / "tmp-stale"
-    fresh = spool / "tmp-fresh"
-    stale.write_bytes(b"x")
-    fresh.write_bytes(b"x")
-    long_ago = time.time() - MAX_RESERVATION_SECONDS - 60
-    hosted_uploads.os.utime(stale, (long_ago, long_ago))
+    abandoned = spool / f"scan-{_ended_process_id()}-abandoned"
+    running = spool / f"scan-{other_worker}-running"
+    unknown = spool / "unknown"
+    unnumbered = spool / "scan-x-unnumbered"
+    hours_ago = time.time() - 2 * 60 * 60
+    for path in (abandoned, running, unknown, unnumbered):
+        path.write_bytes(b"x")
+        os.utime(path, (hours_ago, hours_ago))
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
     )
 
     assert _ok(response), response.get_data(as_text=True)
-    assert not stale.exists()
-    assert fresh.exists()
+    assert not abandoned.exists()
+    assert running.exists()
+    assert unknown.exists()
+    assert unnumbered.exists()
 
 
 def test_a_hosted_text_field_is_held_to_64_kib():

@@ -1313,13 +1313,14 @@ Without the guard, downstream `files[0]` indexing or empty-collection iteration 
 
 ### Hosted uploads reserve room before their body is read
 
-Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it. Nothing goes to the worker's memory or the system's temporary directory, and a text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`.
+Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it, named after its worker. Nothing goes to the worker's memory or the system's temporary directory. A text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`, the parts to `MAX_FORM_PARTS` or `HOSTED_MAX_FORM_PARTS`, and the new folders to `MAX_HOSTED_UPLOAD_FOLDERS`.
 
 `@hosted_upload_space_required` then reserves room before anything reads `request.files`:
-- It reserves twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends. A scanner's copy waits in the spool and becomes the saved copy by rename, so it adds none. A body that declares no size reserves the request cap.
-- It answers 507 `upload_storage_full` when what is free, less every upload in flight, would fall below the floor. The floor is `MIN_HOSTED_FREE_BYTES`; unset, it is a tenth of the volume and at least 5 GiB, and a twentieth of the volume's inodes stay free too.
-- Reservations live in one `flock`ed file that every worker shares, as `perf_report_cache`'s size ledger does.
-- `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. A reservation whose worker has died, or that is over an hour old, stops counting.
+- It reserves twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends, plus a block and an inode for every file and folder the upload may make. A scanner's copy waits in the spool and becomes the saved copy by rename, so it adds none.
+- A body that declares no size reserves the request cap, or `UNBOUNDED_UPLOAD_RESERVATION_BYTES` without one, and is cut off there.
+- It answers 507 `upload_storage_full` when what is free, less every upload in flight, would fall below the floor. The floor is `MIN_HOSTED_FREE_BYTES`; unset, it is a tenth of the volume and at least 5 GiB, and a twentieth of the volume's inodes stay free too. It answers the same when it can't check: the volume can't be measured, or the reservations can't be held or read.
+- Reservations live in one file every worker shares. It is replaced whole under a separate lock file's `flock`, so a worker killed mid-write leaves the last full one.
+- `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. However long a request runs, its reservation counts until then. Only one whose worker has gone, or one of a worker's own whose request has ended, stops counting before it is given back. A scanner copy is swept only once its worker has gone.
 
 So:
 - A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`.

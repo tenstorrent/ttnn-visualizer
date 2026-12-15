@@ -16,7 +16,11 @@ from pathlib import Path
 
 from flask import current_app
 from ttnn_visualizer.exceptions import DataFormatError, InvalidRequestPayload
-from ttnn_visualizer.hosted_uploads import upload_spool_directory
+from ttnn_visualizer.hosted_uploads import (
+    MAX_HOSTED_UPLOAD_FOLDERS,
+    scanner_copy_prefix,
+    upload_spool_directory,
+)
 from ttnn_visualizer.utils import NPE_UPLOAD_NAME_SUFFIXES
 
 logger = logging.getLogger(__name__)
@@ -193,6 +197,18 @@ def save_uploaded_files(
         for folder in (dest_path.parent, *dest_path.parent.parents)
         if not folder.exists()
     }
+    # A hosted upload's reservation counts a block and an inode for each folder it may
+    # make, so their number has to be bounded.
+    if (
+        current_app.config["SERVER_MODE"]
+        and len(created_folders) > MAX_HOSTED_UPLOAD_FOLDERS
+    ):
+        logger.warning(
+            "Refusing a hosted upload that would make %d folders", len(created_folders)
+        )
+        raise InvalidRequestPayload(
+            f"An upload may make at most {MAX_HOSTED_UPLOAD_FOLDERS} folders."
+        )
 
     saved_paths = []
     try:
@@ -297,7 +313,10 @@ def scan_uploaded_files(files):
         for file in files:
             # Closed at once: ``file.save`` opens the path itself, and the descriptor
             # ``mkstemp`` returns would otherwise leak one per scanned part.
-            descriptor, temp_path = tempfile.mkstemp(dir=scan_directory)
+            descriptor, temp_path = tempfile.mkstemp(
+                prefix=scanner_copy_prefix() if scan_directory else None,
+                dir=scan_directory,
+            )
             os.close(descriptor)
             temp_paths.append(temp_path)
             file.save(temp_path)
