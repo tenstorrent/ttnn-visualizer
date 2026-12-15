@@ -100,6 +100,14 @@ REFUSED_PEERS_REMEMBERED = 1024
 # First refusals each worker logs as warnings per window; the rest log at debug level.
 REFUSAL_WARNINGS_PER_WINDOW = 20
 REFUSAL_WARNING_WINDOW_SECONDS = 60
+REFUSAL_CAP_NOTICE = (
+    "Refused %d new peers within %g s; further refusals log at debug level until that "
+    "window ends"
+)
+REFUSALS_HELD_BACK_NOTICE = (
+    "Refused %d more new peers in a %g s window that ended %.1f s ago; those refusals "
+    "logged at debug level"
+)
 
 # Methods a page could use to change something on a local install. A cross-site page
 # can send a "simple" POST (form or multipart) without a CORS preflight, so the
@@ -373,18 +381,14 @@ class _RefusalLimiter:
             past_cap = self._first_refusals - self._warnings_per_window
         if held_back:
             logger.warning(
-                "Refused %d more new peers in a %g s window that ended %.1f s ago; "
-                "those refusals logged at debug level",
+                REFUSALS_HELD_BACK_NOTICE,
                 held_back,
                 self._window_seconds,
                 ended_ago,
             )
         if past_cap == 1:
             logger.warning(
-                "Refused %d new peers within %g s; further refusals log at debug "
-                "level until that window ends",
-                self._warnings_per_window,
-                self._window_seconds,
+                REFUSAL_CAP_NOTICE, self._warnings_per_window, self._window_seconds
             )
         return logging.WARNING if past_cap <= 0 else logging.DEBUG
 

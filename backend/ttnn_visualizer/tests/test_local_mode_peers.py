@@ -29,8 +29,10 @@ from gunicorn.http.wsgi import create as gunicorn_wsgi_environ
 from ttnn_visualizer.app import (
     OTHER_MACHINE_REFUSAL,
     OTHER_MACHINE_REMEDY,
+    REFUSAL_CAP_NOTICE,
     REFUSAL_WARNING_WINDOW_SECONDS,
     REFUSAL_WARNINGS_PER_WINDOW,
+    REFUSALS_HELD_BACK_NOTICE,
     _RecentPeers,
     _RefusalLimiter,
     create_app,
@@ -43,8 +45,6 @@ from werkzeug.test import run_wsgi_app
 OTHER_MACHINES = ["192.0.2.10", "2001:db8::1", "::ffff:192.0.2.10", ""]
 THIS_MACHINE = ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"]
 SOCKET_HANDSHAKE = {"EIO": "4", "transport": "polling"}
-CAP_NOTICE = "further refusals log at debug level"
-HELD_BACK_NOTICE = "more new peers in a"
 
 
 @pytest.fixture
@@ -168,25 +168,34 @@ def _app_records(caplog):
     ]
 
 
-def _notices(caplog, fragment):
-    """Each of the guard's records whose message contains *fragment*."""
+def _notices(caplog, template):
+    """Each of the guard's records logged from the format string *template*."""
     return [
-        (level, message)
-        for level, message in _app_records(caplog)
-        if fragment in message
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "ttnn_visualizer.app" and record.msg == template
     ]
 
 
-def _notice_levels(caplog, fragment):
-    """The level of each of the guard's records whose message contains *fragment*."""
-    return [level for level, _ in _notices(caplog, fragment)]
+def _notice_levels(caplog, template):
+    """The level of each of the guard's records logged from *template*."""
+    return [level for level, _ in _notices(caplog, template)]
+
+
+def _refusal_records(caplog):
+    """Each refusal the guard logged, as its level and message."""
+    return [
+        (level, message)
+        for level, message in _app_records(caplog)
+        if OTHER_MACHINE_REFUSAL in message
+    ]
 
 
 def _refusals(caplog, peers):
     """Each refusal the guard logged, as its level and whichever of *peers* it names."""
     return [
         (level, *[peer for peer in peers if repr(peer) in message])
-        for level, message in _notices(caplog, OTHER_MACHINE_REFUSAL)
+        for level, message in _refusal_records(caplog)
     ]
 
 
@@ -210,7 +219,7 @@ def test_local_mode_refuses_another_machine(local_app, client, caplog, peer):
 
     assert _is_refused(response)
     assert "SERVER_MODE=true" in response.get_json()["detail"]
-    ((level, message),) = _notices(caplog, OTHER_MACHINE_REFUSAL)
+    ((level, message),) = _refusal_records(caplog)
     assert level == logging.WARNING
     assert repr(peer) in message
     assert "SERVER_MODE=true" in message
@@ -323,17 +332,17 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
     assert _refusals(caplog, peers) == [
         (logging.WARNING, peer) for peer in peers[:cap]
     ] + [(logging.DEBUG, peer) for peer in peers[cap:]]
-    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
+    assert _notice_levels(caplog, REFUSAL_CAP_NOTICE) == [logging.WARNING]
 
 
 def test_the_log_helpers_count_only_the_guards_logger(caplog):
     other = logging.getLogger("other")
     with caplog.at_level(logging.DEBUG):
-        other.warning("Refused 20 new peers within 60 s; %s", CAP_NOTICE)
+        other.warning(REFUSAL_CAP_NOTICE, 20, 60)
         other.warning("Refused 'GET' '/' from '192.0.2.10': %s", OTHER_MACHINE_REFUSAL)
 
     assert [record.name for record in caplog.records] == ["other", "other"]
-    assert _notices(caplog, CAP_NOTICE) == []
+    assert _notices(caplog, REFUSAL_CAP_NOTICE) == []
     assert _refusals(caplog, ["192.0.2.10"]) == []
 
 
@@ -357,13 +366,13 @@ def test_the_cap_warns_of_exactly_its_count_before_saying_so(caplog):
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         within_cap = [limiter.note_refusal(peer) for peer in ["a", "b"]]
-        notices_within_cap = _notices(caplog, CAP_NOTICE)
+        notices_within_cap = _notices(caplog, REFUSAL_CAP_NOTICE)
         past_cap = limiter.note_refusal("c")
 
     assert within_cap == [logging.WARNING, logging.WARNING]
     assert notices_within_cap == []
     assert past_cap == logging.DEBUG
-    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
+    assert _notice_levels(caplog, REFUSAL_CAP_NOTICE) == [logging.WARNING]
 
 
 class _LockThatYieldsOnRelease:
@@ -406,7 +415,7 @@ def test_concurrent_first_refusals_pass_the_cap_once(caplog):
             thread.join(timeout=10)
 
     assert sorted(results) == [logging.DEBUG] * (thread_count - 1) + [logging.WARNING]
-    assert _notice_levels(caplog, CAP_NOTICE) == [logging.WARNING]
+    assert _notice_levels(caplog, REFUSAL_CAP_NOTICE) == [logging.WARNING]
     assert lock.acquired == thread_count
 
 
@@ -456,7 +465,7 @@ def test_the_next_window_counts_the_refusals_the_cap_held_back(caplog):
         now[0] = 140.0
         limiter.note_refusal("e")
 
-    assert _notices(caplog, HELD_BACK_NOTICE) == [
+    assert _notices(caplog, REFUSALS_HELD_BACK_NOTICE) == [
         (
             logging.WARNING,
             "Refused 2 more new peers in a 60 s window that ended 15.0 s ago; those "
@@ -489,8 +498,11 @@ def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
     logged = _app_records(caplog)
     assert [level for level, _ in logged] == [logging.WARNING, logging.WARNING]
     held_back, refusal = [message for _, message in logged]
-    assert held_back.startswith("Refused 2 more new peers in a")
-    assert "window that ended 0.0 s ago;" in held_back
+    assert held_back == REFUSALS_HELD_BACK_NOTICE % (
+        2,
+        REFUSAL_WARNING_WINDOW_SECONDS,
+        0.0,
+    )
     assert refusal.startswith(f"Refused 'GET' '/api/up' from {next_peer!r}:")
 
 
@@ -501,7 +513,7 @@ def test_a_fractional_window_is_logged_as_given(caplog):
         for peer in ["a", "b"]:
             limiter.note_refusal(peer)
 
-    assert _notices(caplog, CAP_NOTICE) == [
+    assert _notices(caplog, REFUSAL_CAP_NOTICE) == [
         (
             logging.WARNING,
             "Refused 1 new peers within 0.5 s; further refusals log at debug level "
@@ -519,7 +531,7 @@ def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
         now[0] = 0.5
         limiter.note_refusal("c")
 
-    assert _notices(caplog, HELD_BACK_NOTICE) == [
+    assert _notices(caplog, REFUSALS_HELD_BACK_NOTICE) == [
         (
             logging.WARNING,
             "Refused 1 more new peers in a 0.5 s window that ended 0.0 s ago; those "
@@ -537,7 +549,7 @@ def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
         now[0] = 60.3
         limiter.note_refusal("c")
 
-    assert _notices(caplog, HELD_BACK_NOTICE) == [
+    assert _notices(caplog, REFUSALS_HELD_BACK_NOTICE) == [
         (
             logging.WARNING,
             "Refused 1 more new peers in a 60 s window that ended 0.3 s ago; those "

@@ -1265,7 +1265,7 @@ Unless the server rewrites `REMOTE_ADDR` from a header, as uvicorn does by defau
 
 #### Refusals log at a bounded rate
 
-The guard logs a peer's first refusal as a warning and later ones at debug level, remembering the last `REFUSED_PEERS_REMEMBERED` peers per worker, so a scan can't flood the log. A sender that varies its address, as any IPv6 /64 can, makes every refusal a first, so each worker also warns of at most `REFUSAL_WARNINGS_PER_WINDOW` first refusals per `REFUSAL_WARNING_WINDOW_SECONDS`; past that, one warning says further refusals log at debug level until the window ends, and the first new peer refused after it ends warns how many were held back and how long ago that window ended.
+The guard logs a peer's first refusal as a warning and later ones at debug level, remembering the last `REFUSED_PEERS_REMEMBERED` peers per worker, so a scan can't flood the log. A sender that varies its address, as any IPv6 /64 can, makes every refusal a first, so each worker also warns of at most `REFUSAL_WARNINGS_PER_WINDOW` first refusals per `REFUSAL_WARNING_WINDOW_SECONDS`; past that, one warning (`REFUSAL_CAP_NOTICE`) says further refusals log at debug level until the window ends, and the first new peer refused after it ends warns how many were held back and how long ago that window ended (`REFUSALS_HELD_BACK_NOTICE`).
 
 ### A request the SPA makes from its own URL is same-origin
 
