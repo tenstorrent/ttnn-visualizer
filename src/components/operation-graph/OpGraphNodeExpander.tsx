@@ -15,6 +15,8 @@ interface OpGraphNodeExpanderProps {
     onToggle: (options: OpGraphToggleOptions) => void;
     /** Replaces the fold chevron, for a chip that opens something other than a folded block. */
     icon?: IconName;
+    /** What it opens is still being fetched. */
+    isBusy?: boolean;
 }
 
 /**
@@ -24,58 +26,61 @@ interface OpGraphNodeExpanderProps {
  * otherwise identical down to the comments, so a fix to the mousedown behaviour
  * had to land twice or one comment started lying.
  */
-const OpGraphNodeExpander = memo(({ action, count, isExpanded, onToggle, icon }: OpGraphNodeExpanderProps) => {
-    // React Flow reads selection off `mousedown`, so without this the expander
-    // would also select the operation and start the centring tween that goes with
-    // it — the graph would jump before it expanded. Structural navigation and
-    // selection stay separate gestures.
-    const handleMouseDown = (event: ReactMouseEvent) => event.stopPropagation();
+const OpGraphNodeExpander = memo(
+    ({ action, count, isExpanded, onToggle, icon, isBusy = false }: OpGraphNodeExpanderProps) => {
+        // React Flow reads selection off `mousedown`, so without this the expander
+        // would also select the operation and start the centring tween that goes with
+        // it — the graph would jump before it expanded. Structural navigation and
+        // selection stay separate gestures.
+        const handleMouseDown = (event: ReactMouseEvent) => event.stopPropagation();
 
-    // React Flow's node also selects on Enter or Space from any child that isn't a form field.
-    const handleKeyDown = (event: ReactKeyboardEvent) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        // React Flow's node also selects on Enter or Space from any child that isn't a form field.
+        const handleKeyDown = (event: ReactKeyboardEvent) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.stopPropagation();
+            }
+        };
+
+        const handleClick = (event: ReactMouseEvent) => {
             event.stopPropagation();
-        }
-    };
+            // A click with no pointer behind it reports a `detail` of 0.
+            onToggle({ fromKeyboard: event.detail === 0 });
+        };
 
-    const handleClick = (event: ReactMouseEvent) => {
-        event.stopPropagation();
-        // A click with no pointer behind it reports a `detail` of 0.
-        onToggle({ fromKeyboard: event.detail === 0 });
-    };
-
-    return (
-        <button
-            type='button'
-            // `nodrag`/`nopan` keep the button from doubling as a drag or pan surface.
-            className={`${EXPANDER_CLASS} nodrag nopan`}
-            title={action}
-            aria-label={action}
-            aria-expanded={isExpanded}
-            onMouseDown={handleMouseDown}
-            onKeyDown={handleKeyDown}
-            onClick={handleClick}
-        >
-            {icon ? (
-                <Icon
-                    icon={icon}
-                    size={EXPANDER_ICON_SIZE}
-                />
-            ) : (
-                // Down opens, up closes — a chevron that only reported the current
-                // state read as "expand further". Same glyph, rotated: `▴` sits
-                // high in the em-box and the count looks dropped beside it.
-                <span
-                    aria-hidden='true'
-                    className='op-graph-node-expander-icon'
-                >
-                    ▾
-                </span>
-            )}
-            {count}
-        </button>
-    );
-});
+        return (
+            <button
+                type='button'
+                // `nodrag`/`nopan` keep the button from doubling as a drag or pan surface.
+                className={`${EXPANDER_CLASS} nodrag nopan${isBusy ? ` ${EXPANDER_CLASS}--loading` : ''}`}
+                title={action}
+                aria-label={action}
+                aria-expanded={isExpanded}
+                aria-busy={isBusy || undefined}
+                onMouseDown={handleMouseDown}
+                onKeyDown={handleKeyDown}
+                onClick={handleClick}
+            >
+                {icon ? (
+                    <Icon
+                        icon={icon}
+                        size={EXPANDER_ICON_SIZE}
+                    />
+                ) : (
+                    // Down opens, up closes — a chevron that only reported the current
+                    // state read as "expand further". Same glyph, rotated: `▴` sits
+                    // high in the em-box and the count looks dropped beside it.
+                    <span
+                        aria-hidden='true'
+                        className='op-graph-node-expander-icon'
+                    >
+                        ▾
+                    </span>
+                )}
+                {count}
+            </button>
+        );
+    },
+);
 
 OpGraphNodeExpander.displayName = 'OpGraphNodeExpander';
 

@@ -58,7 +58,10 @@ const renderRoute = (
     operations: OperationRecord[],
     range: NumberRange | null,
     path = '/graphtree',
-    summaries: { data: OperationSummary[] | undefined; isLoading: boolean } = { data: [], isLoading: false },
+    summaries: { data: OperationSummary[] | undefined; isLoading: boolean; error?: Error } = {
+        data: [],
+        isLoading: false,
+    },
 ) => {
     const store = createStore();
     store.set(selectedOperationRangeAtom, range);
@@ -190,5 +193,16 @@ describe('GraphView summaries', () => {
 
         expect([...graph.summaryById.keys()]).toEqual([1, 2]);
         expect(graph.summaryById.get(2)).toBe(summaries[1]);
+    });
+
+    it('says the graph could not load, rather than spinning, when the summaries fail', () => {
+        renderRoute(operationsFrom(1, 3), null, '/graphtree', {
+            data: undefined,
+            isLoading: false,
+            error: new Error('summaries unreadable'),
+        });
+
+        expect(screen.getByText('Unable to load the graph')).toBeInTheDocument();
+        expect(screen.queryByTestId('op-graph')).toBeNull();
     });
 });

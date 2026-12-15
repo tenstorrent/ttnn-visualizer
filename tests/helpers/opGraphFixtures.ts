@@ -5,10 +5,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, screen } from '@testing-library/react';
 import { OpGraphBlockAction } from '../../src/definitions/OpGraphBlockAction';
-import {
-    buildDeviceOperationSubgraph,
-    countDeviceOperations,
-} from '../../src/components/operation-graph/opGraphDeviceSubgraph';
+import { buildDeviceOperationSubgraph } from '../../src/components/operation-graph/opGraphDeviceSubgraph';
 import { processInputsOutputs } from '../../src/functions/processMemoryAllocations';
 import { operationDetailQueryOptions } from '../../src/hooks/useAPI';
 import {
@@ -19,6 +16,7 @@ import {
     type OperationSummary,
 } from '../../src/model/APIData';
 import type { ReportFolder } from '../../src/definitions/Reports';
+import { toOperationSummary } from './operationSummaries';
 
 /** A record as the graph reads it, carrying the captured graph its detail would answer with. */
 export type GraphFixtureOperation = OperationRecord & { device_operations?: Node[] };
@@ -91,25 +89,9 @@ export const withDeviceOperations = (op: GraphFixtureOperation, names: string[])
     device_operations: capturedGraph(...names),
 });
 
-/** Each operation's summary, its device operation count taken as the server would. */
+/** Each operation's summary, as the server sends it for the operation's captured graph. */
 export const summariesFor = (operations: readonly GraphFixtureOperation[]): ReadonlyMap<number, OperationSummary> =>
-    new Map(
-        operations.map((op) => {
-            const processedConnections = processInputsOutputs(op.device_operations ?? []);
-            const summary: OperationSummary = {
-                id: op.id,
-                name: op.name,
-                rank: op.rank,
-                call_site: op.call_site,
-                stack_trace_source_file_id: op.stack_trace_source_file_id,
-                device_operation_names: processedConnections.map((frame) => String(frame.params.name)),
-                graph_device_operation_count: countDeviceOperations({ processedConnections }),
-                linkable_device_operations: { starts: [], ends: [] },
-                has_error: op.error !== null,
-            };
-            return [op.id, summary];
-        }),
-    );
+    new Map(operations.map((op) => [op.id, toOperationSummary(op)]));
 
 /** The subgraph the view assembles once the operation's detail arrives. */
 export const deviceSubgraphOf = (op: GraphFixtureOperation) =>

@@ -17,6 +17,7 @@ import {
     type GraphFixtureOperation,
     blockButton,
     clickWithPointer,
+    detailFor,
     deviceSubgraphOf,
     hideDeallocateSwitch,
     operation,
@@ -348,6 +349,9 @@ import {
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
 import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
+import axiosInstance from '../src/libs/axiosInstance';
+import { OPERATION_DETAIL_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import { operationDetailQueryOptions } from '../src/hooks/useAPI';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
@@ -4572,5 +4576,39 @@ describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => 
         replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
 
         expect(node).toHaveFocus();
+    });
+});
+
+// An expand's detail is fetched when it is asked for, so a rebuild something else asked for
+// can commit before the one that draws it. The anchor waits for the right one. #2460
+describe('an expand still waiting on its detail', () => {
+    const operations = OPERATION_LIST.map((op) =>
+        op.id === 3 ? withDeviceOperations(op, ['head()', 'body()', 'tail()']) : op,
+    );
+    const subgraph = deviceSubgraphOf(operations[2]);
+
+    it('keeps its viewport anchor through a rebuild something else asked for', () => {
+        const get = vi.spyOn(axiosInstance, 'get').mockReturnValue(new Promise(() => {}));
+        try {
+            renderGraph(operations);
+            queryClient.removeQueries({ queryKey: [OPERATION_DETAIL_QUERY_KEY] });
+            absolutePositionById.set('3', { x: 100 / PANNED_ZOOM, y: 100 / PANNED_ZOOM });
+            setViewport.mockClear();
+
+            fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            fireEvent.click(hideDeallocateSwitch());
+            replyWith(harness.sourceOperations ?? sourceFor(operations));
+
+            expect(setViewport).not.toHaveBeenCalled();
+
+            act(() => {
+                queryClient.setQueryData(operationDetailQueryOptions(3, null).queryKey, detailFor(operations[2]));
+            });
+            rebuildWith(operations, subgraph === null ? [] : [subgraph]);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+        } finally {
+            get.mockRestore();
+        }
     });
 });

@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import { Callout, Intent } from '@blueprintjs/core';
 import { useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useParams } from 'react-router';
@@ -16,16 +17,23 @@ import {
 import OperationGraph from '../components/operation-graph/OperationGraphReactFlow';
 import FullHeightLoader from '../components/FullHeightLoader';
 import { filterByOperationRange } from '../functions/filterByOperationRange';
+import getResponseError from '../functions/getResponseError';
 import useClearSelectedBuffer from '../hooks/useClearSelectedBuffer';
 import { activePerformanceReportFolderNameAtom, selectedOperationRangeAtom } from '../store/app';
 import { PerfOverlaySource } from '../functions/perfOverlay';
+import type { OperationSummary } from '../model/APIData';
 
 const GraphView = () => {
     // Records and summaries, not the full list: each operation's captured graph is fetched
     // only when its device operations are expanded, and the summaries carry the counts
     // and names the graph shows before then. #2460
-    const { data: operationList, isLoading: isLoadingRecords } = useOperationRecords();
-    const { data: operationSummaries, isLoading: isLoadingSummaries } = useOperationSummaries();
+    const { data: operationList, error: recordsError } = useOperationRecords();
+    const { data: operationSummaries, error: summariesError } = useOperationSummaries();
+    // Either one failing leaves its data undefined for good, which read as loading would be a
+    // spinner that never resolves. #1999
+    const loadError =
+        (operationList === undefined ? recordsError : null) ??
+        (operationSummaries === undefined ? summariesError : null);
     const { operationId } = useParams<{ operationId?: string }>();
     const selectedOperationRange = useAtomValue(selectedOperationRangeAtom);
     // Read alongside the report rather than out of it: `useLinkedPerformanceReport`
@@ -64,7 +72,7 @@ const GraphView = () => {
 
     // Stable for the summaries' lifetime, so the memoised info panel is not re-rendered by it.
     const summaryById = useMemo(
-        () => new Map((operationSummaries ?? []).map((summary) => [summary.id, summary])),
+        () => new Map<number, OperationSummary>((operationSummaries ?? []).map((summary) => [summary.id, summary])),
         [operationSummaries],
     );
 
@@ -108,12 +116,18 @@ const GraphView = () => {
 
             {/* An empty list is a range that selected nothing, not a pending fetch: reading
                 it as loading left a spinner that never resolved. #1999 */}
-            {isLoadingRecords ||
-            isLoadingSummaries ||
-            filteredOperationList === undefined ||
-            operationSummaries === undefined ? (
+            {loadError ? (
+                <Callout
+                    intent={Intent.DANGER}
+                    title='Unable to load the graph'
+                >
+                    {getResponseError(loadError)}
+                </Callout>
+            ) : null}
+            {!loadError && (filteredOperationList === undefined || operationSummaries === undefined) ? (
                 <FullHeightLoader label='Loading graph' />
-            ) : (
+            ) : null}
+            {!loadError && filteredOperationList !== undefined && operationSummaries !== undefined ? (
                 <OperationGraph
                     operationList={filteredOperationList}
                     summaryById={summaryById}
@@ -121,7 +135,7 @@ const GraphView = () => {
                     perfRows={perfOverlayRows}
                     isPerfReportLoaded={isPerfReportLoaded}
                 />
-            )}
+            ) : null}
         </div>
     );
 };

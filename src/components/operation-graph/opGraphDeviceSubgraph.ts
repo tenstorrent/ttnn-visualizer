@@ -38,9 +38,11 @@ const formatFrameLabel = (frame: DeviceOperationNode): string => `${frame.params
  *
  * Both the badge count and the subgraph go through here: a count that disagrees
  * with what expanding produces is worse than either number alone. #1195
+ *
+ * A frame without a string name is not drawn: the capture writes one for every
+ * start, and `graph_device_operation_count`, which the graph's badges read, skips
+ * one alike. #2460
  */
-// A frame without a string name is not drawn: the capture writes one for every start, and
-// `graph_device_operation_count`, which the graph's badges read, skips one alike. #2460
 const isDisplayedFrame = (frame: DeviceOperationNode): boolean => {
     const name: unknown = frame.params?.name;
     return typeof name === 'string' && name !== '' && isExtendedDeviceOperation(name);

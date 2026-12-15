@@ -16,14 +16,14 @@ functions' answers, and `tests/operationSummariesParity.spec.ts` holds the app's
 """
 
 import re
-from typing import Dict, List, Optional
+from typing import Dict, Hashable, List, Optional
 
 from ttnn_visualizer.agent.captured_graph import (
     GraphNotAListError,
     UnreadableGraphError,
     parse_graph,
 )
-from ttnn_visualizer.agent.js_values import js_trim
+from ttnn_visualizer.agent.js_values import MISSING, js_map_key, js_trim
 from ttnn_visualizer.agent.scope_outcomes import (
     FUNCTION_END,
     FUNCTION_START,
@@ -133,25 +133,6 @@ def linkable_device_operations(nodes: List[Dict]) -> Dict[str, List[Dict[str, ob
     return {"starts": starts, "ends": ends}
 
 
-def _map_key(node: Dict, index: int) -> object:
-    """The key a JavaScript `Map` holds `node.id` under, as a Python key: `1` and `1.0`
-    are one number there and `true` is not `1`; an integer past 2^53 is read as the
-    double it becomes; a missing id is `undefined`, apart from `null`; and each list
-    or object is its own key."""
-    if "id" not in node:
-        return ("undefined",)
-    node_id = node["id"]
-    if isinstance(node_id, bool):
-        return ("boolean", node_id)
-    if isinstance(node_id, (int, float)):
-        return ("number", float(node_id))
-    if isinstance(node_id, str):
-        return ("string", node_id)
-    if node_id is None:
-        return ("null",)
-    return ("object", index)
-
-
 def graph_device_operation_count(nodes: List[Dict]) -> int:
     """`countDeviceOperations` in `src/components/operation-graph/opGraphDeviceSubgraph.ts`
     over the frames `processInputsOutputs` makes of the graph: how many device operations
@@ -162,9 +143,9 @@ def graph_device_operation_count(nodes: List[Dict]) -> int:
     `is_extended_device_operation` admits, which, unlike `device_operation_names`, takes
     `Tensor::` frames. #2460
     """
-    by_id: Dict[object, Dict] = {}
+    by_id: Dict[Hashable, Dict] = {}
     for index, node in enumerate(nodes):
-        by_id[_map_key(node, index)] = node
+        by_id[js_map_key(node.get("id", MISSING), index)] = node
     count = 0
     for node in by_id.values():
         if node.get("node_type") != FUNCTION_START:

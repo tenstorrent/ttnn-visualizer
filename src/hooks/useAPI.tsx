@@ -997,11 +997,6 @@ export const useMlir = (fileName: string | null) => {
 };
 
 /**
- * @description One operation's whole detail from `GET /api/operations/<id>`, without the whole
- * operations list. A null id resolves to `defaultOperation` without a request. Shares its cache
- * with `useOperationDetails`, so the Operation Details route reuses what the tensor drawer read.
- */
-/**
  * One operation's detail, its captured graph included: what Operation Details shows, and what the
  * GraphTree fetches for an operation it expands, so the two share one cache entry. #2460
  *
@@ -1017,6 +1012,11 @@ export const operationDetailQueryOptions = (operationId: number | null, activePr
         staleTime: Infinity,
     });
 
+/**
+ * @description One operation's whole detail from `GET /api/operations/<id>`, without the whole
+ * operations list. A null id resolves to `defaultOperation` without a request. Shares its cache
+ * with `useOperationDetails`, so the Operation Details route reuses what the tensor drawer read.
+ */
 export const useOperationDetailQuery = (operationId: number | null) => {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
 
