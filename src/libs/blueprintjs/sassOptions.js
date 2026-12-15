@@ -22,7 +22,7 @@ export const createSassOptions = (rootDirectory) => ({
             },
         ),
     },
-    // Resolves Blueprint's `@blueprintjs/core/...` Sass imports. This is the one path
-    // @blueprintjs/node-build-scripts' sassNodeModulesLoadPaths gave outside a monorepo.
+    // Blueprint's Sass sources import each other by bare package path (`@blueprintjs/core/...`),
+    // so they resolve only with node_modules on the load path.
     loadPaths: [join(rootDirectory, 'node_modules')],
 });

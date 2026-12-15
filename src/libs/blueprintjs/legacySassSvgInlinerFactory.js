@@ -8,7 +8,7 @@
 // Basically, there's an issue where Sass-loader in webpack can't use Sass' new API for creating custom functions in Sass.
 // Blueprint.js needs to register a custom function to render some svg icons.
 // However, I guess the build process in Blueprint doesn't actually use webpack at all (lucky them), so we get to modify Blueprint's nice svg loader code to work with the old API.
-// In our webpack.config.mjs file, we import legacySassSvgInlinerFactory and use it instead of sassSvgInlinerFactory.
+// sassOptions.js registers legacySassSvgInlinerFactory as Sass' svg-icon function, in place of sassSvgInlinerFactory.
 //
 
 // Taken from https://github.com/palantir/blueprint/blob/develop/packages/node-build-scripts/src/svg/svgOptimizer.mjs
@@ -16,9 +16,9 @@
  * Copyright 2023 Palantir Technologies, Inc. All rights reserved.
  */
 
-// Note: we had issues with this approach using svgo v2.x, so for now we stick with v1.x
-// With v2.x, some shapes within the icon SVGs would not get converted to paths correctly,
-// resulting in invalid d="..." attributes rendered by the <Icon> component.
+// Note: with svgo v2.x, some shapes within the icon SVGs were not converted to paths correctly,
+// resulting in invalid d="..." attributes rendered by the <Icon> component. legacySassSvgInlinerFactory, which the
+// build uses, doesn't run svgo: it inlines the SVGs as they are.
 import { optimize } from 'svgo';
 
 // Taken from https://github.com/palantir/blueprint/blob/develop/packages/node-build-scripts/src/sass/sassSvgInliner.mjs
@@ -41,6 +41,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as sass from 'sass';
 import { OrderedMap } from 'immutable';
+
+const LOG_PREFIX = '[sassSvgInliner]';
 
 const svgOptimizerOptions = { plugins: [{ convertShapeToPath: { convertArcs: true } }] };
 
@@ -133,7 +135,7 @@ export function legacySassSvgInlinerFactory(base, opts) {
             const out = encode(svgContents, { encodingFormat });
             return out;
         } catch (err) {
-            console.error('[node-build-scripts]', err);
+            console.error(LOG_PREFIX, err);
             return new sass.SassString('');
         }
     };
@@ -171,7 +173,7 @@ export function sassSvgInlinerFactory(base, opts) {
 
             return encode(svgContents, { encodingFormat });
         } catch (err) {
-            console.error('[node-build-scripts]', err);
+            console.error(LOG_PREFIX, err);
             return new sass.SassString('');
         }
     };
@@ -193,7 +195,7 @@ function encode(content, opts) {
         return new sass.SassString(`url("data:image/svg+xml;base64,${content.toString('base64')})`, { quotes: false });
     }
 
-    throw new Error(`[node-build-scripts] encodingFormat ${opts.encodingFormat} is not supported`);
+    throw new Error(`${LOG_PREFIX} encodingFormat ${opts.encodingFormat} is not supported`);
 }
 
 /**
@@ -212,7 +214,7 @@ function changeStyle(source, selectorsMap) {
     const selectors = mapToObj(selectorsMap);
 
     if (!svg) {
-        throw Error('[node-build-scripts] Invalid svg file');
+        throw Error(`${LOG_PREFIX} Invalid svg file`);
     }
 
     Object.keys(selectors).forEach(function (selector) {
