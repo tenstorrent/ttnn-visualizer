@@ -6,6 +6,7 @@ import { QueryClient } from '@tanstack/react-query';
 import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
     OPERATION_RECORDS_QUERY_KEY,
@@ -26,8 +27,8 @@ export const WHOLE_REPORT_GC_TIME_MS = 30_000;
 
 /**
  * The queries that each hold a whole report: every row of a performance report, or every
- * operation, buffer or tensor of a memory report, or a whole saved NPE trace. A new query
- * of that size belongs here.
+ * operation, buffer, circular buffer or tensor of a memory report, or a whole saved NPE
+ * trace. A new query of that size belongs here.
  */
 export const WHOLE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     PERFORMANCE_REPORT_QUERY_KEY,
@@ -36,6 +37,7 @@ export const WHOLE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     OPERATION_RECORDS_QUERY_KEY,
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     TENSORS_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
 ]);
