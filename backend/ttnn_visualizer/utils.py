@@ -1416,13 +1416,17 @@ MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
 # The older printer. Later reports of this form drop `halo` for `mode=` and
 # `physical_shard_shape=`, so only the fields up to orientation are required.
 SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
+    r"shard_spec=ShardSpec\("
+    # No grid holds a brace, so `[^{}]*` keeps this linear. Mirrored by
+    # OLDER_GRID_SOURCE in src/functions/parseMemoryConfigDevice.ts; change both.
+    r"grid=\{(\[[^{}]*\])\}"
+    r",shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
 )
 # The newer printer, whose grid is a list of JSON-like core ranges, e.g.
 # `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
-# No range holds a `]`, so the lazy match ends at the list's own.
+# No range holds a `[` or `]`, so `[^\[\]]*` ends at the list's own, in linear time.
 DEVICE_SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\{grid=(\[.*?\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
+    r"shard_spec=ShardSpec\{grid=(\[[^\[\]]*\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
 )
 # One core range of that grid. tt-metal's `operator<<(const ShardSpec&)` closes `end`
 # but not the range itself, so the list is not JSON and the range's own `}` is not
