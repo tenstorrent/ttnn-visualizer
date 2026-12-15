@@ -7,10 +7,12 @@
  * errors but draw no operation's captured graph, so they read `GET /api/operation-records`, never
  * the whole operations list with every graph and stack trace in it. #2460
  *
+ * The Buffers Peak composition tab reads the server's replay of every graph, `GET /api/l1-peak`.
+ *
  * The Buffers Allocation sizes tab reads the records, and the server's count of every graph's circular buffers,
  * `GET /api/circular-buffer-allocations`.
  *
- * GraphTree and the Buffers Peak tab still draw from every graph, and still read the whole list.
+ * GraphTree still draws from every graph, and still reads the whole list.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -112,6 +114,19 @@ const serveReport = () =>
             return answer({});
         }
 
+        if (url === Endpoints.L1_PEAK) {
+            return answer({
+                operations: [],
+                top: [],
+                peak: null,
+                capacity_bytes: null,
+                exceeds_capacity: false,
+                reconciled_away_count: 0,
+                unattributable_stale_address_count: 0,
+                device_count: 1,
+            });
+        }
+
         return answer([]);
     });
 
@@ -179,6 +194,14 @@ describe('routes that draw no graph', () => {
             expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
         },
     );
+
+    it('the Buffers Peak composition tab reads the replay, never the whole operations list', async () => {
+        const view = renderRoute(ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary />, TAB_IDS.PEAK);
+
+        await waitFor(() => expect(requestedUrls()).toContain(Endpoints.L1_PEAK));
+        expect(await view.findByText(/records no L1 activity/i)).toBeInTheDocument();
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
 
     it('the Buffers Allocation sizes tab reads the records and the circular buffers, never the whole operations list', async () => {
         const view = renderRoute(ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary />, TAB_IDS.ALLOCATION_SIZES);
