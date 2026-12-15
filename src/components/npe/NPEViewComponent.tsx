@@ -42,6 +42,7 @@ import {
     SelectedNode,
     TimestepData,
 } from '../../model/NPEModel';
+import { getActiveTransfersInTraceOrder, getTransferLookup } from '../../functions/transferLookup';
 import TensixTransferRenderer from './TensixTransferRenderer';
 import ChipCongestionCanvas, { ChipLink } from './ChipCongestionCanvas';
 import { NODE_SIZE, getLines, resetRouteColors } from './drawingApi';
@@ -233,6 +234,10 @@ const NPEView = ({
             );
     }, [expandedZoneMap, selectedZoneAddress, zones]);
 
+    // Per-step lookups go through these, not a scan of every transfer (#2461).
+    const transferLookup = useMemo(() => getTransferLookup(npeData.noc_transfers), [npeData.noc_transfers]);
+    const { transferById } = transferLookup;
+
     const links = useMemo(() => {
         // An out-of-range index would throw here during render, and the nearest
         // boundary is the router's root `errorElement` — it replaces the whole app
@@ -243,7 +248,7 @@ const NPEView = ({
             return undefined;
         }
         timestepData.active_transfers.forEach((id) => {
-            const transfer = npeData.noc_transfers.find((tr) => tr.id === id);
+            const transfer = transferById.get(id);
             // TODO: this functionality should MAYBE move to BE. https://github.com/orgs/tenstorrent/projects/178/views/1?pane=issue&itemId=124188622&issue=tenstorrent%7Cttnn-visualizer%7C745
             if (
                 transfer &&
@@ -275,24 +280,26 @@ const NPEView = ({
         });
 
         return timestepData;
-    }, [npeData.timestep_data, npeData.noc_transfers, selectedTimestep, fabricEventsFilter, visualizationMode]);
+    }, [npeData.timestep_data, transferById, selectedTimestep, fabricEventsFilter, visualizationMode]);
 
     const transfers = useMemo(() => {
-        return npeData.noc_transfers
-            .filter((tr) => links?.active_transfers.includes(tr.id))
-            .filter((tr) => {
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.ALL_EVENTS) {
-                    return true;
-                }
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.FABRIC_EVENTS) {
-                    return tr.fabric_event_type === true;
-                }
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.LOCAL_EVENTS) {
-                    return tr.fabric_event_type !== true;
-                }
+        return getActiveTransfersInTraceOrder(
+            npeData.noc_transfers,
+            transferLookup,
+            links?.active_transfers ?? [],
+        ).filter((tr) => {
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.ALL_EVENTS) {
                 return true;
-            });
-    }, [npeData.noc_transfers, links?.active_transfers, fabricEventsFilter]);
+            }
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.FABRIC_EVENTS) {
+                return tr.fabric_event_type === true;
+            }
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.LOCAL_EVENTS) {
+                return tr.fabric_event_type !== true;
+            }
+            return true;
+        });
+    }, [npeData.noc_transfers, transferLookup, links?.active_transfers, fabricEventsFilter]);
 
     // Pre-bucket per chip so each chip renders only its own entries instead of the
     // render walking all D link_demand rows / A transfers 8 times (once per chip)
@@ -533,6 +540,7 @@ const NPEView = ({
 
     const showActiveTransfers = useShowActiveTransfers({
         npeData,
+        transferById,
         selectedNode,
         selectedTimestep,
         nocFilter,
@@ -562,7 +570,7 @@ const NPEView = ({
         setIsShowingAllTransfers(true);
         setSelectedNode(null);
         const activeTransfers = (npeData.timestep_data[selectedTimestep]?.active_transfers ?? [])
-            .map((transferId) => npeData.noc_transfers.find((tr) => tr.id === transferId))
+            .map((transferId) => transferById.get(transferId))
             .filter((transfer): transfer is NoCTransfer => transfer !== undefined);
         setSelectedTransferList(activeTransfers as NoCTransfer[]);
     };

@@ -84,7 +84,10 @@ SPA_PERFORMANCE_ROUTES = (
     "/api/performance/perf-results/report",
     "/api/performance/device-log/meta",
     "/api/performance/npe/manifest",
-    "/api/performance/npe/timeline",
+    # The NPE link opens its trace through the windowed index locally (#2461); the
+    # whole-file `/api/performance/npe/timeline` serves only SERVER_MODE now.
+    "/api/npe/summary",
+    "/api/npe/window",
 )
 
 # Performance routes #1859 lists that no SPA code path calls, so no
@@ -330,7 +333,8 @@ async def exercise_performance_tab(page: Page) -> None:
     manifest endpoints. The NPE link is rendered only when a manifest entry's
     `global_call_count` matches a report row, so clicking it — rather than
     navigating to the timeline URL directly — is what proves that join survived
-    ingestion, on top of covering `/api/performance/npe/timeline`.
+    ingestion, on top of covering the windowed `/api/npe/summary` and `/api/npe/window`
+    reads of the trace.
     """
     performance_button = nav_button(page, "Performance")
     await expect(performance_button).to_be_enabled(timeout=TAB_ENABLED_TIMEOUT_MS)
