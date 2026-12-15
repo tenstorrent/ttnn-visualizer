@@ -1237,11 +1237,35 @@ A new endpoint needs a conscious decision on both. `@local_only` returns 403 aut
 
 ### Local mode listens on loopback only
 
-Both boundaries above assume a local install can only be reached from the machine it runs on. Local mode opens whatever report path a caller gives `PUT /api/instance`, so on a reachable interface the network could read files as the user who started it (ITSEC-595). `DefaultConfig._keep_local_mode_on_loopback` (`backend/ttnn_visualizer/settings.py`) therefore replaces any `HOST` that `is_loopback_host` refuses, and only when `SERVER_MODE` is off, with `localhost`, and logs a warning naming `--server`. That covers the `HOST` env var, `--host`, and the container default of `0.0.0.0`. It runs before `recompute_derived_settings`, so `GUNICORN_BIND` follows it.
+Both boundaries above assume a local install can only be reached from the machine it runs on. Local mode opens whatever report path a caller gives `PUT /api/instance`, so on a reachable interface the network could read files as the user who started it (ITSEC-595). `DefaultConfig._keep_local_mode_on_loopback` (`backend/ttnn_visualizer/settings.py`) therefore replaces any `HOST` that `is_loopback_host` refuses, and only when `SERVER_MODE` is off, with `localhost`, and logs a warning naming `--server`. That covers the `HOST` env var, `--host`, and the container default of `0.0.0.0`. It runs before `recompute_derived_settings`, so `GUNICORN_BIND` follows it; `gunicorn_bind_address` brackets an IPv6 literal there, because gunicorn splits an unbracketed one at its colons and `0:0::1`, which `is_loopback_host` accepts, would otherwise bind every interface.
 
 **Why rebind rather than refuse or imply server mode.** Refusing to boot is the #2004 restart loop for every container started without `--server`. Implying `SERVER_MODE` would trip its fatal `SECRET_KEY` startup requirement and set Secure session cookies, which a browser never returns over plain HTTP. Rebinding keeps every deployment booting and never exposes local mode.
 
 **Don't** add a path that binds or listens beyond loopback in local mode — a second listener, a `HOST` escape hatch, a CLI flag that skips the clamp. Serving the network is what `SERVER_MODE` is for, with its hosted posture. A container in server mode, whether by `--server` or `SERVER_MODE=true` in its environment, keeps `0.0.0.0`; one in local mode is reached through host networking or an SSH tunnel, as `docs/src/running-the-application.md` describes.
+
+#### The app refuses other machines, whichever server started it
+
+The rebind only reaches the bind `main()` hands gunicorn. A server started any other way — `gunicorn` run directly (which binds `0.0.0.0:$PORT` whenever `PORT` is set), `flask run --host`, any WSGI server — listens wherever it was told, so `create_app` also wraps `app.wsgi_app` in `_refuse_other_machines` (`app.py`) after every other wrapper it installs (#2621). Unless `SERVER_MODE` is on (read on every request), it answers 403 to any request whose connection peer `is_loopback_peer` refuses; the server has already accepted the connection, so only the response is refused. Installed last, it wraps socket.io's middleware, which `before_request` never sees, and `ProxyFix` where that is installed, so it reads the address the WSGI server reports rather than an `X-Forwarded-For` header. Anything a server wraps around the app itself, such as Werkzeug's debugger under `flask run --debug`, runs before the guard and is not covered (#2674).
+
+#### Where the guard reads the peer
+
+Keep this the only list of each server's peer source; `_connection_peer` points here. The guard asks the connection's socket wherever gunicorn hands one over, because `--proxy-protocol` replaces `REMOTE_ADDR` with whatever client a PROXY line names, and with `--proxy-allow-from '*'` any client may send that line, so a remote one could name `127.0.0.1`. A server configured to rewrite `REMOTE_ADDR` from a header is trusted as configured.
+
+| Server | Peer the guard reads |
+|---|---|
+| gunicorn's `sync`, `gthread`, `gevent` and `eventlet` workers, which parse HTTP with gunicorn's own parser | The peer of the socket in `gunicorn.socket`, never `REMOTE_ADDR`, which these workers set from a PROXY line under `--proxy-protocol`. A socket whose peer can't be read, or a unix socket, counts as another machine |
+| gunicorn's `gevent_pywsgi` and `tornado` workers | `REMOTE_ADDR`, the connection's peer: neither applies `--proxy-protocol`, and `gevent_pywsgi` stores its socket as `gunicorn.sock`, which the guard doesn't read |
+| Werkzeug (`flask run`) | `REMOTE_ADDR`, the connection's peer |
+| uvicorn | `REMOTE_ADDR`, which `X-Forwarded-For` sets on connections from `FORWARDED_ALLOW_IPS` (`--forwarded-allow-ips`, `127.0.0.1` by default), so `FORWARDED_ALLOW_IPS='*'` lets any client name `127.0.0.1` (#2685) |
+| hypercorn | `REMOTE_ADDR`, rewritten only when the app is wrapped in hypercorn's `ProxyFixMiddleware` |
+
+#### A relay on this machine is the last hop
+
+Unless the server rewrites `REMOTE_ADDR` from a header, as uvicorn does by default for a proxy on `127.0.0.1`, the peer is the last hop: a request relayed by a tunnel or proxy on this machine arrives from loopback and is served, whatever client its PROXY line or `X-Forwarded-For` names, and a unix-socket bind reports no IP address and is refused (#2678). The guard can't tell an SSH tunnel from a relay on this machine that accepts other machines' connections, so it serves those too: a service-mesh sidecar such as Istio's Envoy (which delivers from `127.0.0.6`), `kubectl port-forward --address 0.0.0.0`, a tunnel such as ngrok or cloudflared, or a VS Code port forwarded with public visibility. A deployment behind one must run with `--server`.
+
+#### Refusals log at a bounded rate
+
+The guard logs a peer's first refusal as a warning and later ones at debug level, remembering the last `REFUSED_PEERS_REMEMBERED` peers per worker, so a scan can't flood the log. It knows each by its first `REFUSED_PEER_KEY_CHARS` characters, so a peer a server took from a header can't grow that memory past a bound. A sender that varies its address, as any IPv6 /64 can, makes every refusal a first, so each worker also warns of at most `REFUSAL_WARNINGS_PER_WINDOW` first refusals per `REFUSAL_WARNING_WINDOW_SECONDS`; past that, one warning (`REFUSAL_CAP_NOTICE`) says further refusals log at debug level until the window ends, and the first new peer refused after it ends warns how many were held back and how long ago that window ended (`REFUSALS_HELD_BACK_NOTICE`).
 
 ### A request the SPA makes from its own URL is same-origin
 
@@ -1427,6 +1451,8 @@ def response_internal_server_error(message: Optional[str] = None, detail: Option
 ```
 
 All five funnel through `error_response(...)` which produces a consistent `{"error": "...", "detail": "..."}` shape and the matching HTTP status code. Don't hand-roll `return jsonify({"error": "..."}), 400` — the frontend's `getResponseError` happens to recognise that minimal shape, but going through the helper buys you (a) the right `HTTPStatus.*` constant so the status code matches the semantic, (b) the optional `detail` field for additional context that the bare `jsonify` form drops, and (c) a single place to evolve the response shape if it ever needs to change. Duplicating the response-building inline diverges over time.
+
+Code with no app context, such as WSGI middleware, can't call `jsonify` and so can't use these helpers. It builds the body with `error_payload(status, message, detail)`, the dict `error_response` sends, and serialises that itself, as `_refuse_other_machines` (`app.py`) does, rather than hand-rolling the dict.
 
 ### `StatusMessage` for operational responses
 
