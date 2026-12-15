@@ -7,7 +7,7 @@ import { Callout, Intent, Spinner } from '@blueprintjs/core';
 import { useNpeSummary, useNpeWindow } from '../../hooks/useAPI';
 import assembleWindowedNpeData, { buildTimestepSkeleton } from '../../functions/assembleWindowedNpeData';
 import getResponseError from '../../functions/getResponseError';
-import { NPEValidationError } from '../../definitions/NPEData';
+import { NPEValidationError, NpeTraceOrigin } from '../../definitions/NPEData';
 import { TEST_IDS } from '../../definitions/TestIds';
 import { NpeSummary } from '../../model/NPEModel';
 import NPEProcessingStatus from '../NPEProcessingStatus';
@@ -17,13 +17,14 @@ import type { NpeLoadAttemptController } from '../../hooks/useNpeLoadAttempt';
 
 interface NpeWindowedViewProps {
     fileName: string | null;
+    origin: NpeTraceOrigin;
     loadAttempt: NpeLoadAttemptController;
 }
 
 // #861 PoC container: drives the selected timestep, fetches only that step's
 // window, and feeds an assembled NPEData into the unchanged NPEView. Scrubbing
 // updates `selectedTimestep`, which refetches the next window.
-const NpeWindowedView = ({ fileName, loadAttempt }: NpeWindowedViewProps) => {
+const NpeWindowedView = ({ fileName, origin, loadAttempt }: NpeWindowedViewProps) => {
     const [selectedTimestep, setSelectedTimestep] = useState(0);
     const initialisedSummary = useRef<NpeSummary | null>(null);
     const {
@@ -31,8 +32,12 @@ const NpeWindowedView = ({ fileName, loadAttempt }: NpeWindowedViewProps) => {
         isLoading: isLoadingSummary,
         isError: isSummaryError,
         error: summaryError,
-    } = useNpeSummary(fileName);
-    const { data: npeWindow, isError: isWindowError, error: windowError } = useNpeWindow(fileName, selectedTimestep);
+    } = useNpeSummary(fileName, origin);
+    const {
+        data: npeWindow,
+        isError: isWindowError,
+        error: windowError,
+    } = useNpeWindow(fileName, origin, selectedTimestep);
 
     // Reset + open on the first populated timestep whenever a NEW summary arrives
     // (t=0 is commonly idle). Keying off summary identity — not a one-shot flag —

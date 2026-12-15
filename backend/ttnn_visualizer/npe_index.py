@@ -18,6 +18,7 @@ trace, is the reference the tests hold the streamed read to.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -27,10 +28,12 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import (
     Any,
     BinaryIO,
+    Dict,
     Iterable,
     Iterator,
     List,
@@ -43,6 +46,7 @@ from typing import (
 
 import orjson
 import zstd
+from ttnn_visualizer.file_source import FileSource
 
 try:
     import fcntl
@@ -64,7 +68,9 @@ INDEX_SUFFIX = ".npeidx.sqlite"
 #    survives the windowed path as well as the whole-file one. #1776
 # 6: carries `has_fabric_events` in meta, so the windowed event filter is decided
 #    for the whole trace rather than per window. #2356
-INDEX_VERSION = 6
+# 7: keyed by the trace's whole identity, not only its mtime, so another trace
+#    copied to the same path with the same mtime is not read from the old index.
+INDEX_VERSION = 7
 
 _TRANSFER_INSERT_BATCH = 5000
 
@@ -145,26 +151,307 @@ def get_index_path(npe_path: str) -> Path:
     return Path(f"{npe_path}{INDEX_SUFFIX}")
 
 
+# Folder under the app data directory holding the indexes of traces the app does not
+# own: a performance report's `npe_viz` traces live in the report's folder, which may
+# be the user's own TT-Metal tree or read-only, so their index is not written beside them.
+CACHED_INDEX_DIRECTORY_NAME = "npe-indexes"
+
+# Hex digits of the resolved trace path's SHA-256 that name its cached index: 64 bits,
+# so two traces sharing one is negligible.
+_CACHED_INDEX_NAME_LENGTH = 16
+
+
+def get_cached_index_path(npe_path: Path, cache_directory: Path) -> Path:
+    """Where the index of `npe_path` goes when it is not written beside the trace.
+
+    Named by the resolved path, so a trace keeps one index however it is reached. A
+    trace rewritten or replaced in place is still caught by the index's stored identity.
+    """
+    digest = hashlib.sha256(str(npe_path.resolve()).encode()).hexdigest()
+    return cache_directory / f"{digest[:_CACHED_INDEX_NAME_LENGTH]}{INDEX_SUFFIX}"
+
+
+def cached_index_paths(trace_folder: Path, cache_directory: Path) -> List[Path]:
+    """The cached index of every trace in `trace_folder`, whether built or not.
+
+    Worked out while the folder exists, since an index is named by its trace's resolved
+    path. A link out of the folder is left out: the routes refuse it, so it has no index.
+    """
+    try:
+        folder = trace_folder.resolve()
+        entries = list(folder.iterdir()) if folder.is_dir() else []
+    except OSError:
+        return []
+    paths = set()
+    for entry in entries:
+        try:
+            if entry.resolve().parent == folder and entry.is_file():
+                paths.add(get_cached_index_path(entry, cache_directory))
+        except OSError:
+            continue
+    return sorted(paths)
+
+
+def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
+    """Remove these cached indexes with their build locks and temporary files. Never
+    raises: the report they belonged to is already gone, and a file left behind only
+    holds space.
+
+    One still being read or built goes too, as its trace is gone, though its lock stays
+    for an eviction to sweep once released (see `_unlink_index_files`). A build still
+    running for one of them fails to swap its index in.
+    """
+    for db_path in db_paths:
+        _remove_index(db_path)
+
+
+_TEMPORARY_SUFFIX = ".tmp"
+_LOCK_SUFFIX = ".lock"
+
+# An index used this recently is never evicted: it may have just been built, for a
+# request about to take its read lock. Also how stale its mtime may grow before a read
+# refreshes it, so a burst of seeks doesn't write its inode on each one.
+_RECENT_USE_SECONDS = 60
+
+
+def _lock_path(db_path: Path) -> Path:
+    return Path(f"{db_path}{_LOCK_SUFFIX}")
+
+
+def _index_name_of(name: str) -> Optional[str]:
+    """The name of the index a file of an index folder belongs to: the index itself,
+    its lock, or a build's temporary file. None for any other file."""
+    if name.endswith(INDEX_SUFFIX):
+        return name
+    if name.endswith(f"{INDEX_SUFFIX}{_LOCK_SUFFIX}"):
+        return name[: -len(_LOCK_SUFFIX)]
+    if name.endswith(_TEMPORARY_SUFFIX) and f"{INDEX_SUFFIX}." in name:
+        return name[: name.index(INDEX_SUFFIX) + len(INDEX_SUFFIX)]
+    return None
+
+
+class _IndexFiles(NamedTuple):
+    """An index's files in a scan: when it was last used, their bytes, and whether
+    the index itself is among them."""
+
+    used: float
+    size: int
+    built: bool
+
+
+def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
+    """Bring the indexes in `directory` within `max_bytes`, least recently used first.
+
+    An index's lock and any temporary file of a build go with it; such files left
+    without an index, by a killed or failed build, go whatever the total. One being
+    built or read, or used in the last `_RECENT_USE_SECONDS`, is skipped, as is `keep`,
+    so the folder passes `max_bytes` only by those. Run after each build, the only time
+    it grows, so a scan, which reads only the folder's listing, never runs for a read.
+    Never raises: the build it follows has succeeded whatever happens here.
+    """
+    files_by_index_name: Dict[str, _IndexFiles] = {}
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = _index_name_of(entry.name)
+                if name is None:
+                    continue
+                try:
+                    stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                files = files_by_index_name.get(name, _IndexFiles(0.0, 0, False))
+                if entry.name == name:
+                    files = files._replace(used=stat.st_mtime, built=True)
+                files_by_index_name[name] = files._replace(
+                    size=files.size + stat.st_size
+                )
+    except OSError:
+        logger.warning(f"Could not scan cached NPE indexes in {directory}")
+        return
+
+    total = sum(files.size for files in files_by_index_name.values())
+    recent = time.time() - _RECENT_USE_SECONDS
+    # Leftovers without an index first, then the least recently used.
+    for name, files in sorted(
+        files_by_index_name.items(), key=lambda item: (item[1].built, item[1].used)
+    ):
+        if files.built and (total <= max_bytes or files.used > recent):
+            # Sorted by use, so every index after this one is as recent.
+            break
+        if name != keep.name and _remove_index(directory / name, unless_changed=files):
+            total -= files.size
+    if total > max_bytes:
+        logger.warning(
+            f"Cached NPE indexes in {directory} hold {total:,} bytes, past "
+            f"{max_bytes:,}: the rest are in use or were used in the last "
+            f"{_RECENT_USE_SECONDS} s"
+        )
+
+
+def _remove_index(
+    db_path: Path, *, unless_changed: Optional[_IndexFiles] = None
+) -> bool:
+    """Remove the index at `db_path` with its lock and temporary files; whether its
+    files went.
+
+    Given `unless_changed`, as an eviction's scan found it, none go while it is being
+    built or read, nor once it has been built or used since that scan: another worker
+    may have rebuilt or read it between the scan and this lock.
+    """
+    evicting = unless_changed is not None
+    if fcntl is None:
+        # Windows refuses to remove a file that is open, so one in use stays.
+        if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
+            return False
+        return _unlink_index_files(db_path, holding_lock=True)
+    try:
+        fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
+    except OSError:
+        fd = None
+    if evicting and fd is None:
+        return False
+    try:
+        if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
+            return False
+        return _unlink_index_files(db_path, holding_lock=fd is not None)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _changed_since(db_path: Path, scanned: _IndexFiles) -> bool:
+    """Whether the index has been built or used since a scan found it as `scanned`."""
+    try:
+        used = db_path.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not scanned.built or used > scanned.used
+
+
+def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
+    """Unlink an index, its temporary files and, if `holding_lock`, its lock.
+
+    Only the lock's holder unlinks it: a lock taken on an unlinked file is retaken at
+    the path (see `_take_lock`), which holds only while nobody else can be holding the
+    one unlinked. The lock goes last, so whoever opens it meanwhile waits on this hold.
+    """
+    paths = [
+        db_path,
+        *db_path.parent.glob(f"{db_path.name}.*{_TEMPORARY_SUFFIX}"),
+    ]
+    if holding_lock:
+        paths.append(_lock_path(db_path))
+    try:
+        for path in paths:
+            path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning(f"Could not remove cached NPE index {db_path}")
+        return False
+    logger.info(f"Removed cached NPE index {db_path}")
+    return True
+
+
+# Polled rather than blocking: under the default gevent worker a blocking `flock`
+# stalls the whole worker, the greenlet holding the lock included. Backed off, so the
+# requests waiting out a build of minutes wake a few times a second, not a hundred.
+_LOCK_POLL_SECONDS = 0.01
+_MAX_LOCK_POLL_SECONDS = 0.25
+
+# Times `held_index` builds an index that is evicted again before it can hold it.
+_HOLD_ATTEMPTS = 3
+
+
+class IndexUnavailable(RuntimeError):
+    """An index `held_index` could not hold: evicted as soon as built each time, or its
+    trace changed while it was built."""
+
+
+def _take_lock(db_path: Path, operation: int, wait: bool) -> Optional[int]:
+    """A descriptor holding `db_path`'s lock file with `operation` (`fcntl.LOCK_SH` or
+    `LOCK_EX`), or None where `wait` is false and another holds it. Closing it releases
+    the lock.
+
+    An eviction unlinks the lock file under its own exclusive lock, so a lock taken on a
+    file that is no longer at the path guards nothing: the file is opened again.
+    """
+    assert fcntl is not None
+    lock_path = _lock_path(db_path)
+    while True:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            delay = _LOCK_POLL_SECONDS
+            while True:
+                try:
+                    fcntl.flock(fd, operation | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not wait:
+                        os.close(fd)
+                        return None
+                    time.sleep(delay)
+                    delay = min(delay * 2, _MAX_LOCK_POLL_SECONDS)
+            if _is_at(fd, lock_path):
+                return fd
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+
+
+def _is_at(fd: int, path: Path) -> bool:
+    """Whether the file open as `fd` is still the one at `path`."""
+    try:
+        found = path.stat()
+    except FileNotFoundError:
+        return False
+    held = os.fstat(fd)
+    return (held.st_dev, held.st_ino) == (found.st_dev, found.st_ino)
+
+
 @contextlib.contextmanager
 def _build_guard(db_path: Path) -> Iterator[None]:
     # gunicorn runs multiple worker processes, so a threading lock alone can't
     # serialise cold-cache builds — two workers would each parse the whole report
     # (~5 GB transient RSS apiece) and race on the output file. Layer an advisory
-    # file lock (POSIX flock) on top of the in-process lock. On platforms without
-    # fcntl (Windows local installs, single-user) the threading lock is enough.
+    # file lock (POSIX flock) on top of the in-process lock. Exclusive, so no read
+    # (`held_index`) or eviction of the index runs beside the build. On platforms
+    # without fcntl (Windows local installs, single-user) the threading lock is enough.
     with _BUILD_LOCK:
         if fcntl is None:
             yield
             return
-        lock_path = Path(f"{db_path}.lock")
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = _take_lock(db_path, fcntl.LOCK_EX, wait=True)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            os.close(cast(int, fd))
+
+
+@contextlib.contextmanager
+def _read_guard(db_path: Path) -> Iterator[None]:
+    """Hold `db_path` against an eviction, and a build replacing it, while it is read.
+
+    Shared, so reads of one index run side by side. Where the lock file can't be
+    opened, such as beside a read-only upload or before the first build has made the
+    app data directory's folder, the read goes unguarded: there is nothing there an
+    eviction removes.
+    """
+    if fcntl is None:
+        yield
+        return
+    try:
+        fd = _take_lock(db_path, fcntl.LOCK_SH, wait=True)
+    except OSError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        os.close(cast(int, fd))
 
 
 # The one ending read as zstd frames; every other trace, whatever its name, as JSON.
@@ -329,6 +616,10 @@ class TraceChanged(TraceRefused):
     """A trace that grew while it was read, so the bytes read are not all of it."""
 
 
+class NotATrace(ValueError):
+    """A file that parses but whose top level is not a JSON object, so is no trace."""
+
+
 def _refuse_stored_past(stored: int, max_bytes: int, *, compressed: bool) -> None:
     if stored > max_bytes:
         raise TraceTooLarge(stored, max_bytes, compressed=compressed)
@@ -378,7 +669,15 @@ def _read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def _is_index_fresh(db_path: Path, source_mtime_ns: int) -> bool:
+def _source_identity(found: os.stat_result) -> str:
+    """What an index stores of the trace it was built from: its mtime, ctime, inode and
+    size, as `FileSource` pins a file. The mtime alone misses a trace replaced by one
+    whose mtime was kept, as archive extraction, `cp -p` and `rsync -a` do."""
+    source = FileSource.of("", found)
+    return f"{source.modified_ns}:{source.changed_ns}:{source.inode}:{source.size}"
+
+
+def _is_index_fresh(db_path: Path, source_identity: str) -> bool:
     if not db_path.exists():
         return False
     try:
@@ -387,22 +686,24 @@ def _is_index_fresh(db_path: Path, source_mtime_ns: int) -> bool:
             version = conn.execute(
                 "SELECT value FROM meta WHERE key = 'index_version'"
             ).fetchone()
-            mtime = conn.execute(
-                "SELECT value FROM meta WHERE key = 'source_mtime_ns'"
+            identity = conn.execute(
+                "SELECT value FROM meta WHERE key = 'source_identity'"
             ).fetchone()
         finally:
             conn.close()
-        if not version or not mtime:
+        if not version or not identity:
             return False
-        return int(version[0]) == INDEX_VERSION and int(mtime[0]) == source_mtime_ns
+        return int(version[0]) == INDEX_VERSION and identity[0] == source_identity
     # A damaged meta row is a stale index, not a failed request.
     except (sqlite3.Error, TypeError, ValueError):
         return False
 
 
-def _build_index(npe_path: Path, db_path: Path, source_mtime_ns: int) -> None:
+def _build_index(npe_path: Path, db_path: Path, source_identity: str) -> None:
     logger.info(f"Building NPE index for {npe_path} -> {db_path}")
     obj = load_npe_object(npe_path)
+    if not isinstance(obj, dict):
+        raise NotATrace(f"{npe_path} holds a JSON {type(obj).__name__}, not an object")
 
     transfers = obj.get("noc_transfers", [])
     timesteps = obj.get("timestep_data", [])
@@ -411,14 +712,14 @@ def _build_index(npe_path: Path, db_path: Path, source_mtime_ns: int) -> None:
     # ours (the build lock should prevent concurrency, but this stays correct even
     # if the lock is bypassed). Swapped into place atomically once complete.
     tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=f"{db_path.name}.", suffix=".tmp", dir=db_path.parent
+        prefix=f"{db_path.name}.", suffix=_TEMPORARY_SUFFIX, dir=db_path.parent
     )
     os.close(tmp_fd)
     tmp_path = Path(tmp_name)
 
     try:
         conn = sqlite3.connect(tmp_path)
-        _write_index(conn, obj, transfers, timesteps, source_mtime_ns)
+        _write_index(conn, obj, transfers, timesteps, source_identity)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -446,7 +747,7 @@ def _write_index(
     obj: dict,
     transfers: list,
     timesteps: list,
-    source_mtime_ns: int,
+    source_identity: str,
 ) -> None:
     try:
         # PoC build-time pragmas: durability is irrelevant for a derived cache.
@@ -474,7 +775,7 @@ def _write_index(
             "INSERT INTO meta (key, value) VALUES (?, ?)",
             [
                 ("index_version", str(INDEX_VERSION)),
-                ("source_mtime_ns", str(source_mtime_ns)),
+                ("source_identity", source_identity),
                 ("n_timesteps", str(len(timesteps))),
                 ("common_info", orjson.dumps(obj.get("common_info", {}))),
                 # Optional; `null` when the report supplies none. Stored rather than
@@ -576,10 +877,10 @@ def fresh_index(npe_path: str) -> Optional[Path]:
     a reader that must not write beside the trace."""
     db_path = get_index_path(npe_path)
     try:
-        source_mtime_ns = Path(npe_path).stat().st_mtime_ns
+        source_identity = _source_identity(Path(npe_path).stat())
     except OSError:
         return None
-    return db_path if _is_index_fresh(db_path, source_mtime_ns) else None
+    return db_path if _is_index_fresh(db_path, source_identity) else None
 
 
 # What an index replaced or damaged after `fresh_index` checked it raises while read.
@@ -908,28 +1209,79 @@ def streamed_link_demand(text: str) -> StreamedLinkDemand:
     return StreamedLinkDemand(text)
 
 
-def ensure_index(npe_path: str) -> Path:
+def ensure_index(
+    npe_path: str, db_path: Optional[Path] = None, max_cache_bytes: Optional[int] = None
+) -> Path:
+    """The path of a current index of `npe_path`, building it first if need be.
+
+    The index goes at `db_path`, or beside the trace when it is not given. Given
+    `max_cache_bytes`, a build then evicts `db_path`'s folder to that many bytes: for
+    the app data directory's folder, never one beside an upload. Read the index under
+    `held_index`, which an eviction skips.
+    """
     source = Path(npe_path)
     if not source.exists():
         raise FileNotFoundError(npe_path)
 
-    db_path = get_index_path(npe_path)
-    source_mtime_ns = source.stat().st_mtime_ns
-    if _is_index_fresh(db_path, source_mtime_ns):
+    if db_path is None:
+        db_path = get_index_path(npe_path)
+    source_identity = _source_identity(source.stat())
+    if _is_index_fresh(db_path, source_identity):
         return db_path
+
+    # A cached index's folder may not exist yet, and without fcntl nothing else makes it.
+    db_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Single-flight the expensive build. NpeWindowedView fires summary + window(0)
     # on mount, so two workers hit a cold cache concurrently; without this guard
     # both parse the whole report and race on the output file.
     with _build_guard(db_path):
         # Re-check under the guard — another worker may have built it while we waited.
-        if not _is_index_fresh(db_path, source_mtime_ns):
-            _build_index(source, db_path, source_mtime_ns)
+        if not _is_index_fresh(db_path, source_identity):
+            _build_index(source, db_path, source_identity)
+            if max_cache_bytes is not None:
+                _evict_cached_indexes(db_path.parent, max_cache_bytes, keep=db_path)
     return db_path
 
 
+@contextlib.contextmanager
+def held_index(
+    npe_path: str, db_path: Optional[Path] = None, max_cache_bytes: Optional[int] = None
+) -> Iterator[Path]:
+    """A current index of `npe_path`, as `ensure_index` gives it, held for the block
+    against an eviction or a rebuild replacing it. Its use refreshes it for eviction."""
+    source = Path(npe_path)
+    if db_path is None:
+        db_path = get_index_path(npe_path)
+    ensured = False
+    # One look more than builds, so the last build is looked at too.
+    for attempt in range(_HOLD_ATTEMPTS + 1):
+        with _read_guard(db_path):
+            if _is_index_fresh(db_path, _source_identity(source.stat())):
+                _mark_used(db_path)
+                yield db_path
+                return
+            if ensured and db_path.exists():
+                # Built for a trace that has changed since: building again would
+                # only race the next change.
+                raise IndexUnavailable(f"{npe_path} changed while it was indexed")
+        if attempt == _HOLD_ATTEMPTS:
+            break
+        ensure_index(npe_path, db_path, max_cache_bytes)
+        ensured = True
+    raise IndexUnavailable(f"NPE index {db_path} was evicted as soon as it was built")
+
+
+def _mark_used(db_path: Path) -> None:
+    """Refresh the index's mtime, which eviction orders by, unless it is recent."""
+    with contextlib.suppress(OSError):
+        if db_path.stat().st_mtime < time.time() - _RECENT_USE_SECONDS / 2:
+            os.utime(db_path)
+
+
 def read_summary(db_path: Path) -> dict:
-    conn = sqlite3.connect(db_path)
+    # Read-only, so an index removed since it was found fails, not reappears empty.
+    conn = _read_only(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         # _SUMMARY_COLUMNS are hardcoded constants, not user input — safe to inline.
@@ -960,7 +1312,8 @@ def read_summary(db_path: Path) -> dict:
 
 
 def read_window(db_path: Path, t: int) -> Optional[dict]:
-    conn = sqlite3.connect(db_path)
+    # Read-only, so an index removed since it was found fails, not reappears empty.
+    conn = _read_only(db_path)
     try:
         row = conn.execute(
             "SELECT avg_link_demand, avg_link_util, max_link_demand, "
