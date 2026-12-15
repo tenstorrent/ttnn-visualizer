@@ -7,7 +7,7 @@ long configs shaped to make its patterns backtrack."""
 
 import math
 import timeit
-from typing import Callable
+from typing import Callable, Tuple
 
 import pytest
 from ttnn_visualizer.utils import parse_memory_config, parse_memory_config_buffer_type
@@ -15,10 +15,12 @@ from ttnn_visualizer.utils import parse_memory_config, parse_memory_config_buffe
 # Small enough that a parse whose cost grows with the square of the length fails each
 # check in seconds.
 _WORST_CASE_LENGTH = 64 << 10
-# Each sample runs enough parses to take at least this long, well above a timer's noise
-# and a loaded runner's jitter; `timeit` keeps the garbage collector off while it times.
+# The fastest sample that counts takes at least this long, well above a timer's noise;
+# `timeit` keeps the garbage collector off while it times.
 _MIN_SAMPLE_SECONDS = 0.005
 _TIMED_SAMPLES = 5
+# Eight times the input takes eight times as long in linear time, 64 in quadratic.
+_MAX_LINEAR_GROWTH = 24
 
 _HEAD = (
     "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
@@ -231,22 +233,36 @@ def _sample_seconds(config: str, parses: int) -> float:
     return timeit.timeit(lambda: parse_memory_config(config), number=parses)
 
 
-def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
-    """Holds the parse to linear time by how it grows from a quarter of the length to
-    all of it, which does not depend on the runner's speed."""
-    quarter_config = config_of_size(_WORST_CASE_LENGTH // 4)
-    whole_config = config_of_size(_WORST_CASE_LENGTH)
-    parses = 1
-    while _sample_seconds(quarter_config, parses) < _MIN_SAMPLE_SECONDS:
-        parses *= 2
-    quarter = whole = math.inf
+def _fastest_samples(
+    eighth_config: str, whole_config: str, parses: int
+) -> Tuple[float, float]:
+    eighth = whole = math.inf
     # In turns, so load that comes or goes slows both alike; the fastest of each, since
     # load only ever slows a sample down.
     for _ in range(_TIMED_SAMPLES):
-        quarter = min(quarter, _sample_seconds(quarter_config, parses))
+        eighth = min(eighth, _sample_seconds(eighth_config, parses))
         whole = min(whole, _sample_seconds(whole_config, parses))
-    # Four times the input takes four times as long in linear time, 16 in quadratic.
-    assert whole < 8 * quarter, f"a quarter in {quarter:.4f} s, all in {whole:.4f} s"
+    return eighth, whole
+
+
+def _assert_parses_in_linear_time(config_of_size: Callable[[int], str]) -> None:
+    """Holds the parse to linear time by how it grows from an eighth of the length to
+    all of it, which does not depend on the runner's speed."""
+    eighth_config = config_of_size(_WORST_CASE_LENGTH // 8)
+    whole_config = config_of_size(_WORST_CASE_LENGTH)
+    # A cold first parse runs slow and would size the samples too small.
+    parse_memory_config(eighth_config)
+    parses = 1
+    while _sample_seconds(eighth_config, parses) < _MIN_SAMPLE_SECONDS:
+        parses *= 2
+    eighth, whole = _fastest_samples(eighth_config, whole_config, parses)
+    # A pause while sizing them can still leave the samples short; time them again.
+    while eighth < _MIN_SAMPLE_SECONDS:
+        parses *= 2
+        eighth, whole = _fastest_samples(eighth_config, whole_config, parses)
+    assert (
+        whole < _MAX_LINEAR_GROWTH * eighth
+    ), f"an eighth in {eighth:.4f} s, all in {whole:.4f} s"
 
 
 @pytest.mark.parametrize(("memory_config", "expected"), _PRINTER_FORMS)
