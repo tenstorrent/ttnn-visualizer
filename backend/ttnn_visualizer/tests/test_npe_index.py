@@ -639,6 +639,25 @@ def test_an_index_being_built_is_not_evicted_nor_its_temporary_file(tmp_path):
     assert _cache_names(cache) == sorted(_files_of(building, built) + [temporary.name])
 
 
+@_needs_flock
+def test_a_first_build_in_progress_keeps_its_temporary_file(tmp_path):
+    """A first build holds the lock and writes a temporary file before any index
+    exists, so the scan finds it as a leftover; its lock alone keeps it."""
+    cache, _ = _cached_traces(tmp_path, ["a"])
+    building = cache / f"{'0' * 16}{npe_index.INDEX_SUFFIX}"
+    temporary = cache / f"{building.name}.k3j2.tmp"
+    temporary.write_bytes(b"half an index")
+    fd = _held_fd(npe_index._take_lock(building, npe_index.fcntl.LOCK_EX, wait=False))
+    try:
+        built = _build_another(tmp_path, cache, max_bytes=1)
+    finally:
+        os.close(fd)
+
+    assert _cache_names(cache) == sorted(
+        _files_of(built) + [f"{building.name}.lock", temporary.name]
+    )
+
+
 def test_an_evicted_index_takes_its_temporary_files_with_it(tmp_path):
     cache, (index,) = _cached_traces(tmp_path, ["a"])
     temporary = cache / f"{index.name}.k3j2.tmp"
@@ -725,6 +744,40 @@ def test_a_leftover_built_after_the_scan_is_not_removed(tmp_path, monkeypatch):
     built = _build_another(tmp_path, cache, max_bytes=1 << 30)
 
     assert _cache_names(cache) == _files_of(kept, built, leftover)
+
+
+def test_without_flock_an_index_used_after_the_scan_is_not_evicted(
+    tmp_path, monkeypatch
+):
+    """Without flock no lock is taken, so the change comes as the removal starts."""
+    cache, (index,) = _cached_traces(tmp_path, ["a"])
+    seconds_ago = (time.time() - index.stat().st_mtime) / 2
+    assert seconds_ago > npe_index._RECENT_USE_SECONDS
+    monkeypatch.setattr(npe_index, "fcntl", None)
+    remove_index = npe_index._remove_index
+
+    def used_first(db_path, **kwargs):
+        if db_path == index:
+            _last_used(db_path, seconds_ago)
+        return remove_index(db_path, **kwargs)
+
+    monkeypatch.setattr(npe_index, "_remove_index", used_first)
+
+    built = _build_another(tmp_path, cache, max_bytes=1)
+
+    # Indexed with flock, so the index has a lock file; the build without has none.
+    assert _cache_names(cache) == sorted(_files_of(index) + [built.name])
+
+
+def test_without_flock_the_index_just_built_is_kept_past_the_cap(tmp_path, monkeypatch):
+    """With no lock and no recent-use window, only the build's own guard keeps it."""
+    cache, _ = _cached_traces(tmp_path, ["a"])
+    monkeypatch.setattr(npe_index, "fcntl", None)
+    monkeypatch.setattr(npe_index, "_RECENT_USE_SECONDS", 0)
+
+    built = _build_another(tmp_path, cache, max_bytes=1)
+
+    assert _cache_names(cache) == [built.name]
 
 
 def test_eviction_of_a_missing_folder_does_nothing(tmp_path):
@@ -861,6 +914,26 @@ def test_held_index_gives_up_on_an_index_evicted_each_time_it_is_built(
     with pytest.raises(IndexUnavailable, match="evicted"):
         with held_index(npe_path):
             pass
+    assert len(builds) == npe_index._HOLD_ATTEMPTS
+
+
+def test_held_index_holds_an_index_that_survives_its_last_permitted_build(
+    tmp_path, monkeypatch
+):
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    builds = _counted_builds(monkeypatch)
+    ensure = npe_index.ensure_index
+
+    def evicted_until_the_last_build(npe_path, db_path=None, max_cache_bytes=None):
+        built = ensure(npe_path, db_path, max_cache_bytes)
+        if len(builds) < npe_index._HOLD_ATTEMPTS:
+            built.unlink()
+        return built
+
+    monkeypatch.setattr(npe_index, "ensure_index", evicted_until_the_last_build)
+
+    with held_index(npe_path) as held:
+        assert read_summary(held)["n_timesteps"] == 3
     assert len(builds) == npe_index._HOLD_ATTEMPTS
 
 

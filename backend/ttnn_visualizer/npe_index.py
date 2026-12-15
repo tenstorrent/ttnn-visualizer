@@ -360,7 +360,7 @@ def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
 _LOCK_POLL_SECONDS = 0.01
 _MAX_LOCK_POLL_SECONDS = 0.25
 
-# Times `held_index` looks for an index that is evicted again before it can hold it.
+# Times `held_index` builds an index that is evicted again before it can hold it.
 _HOLD_ATTEMPTS = 3
 
 
@@ -1254,7 +1254,8 @@ def held_index(
     if db_path is None:
         db_path = get_index_path(npe_path)
     ensured = False
-    for _ in range(_HOLD_ATTEMPTS):
+    # One look more than builds, so the last build is looked at too.
+    for attempt in range(_HOLD_ATTEMPTS + 1):
         with _read_guard(db_path):
             if _is_index_fresh(db_path, _source_identity(source.stat())):
                 _mark_used(db_path)
@@ -1264,6 +1265,8 @@ def held_index(
                 # Built for a trace that has changed since: building again would
                 # only race the next change.
                 raise IndexUnavailable(f"{npe_path} changed while it was indexed")
+        if attempt == _HOLD_ATTEMPTS:
+            break
         ensure_index(npe_path, db_path, max_cache_bytes)
         ensured = True
     raise IndexUnavailable(f"NPE index {db_path} was evicted as soon as it was built")
