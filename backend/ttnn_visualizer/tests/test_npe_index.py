@@ -681,6 +681,52 @@ def test_an_index_that_cannot_be_removed_leaves_the_build_standing(
     assert _cache_names(cache) == _files_of(stuck, built)
 
 
+def _after_the_scan(monkeypatch, change: Callable[[Path], None]) -> None:
+    """Run `change` on each index as its eviction takes its lock, after the scan."""
+    take_lock = npe_index._take_lock
+
+    def changed_first(db_path, operation, wait):
+        change(db_path)
+        return take_lock(db_path, operation, wait)
+
+    monkeypatch.setattr(npe_index, "_take_lock", changed_first)
+
+
+@_needs_flock
+def test_an_index_used_after_the_scan_is_not_evicted(tmp_path, monkeypatch):
+    """Another worker read or rebuilt it between the scan and the eviction's lock."""
+    cache, (index,) = _cached_traces(tmp_path, ["a"])
+    scanned = index.stat().st_mtime
+    # Used since the scan, though not within the last minute.
+    seconds_ago = (time.time() - scanned) / 2
+    assert seconds_ago > npe_index._RECENT_USE_SECONDS
+    _after_the_scan(
+        monkeypatch,
+        lambda db_path: db_path == index and _last_used(db_path, seconds_ago),
+    )
+
+    built = _build_another(tmp_path, cache, max_bytes=1)
+
+    assert _cache_names(cache) == _files_of(index, built)
+
+
+@_needs_flock
+def test_a_leftover_built_after_the_scan_is_not_removed(tmp_path, monkeypatch):
+    cache, (kept,) = _cached_traces(tmp_path, ["a"])
+    leftover = cache / f"{'0' * 16}{npe_index.INDEX_SUFFIX}"
+    Path(f"{leftover}.lock").touch()
+
+    def built_meanwhile(db_path: Path) -> None:
+        if db_path == leftover:
+            db_path.write_bytes(b"an index another worker just built")
+
+    _after_the_scan(monkeypatch, built_meanwhile)
+
+    built = _build_another(tmp_path, cache, max_bytes=1 << 30)
+
+    assert _cache_names(cache) == _files_of(kept, built, leftover)
+
+
 def test_eviction_of_a_missing_folder_does_nothing(tmp_path):
     npe_index._evict_cached_indexes(
         tmp_path / "absent", 1, keep=tmp_path / "absent" / "x"

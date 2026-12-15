@@ -202,7 +202,7 @@ def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
     running for one of them fails to swap its index in.
     """
     for db_path in db_paths:
-        _remove_index(db_path, only_if_unused=False)
+        _remove_index(db_path)
 
 
 _TEMPORARY_SUFFIX = ".tmp"
@@ -279,7 +279,7 @@ def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
         if files.built and (total <= max_bytes or files.used > recent):
             # Sorted by use, so every index after this one is as recent.
             break
-        if name != keep.name and _remove_index(directory / name, only_if_unused=True):
+        if name != keep.name and _remove_index(directory / name, unless_changed=files):
             total -= files.size
     if total > max_bytes:
         logger.warning(
@@ -289,23 +289,46 @@ def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
         )
 
 
-def _remove_index(db_path: Path, *, only_if_unused: bool) -> bool:
+def _remove_index(
+    db_path: Path, *, unless_changed: Optional[_IndexFiles] = None
+) -> bool:
     """Remove the index at `db_path` with its lock and temporary files; whether its
-    files went. With `only_if_unused`, none go while it is being built or read."""
+    files went.
+
+    Given `unless_changed`, as an eviction's scan found it, none go while it is being
+    built or read, nor once it has been built or used since that scan: another worker
+    may have rebuilt or read it between the scan and this lock.
+    """
+    evicting = unless_changed is not None
     if fcntl is None:
         # Windows refuses to remove a file that is open, so one in use stays.
+        if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
+            return False
         return _unlink_index_files(db_path, holding_lock=True)
     try:
         fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
     except OSError:
         fd = None
-    if fd is None and only_if_unused:
+    if evicting and fd is None:
         return False
     try:
+        if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
+            return False
         return _unlink_index_files(db_path, holding_lock=fd is not None)
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def _changed_since(db_path: Path, scanned: _IndexFiles) -> bool:
+    """Whether the index has been built or used since a scan found it as `scanned`."""
+    try:
+        used = db_path.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not scanned.built or used > scanned.used
 
 
 def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
