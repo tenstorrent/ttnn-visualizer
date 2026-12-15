@@ -1175,6 +1175,17 @@ INSTANCES_SESSION_KEY = "instances"
 # trim shortens.
 SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, INSTANCES_SESSION_KEY)
 
+# The instance IDs SERVER_MODE accepts. The SPA makes its own from at most 52 base-36
+# digits and the server from 45 (`create_random_instance_id`), so every ID the app makes
+# fits, and each request that names a new one stores a row of about its size.
+MAX_HOSTED_INSTANCE_ID_LENGTH = 64
+_HOSTED_INSTANCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_HOSTED_INSTANCE_ID_LENGTH}}}")
+
+
+def is_valid_hosted_instance_id(instance_id: str) -> bool:
+    """Whether a hosted request may name the instance `instance_id`."""
+    return _HOSTED_INSTANCE_ID.fullmatch(instance_id) is not None
+
 
 def append_capped(
     session: MutableMapping[str, Any], key: str, value: str, max_entries: int
