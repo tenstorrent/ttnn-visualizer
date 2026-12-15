@@ -787,6 +787,72 @@ def test_an_upload_grows_its_reservation_with_what_it_has_received(
     assert _reservations(hosted_app) == {}
 
 
+def test_an_upload_admitted_with_exactly_its_room_grows_into_all_of_it(
+    hosted_app, volume, monkeypatch
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_PARTS", 2)
+    grown = _record_growth(monkeypatch)
+    parts = [("report/db.sqlite", b"x" * (5 * step))]
+    parts += [(f"report/part-{index}.txt", b"x") for index in range(6)]
+    hosted_app.config["MAX_FORM_PARTS"] = len(parts)
+    body = _multipart(parts)
+    entries = UPLOAD_COPIES * len(parts) + MAX_HOSTED_UPLOAD_FOLDERS
+    volume(
+        _FLOOR + UPLOAD_COPIES * len(body) + entries * _BLOCK,
+        free_inodes=50_000 + entries,
+        total_inodes=1_000_000,
+    )
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    # Each step is checked for what it adds, and none covers more than the upload may
+    # send: while the volume's free space holds still, as it does here, the room the
+    # upload was admitted with lasts to its end.
+    assert _ok(response), response.get_data(as_text=True)
+    assert all(granted for _, granted in grown)
+    assert max(total.inodes for total, _ in grown) == entries
+    assert max(total.bytes for total, _ in grown) >= UPLOAD_COPIES * 5 * step
+
+
+def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
+    hosted_app, volume, monkeypatch
+):
+    # Larger than Werkzeug's 64 KiB writes, so growing with every write would show.
+    step = 256 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    grown = _record_growth(monkeypatch)
+    part = 4 * step
+
+    response = _post(
+        hosted_app.test_client(),
+        "profiler",
+        _multipart([("report/db.sqlite", b"x" * part)]),
+    )
+
+    # Each step takes the reservations' lock once.
+    assert _ok(response), response.get_data(as_text=True)
+    assert 1 <= len(grown) <= part // step
+
+
+def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
+    hosted_app, volume, monkeypatch
+):
+    grown = _record_growth(monkeypatch)
+    parts = [("report/db.sqlite", b"sqlite")]
+    parts += [(f"report/part-{index}.txt", b"x") for index in range(119)]
+
+    response = _post(hosted_app.test_client(), "profiler", _multipart(parts))
+
+    # Grown at the 51st part to cover 100, and at the 101st to cover 150.
+    assert _ok(response), response.get_data(as_text=True)
+    assert [total.inodes for total, _ in grown] == [
+        UPLOAD_COPIES * 100 + MAX_HOSTED_UPLOAD_FOLDERS,
+        UPLOAD_COPIES * 150 + MAX_HOSTED_UPLOAD_FOLDERS,
+    ]
+
+
 def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothing(
     hosted_app, volume, monkeypatch
 ):
