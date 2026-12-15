@@ -299,10 +299,17 @@ def _ended_process_id() -> int:
     "pid, age",
     [
         (_ended_process_id, 0),
+        # Signalling pid 0 would reach this whole process group and find it running.
+        (lambda: 0, 0),
         (hosted_uploads.os.getpid, MAX_RESERVATION_SECONDS + 5),
         (hosted_uploads.os.getpid, -(MAX_RESERVATION_SECONDS + 5)),
     ],
-    ids=["its worker has gone", "over an hour old", "an hour in the future"],
+    ids=[
+        "its worker has gone",
+        "it names no worker",
+        "over an hour old",
+        "an hour in the future",
+    ],
 )
 def test_a_stale_reservation_stops_counting(hosted_app, volume, pid, age):
     _hold(
@@ -528,8 +535,10 @@ def _record_spool_files(monkeypatch) -> list:
 
 
 def test_every_hosted_upload_part_spools_to_the_upload_volume(
-    hosted_app, volume, monkeypatch
+    hosted_app, volume, monkeypatch, tmp_path
 ):
+    # Anything spooled to the system's temporary directory now fails the upload.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-system-temp"))
     opened = _record_spool_files(monkeypatch)
     parts = [
         ("report/db.sqlite", b"sqlite"),
@@ -544,6 +553,44 @@ def test_every_hosted_upload_part_spools_to_the_upload_volume(
     assert [directory for directory, _ in opened] == [spool] * len(parts)
     assert all(spooled.closed for _, spooled in opened)
     assert list(spool.iterdir()) == []
+
+
+def test_a_spooled_part_remakes_a_spool_folder_removed_meanwhile(tmp_path):
+    spool = tmp_path / "removed" / ".upload-spool"
+
+    with hosted_uploads._spool_file(spool) as spooled:
+        spooled.write(b"part")
+
+    assert spool.is_dir()
+    assert list(spool.iterdir()) == []
+
+
+def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(tmp_path):
+    stat = hosted_uploads.os.statvfs(tmp_path)
+
+    measured = hosted_uploads.measure_volume(tmp_path)
+
+    # Free space and inodes move between the two reads, so only by a little.
+    assert measured.total_bytes == stat.f_blocks * stat.f_frsize
+    assert measured.total_inodes == stat.f_files
+    assert abs(measured.free_bytes - stat.f_bavail * stat.f_frsize) < 64 << 20
+    assert abs(measured.free_inodes - stat.f_favail) < 10_000
+
+
+def test_refusals_are_logged_at_most_once_a_minute(
+    hosted_app, volume, monkeypatch, caplog
+):
+    monkeypatch.setattr(hosted_uploads, "_last_refusal_warning", -float("inf"))
+    volume(0)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        statuses = [_post(client, "profiler", body).status_code for _ in range(3)]
+
+    assert statuses == [HTTPStatus.INSUFFICIENT_STORAGE] * 3
+    refusals = [r for r in caplog.records if "Refusing hosted uploads" in r.message]
+    assert len(refusals) == 1
 
 
 def test_a_local_upload_reserves_nothing_and_spools_as_werkzeug_does(
