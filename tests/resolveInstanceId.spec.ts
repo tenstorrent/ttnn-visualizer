@@ -143,10 +143,14 @@ describe('fresh instance ID', () => {
 
     it.each([
         ['zero', 0],
-        ['the smallest positive double', Number.MIN_VALUE],
-        ['the largest double below one', 1 - Number.EPSILON / 2],
-    ])('matches the hosted pattern when Math.random returns %s', async (_label, value) => {
-        vi.spyOn(Math, 'random').mockReturnValue(value);
+        ['255', 255],
+    ])('matches the hosted pattern when every random byte is %s', async (_label, value) => {
+        vi.spyOn(crypto, 'getRandomValues').mockImplementation((array) => {
+            if (array instanceof Uint8Array) {
+                array.fill(value);
+            }
+            return array;
+        });
         const client = await loadPage({});
 
         const instanceId = client.getOrCreateInstanceId();

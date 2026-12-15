@@ -120,8 +120,8 @@ def test_a_hosted_instance_id_may_be_up_to_64_characters():
 @pytest.mark.parametrize(
     "instance_id",
     [
-        # The SPA joins four `Math.random().toString(36).substring(2, 15)`: up to 52
-        # base-36 digits.
+        # Tabs opened before the SPA moved to `crypto.getRandomValues` still send
+        # four `Math.random().toString(36).substring(2, 15)`: up to 52 base-36 digits.
         "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef",
         "z" * 52,
         "k3j",
