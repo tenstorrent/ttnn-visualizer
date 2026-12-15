@@ -28,6 +28,7 @@ from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOSTS,
     OpsPerformanceReportQueries,
     check_signpost_range,
+    range_checked_against,
     resolve_signposts,
     signpost_range_ignored,
     signposts_record,
@@ -46,6 +47,7 @@ from ttnn_visualizer.tests.smoke_capture import (
     signposted_rows,
     smoke_rows,
     write_ops_perf,
+    write_unterminated_ops_perf,
 )
 
 REPORT_ENDPOINT = "/api/performance/perf-results/report"
@@ -251,11 +253,13 @@ def test_a_chunked_parse_resolves_the_same_positions(tracing_mode):
 # pandas sizes a chunk by row count from the table's width; 61 more columns make it 8,192
 # rows, as a real capture's hundred-odd columns do, so these rows span two chunks.
 FILLER_COLUMNS = 61
+ROWS_PER_CHUNK = 8_192
 CHUNKED_ROW_COUNT = 12_000
 
 
-def _wide_csv(odd_host_time=None, odd_device_id=None):
-    """Eight devices' rows, with an odd value past the first chunk if asked for."""
+def _wide_csv(odd_host_time=None, odd_device_id=None, numeric_names=False):
+    """Eight devices' rows, with an odd value past the first chunk if asked for, or
+    only numeric names there: one blank, and the end signpost named by its row."""
     filler = "," * FILLER_COLUMNS
     header = "OP TYPE,OP CODE,HOST START TS,DEVICE ID" + "".join(
         f",F{index}" for index in range(FILLER_COLUMNS)
@@ -264,8 +268,12 @@ def _wide_csv(odd_host_time=None, odd_device_id=None):
     for index in range(CHUNKED_ROW_COUNT):
         op_type, op_code, host_start = "tt_dnn_device", "x", str(index)
         device_id = str(index % 8)
-        if index in (10, CHUNKED_ROW_COUNT - 10):
-            op_type, op_code = "signpost", "START" if index == 10 else "END"
+        if numeric_names and index >= ROWS_PER_CHUNK:
+            op_code = "" if index == ROWS_PER_CHUNK else str(index)
+        if index == 10:
+            op_type, op_code = "signpost", "START"
+        elif index == CHUNKED_ROW_COUNT - 10:
+            op_type, op_code = "signpost", str(index) if numeric_names else "END"
         if odd_host_time is not None and index == CHUNKED_ROW_COUNT - 100:
             host_start = odd_host_time
         if odd_device_id is not None and index == CHUNKED_ROW_COUNT - 50:
@@ -275,26 +283,31 @@ def _wide_csv(odd_host_time=None, odd_device_id=None):
 
 
 @pytest.mark.parametrize(
-    "odd, device_count",
+    "odd, names, device_count",
     [
-        ({}, 8),
-        ({"odd_host_time": "oops"}, 8),
+        ({}, {"START", "END"}, 8),
+        ({"odd_host_time": "oops"}, {"START", "END"}, 8),
         # The whole-file parse keeps the column as text: "0" to "7", and "host",
         # which tt-perf-report does not read as a device, so neither does the count.
         # Not "N/A", which pandas reads as missing in every chunk alike.
-        ({"odd_device_id": "host"}, 8),
+        ({"odd_device_id": "host"}, {"START", "END"}, 8),
+        # Text too, as the first chunk's "x" keeps it: the end is "11990", not 11990.0.
+        ({"numeric_names": True}, {"START", "11990"}, 8),
     ],
 )
-def test_a_chunked_parse_types_each_column_as_the_whole_file_does(odd, device_count):
+def test_a_chunked_parse_types_each_column_as_the_whole_file_does(
+    odd, names, device_count
+):
     """A chunk holding one non-numeric host time typed the column apart from the
     rest, and sorting the mix raised `TypeError` where the whole-file parse sorts;
-    `nunique` counted one chunk's 1 and another's "1" apart."""
+    `nunique` counted one chunk's 1 and another's "1" apart; and a name the listing
+    offers as "7" was checked as "7.0", so a range on it was refused."""
     raw = _wide_csv(**odd)
 
     chunked = resolve_signposts(StringIO(raw), low_memory=True)
 
     assert chunked == resolve_signposts(StringIO(raw))
-    assert set(chunked.positions_by_name) == {"START", "END"}
+    assert set(chunked.positions_by_name) == names
     assert chunked.device_count == device_count
 
 
@@ -303,6 +316,7 @@ def test_a_chunked_parse_types_each_column_as_the_whole_file_does(odd, device_co
     [
         ({"odd_host_time": "oops"}, "HOST START TS"),
         ({"odd_device_id": "host"}, "DEVICE ID"),
+        ({"numeric_names": True}, "OP CODE"),
     ],
 )
 def test_the_wide_csv_spans_chunks_that_type_its_odd_column_apart(odd, column):
@@ -321,6 +335,7 @@ def test_the_wide_csv_spans_chunks_that_type_its_odd_column_apart(odd, column):
         ({}, []),
         ({"odd_host_time": "oops"}, ["HOST START TS"]),
         ({"odd_device_id": "host"}, ["DEVICE ID"]),
+        ({"numeric_names": True}, ["OP CODE"]),
     ],
 )
 def test_only_a_column_typed_apart_is_read_again_and_in_chunks(odd, read_again):
@@ -386,17 +401,8 @@ def _write_capture(app, tmp_path, rows, instance_id) -> str:
 
 
 def _write_unreadable_capture(app, tmp_path, instance_id) -> str:
-    """A capture cut off inside a quoted cell, which the signpost read can't parse.
-
-    A merely ragged row would not do: the read keeps a few columns and tolerates an
-    extra field, so the 422 would come from tt-perf-report instead.
-    """
-    performance_path = tmp_path / instance_id
-    performance_path.mkdir()
-    (performance_path / "ops_perf_results.csv").write_text(
-        'OP TYPE,OP CODE\nsignpost,"A\n'
-    )
-    return _mounted(app, performance_path, instance_id)
+    write_unterminated_ops_perf(tmp_path / instance_id)
+    return _mounted(app, tmp_path / instance_id, instance_id)
 
 
 def _mounted(app, performance_path, instance_id) -> str:
@@ -890,6 +896,22 @@ class TestRangeCheckedOptions:
                 )
 
         assert csv_queries._read_signposts_once.cache_info().currsize == 0
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {},
+        {"error": "could not read the report's signposts: EOF inside string"},
+        {"positions_by_name": {}, "sorted_by_host_time": False},
+    ],
+    ids=["too many names", "unreadable", "no signposts"],
+)
+def test_a_report_asked_for_whole_is_built_whole_whatever_its_signposts(record):
+    """As a build's child checks one: an unreadable CSV's build says why itself."""
+    options = OpsPerformanceReportQueries._report_options()
+
+    assert range_checked_against(record, options) is options
 
 
 class TestSignpostsRecord:

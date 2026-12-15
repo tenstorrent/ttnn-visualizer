@@ -63,6 +63,7 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import read_trace_json
 from ttnn_visualizer.perf_report_builder import (
+    SignpostsRecord,
     builds_inline,
     child_signposts,
     clear_child_signposts,
@@ -2538,20 +2539,15 @@ class OpsPerformanceReportQueries:
         A range the report can't honour is refused before anything is built or
         looked up, and a report with no signposts keys any range as
         `IGNORED_SIGNPOST_RANGE`. A range on a CSV whose signposts this worker
-        doesn't hold is left to the build, which checks it too. #2620
+        doesn't hold is left to its build's child, which checks it the same way. #2620
         """
         options = cls._report_options(**kwargs)
-        start, end = options.start_signpost, options.end_signpost
-        if not (start or end):
+        if not (options.start_signpost or options.end_signpost):
             return options
-        signposts = _signposts_to_check(source, options.tracing_mode)
-        if signposts is None:
+        record = _held_signposts(source, options.tracing_mode)
+        if record is None:
             return options
-        check_signpost_range(signposts, start, end)
-        if not signpost_range_ignored(signposts, start, end):
-            return options
-        ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
-        return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
+        return range_checked_against(record, options)
 
     @classmethod
     def _generate_report_uncached(
@@ -2943,9 +2939,10 @@ def resolve_signposts(
     `low_memory` parses in chunks, as tt-perf-report does not: on every local
     capture it resolves the same positions, and peaks at a fraction of the memory.
     A chunk can type a column apart from the rest, though -- one non-numeric host
-    time leaves ints and strings that cannot be sorted together -- so a host time
-    or device id read that way is read again as text, still in chunks: the text a
-    whole-file parse keeps for a column it cannot type.
+    time leaves ints and strings that cannot be sorted together, and a chunk of
+    numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
+    read that way is read again as text, still in chunks: the text a whole-file
+    parse keeps for a column it cannot type.
     """
     wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
 
@@ -2963,8 +2960,8 @@ def resolve_signposts(
 
     rows = read(wanted)
     if low_memory:
-        # The two the answer depends on: the sort, and the distinct-device count.
-        for column in (_HOST_START_COLUMN, _DEVICE_ID_COLUMN):
+        # The three the answer depends on: the sort, the names and the device count.
+        for column in (_HOST_START_COLUMN, _OP_CODE_COLUMN, _DEVICE_ID_COLUMN):
             if column in rows.columns and pd.api.types.infer_dtype(
                 rows[column], skipna=True
             ).startswith("mixed"):
@@ -3191,10 +3188,10 @@ def clear_csv_read_caches() -> None:
     clear_child_signposts()
 
 
-def signposts_record(source: FileSource, tracing_mode: bool) -> Dict[str, Any]:
-    """`source`'s signposts as a report range is checked against them, as JSON a build
-    child can hand its worker: each name's first two positions, nothing if there are
-    too many names to keep, or why they can't be read.
+def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
+    """`source`'s signposts as a report range is checked against them: each name's
+    first two positions, nothing if there are too many names to keep, or why they
+    can't be read.
 
     Opened as the build opens it, so names read alike, and read in chunks.
     """
@@ -3203,7 +3200,7 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> Dict[str, Any]:
         try:
             signposts = read_signposts(csv_file, tracing_mode, low_memory=True)
         except DataFormatError as error:
-            record: Dict[str, Any] = {"error": str(error)}
+            record: SignpostsRecord = {"error": str(error)}
         else:
             record = _checkable(signposts)
         # As the build checks: a rewrite in place during the read mixes two captures.
@@ -3211,7 +3208,7 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> Dict[str, Any]:
     return record
 
 
-def _checkable(signposts: ResolvedSignposts) -> Dict[str, Any]:
+def _checkable(signposts: ResolvedSignposts) -> SignpostsRecord:
     positions_by_name = signposts.positions_by_name
     if (
         len(positions_by_name) > MAX_CHECKED_SIGNPOST_NAMES
@@ -3227,9 +3224,36 @@ def _checkable(signposts: ResolvedSignposts) -> Dict[str, Any]:
     }
 
 
-def _signposts_to_check(
+def range_checked_against(
+    record: SignpostsRecord, options: _PerformanceReportOptions
+) -> _PerformanceReportOptions:
+    """`options` as a report of the CSV whose signposts `record` holds is keyed and
+    built: a range it can't honour refused, and any range on a report with no
+    signposts made `IGNORED_SIGNPOST_RANGE`. One of too many names checks nothing.
+
+    The worker checks with it before building, and a build's child with the record
+    it hands on, so the two answer a range alike. #2620
+    """
+    start, end = options.start_signpost, options.end_signpost
+    if not (start or end):
+        return options
+    if "error" in record:
+        raise DataFormatError(record["error"])
+    if "positions_by_name" not in record:
+        return options
+    signposts = ResolvedSignposts(
+        record["positions_by_name"], record["sorted_by_host_time"]
+    )
+    check_signpost_range(signposts, start, end)
+    if not signpost_range_ignored(signposts, start, end):
+        return options
+    ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
+    return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
+
+
+def _held_signposts(
     source: FileSource, tracing_mode: bool
-) -> Optional[ResolvedSignposts]:
+) -> Optional[SignpostsRecord]:
     """What a range on `source` is checked against before building, or None to leave
     it to the build.
 
@@ -3237,19 +3261,14 @@ def _signposts_to_check(
     only in a build's child, so its signposts are those such a child handed on.
     """
     if builds_inline(source):
-        record = _read_signposts_once(source, tracing_mode)
-    else:
-        record = child_signposts(source, tracing_mode)
-    if not record:
-        return None
-    if "error" in record:
-        raise DataFormatError(record["error"])
-    return ResolvedSignposts(record["positions_by_name"], record["sorted_by_host_time"])
+        return _read_signposts_once(source, tracing_mode)
+    return child_signposts(source, tracing_mode)
 
 
-# A failed read is cached too: it is returned as a record, not raised.
+# A CSV that can't be parsed is cached too, as a record; one that changed is raised
+# and read again.
 @lru_cache(maxsize=MAX_CACHED_SIGNPOST_READS)
-def _read_signposts_once(source: FileSource, tracing_mode: bool) -> Dict[str, Any]:
+def _read_signposts_once(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
     return signposts_record(source, tracing_mode)
 
 

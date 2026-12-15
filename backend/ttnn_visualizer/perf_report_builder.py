@@ -36,7 +36,17 @@ import time
 import zlib
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NoReturn,
+    Optional,
+    Tuple,
+    TypedDict,
+)
 
 import orjson
 from ttnn_visualizer.exceptions import (
@@ -202,10 +212,25 @@ class _PrebuildYielded(Exception):
     """A prebuild that left the build slot to requests: never shown to anyone."""
 
 
+class SignpostsRecord(TypedDict, total=False):
+    """A CSV's signposts as a report range is checked against them, as JSON a build
+    child hands its worker: `csv_queries.signposts_record` writes one. #2620
+
+    Each name's first two positions and the order they are in; nothing, when there
+    are too many names to keep; or `error`, why they can't be read.
+    """
+
+    positions_by_name: Dict[str, List[int]]
+    sorted_by_host_time: bool
+    error: str
+
+
 _flights_by_key: Dict[str, _Flight] = {}
 _flights_lock = threading.Lock()
 
-_child_signposts: "OrderedDict[Tuple[FileSource, bool], Any]" = OrderedDict()
+_child_signposts: "OrderedDict[Tuple[FileSource, bool], SignpostsRecord]" = (
+    OrderedDict()
+)
 _child_signposts_lock = threading.Lock()
 
 
@@ -215,9 +240,11 @@ def builds_inline(source: FileSource) -> bool:
     return source.size < MAX_INLINE_REPORT_CSV_BYTES
 
 
-def child_signposts(source: FileSource, tracing_mode: bool) -> Any:
+def child_signposts(
+    source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
     """What a build child of this worker read of `source`'s signposts in
-    `tracing_mode`, as `csv_queries.signposts_record` gives them, or None. #2620"""
+    `tracing_mode`, or None. #2620"""
     key = (source, tracing_mode)
     with _child_signposts_lock:
         record = _child_signposts.get(key)
@@ -232,17 +259,55 @@ def clear_child_signposts() -> None:
 
 
 def _keep_child_signposts(source: FileSource, workspace: Path) -> None:
+    """Keep the signposts a child handed on, if it did: one whose CSV changed hands
+    on none, and the build reports why."""
     try:
         handed_on = orjson.loads((workspace / _SIGNPOSTS_FILE_NAME).read_bytes())
-        key = (source, bool(handed_on["tracing_mode"]))
-        record = handed_on["record"]
-    except (OSError, orjson.JSONDecodeError, KeyError, TypeError):
+    except FileNotFoundError:
         return
+    except (OSError, orjson.JSONDecodeError):
+        logger.warning(
+            "Could not read the signposts a build of %s handed on", source.path
+        )
+        return
+    if not (
+        isinstance(handed_on, dict)
+        and isinstance(handed_on.get("tracing_mode"), bool)
+        and _is_signposts_record(handed_on.get("record"))
+    ):
+        # Kept, it would fail every range checked against it until evicted.
+        logger.warning(
+            "Ignoring malformed signposts a build of %s handed on", source.path
+        )
+        return
+    key = (source, handed_on["tracing_mode"])
     with _child_signposts_lock:
-        _child_signposts[key] = record
+        _child_signposts[key] = handed_on["record"]
         _child_signposts.move_to_end(key)
         while len(_child_signposts) > MAX_KEPT_CHILD_SIGNPOSTS:
             _child_signposts.popitem(last=False)
+
+
+def _is_signposts_record(record: Any) -> bool:
+    """Whether `record` has a `SignpostsRecord`'s shape: what a range is checked
+    against reads every name's first position."""
+    if not isinstance(record, dict):
+        return False
+    if record.keys() <= {"error"}:
+        return isinstance(record.get("error", ""), str)
+    if record.keys() != {"positions_by_name", "sorted_by_host_time"}:
+        return False
+    positions_by_name = record["positions_by_name"]
+    return (
+        isinstance(record["sorted_by_host_time"], bool)
+        and isinstance(positions_by_name, dict)
+        and all(
+            isinstance(positions, list)
+            and positions
+            and all(type(position) is int for position in positions)
+            for positions in positions_by_name.values()
+        )
+    )
 
 
 @functools.lru_cache(maxsize=None)
@@ -655,14 +720,12 @@ def _build_in_child(
             # Ctrl+C reached the child with the launcher that prebuilt it (#2649):
             # a shutdown, not a failure worth a traceback or a failure record.
             raise _PrebuildYielded("interrupted")
-        return _child_report(source, key, workspace, completed.returncode)
+        return _child_report(source, workspace, completed.returncode)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
-def _child_report(
-    source: FileSource, key: str, workspace: Path, returncode: int
-) -> ReportFrame:
+def _child_report(source: FileSource, workspace: Path, returncode: int) -> ReportFrame:
     """The report a child that exited with `returncode` left in `workspace`."""
     stderr_path = workspace / _STDERR_FILE_NAME
     if returncode == _PAST_DEADLINE_EXIT_CODE:
@@ -703,7 +766,8 @@ def _child_report(
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
     frame = (workspace / _FRAME_FILE_NAME).read_bytes()
-    return ReportFrame(frame, key if result["healthy"] else None)
+    # Not always the key asked for: a range the CSV ignores is under the one all share.
+    return ReportFrame(frame, result["key"] if result["healthy"] else None)
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:
@@ -806,8 +870,8 @@ def _build(args: argparse.Namespace) -> int:
     # Here, not at the top: `csv_queries` imports this module.
     from ttnn_visualizer.csv_queries import (
         build_report_json,
+        range_checked_against,
         report_options,
-        signposts_record,
     )
 
     source = FileSource(**orjson.loads(args.source))
@@ -819,30 +883,53 @@ def _build(args: argparse.Namespace) -> int:
         result = {"outcome": _Outcome.OTHER_CODE}
         (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
         return 0
+    record = _hand_on_signposts(args.workspace, source, options.tracing_mode)
     try:
-        handed_on = {
-            "tracing_mode": options.tracing_mode,
-            "record": signposts_record(source, options.tracing_mode),
-        }
-        (args.workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(handed_on))
-    except (DataFormatError, OSError):
-        pass  # Changed or gone: the build raises why, and the worker goes without.
-    try:
-        report_json, healthy = build_report_json(source, options)
+        if record is not None:
+            # As the worker checks a range once it holds `record`, so both answer
+            # alike and a range the CSV ignores is stored under the key all share.
+            options = range_checked_against(record, options)
+        key = entry_key(source, options)
+        # A worker without `record` keyed the range as asked, so the shared key may
+        # hold this report already.
+        frame = read_entry(args.cache_directory, key) if key != args.key else None
+        healthy = True
+        if frame is None:
+            report_json, healthy = build_report_json(source, options)
+            if healthy:
+                frame = write_entry(args.cache_directory, key, report_json)
+            else:
+                frame = compress_report(report_json)
     except InvalidSignpostRange as error:
         result = {"outcome": _Outcome.INVALID_SIGNPOST_RANGE, "message": str(error)}
     except DataFormatError as error:
         result = {"outcome": _Outcome.DATA_FORMAT, "message": str(error)}
     else:
-        if healthy:
-            frame = write_entry(args.cache_directory, args.key, report_json)
-        else:
-            frame = compress_report(report_json)
         (args.workspace / _FRAME_FILE_NAME).write_bytes(frame)
-        result = {"outcome": _Outcome.OK, "healthy": healthy}
+        result = {"outcome": _Outcome.OK, "healthy": healthy, "key": key}
 
     (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
     return 0
+
+
+def _hand_on_signposts(
+    workspace: Path, source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
+    """`source`'s signposts, written for the worker to keep, or None if they can't be
+    read: only an optimisation, so the build goes on and reports any reason."""
+    from ttnn_visualizer.csv_queries import signposts_record  # As in `_build`.
+
+    try:
+        record = signposts_record(source, tracing_mode)
+        handed_on = {"tracing_mode": tracing_mode, "record": record}
+        (workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(handed_on))
+    except (DataFormatError, OSError) as error:
+        logger.warning("Not handing on the signposts of %s: %s", source.path, error)
+        return None
+    except Exception:
+        logger.exception("Could not read the signposts of %s", source.path)
+        return None
+    return record
 
 
 if __name__ == "__main__":

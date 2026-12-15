@@ -22,7 +22,9 @@ import pytest
 import zstd
 from ttnn_visualizer import csv_queries, perf_report_builder, perf_report_cache
 from ttnn_visualizer.csv_queries import (
+    IGNORED_SIGNPOST_RANGE,
     LINKED_VIEW_OPTIONS,
+    MAX_CHECKED_SIGNPOST_NAMES,
     OpsPerformanceReportQueries,
     build_report_json,
 )
@@ -37,9 +39,11 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.instances import update_instance
 from ttnn_visualizer.models import Instance, InstanceTable
 from ttnn_visualizer.tests.smoke_capture import (
+    signpost,
     signposted_rows,
     smoke_rows,
     write_ops_perf,
+    write_unterminated_ops_perf,
 )
 
 try:
@@ -104,8 +108,15 @@ def _never_in_the_worker(*args, **kwargs):
     raise AssertionError("the worker parsed a CSV that builds in a child")
 
 
-def _counted_children(monkeypatch):
-    """The child builds started from here on, by the source each was for."""
+def _never_built(source, options):
+    raise AssertionError("the child built a report it had no need to")
+
+
+@pytest.fixture
+def children_only(in_child, monkeypatch):
+    """The child builds started, by source: every CSV builds in a child, and only a
+    child parses one."""
+    monkeypatch.setattr(csv_queries, "read_signposts", _never_in_the_worker)
     started = []
     build_in_child = perf_report_builder._build_in_child
 
@@ -115,6 +126,17 @@ def _counted_children(monkeypatch):
 
     monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
     return started
+
+
+def _ranged(client, instance_id, *names, **query):
+    """A report request per name, each a range starting there."""
+    return [
+        client.get(
+            REPORT_ENDPOINT,
+            query_string={"instanceId": instance_id, "start_signpost": name, **query},
+        )
+        for name in names
+    ]
 
 
 class TestBuiltInAChild:
@@ -172,97 +194,164 @@ class TestBuiltInAChild:
         assert _entries(directory) == []
 
     def test_a_range_is_checked_against_the_signposts_a_child_handed_on(
-        self, app, client, tmp_path, in_child, monkeypatch
+        self, app, client, tmp_path, children_only
     ):
         """The worker never parses a CSV a child builds, yet once one child has read
         it an unknown name on it is refused with no build. #2620"""
         write_ops_perf(tmp_path / "signposted", signposted_rows())
         instance_id = _mounted(app, tmp_path / "signposted")
-        monkeypatch.setattr(csv_queries, "read_signposts", _never_in_the_worker)
-        children = _counted_children(monkeypatch)
 
         whole = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
-        refused = [
-            client.get(
-                REPORT_ENDPOINT,
-                query_string={"instanceId": instance_id, "start_signpost": name},
-            )
-            for name in ("NO_SUCH", "PERF_STRAT")
-        ]
+        refused = _ranged(client, instance_id, "NO_SUCH", "PERF_STRAT")
 
         assert whole.status_code == 200
         assert [response.status_code for response in refused] == [400, 400]
-        assert len(children) == 1
+        assert len(children_only) == 1
 
     def test_a_child_that_refuses_a_range_hands_on_the_signposts_too(
-        self, app, client, tmp_path, in_child, monkeypatch
+        self, app, client, tmp_path, children_only
     ):
-        """A range before any build of the CSV goes to its child, as it did before."""
+        """Until the worker holds a CSV's signposts a range goes to its child, as it
+        did before (#2695 tracks refusing it first); the child answers as the worker
+        then does."""
         write_ops_perf(tmp_path / "signposted", signposted_rows())
         instance_id = _mounted(app, tmp_path / "signposted")
-        monkeypatch.setattr(csv_queries, "read_signposts", _never_in_the_worker)
-        children = _counted_children(monkeypatch)
 
-        refused = [
-            client.get(
-                REPORT_ENDPOINT,
-                query_string={"instanceId": instance_id, "start_signpost": name},
-            )
-            for name in ("NO_SUCH", "PERF_STRAT")
-        ]
+        by_child, by_worker, other = _ranged(
+            client, instance_id, "NO_SUCH", "NO_SUCH", "PERF_STRAT"
+        )
 
-        assert [response.status_code for response in refused] == [400, 400]
-        assert len(children) == 1
+        assert by_child.status_code == by_worker.status_code == other.status_code == 400
+        assert by_worker.get_json() == by_child.get_json()
+        assert len(children_only) == 1
 
     def test_ranges_on_a_csv_without_signposts_share_one_child_build(
-        self, app, client, tmp_path, in_child, monkeypatch
+        self, app, client, tmp_path, children_only
     ):
         """Its names are all ignored, so each new one built the same report again."""
         write_ops_perf(tmp_path / "smoke", smoke_rows())
         instance_id = _mounted(app, tmp_path / "smoke")
-        monkeypatch.setattr(csv_queries, "read_signposts", _never_in_the_worker)
-        children = _counted_children(monkeypatch)
 
         whole = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
-        ranged = [
-            client.get(
-                REPORT_ENDPOINT,
-                query_string={"instanceId": instance_id, "start_signpost": name},
-            )
-            for name in ("x0", "x1", "x2")
-        ]
+        ranged = _ranged(client, instance_id, "x0", "x1", "x2")
 
         assert whole.status_code == 200
         for response in ranged:
             assert response.status_code == 200
             assert response.get_json()["signpost_range_ignored"] is True
         # The whole report's, then the one every range shares: their flags differ.
-        assert len(children) == 2
+        assert len(children_only) == 2
         assert len(_entries(_cache_directory(app))) == 2
 
+    def test_a_first_range_on_a_csv_without_signposts_is_stored_under_the_shared_key(
+        self, app, client, tmp_path, children_only
+    ):
+        """#2620's own case, with no whole report first: its child stored the report
+        under `x0`, so `x1` built it again and a copy of `x0` stopped matching."""
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+
+        first, second = _ranged(client, instance_id, "x0", "x1")
+        again = client.get(
+            REPORT_ENDPOINT,
+            query_string={"instanceId": instance_id, "start_signpost": "x0"},
+            headers={"If-None-Match": first.headers["ETag"]},
+        )
+
+        assert [first.status_code, second.status_code] == [200, 200]
+        assert second.headers["ETag"] == first.headers["ETag"]
+        assert again.status_code == 304
+        assert len(children_only) == 1
+        assert len(_entries(_cache_directory(app))) == 1
+
+    def test_another_workers_first_range_finds_the_shared_report_stored(
+        self, app, client, tmp_path, children_only
+    ):
+        """A worker that never read the CSV keys a range as asked; its child finds
+        the report another worker's child stored, and doesn't build it again."""
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+        [first] = _ranged(client, instance_id, "x0")
+        [entry] = _entries(_cache_directory(app))
+        stored = entry.stat().st_ino
+
+        perf_report_builder.clear_child_signposts()
+        [second] = _ranged(client, instance_id, "x1")
+
+        assert second.status_code == 200
+        assert second.headers["ETag"] == first.headers["ETag"]
+        assert len(children_only) == 2
+        # Storing it again would have swapped in a new file.
+        assert entry.stat().st_ino == stored
+
+    def test_a_name_kept_at_two_positions_still_bounds_both_ends(
+        self, app, client, tmp_path, children_only
+    ):
+        """A child hands on each name's first two positions: enough for a range that
+        starts and ends on one name, and to refuse one on a name that occurs once."""
+        rows = smoke_rows()
+        for position, name in ((2, "A"), (5, "X"), (8, "A"), (11, "A")):
+            rows.insert(position, signpost(name, rows[position]))
+        write_ops_perf(tmp_path / "repeated", rows)
+        instance_id = _mounted(app, tmp_path / "repeated")
+
+        whole = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
+        [honoured] = _ranged(client, instance_id, "A", end_signpost="A")
+        [refused] = _ranged(client, instance_id, "X", end_signpost="X")
+
+        assert [whole.status_code, honoured.status_code] == [200, 200]
+        assert refused.status_code == 400
+        assert "occurs once" in refused.get_json()["error"]
+        # The whole report's, then the honoured range's: the refusal took none.
+        assert len(children_only) == 2
+
+    def test_a_csv_with_too_many_names_to_keep_leaves_each_range_to_a_child(
+        self, app, client, tmp_path, children_only
+    ):
+        """No record to check against, so the build refuses it, as before #2620."""
+        rows = smoke_rows()
+        named = [
+            signpost(f"S{index}", rows[0])
+            for index in range(MAX_CHECKED_SIGNPOST_NAMES + 1)
+        ]
+        write_ops_perf(tmp_path / "many", named + rows)
+        instance_id = _mounted(app, tmp_path / "many")
+
+        whole = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
+        [refused] = _ranged(client, instance_id, "NO_SUCH")
+
+        assert whole.status_code == 200
+        assert refused.status_code == 400
+        assert "no signpost named 'NO_SUCH'" in refused.get_json()["error"]
+        assert len(children_only) == 2
+
+    def test_signposts_handed_on_in_one_tracing_mode_check_no_range_in_the_other(
+        self, app, client, tmp_path, children_only
+    ):
+        """Tracing mode decides the rows a bound resolves to, so each has its own."""
+        write_ops_perf(tmp_path / "signposted", signposted_rows())
+        instance_id = _mounted(app, tmp_path / "signposted")
+
+        whole = client.get(REPORT_ENDPOINT, query_string={"instanceId": instance_id})
+        traced = _ranged(client, instance_id, "NO_SUCH", "NO_SUCH", tracing_mode="true")
+
+        assert whole.status_code == 200
+        assert [response.status_code for response in traced] == [400, 400]
+        # The first traced range's child handed on that mode's signposts.
+        assert len(children_only) == 2
+
     def test_a_csv_a_child_cannot_read_is_refused_with_no_second_child(
-        self, app, client, tmp_path, in_child, monkeypatch
+        self, app, client, tmp_path, children_only
     ):
         """Its failure is kept as its signposts would be, so a range costs no child."""
-        performance_path = tmp_path / "unterminated"
-        performance_path.mkdir()
-        (performance_path / "ops_perf_results.csv").write_text(
-            'OP TYPE,OP CODE\nsignpost,"A\n'
-        )
-        instance_id = _mounted(app, performance_path)
-        monkeypatch.setattr(csv_queries, "read_signposts", _never_in_the_worker)
-        children = _counted_children(monkeypatch)
+        write_unterminated_ops_perf(tmp_path / "unterminated")
+        instance_id = _mounted(app, tmp_path / "unterminated")
 
-        responses = [
-            client.get(
-                REPORT_ENDPOINT,
-                query_string={"instanceId": instance_id, "start_signpost": name},
-            )
-            for name in ("A", "B")
-        ]
+        by_child, by_worker = _ranged(client, instance_id, "A", "B")
 
-        assert [response.status_code for response in responses] == [422, 422]
-        assert len(children) == 1
+        assert [by_child.status_code, by_worker.status_code] == [422, 422]
+        assert by_worker.get_json() == by_child.get_json()
+        assert len(children_only) == 1
 
     def test_an_unreadable_csv_is_unprocessable(self, app, client, tmp_path, in_child):
         performance_path = tmp_path / "malformed"
@@ -385,7 +474,7 @@ class TestFailedChild:
         def _run(command, **kwargs):
             workspace = Path(command[command.index("--workspace") + 1])
             (workspace / "report.json.zst").write_bytes(zstd.compress(b"{}"))
-            (workspace / "result.json").write_bytes(b'{"outcome":"ok","healthy":true}')
+            _write_ok_result(workspace, command[command.index("--key") + 1])
             kwargs["stderr"].write(b"WARNING Could not store performance report")
             return subprocess.CompletedProcess(command, 0)
 
@@ -424,18 +513,18 @@ def _assert_no_build_left(directory):
 
 
 class TestChildMain:
-    def _main(self, tmp_path):
-        source = _source(tmp_path)
+    def _main(self, tmp_path, options=LINKED_VIEW_OPTIONS, source=None):
+        source = source or _source(tmp_path)
         directory = tmp_path / "cache"
         workspace = tmp_path / "workspace"
         workspace.mkdir()
-        key = perf_report_cache.entry_key(source, LINKED_VIEW_OPTIONS)
+        key = perf_report_cache.entry_key(source, options)
         status = perf_report_builder.main(
             [
                 "--source",
                 orjson.dumps(dataclasses.asdict(source)).decode(),
                 "--options",
-                orjson.dumps(dataclasses.asdict(LINKED_VIEW_OPTIONS)).decode(),
+                orjson.dumps(dataclasses.asdict(options)).decode(),
                 "--cache-directory",
                 str(directory),
                 "--key",
@@ -492,6 +581,80 @@ class TestChildMain:
         assert status == 0
         assert not (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).exists()
         assert len(_entries(directory)) == 1
+
+    def test_a_child_that_cannot_read_the_signposts_still_builds(
+        self, tmp_path, built, monkeypatch, caplog
+    ):
+        """Handing them on only spares later builds, so its failure fails none."""
+        built(True)
+
+        def _broken(source, tracing_mode):
+            raise TypeError("a bug in the read")
+
+        monkeypatch.setattr("ttnn_visualizer.csv_queries.signposts_record", _broken)
+        with caplog.at_level(logging.WARNING):
+            status, directory, workspace = self._main(tmp_path)
+
+        assert status == 0
+        assert not (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).exists()
+        assert len(_entries(directory)) == 1
+        assert "a bug in the read" in caplog.text
+
+    def test_a_range_the_csv_ignores_is_stored_under_the_key_all_share(
+        self, tmp_path, built
+    ):
+        """Its worker held no signposts to key it by, so it asked for the name. #2620"""
+        built(True)
+        source = _source(tmp_path)
+        options = OpsPerformanceReportQueries._report_options(start_signpost="x0")
+
+        status, directory, workspace = self._main(tmp_path, options, source)
+
+        shared = perf_report_cache.entry_key(source, _ignored(options))
+        assert status == 0
+        assert _result(workspace)["key"] == shared
+        assert [entry.name for entry in _entries(directory)] == [
+            shared + perf_report_cache.ENTRY_SUFFIX
+        ]
+
+    def test_a_report_stored_under_the_shared_key_is_not_built_again(
+        self, tmp_path, monkeypatch
+    ):
+        source = _source(tmp_path)
+        options = OpsPerformanceReportQueries._report_options(start_signpost="x0")
+        shared = perf_report_cache.entry_key(source, _ignored(options))
+        stored = perf_report_cache.write_entry(
+            tmp_path / "cache", shared, b'{"report":[]}'
+        )
+        monkeypatch.setattr(
+            "ttnn_visualizer.csv_queries.build_report_json", _never_built
+        )
+
+        status, _, workspace = self._main(tmp_path, options, source)
+
+        assert status == 0
+        assert _result(workspace) == {"outcome": "ok", "healthy": True, "key": shared}
+        assert (workspace / "report.json.zst").read_bytes() == stored
+
+    def test_the_child_refuses_a_range_from_the_signposts_it_hands_on(
+        self, tmp_path, monkeypatch
+    ):
+        """As its worker will, and without reading them again to build."""
+        source = FileSource.at(
+            write_ops_perf(tmp_path / "signposted", signposted_rows())
+        )
+        options = OpsPerformanceReportQueries._report_options(start_signpost="NO_SUCH")
+        monkeypatch.setattr(
+            "ttnn_visualizer.csv_queries.build_report_json", _never_built
+        )
+
+        status, directory, workspace = self._main(tmp_path, options, source)
+
+        result = _result(workspace)
+        assert status == 0
+        assert result["outcome"] == "invalid_signpost_range"
+        assert "no signpost named 'NO_SUCH'" in result["message"]
+        assert _entries(directory) == []
 
     def test_a_degraded_build_is_returned_but_never_stored(self, tmp_path, built):
         built(False)
@@ -578,6 +741,84 @@ def test_a_workspace_is_made_elsewhere_on_a_nearly_full_disk(tmp_path, monkeypat
         shutil.rmtree(elsewhere, ignore_errors=True)
 
 
+@pytest.mark.parametrize(
+    "handed_on",
+    [
+        None,
+        b"not json",
+        orjson.dumps({"tracing_mode": False}),
+        orjson.dumps({"record": {}}),
+        orjson.dumps({"tracing_mode": "false", "record": {}}),
+        orjson.dumps({"tracing_mode": False, "record": []}),
+        orjson.dumps({"tracing_mode": False, "record": {"error": 1}}),
+        orjson.dumps({"tracing_mode": False, "record": {"positions_by_name": {}}}),
+        orjson.dumps(
+            {
+                "tracing_mode": False,
+                "record": {"positions_by_name": {"A": []}, "sorted_by_host_time": True},
+            }
+        ),
+        orjson.dumps(
+            {
+                "tracing_mode": False,
+                "record": {
+                    "positions_by_name": {"A": ["0"]},
+                    "sorted_by_host_time": True,
+                },
+            }
+        ),
+    ],
+    ids=[
+        "no file",
+        "not json",
+        "no record",
+        "no tracing mode",
+        "tracing mode not a bool",
+        "record not an object",
+        "error not text",
+        "no order",
+        "a name with no position",
+        "a position not a number",
+    ],
+)
+def test_signposts_a_child_could_not_hand_on_are_not_kept(tmp_path, handed_on):
+    """No file is what a child whose CSV changed leaves, and the build's 422 follows.
+    A record no range can be checked against, kept, would fail every one with a 500
+    until evicted."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    if handed_on is not None:
+        (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).write_bytes(handed_on)
+    source = _source(tmp_path)
+
+    perf_report_builder._keep_child_signposts(source, workspace)
+
+    assert perf_report_builder.child_signposts(source, False) is None
+    assert perf_report_builder.child_signposts(source, True) is None
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {},
+        {"error": "could not read the report's signposts: EOF inside string"},
+        {"positions_by_name": {"A": [0, 4], "B": [2]}, "sorted_by_host_time": True},
+    ],
+    ids=["too many names", "unreadable", "named"],
+)
+def test_each_kind_of_record_a_child_hands_on_is_kept_as_written(tmp_path, record):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).write_bytes(
+        orjson.dumps({"tracing_mode": True, "record": record})
+    )
+    source = _source(tmp_path)
+
+    perf_report_builder._keep_child_signposts(source, workspace)
+
+    assert perf_report_builder.child_signposts(source, True) == record
+
+
 def test_the_signposts_children_hand_on_are_kept_for_a_bounded_number_of_csvs(
     tmp_path,
 ):
@@ -620,6 +861,16 @@ def _source(tmp_path):
     csv_path = tmp_path / "ops_perf_results.csv"
     csv_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Matmul\n")
     return FileSource.at(csv_path)
+
+
+def _ignored(options):
+    """`options` with the range any range on a report without signposts becomes."""
+    start, end = IGNORED_SIGNPOST_RANGE
+    return dataclasses.replace(options, start_signpost=start, end_signpost=end)
+
+
+def _result(workspace):
+    return orjson.loads((workspace / "result.json").read_bytes())
 
 
 def _blocking_build(release, calls, outcome=lambda: (b'{"report":[]}', True)):
@@ -1560,6 +1811,12 @@ def _date_failure(directory, key, failed_ns):
     path.write_bytes(orjson.dumps({**record, "failed_ns": failed_ns}))
 
 
+def _write_ok_result(workspace, key):
+    """A healthy child's result: its report stored under `key`."""
+    result = {"outcome": "ok", "healthy": True, "key": key}
+    (workspace / "result.json").write_bytes(orjson.dumps(result))
+
+
 def _fake_children(monkeypatch, behaviours):
     """Children faked by key: each behaviour gets the workspace and returns the exit
     code; a key with none, or 0, builds a healthy report."""
@@ -1572,7 +1829,7 @@ def _fake_children(monkeypatch, behaviours):
         code = behaviours.get(key, lambda workspace: 0)(workspace)
         if code == 0:
             (workspace / "report.json.zst").write_bytes(zstd.compress(b"{}"))
-            (workspace / "result.json").write_bytes(b'{"outcome":"ok","healthy":true}')
+            _write_ok_result(workspace, key)
         return subprocess.CompletedProcess(command, code)
 
     monkeypatch.setattr(perf_report_builder.subprocess, "run", _run)

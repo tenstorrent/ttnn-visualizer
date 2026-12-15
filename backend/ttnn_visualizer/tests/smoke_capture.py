@@ -75,6 +75,19 @@ def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
     return destination
 
 
+def write_unterminated_ops_perf(directory: Path) -> Path:
+    """Write a capture cut off inside a quoted cell as the directory's
+    `ops_perf_results.csv`, creating it: the signpost read itself can't parse it.
+
+    A merely ragged row would not do: that read keeps a few columns and tolerates an
+    extra field, so the failure would come from tt-perf-report instead.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / "ops_perf_results.csv"
+    destination.write_text('OP TYPE,OP CODE\nsignpost,"A\n')
+    return destination
+
+
 def load_before_csv(registry: ReportRegistry, directory: Path) -> str:
     """A handle on `directory`, loaded as the server loads one before the run has
     written its ops_perf CSV: with no CSV, no signposts are read, so none can fail."""
