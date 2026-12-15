@@ -333,14 +333,19 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
 _DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
 
 
+def _require_positive_byte_count(env_value: str) -> int:
+    """A whole number of bytes above zero, else ``ValueError``."""
+    count = int(env_value, 10)
+    if count < 1:
+        raise ValueError(f"{count} is not a positive byte count")
+
+    return count
+
+
 def _require_max_npe_trace_bytes(env_value: str) -> int:
     """Strict half, for the override loop: a whole number of bytes above zero, else
     ``ValueError``, which the loop reports before keeping the declared cap."""
-    cap = int(env_value, 10)
-    if cap < 1:
-        raise ValueError(f"cap {cap} is not a positive byte count")
-
-    return cap
+    return _require_positive_byte_count(env_value)
 
 
 def _parse_max_npe_trace_bytes(env_value: Optional[str]) -> int:
@@ -357,7 +362,9 @@ def _parse_max_npe_trace_bytes(env_value: Optional[str]) -> int:
 
 # What a hosted upload must leave free on its volume, unless configured: a tenth of the
 # volume, and never less than this, so the report cache, its build workspaces, the app
-# database and logs keep room however the volume is sized.
+# database and logs keep room however the volume is sized. Uploads are refused somewhat
+# early: what one in flight has already written counts once in the volume's free space
+# and again in its reservation.
 _DEFAULT_MIN_HOSTED_FREE_BYTES = 5 * 1024 * 1024 * 1024
 _DEFAULT_MIN_HOSTED_FREE_DIVISOR = 10
 
@@ -374,11 +381,7 @@ def get_min_hosted_free_bytes(configured: Optional[int], volume_bytes: int) -> i
 def _require_min_hosted_free_bytes(env_value: str) -> int:
     """Strict half, for the override loop: a whole number of bytes above zero, else
     ``ValueError``, which the loop reports before keeping the declared floor."""
-    floor = int(env_value, 10)
-    if floor < 1:
-        raise ValueError(f"floor {floor} is not a positive byte count")
-
-    return floor
+    return _require_positive_byte_count(env_value)
 
 
 def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:

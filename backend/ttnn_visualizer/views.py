@@ -89,8 +89,10 @@ from ttnn_visualizer.file_uploads import (
     validate_files,
 )
 from ttnn_visualizer.hosted_uploads import (
+    UploadStorageFull,
     hosted_upload_space_required,
     release_upload_reservation,
+    upload_storage_full_response,
 )
 from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
@@ -247,8 +249,10 @@ logger = logging.getLogger(__name__)
 api = Blueprint("api", __name__)
 
 # Whatever ends a hosted upload's request, the room `hosted_upload_space_required`
-# reserved for it goes back.
+# reserved for it goes back. An upload whose room runs out as its body arrives gets the
+# same refusal as one refused before.
 api.teardown_request(release_upload_reservation)
+api.register_error_handler(UploadStorageFull, upload_storage_full_response)
 
 # Sent on JSON endpoints that stream report-derived content so browsers can't
 # MIME-sniff the response as HTML and execute embedded markup.

@@ -2,18 +2,22 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""Room on the upload volume for hosted uploads, reserved before a body is read.
+"""Room on the upload volume for hosted uploads, reserved as their body arrives.
 
 Under `SERVER_MODE` every uploaded file part spools to a folder on the volume uploads
 are saved to, never to the worker's memory or the system's temporary directory, so all
-the space an upload takes is on the one volume this module watches. An upload reserves
-twice its size there before its body is read, since its spooled parts and its saved
-copy both exist until the request ends, plus a block and an inode for every file and
-folder it may make. A malware scanner's copy of a part waits in the spool and then
-becomes the saved copy by rename, so it adds none. An upload is refused while what is
-free, less every upload in flight, would fall below the volume's floor, and whenever
-that can't be checked. Every worker shares the reservations through one small file,
-replaced whole under a lock file's `flock`.
+the space an upload takes is on the one volume this module watches.
+
+An upload is refused before its body is read if it couldn't fit even alone, at its full
+declared size. Otherwise it reserves room in steps as its body arrives: twice what it
+has received, since its spooled parts and its saved copy both exist until the request
+ends, plus a block and an inode for every file and folder it may make. So a request
+that stalls holds little more than it has written. A malware scanner's copy of a part
+waits in the spool and then becomes the saved copy by rename, so it adds none.
+
+A step that would take the volume below its floor, less every upload in flight, ends
+the upload; so does any step whose room can't be checked. Every worker shares the
+reservations through one small file, replaced whole under a lock file's `flock`.
 """
 
 import contextlib
@@ -41,7 +45,9 @@ import flask
 import orjson
 from flask import current_app, g, request
 from ttnn_visualizer.exceptions import response_insufficient_storage
+from ttnn_visualizer.file_locks import replace_file, take_flock
 from ttnn_visualizer.settings import get_min_hosted_free_bytes
+from werkzeug.exceptions import HTTPException
 
 try:
     import fcntl
@@ -55,7 +61,8 @@ logger = logging.getLogger(__name__)
 UPLOAD_SPOOL_DIRECTORY_NAME = ".upload-spool"
 
 # Under APP_DATA_DIRECTORY, which every worker shares. Replaced whole on every change, so
-# it is locked through a file of its own, whose inode never changes.
+# it is locked through a file of its own, whose inode never changes. The workers must
+# share one host: liveness is checked by pid, and `flock` is local to a machine.
 RESERVATIONS_FILE_NAME = "upload-reservations.json"
 
 # The longest a hosted text field may be, against Werkzeug's 500 KB: each is held in
@@ -69,11 +76,11 @@ HOSTED_MAX_FORM_MEMORY_SIZE = 128 * 1024
 HOSTED_MAX_FORM_PARTS = 1000
 
 # The most folders one hosted upload may make. Each takes a block and an inode that its
-# reservation counts, so the number has to be finite; a report makes a few.
+# reservation counts from the start, so the number has to be finite; a report makes a few.
 MAX_HOSTED_UPLOAD_FOLDERS = 128
 
 # What an upload that declares no size may send when no MAX_CONTENT_LENGTH bounds it, the
-# hosted default for that cap. It is reserved, and the body is cut off there.
+# hosted default for that cap. The body is cut off there.
 UNBOUNDED_UPLOAD_RESERVATION_BYTES = 1 << 30
 
 # Copies of an upload on the volume at once: its spooled parts and its saved copy. A
@@ -81,7 +88,14 @@ UNBOUNDED_UPLOAD_RESERVATION_BYTES = 1 << 30
 # upload folders' filesystem, so it is the saved copy rather than a third.
 UPLOAD_COPIES = 2
 
+# How far an upload's reservation runs ahead of what it has received, in body bytes and
+# in parts. Each step takes the reservations' lock once, so a 1 GiB upload takes 256;
+# a request that stalls holds no more than a step beyond what it has written.
+UPLOAD_RESERVATION_STEP_BYTES = 4 << 20
+UPLOAD_RESERVATION_STEP_PARTS = 50
+
 # Uploads are refused while fewer than this share of the volume's inodes would stay free.
+# An upload counts two inodes per part, spooled and saved, plus its folders.
 MIN_FREE_INODES_DIVISOR = 20
 
 # The reservations are held only to read and rewrite a few entries, so a wait past this is
@@ -92,6 +106,10 @@ MAX_RESERVATIONS_WAIT_SECONDS = 10
 # A malware scanner's copy is named after the worker that made it, so a sweep can tell
 # the copies of a worker that has gone from those of a scan still running.
 SCANNER_COPY_PREFIX = "scan-"
+
+# The spool is swept for a dead worker's scanner copies at most this often per worker.
+SPOOL_SWEEP_INTERVAL_SECONDS = 60
+_last_spool_sweep = -float("inf")
 
 # The `reason` of a refusal, for clients that branch on it.
 UPLOAD_STORAGE_FULL = "upload_storage_full"
@@ -104,8 +122,12 @@ UPLOAD_STORAGE_FULL_MESSAGE = (
 REFUSAL_WARNING_INTERVAL_SECONDS = 60
 _last_refusal_warning = -float("inf")
 
-# Where `release_upload_reservation` finds the request's reservation.
-_RESERVATION_ATTRIBUTE = "hosted_upload_reservation"
+# Where the request's lease lives, for its spooled parts and `release_upload_reservation`.
+_LEASE_ATTRIBUTE = "hosted_upload_lease"
+
+# The attribute `hosted_upload_space_required` sets on its view. `functools.wraps` copies a
+# function's `__dict__`, so it survives the decorators stacked above, as `local_only`'s does.
+HOSTED_UPLOAD_SPACE_MARKER = "hosted_upload_space_required"
 
 # This worker's reservations whose requests are still running. One of its own that isn't
 # here was never given back, so it stops counting.
@@ -140,6 +162,13 @@ class Reservation(NamedTuple):
 class ReservationsUnavailable(Exception):
     """The shared reservations can't be read or written, so the uploads in flight can't
     be counted."""
+
+
+class UploadStorageFull(HTTPException):
+    """An upload whose room ran out, or couldn't be checked, as its body arrived."""
+
+    code = 507
+    description = UPLOAD_STORAGE_FULL_MESSAGE
 
 
 def upload_spool_directory(config: Mapping[str, Any]) -> Path:
@@ -194,13 +223,16 @@ def reserve(
     need: Reservation,
     measure: Callable[[], Volume],
     configured_min_free_bytes: Optional[int],
+    fits: Optional[Reservation] = None,
 ) -> Optional[str]:
     """Reserve `need` and return its token, or None if the volume has no room for it.
 
-    The volume is measured while the reservations are held, so two uploads can't both
-    take the last of the room. None too when the reservations or the volume can't be
-    read: the room can't be checked. Without `fcntl` there is no other worker to share
-    with, and the upload is checked against the volume alone.
+    The room checked is for `fits` when given, the most the upload may grow to, so one
+    that couldn't fit even alone is refused before it holds anything. The volume is
+    measured while the reservations are held, so two uploads can't both take the last
+    of the room. None too when the reservations or the volume can't be read: the room
+    can't be checked. Without `fcntl` there is no other worker to share with, and the
+    upload is checked against the volume alone.
     """
     token = secrets.token_hex(8)
     try:
@@ -208,7 +240,12 @@ def reserve(
             reservations = (
                 _live_reservations(_read_reservations(path)) if shared else {}
             )
-            if not _has_room(measure, need, reservations, configured_min_free_bytes):
+            if not _has_room(
+                measure, fits or need, reservations, configured_min_free_bytes
+            ):
+                if shared:
+                    # Rewritten even on a refusal, which drops the stale ones it found.
+                    _write_reservations(path, reservations)
                 return None
             if need.pid == os.getpid():
                 _own_tokens.add(token)
@@ -218,11 +255,41 @@ def reserve(
             return token
     except (ReservationsUnavailable, OSError):
         _own_tokens.discard(token)
-        logger.warning(
-            "Refusing a hosted upload: its room on the upload volume can't be checked",
-            exc_info=True,
-        )
+        _warn_unchecked()
         return None
+
+
+def grow(
+    path: Path,
+    token: str,
+    total: Reservation,
+    measure: Callable[[], Volume],
+    configured_min_free_bytes: Optional[int],
+) -> bool:
+    """Grow the reservation `token` to `total`; False if the volume has no room for the
+    difference, or it can't be checked."""
+    try:
+        with _held_reservations(path) as shared:
+            reservations = (
+                _live_reservations(_read_reservations(path)) if shared else {}
+            )
+            held = reservations.get(token)
+            difference = total._replace(
+                bytes=total.bytes - (held.bytes if held else 0),
+                inodes=total.inodes - (held.inodes if held else 0),
+            )
+            if not _has_room(
+                measure, difference, reservations, configured_min_free_bytes
+            ):
+                # Its upload ends now, and its release rewrites the reservations.
+                return False
+            reservations[token] = total
+            if shared:
+                _write_reservations(path, reservations)
+            return True
+    except (ReservationsUnavailable, OSError):
+        _warn_unchecked()
+        return False
 
 
 def release(path: Path, token: str) -> None:
@@ -244,12 +311,25 @@ def release(path: Path, token: str) -> None:
         logger.warning("Could not release hosted upload reservation", exc_info=True)
 
 
+def _warn_unchecked() -> None:
+    logger.warning(
+        "Refusing a hosted upload: its room on the upload volume can't be checked",
+        exc_info=True,
+    )
+
+
 def _has_room(
     measure: Callable[[], Volume],
     need: Reservation,
     reservations: Mapping[str, Reservation],
     configured_min_free_bytes: Optional[int],
 ) -> bool:
+    """Whether the volume can take `need` beside every reservation and keep its floor.
+
+    What an upload in flight has already written is counted twice, once in what the
+    volume reports free and once in its reservation, so uploads are refused that much
+    early: the floor errs towards keeping room.
+    """
     try:
         volume = measure()
     except OSError:
@@ -330,9 +410,7 @@ def _is_running(pid: int) -> bool:
 def _held_reservations(path: Path) -> Iterator[bool]:
     """Hold the reservations against every other worker; False without `fcntl`.
 
-    Polled with a non-blocking `flock` and a sleep, both cooperative under gevent, as
-    `perf_report_cache` holds its size ledger. Raises `ReservationsUnavailable` when
-    they can't be held.
+    Raises `ReservationsUnavailable` when they can't be held.
     """
     if fcntl is None:
         yield False
@@ -344,24 +422,13 @@ def _held_reservations(path: Path) -> Iterator[bool]:
     except OSError as error:
         raise ReservationsUnavailable(f"can't open {lock_path}") from error
     try:
-        if not _take(descriptor):
+        if not take_flock(
+            descriptor, MAX_RESERVATIONS_WAIT_SECONDS, RESERVATIONS_POLL_SECONDS
+        ):
             raise ReservationsUnavailable("another worker held them too long")
         yield True
     finally:
         os.close(descriptor)
-
-
-def _take(descriptor: int) -> bool:
-    assert fcntl is not None
-    deadline = time.monotonic() + MAX_RESERVATIONS_WAIT_SECONDS
-    while True:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() > deadline:
-                return False
-            time.sleep(RESERVATIONS_POLL_SECONDS)
 
 
 def _read_reservations(path: Path) -> Dict[str, Reservation]:
@@ -398,12 +465,9 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
 
 
 def _write_reservations(path: Path, reservations: Dict[str, Reservation]) -> None:
-    """Replace the file whole, so a worker killed mid-write leaves the last full one."""
-    temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_bytes(
-        orjson.dumps({token: list(held) for token, held in reservations.items()})
+    replace_file(
+        path, orjson.dumps({token: list(held) for token, held in reservations.items()})
     )
-    os.replace(temporary, path)
 
 
 def _scanner_copy_worker(name: str) -> Optional[int]:
@@ -415,11 +479,17 @@ def _scanner_copy_worker(name: str) -> Optional[int]:
 
 
 def _sweep_spool(directory: Path) -> None:
-    """Remove the malware scanner copies of workers that have gone.
+    """Remove the malware scanner copies of workers that have gone, at most once per
+    `SPOOL_SWEEP_INTERVAL_SECONDS` in each worker.
 
     Only a worker that died mid-scan leaves one behind; a scan still running keeps its
     copies however long it takes. Spooled parts have no name, so none is ever left.
     """
+    global _last_spool_sweep
+    now = time.monotonic()
+    if now - _last_spool_sweep < SPOOL_SWEEP_INTERVAL_SECONDS:
+        return
+    _last_spool_sweep = now
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
@@ -442,13 +512,97 @@ def _spool_file(directory: Path) -> IO[bytes]:
     return tempfile.TemporaryFile(dir=directory)
 
 
+class _UploadLease:
+    """The room one hosted upload holds, grown as its parts and bytes arrive."""
+
+    def __init__(
+        self,
+        path: Path,
+        spool: Path,
+        configured_min_free_bytes: Optional[int],
+        body_limit: int,
+        parts_limit: int,
+    ) -> None:
+        self.path = path
+        self.spool = spool
+        self.configured_min_free_bytes = configured_min_free_bytes
+        self.body_limit = body_limit
+        self.parts_limit = parts_limit
+        self.created = time.time()
+        self.token: Optional[str] = None
+        self.covered_bytes = min(body_limit, UPLOAD_RESERVATION_STEP_BYTES)
+        self.covered_parts = min(parts_limit, UPLOAD_RESERVATION_STEP_PARTS)
+        self.received_bytes = 0
+        self.received_parts = 0
+
+    def reservation(self, covered_bytes: int, covered_parts: int) -> Reservation:
+        return Reservation(
+            bytes=UPLOAD_COPIES * covered_bytes,
+            inodes=UPLOAD_COPIES * covered_parts + MAX_HOSTED_UPLOAD_FOLDERS,
+            pid=os.getpid(),
+            created=self.created,
+        )
+
+    def measure(self) -> Volume:
+        return measure_volume(self.spool)
+
+    def part_started(self) -> None:
+        self.received_parts += 1
+        if self.received_parts > self.covered_parts:
+            self._grow(
+                self.covered_bytes,
+                min(
+                    self.parts_limit,
+                    self.received_parts + UPLOAD_RESERVATION_STEP_PARTS - 1,
+                ),
+            )
+
+    def received(self, size: int) -> None:
+        self.received_bytes += size
+        if self.received_bytes > self.covered_bytes:
+            self._grow(
+                min(
+                    self.body_limit,
+                    self.received_bytes + UPLOAD_RESERVATION_STEP_BYTES,
+                ),
+                self.covered_parts,
+            )
+
+    def _grow(self, covered_bytes: int, covered_parts: int) -> None:
+        assert self.token is not None
+        if not grow(
+            self.path,
+            self.token,
+            self.reservation(covered_bytes, covered_parts),
+            self.measure,
+            self.configured_min_free_bytes,
+        ):
+            raise UploadStorageFull()
+        self.covered_bytes, self.covered_parts = covered_bytes, covered_parts
+
+
+class _ReservingFile:
+    """A spooled part that grows its upload's reservation before each write."""
+
+    def __init__(self, file: IO[bytes], lease: _UploadLease) -> None:
+        self._file = file
+        self._lease = lease
+
+    def write(self, data: bytes) -> int:
+        self._lease.received(len(data))
+        return self._file.write(data)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._file, name)
+
+
 class HostedUploadRequest(flask.Request):
     """Flask's request, keeping hosted upload parts out of the worker's memory.
 
-    Under `SERVER_MODE` every file part spools to the upload volume, however small, no
-    text field may hold more than `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts
-    is always bounded. Elsewhere this is Werkzeug's own behaviour. Decided per request,
-    like every other hosted rule.
+    Under `SERVER_MODE` every file part spools to the upload volume, however small, and
+    grows its upload's reservation as it arrives. No text field may hold more than
+    `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts is always bounded. Elsewhere
+    this is Werkzeug's own behaviour. Decided per request, like every other hosted rule.
     """
 
     @property
@@ -486,11 +640,18 @@ class HostedUploadRequest(flask.Request):
             return super()._get_file_stream(
                 total_content_length, content_type, filename, content_length
             )
-        return _spool_file(upload_spool_directory(current_app.config))
+        lease = g.get(_LEASE_ATTRIBUTE)
+        if lease is not None:
+            lease.part_started()
+        spooled = _spool_file(upload_spool_directory(current_app.config))
+        if lease is None:
+            return spooled
+        return _ReservingFile(spooled, lease)  # type: ignore[return-value]
 
 
 def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse a hosted upload the upload volume has no room for, before its body is read.
+    """Refuse a hosted upload the upload volume has no room for, and reserve its room as
+    its body arrives.
 
     For every route that stores a hosted upload. The room it reserves is given back by
     `release_upload_reservation` when the request ends, however it ends.
@@ -504,10 +665,11 @@ def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]
                 return refusal
         return func(*args, **kwargs)
 
+    setattr(wrapper, HOSTED_UPLOAD_SPACE_MARKER, True)
     return wrapper
 
 
-def _refusal() -> Any:
+def upload_storage_full_response(_error: Optional[BaseException] = None) -> Any:
     return response_insufficient_storage(
         UPLOAD_STORAGE_FULL_MESSAGE, reason=UPLOAD_STORAGE_FULL
     )
@@ -515,23 +677,16 @@ def _refusal() -> Any:
 
 def _reserve_for_this_upload() -> Optional[Any]:
     config = current_app.config
-    upload_bytes = expected_upload_bytes(
+    body_limit = expected_upload_bytes(
         request.content_length, request.max_content_length
     )
-    if upload_bytes is None:
+    if body_limit is None:
         return None
     if request.content_length is None:
         # Nothing else bounds a body that declares no size, so it ends where its
-        # reservation does.
-        request.max_content_length = upload_bytes
+        # reservation could at most grow to.
+        request.max_content_length = body_limit
 
-    parts = request.max_form_parts or HOSTED_MAX_FORM_PARTS
-    need = Reservation(
-        bytes=UPLOAD_COPIES * upload_bytes,
-        inodes=UPLOAD_COPIES * parts + MAX_HOSTED_UPLOAD_FOLDERS,
-        pid=os.getpid(),
-        created=time.time(),
-    )
     spool = upload_spool_directory(config)
     try:
         spool.mkdir(parents=True, exist_ok=True)
@@ -539,21 +694,31 @@ def _reserve_for_this_upload() -> Optional[Any]:
         logger.warning(
             "Refusing a hosted upload: its spool can't be created", exc_info=True
         )
-        return _refusal()
+        return upload_storage_full_response()
     _sweep_spool(spool)
 
-    path = reservations_path(config)
-    token = reserve(
-        path, need, lambda: measure_volume(spool), config["MIN_HOSTED_FREE_BYTES"]
+    lease = _UploadLease(
+        path=reservations_path(config),
+        spool=spool,
+        configured_min_free_bytes=config["MIN_HOSTED_FREE_BYTES"],
+        body_limit=body_limit,
+        parts_limit=request.max_form_parts or HOSTED_MAX_FORM_PARTS,
     )
-    if token is None:
-        return _refusal()
-    setattr(g, _RESERVATION_ATTRIBUTE, (path, token))
+    lease.token = reserve(
+        lease.path,
+        lease.reservation(lease.covered_bytes, lease.covered_parts),
+        lease.measure,
+        lease.configured_min_free_bytes,
+        fits=lease.reservation(lease.body_limit, lease.parts_limit),
+    )
+    if lease.token is None:
+        return upload_storage_full_response()
+    setattr(g, _LEASE_ATTRIBUTE, lease)
     return None
 
 
 def release_upload_reservation(_error: Optional[BaseException] = None) -> None:
     """Give back the room this request's upload reserved, whatever its outcome."""
-    held = g.pop(_RESERVATION_ATTRIBUTE, None)
-    if held is not None:
-        release(*held)
+    lease = g.pop(_LEASE_ATTRIBUTE, None)
+    if lease is not None and lease.token is not None:
+        release(lease.path, lease.token)
