@@ -200,6 +200,7 @@ describe('operation graph device operations on demand', () => {
 
         const loading = screen.getByRole('button', { name: 'Loading 2 device operations' });
         expect(loading).toHaveAttribute('aria-busy', 'true');
+        expect(loading).toHaveAttribute('aria-disabled', 'true');
         fireEvent.click(loading);
         expect(screen.getByRole('button', { name: 'Loading 2 device operations' })).toBeInTheDocument();
 
@@ -207,7 +208,9 @@ describe('operation graph device operations on demand', () => {
         await waitFor(() => expect(builtSubgraphIds()).toEqual([EXPANDABLE.id]));
         landBuild();
 
-        expect(screen.getByRole('button', { name: 'Hide device operations' })).not.toHaveAttribute('aria-busy');
+        const expanded = screen.getByRole('button', { name: 'Hide device operations' });
+        expect(expanded).not.toHaveAttribute('aria-busy');
+        expect(expanded).not.toHaveAttribute('aria-disabled');
         expect(requestedUrls()).toEqual([detailUrl(EXPANDABLE.id)]);
     });
 

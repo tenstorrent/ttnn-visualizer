@@ -1004,7 +1004,10 @@ export const useMlir = (fileName: string | null) => {
  * `[..., operationId]` collides across reports and serves the previously-loaded report's payload
  * when the same id is revisited under the new one. See #1674.
  */
-export const operationDetailQueryOptions = (operationId: number | null, activeProfilerReport: ReportFolder | null) =>
+export const operationDetailQueryOptions = (
+    operationId: number | null,
+    activeProfilerReport: Pick<ReportFolder, 'path' | 'syncedName'> | null,
+) =>
     queryOptions<OperationDetailsData, AxiosError>({
         queryFn: () => fetchOperationDetails(getFolderReportId(activeProfilerReport), operationId),
         queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],

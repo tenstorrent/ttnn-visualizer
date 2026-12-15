@@ -201,6 +201,19 @@ describe('GraphView summaries', () => {
         expect(graph.summaryById.get(2)).toBe(summaries[1]);
     });
 
+    it('keeps the first summary for a repeated id, as the operation labels do', () => {
+        const summaries = [
+            { id: 1, name: 'first' },
+            { id: 1, name: 'second' },
+        ] as unknown as OperationSummary[];
+
+        const graph = expectGraphRendered(
+            renderRoute(operationsFrom(1, 1), null, '/graphtree', { data: summaries, isLoading: false }),
+        );
+
+        expect(graph.summaryById.get(1)).toBe(summaries[0]);
+    });
+
     it('says the graph could not load, rather than spinning, when the summaries fail', () => {
         renderRoute(operationsFrom(1, 3), null, '/graphtree', {
             data: undefined,

@@ -395,6 +395,13 @@ enum ExpandedDetailState {
     FAILED = 'failed',
 }
 
+/** The toast for expanded operations whose device operations could not be read. #2460 */
+const getDetailFailureMessage = (operationIds: readonly number[]): string =>
+    `Could not load the device operations of operation ${operationIds.join(', ')}.`;
+
+/** The operation a viewport anchor was armed on; `NaN` for a device-operation node's id. */
+const getAnchoredOperationId = (anchor: { nodeId: string }): number => Number(anchor.nodeId);
+
 interface ExpandedDetails {
     /**
      * The details that have arrived, by operation id. A plain object, not a map or an array:
@@ -408,7 +415,7 @@ interface ExpandedDetails {
     states: ExpandedDetailState[];
 }
 
-const detailStateOf = ({ isSuccess, isError, fetchStatus }: UseQueryResult<OperationDetailsData, AxiosError>) => {
+const getDetailState = ({ isSuccess, isError, fetchStatus }: UseQueryResult<OperationDetailsData, AxiosError>) => {
     if (isSuccess) {
         return ExpandedDetailState.READY;
     }
@@ -424,7 +431,7 @@ const combineExpandedDetails = (results: UseQueryResult<OperationDetailsData, Ax
             detailsById[data.id] = data;
         }
     }
-    return { detailsById, states: results.map(detailStateOf) };
+    return { detailsById, states: results.map(getDetailState) };
 };
 
 interface OperationGraphReactFlowProps {
@@ -536,6 +543,11 @@ const OperationGraphInner = ({
     // anchor above: which nodes to light up, and to pan into view if the rebuild
     // put them outside it. #1944
     const pendingRevealRef = useRef<{ nodeIds: Set<string>; reportScope: ReportScope } | null>(null);
+    // The anchor and the reveal travel together: whatever drops one drops both.
+    const dropPendingViewportIntent = useCallback(() => {
+        pendingViewportAnchorRef.current = null;
+        pendingRevealRef.current = null;
+    }, []);
     const [revealedNodeIds, setRevealedNodeIds] = useState<Set<string> | null>(null);
     const [revealedOperationId, setRevealedOperationId] = useState<number | null>(null);
     // Framed once per profiler report — the only one the layout depends on — and
@@ -783,9 +795,18 @@ const OperationGraphInner = ({
     // expanded and shared with Operation Details' cache: the operations the graph
     // draws carry no captured graph. #2460
     const queryClient = useQueryClient();
+    // What the detail query reads of the report, rather than the atom's object: a
+    // rebuilt-but-equivalent report would otherwise rebuild every expanded query. #2460
+    const profilerSyncedName = activeProfilerReport?.syncedName;
+    const detailReport = useMemo(
+        () => (profilerReportPath === null ? null : { path: profilerReportPath, syncedName: profilerSyncedName }),
+        [profilerReportPath, profilerSyncedName],
+    );
+    // In query order, so each query's id is read by its index rather than out of its key.
+    const expandedIdList = useMemo(() => [...expandedOperationIds], [expandedOperationIds]);
     const expandedDetailQueries = useMemo(
-        () => [...expandedOperationIds].map((id) => operationDetailQueryOptions(id, activeProfilerReport)),
-        [expandedOperationIds, activeProfilerReport],
+        () => expandedIdList.map((id) => operationDetailQueryOptions(id, detailReport)),
+        [expandedIdList, detailReport],
     );
     const { detailsById, states: detailStates } = useQueries({
         queries: expandedDetailQueries,
@@ -794,17 +815,15 @@ const OperationGraphInner = ({
     const [loadingOperationIds, failedOperationIds] = useMemo(() => {
         const loading = new Set<number>();
         const failed: number[] = [];
-        expandedDetailQueries.forEach(({ queryKey: [, id] }, index) => {
-            if (typeof id === 'number') {
-                if (detailStates[index] === ExpandedDetailState.LOADING) {
-                    loading.add(id);
-                } else if (detailStates[index] === ExpandedDetailState.FAILED) {
-                    failed.push(id);
-                }
+        expandedIdList.forEach((id, index) => {
+            if (detailStates[index] === ExpandedDetailState.LOADING) {
+                loading.add(id);
+            } else if (detailStates[index] === ExpandedDetailState.FAILED) {
+                failed.push(id);
             }
         });
         return [loading.size === 0 ? NO_LOADING_OPERATION_IDS : (loading as ReadonlySet<number>), failed];
-    }, [expandedDetailQueries, detailStates]);
+    }, [expandedIdList, detailStates]);
 
     // A detail that could not be read leaves its operation drawn collapsed, and the anchor it
     // armed is dropped rather than spent on a later, unrelated rebuild. The operation stays in
@@ -818,16 +837,11 @@ const OperationGraphInner = ({
             return;
         }
         const anchor = pendingViewportAnchorRef.current;
-        if (anchor !== null && newlyFailed.includes(Number(anchor.nodeId))) {
-            pendingViewportAnchorRef.current = null;
-            pendingRevealRef.current = null;
+        if (anchor !== null && newlyFailed.includes(getAnchoredOperationId(anchor))) {
+            dropPendingViewportIntent();
         }
-        createToast(
-            `Could not load the device operations of operation ${newlyFailed.join(', ')}.`,
-            undefined,
-            ToastType.ERROR,
-        );
-    }, [failedOperationIds]);
+        createToast(getDetailFailureMessage(newlyFailed), undefined, ToastType.ERROR);
+    }, [failedOperationIds, dropPendingViewportIntent]);
 
     // Only the expanded operations are assembled: one operation's frame stream
     // runs to thousands of nodes, so deriving all of them up front would pay for
@@ -1188,8 +1202,7 @@ const OperationGraphInner = ({
             (anchor !== null && !isSameReportScope(anchor.reportScope, reportScope)) ||
             (reveal !== null && !isSameReportScope(reveal.reportScope, reportScope));
         if (nodes.length === 0 || staleScope) {
-            pendingViewportAnchorRef.current = null;
-            pendingRevealRef.current = null;
+            dropPendingViewportIntent();
             if (staleScope) {
                 setRevealedNodeIds(null);
             }
@@ -1197,11 +1210,10 @@ const OperationGraphInner = ({
         }
         // An expand still waiting on its detail keeps both for the build that draws it,
         // rather than spending them on a rebuild something else asked for meanwhile. #2460
-        if (anchor !== null && loadingOperationIdsRef.current.has(Number(anchor.nodeId))) {
+        if (anchor !== null && loadingOperationIdsRef.current.has(getAnchoredOperationId(anchor))) {
             return;
         }
-        pendingViewportAnchorRef.current = null;
-        pendingRevealRef.current = null;
+        dropPendingViewportIntent();
 
         let viewport = getViewport();
         // Resolved rather than read off the node: `armViewportAnchor` recorded the
@@ -1260,7 +1272,7 @@ const OperationGraphInner = ({
         }
 
         void setViewport(viewport, { duration: FOCUS_DURATION_MS });
-    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal]);
+    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal, dropPendingViewportIntent]);
 
     const armViewportAnchor = useCallback(
         (nodeId: string, fallbackNodeId: string, takesFocus: boolean) => {
@@ -1287,11 +1299,13 @@ const OperationGraphInner = ({
             // An op node is its own fallback: unlike a block toggle, the anchor id
             // does not flip to a member.
             armViewportAnchor(nodeId, nodeId, fromKeyboard);
+            // Both directions, and a retry: folding shrinks the node back and is just as easy
+            // to lose track of as expanding.
+            pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
             // Drawn collapsed after its detail failed, so a click is a retry, not a collapse.
             if (failedOperationIdsRef.current.includes(targetOperationId)) {
-                pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
                 void queryClient.refetchQueries({
-                    queryKey: operationDetailQueryOptions(targetOperationId, activeProfilerReport).queryKey,
+                    queryKey: operationDetailQueryOptions(targetOperationId, detailReport).queryKey,
                     exact: true,
                 });
                 return;
@@ -1304,11 +1318,8 @@ const OperationGraphInner = ({
                 }
                 return next;
             });
-            // Both directions: folding shrinks the node back and is just as easy to
-            // lose track of as expanding.
-            pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
         },
-        [armViewportAnchor, reportScope, queryClient, activeProfilerReport],
+        [armViewportAnchor, reportScope, queryClient, detailReport],
     );
 
     const toggleBlockExpansion = useCallback(

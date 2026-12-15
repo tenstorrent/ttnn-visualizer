@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { Callout, Intent } from '@blueprintjs/core';
-import { useMemo } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useParams } from 'react-router';
 
@@ -18,10 +18,12 @@ import OperationGraph from '../components/operation-graph/OperationGraphReactFlo
 import FullHeightLoader from '../components/FullHeightLoader';
 import { filterByOperationRange } from '../functions/filterByOperationRange';
 import getResponseError from '../functions/getResponseError';
+import indexFirstById from '../functions/indexFirstById';
 import useClearSelectedBuffer from '../hooks/useClearSelectedBuffer';
 import { activePerformanceReportFolderNameAtom, selectedOperationRangeAtom } from '../store/app';
 import { PerfOverlaySource } from '../functions/perfOverlay';
-import type { OperationSummary } from '../model/APIData';
+
+const GRAPH_LOAD_ERROR_TITLE = 'Unable to load the graph';
 
 const GraphView = () => {
     // Records and summaries, not the full list: each operation's captured graph is fetched
@@ -71,8 +73,10 @@ const GraphView = () => {
     );
 
     // Stable for the summaries' lifetime, so the memoised info panel is not re-rendered by it.
+    // First per id, as `useOperationLabels` indexes the same summaries, so the panel and the
+    // labels agree should an id ever repeat.
     const summaryById = useMemo(
-        () => new Map<number, OperationSummary>((operationSummaries ?? []).map((summary) => [summary.id, summary])),
+        () => indexFirstById(operationSummaries, (summary) => summary.id),
         [operationSummaries],
     );
 
@@ -110,32 +114,37 @@ const GraphView = () => {
     // selected, so its data alone cannot answer this. #1880
     const isPerfReportLoaded = activeReportFolderName !== null && perfReport !== undefined;
 
+    let content: ReactNode;
+    if (loadError) {
+        content = (
+            <Callout
+                intent={Intent.DANGER}
+                title={GRAPH_LOAD_ERROR_TITLE}
+            >
+                {getResponseError(loadError)}
+            </Callout>
+        );
+    } else if (filteredOperationList === undefined || operationSummaries === undefined) {
+        // An empty list is a range that selected nothing, not a pending fetch: reading
+        // it as loading left a spinner that never resolved. #1999
+        content = <FullHeightLoader label='Loading graph' />;
+    } else {
+        content = (
+            <OperationGraph
+                operationList={filteredOperationList}
+                summaryById={summaryById}
+                operationId={namedOperationId}
+                perfRows={perfOverlayRows}
+                isPerfReportLoaded={isPerfReportLoaded}
+            />
+        );
+    }
+
     return (
         <div className='data-padding'>
             <Helmet title='GraphTree' />
 
-            {/* An empty list is a range that selected nothing, not a pending fetch: reading
-                it as loading left a spinner that never resolved. #1999 */}
-            {loadError ? (
-                <Callout
-                    intent={Intent.DANGER}
-                    title='Unable to load the graph'
-                >
-                    {getResponseError(loadError)}
-                </Callout>
-            ) : null}
-            {!loadError && (filteredOperationList === undefined || operationSummaries === undefined) ? (
-                <FullHeightLoader label='Loading graph' />
-            ) : null}
-            {!loadError && filteredOperationList !== undefined && operationSummaries !== undefined ? (
-                <OperationGraph
-                    operationList={filteredOperationList}
-                    summaryById={summaryById}
-                    operationId={namedOperationId}
-                    perfRows={perfOverlayRows}
-                    isPerfReportLoaded={isPerfReportLoaded}
-                />
-            ) : null}
+            {content}
         </div>
     );
 };

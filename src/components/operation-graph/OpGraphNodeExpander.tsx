@@ -56,6 +56,9 @@ const OpGraphNodeExpander = memo(
                 aria-label={action}
                 aria-expanded={isExpanded}
                 aria-busy={isBusy || undefined}
+                // Focusable still, so a keyboard user keeps their place, but marked as doing
+                // nothing: its owner ignores a toggle while it is busy. #2460
+                aria-disabled={isBusy || undefined}
                 onMouseDown={handleMouseDown}
                 onKeyDown={handleKeyDown}
                 onClick={handleClick}
