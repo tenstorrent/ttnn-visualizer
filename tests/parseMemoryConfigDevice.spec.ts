@@ -3,22 +3,27 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { getBalancedSpan, parseMemoryConfigDevice } from '../src/functions/parseMemoryConfigDevice';
+import {
+    getBalancedSpan,
+    parseMemoryConfigDevice,
+    parseOlderShardSpec,
+} from '../src/functions/parseMemoryConfigDevice';
 import {
     HEIGHT_SHARDED_L1,
     INTERLEAVED_DRAM,
+    OLDER_GRID_HOLDING_A_BRACE,
     OLDER_HEIGHT_SHARDED_L1,
     WIDTH_SHARDED_L1_TWO_RANGES,
     makeDeviceTensor,
 } from './helpers/deviceOperationArguments';
 
-// Small enough that a read whose cost grows with the square of the length fails in about a second.
+// Small enough that a read whose cost grows with the square of the length fails in a few seconds.
 const WORST_CASE_LENGTH = 64 * 1024;
-// Each sample runs enough reads to take at least this long, well above the timer's resolution and a loaded runner's jitter.
+// The fastest sample that counts takes at least this long, well above the timer's resolution.
 const MIN_SAMPLE_MS = 5;
 const TIMED_SAMPLES = 5;
-// Four times the input takes four times as long in linear time, 16 in quadratic.
-const MAX_LINEAR_GROWTH = 8;
+// Eight times the input takes eight times as long in linear time, 64 in quadratic.
+const MAX_LINEAR_GROWTH = 24;
 
 const timeReads = (read: (input: string) => unknown, input: string, reads: number): number => {
     const start = performance.now();
@@ -28,25 +33,42 @@ const timeReads = (read: (input: string) => unknown, input: string, reads: numbe
     return performance.now() - start;
 };
 
-/** Holds `read` to linear time by how it grows from a quarter of the length to all of it, as the backend's tests do. */
-const expectReadsInLinearTime = (read: (input: string) => unknown, inputOfSize: (size: number) => string) => {
-    const quarterInput = inputOfSize(WORST_CASE_LENGTH / 4);
-    const wholeInput = inputOfSize(WORST_CASE_LENGTH);
-    let reads = 1;
-    while (timeReads(read, quarterInput, reads) < MIN_SAMPLE_MS) {
-        reads *= 2;
-    }
-
-    let quarter = Infinity;
+const fastestSamples = (
+    read: (input: string) => unknown,
+    eighthInput: string,
+    wholeInput: string,
+    reads: number,
+): [number, number] => {
+    let eighth = Infinity;
     let whole = Infinity;
     // In turns, so load that comes or goes slows both alike; the fastest of each, since load only ever slows a sample.
     for (let sample = 0; sample < TIMED_SAMPLES; sample++) {
-        quarter = Math.min(quarter, timeReads(read, quarterInput, reads));
+        eighth = Math.min(eighth, timeReads(read, eighthInput, reads));
         whole = Math.min(whole, timeReads(read, wholeInput, reads));
     }
+    return [eighth, whole];
+};
 
-    expect(whole, `a quarter in ${quarter.toFixed(1)} ms, all in ${whole.toFixed(1)} ms`).toBeLessThan(
-        MAX_LINEAR_GROWTH * quarter,
+/** Holds `read` to linear time by how it grows from an eighth of the length to all of it, as the backend's tests do. */
+const expectReadsInLinearTime = (read: (input: string) => unknown, inputOfSize: (size: number) => string) => {
+    const eighthInput = inputOfSize(WORST_CASE_LENGTH / 8);
+    const wholeInput = inputOfSize(WORST_CASE_LENGTH);
+    // A cold first read runs slow and would size the samples too small.
+    read(eighthInput);
+    let reads = 1;
+    while (timeReads(read, eighthInput, reads) < MIN_SAMPLE_MS) {
+        reads *= 2;
+    }
+
+    let [eighth, whole] = fastestSamples(read, eighthInput, wholeInput, reads);
+    // A pause while sizing them can still leave the samples short; time them again.
+    while (eighth < MIN_SAMPLE_MS) {
+        reads *= 2;
+        [eighth, whole] = fastestSamples(read, eighthInput, wholeInput, reads);
+    }
+
+    expect(whole, `an eighth in ${eighth.toFixed(1)} ms, all in ${whole.toFixed(1)} ms`).toBeLessThan(
+        MAX_LINEAR_GROWTH * eighth,
     );
 };
 
@@ -176,6 +198,14 @@ describe('parseMemoryConfigDevice', () => {
         expect(config?.shard_spec).toMatchObject({ grid: '[{"start":0}]' });
     });
 
+    it('reads an older grid holding a brace as no shard spec', () => {
+        expect(parseMemoryConfigDevice(OLDER_GRID_HOLDING_A_BRACE)).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            buffer_type: 'L1',
+            shard_spec: 'std::nullopt',
+        });
+    });
+
     it.each([
         ['an empty string', ''],
         ['a truncated config', HEIGHT_SHARDED_L1.slice(0, 120)],
@@ -185,6 +215,17 @@ describe('parseMemoryConfigDevice', () => {
         ['garbage', 'not a memory config'],
     ])('returns null for %s', (_label, input) => {
         expect(parseMemoryConfigDevice(input)).toBeNull();
+    });
+});
+
+describe('parseOlderShardSpec', () => {
+    // Linear while every group after the head is optional, as then the first head always matches.
+    it('reads a long run of shard_spec heads in linear time, as no shard spec', () => {
+        const head = 'shard_spec=ShardSpec(grid={[';
+        const textOfSize = (size: number) => head.repeat(Math.floor(size / head.length));
+
+        expect(parseOlderShardSpec(textOfSize(WORST_CASE_LENGTH))).toBeNull();
+        expectReadsInLinearTime(parseOlderShardSpec, textOfSize);
     });
 });
 
