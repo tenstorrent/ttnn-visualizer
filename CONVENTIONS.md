@@ -1452,6 +1452,8 @@ def response_internal_server_error(message: Optional[str] = None, detail: Option
 
 All five funnel through `error_response(...)` which produces a consistent `{"error": "...", "detail": "..."}` shape and the matching HTTP status code. Don't hand-roll `return jsonify({"error": "..."}), 400` — the frontend's `getResponseError` happens to recognise that minimal shape, but going through the helper buys you (a) the right `HTTPStatus.*` constant so the status code matches the semantic, (b) the optional `detail` field for additional context that the bare `jsonify` form drops, and (c) a single place to evolve the response shape if it ever needs to change. Duplicating the response-building inline diverges over time.
 
+Code with no app context, such as WSGI middleware, can't call `jsonify` and so can't use these helpers. It builds the body with `error_payload(status, message, detail)`, the dict `error_response` sends, and serialises that itself, as `_refuse_other_machines` (`app.py`) does, rather than hand-rolling the dict.
+
 ### `StatusMessage` for operational responses
 
 Upload, sync, and connection-test endpoints return a Pydantic `StatusMessage` that carries a `ConnectionTestStates` status alongside the message. The frontend reads `response.data.status` to drive UI state machines (`PROGRESS` → `OK`/`FAILED`/`WARNING`). Use it whenever the response is consumed by a `ConnectionTestStates`-aware UI; use `response_*` helpers for everything else.
