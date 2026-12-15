@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { type ComponentProps } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,6 +25,19 @@ vi.mock('../src/libs/axiosInstance', () => ({
     default: { get: vi.fn(), post: vi.fn() },
     getOrCreateInstanceId: () => 'test-instance',
 }));
+
+// What each device-operation expander drew, by its action, so a spec can tell whether one
+// re-rendered: the expander passes its chip a fresh `onToggle` every time it renders.
+const expanderRenders = vi.hoisted((): string[] => []);
+vi.mock('../src/components/operation-graph/OpGraphNodeExpander', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../src/components/operation-graph/OpGraphNodeExpander')>();
+    const Actual = actual.default;
+    const CountedExpander = (props: ComponentProps<typeof Actual>) => {
+        expanderRenders.push(props.action);
+        return <Actual {...props} />;
+    };
+    return { ...actual, default: CountedExpander };
+});
 
 vi.mock('../src/functions/createToastNotification', () => ({
     default: vi.fn(),
@@ -76,12 +90,12 @@ const builtSubgraphIds = () =>
 const buildCount = () =>
     latestFakeOpGraphWorker().posted.filter((message) => message.type === OpGraphWorkerMessageType.BUILD).length;
 
-const graphElement = (queryClient: QueryClient, records = RECORDS) => (
+const graphElement = (queryClient: QueryClient, records = RECORDS, summaries = SUMMARIES) => (
     <QueryClientProvider client={queryClient}>
         <MemoryRouter>
             <OperationGraphReactFlow
                 operationList={records}
-                summaryById={SUMMARIES}
+                summaryById={summaries}
                 isPerfReportLoaded={false}
             />
         </MemoryRouter>
@@ -135,6 +149,42 @@ describe('operation graph device operations on demand', () => {
 
         expect(screen.getByRole('button', { name: 'Show 2 device operations' })).toBeInTheDocument();
         expect(requestedUrls()).toEqual([]);
+    });
+
+    it('counts the frames the expand draws, Tensor:: frames included, not the listed names', () => {
+        const framed = withDeviceOperations(operation(5, 'ttnn.matmul', []), [
+            'Tensor::reshape',
+            'AlphaOperation',
+            'BetaOperation',
+            'Tensor::view',
+        ]);
+        const summaries = summariesFor([framed]);
+        const { device_operations: _graph, ...record } = framed;
+        // The two counts this pins apart: the details panel lists two names.
+        expect(summaries.get(framed.id)?.device_operation_names).toHaveLength(2);
+
+        // Fed by another operation: the graph draws no operation joined to nothing.
+        render(graphElement(new QueryClient(), [operation(1, 'ttnn.to_layout', [5]), record], summaries));
+        landBuild();
+
+        expect(screen.getByRole('button', { name: 'Show 4 device operations' })).toBeInTheDocument();
+    });
+
+    it('re-renders another expander only as the loading set changes', async () => {
+        renderGraph();
+        expanderRenders.length = 0;
+
+        fireEvent.click(screen.getByRole('button', { name: 'Show 2 device operations' }));
+        await landDetail();
+        await waitFor(() => expect(builtSubgraphIds()).toEqual([EXPANDABLE.id]));
+        landBuild();
+        fireEvent.click(screen.getByRole('button', { name: 'Hide device operations' }));
+        await waitFor(() => expect(builtSubgraphIds()).toEqual([]));
+        landBuild();
+
+        // Every expander reads the loading set, so the other one redraws as the fetch starts
+        // and as it lands, and at no other step: not on the build, nor on the collapse.
+        expect(expanderRenders.filter((action) => action === 'Show 3 device operations')).toHaveLength(2);
     });
 
     it('requests one detail on expand and draws the subgraph only once it lands', async () => {

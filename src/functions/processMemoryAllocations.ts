@@ -286,8 +286,12 @@ export const processInputsOutputs = (graph: Node[]): DeviceOperationNode[] => {
     // as the backend's operation summaries do, rather than throw on it. #2460
     const nodeByNodeId = new Map<number, Node>(graph.filter(isNodeObject).map((op) => [op.id, { ...op }]));
 
+    // A field that is not a list, in a hand-edited or corrupt report, joins nothing. #2460
+    const listOf = (ids: unknown): number[] => (Array.isArray(ids) ? ids : []);
     const connected = (node: Node): Node[] =>
-        (node.connections ?? []).map((id) => nodeByNodeId.get(id)).filter((n): n is Node => Boolean(n));
+        listOf(node.connections)
+            .map((id) => nodeByNodeId.get(id))
+            .filter((n): n is Node => Boolean(n));
 
     for (const op of nodeByNodeId.values()) {
         if (op.node_type !== NodeType.function_start) {
@@ -297,7 +301,7 @@ export const processInputsOutputs = (graph: Node[]): DeviceOperationNode[] => {
 
         operations.push(op);
 
-        op.inputs = (op.input_tensors ?? [])
+        op.inputs = listOf(op.input_tensors)
             .map((id) => nodeByNodeId.get(id))
             .filter((n): n is Node => Boolean(n && n.node_type === NodeType.tensor));
 

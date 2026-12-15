@@ -300,27 +300,49 @@ describe('buildDeviceOperationSubgraph', () => {
     });
 
     describe('from a fetched detail', () => {
+        const rawFrame = (id: number | undefined, name: string, end: number, inputs: unknown = []) => ({
+            id,
+            node_type: NodeType.function_start,
+            params: { name },
+            connections: [end],
+            input_tensors: inputs,
+        });
+
         it('skips a captured graph entry that is not a node rather than throw', () => {
-            const rawFrame = (id: number, name: string, end: number) => ({
-                id,
-                node_type: NodeType.function_start,
-                params: { name },
-                connections: [end],
-                input_tensors: [],
-            });
             const graph = [
                 null,
                 rawFrame(1, 'AlphaDeviceOperation', 2),
                 { id: 2, node_type: NodeType.function_end, params: {}, connections: [3] },
+                // No id, so kept under `undefined`: an entry after it that is not a node
+                // would take its place if it were kept too.
+                rawFrame(undefined, 'BetaDeviceOperation', 2),
                 7,
                 'node',
                 [1],
+                true,
                 { ...tensor(3), connections: [] },
             ] as unknown as Node[];
 
             const subgraph = buildDeviceOperationSubgraphFromDetail({ id: OPERATION_ID, device_operations: graph });
 
-            expect(subgraph?.nodes.map((node) => node.id)).toEqual([nodeId(1)]);
+            expect(subgraph?.nodes.map((node) => node.label)).toEqual([
+                'AlphaDeviceOperation()',
+                'BetaDeviceOperation()',
+            ]);
+        });
+
+        it('joins nothing through a connections or input_tensors field that is not a list', () => {
+            const graph = [
+                { ...rawFrame(1, 'AlphaDeviceOperation', 2), connections: {} },
+                rawFrame(4, 'BetaDeviceOperation', 2, { 0: 3 }),
+                { id: 2, node_type: NodeType.function_end, params: {}, connections: 'x' },
+                { ...tensor(3), connections: [] },
+            ] as unknown as Node[];
+
+            const subgraph = buildDeviceOperationSubgraphFromDetail({ id: OPERATION_ID, device_operations: graph });
+
+            expect(subgraph?.nodes).toHaveLength(2);
+            expect(subgraph?.edges).toEqual([]);
         });
     });
 });

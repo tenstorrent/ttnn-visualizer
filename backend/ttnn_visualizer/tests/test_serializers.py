@@ -583,7 +583,7 @@ class TestSerializers(unittest.TestCase):
             orjson.loads(orjson.dumps(listed[0]["device_operations"])), [{"id": 2}]
         )
 
-    def test_serialize_operation_prefers_its_own_rank_row_over_a_later_one(self):
+    def test_serialize_operation_falls_back_to_rank_0_as_the_list_does(self):
         device_operations = [
             DeviceOperation(1, '[{"id": 1}]', rank=1),
             DeviceOperation(1, '[{"id": 2}]', rank=0),
@@ -597,7 +597,26 @@ class TestSerializers(unittest.TestCase):
         )
         self.assertEqual(
             self._detail_graph(Operation(1, "op1", 0.5, rank=5), device_operations),
-            [{"id": 4}],
+            [{"id": 2}],
+        )
+        listed = serialize_operations(
+            [],
+            [],
+            [Operation(1, "op1", 0.5, rank=5)],
+            [],
+            [],
+            [],
+            [],
+            [],
+            device_operations,
+            [],
+        )
+        self.assertEqual(
+            orjson.loads(orjson.dumps(listed[0]["device_operations"])), [{"id": 2}]
+        )
+        self.assertEqual(
+            self._detail_graph(Operation(1, "op1", 0.5, rank=5), device_operations[:1]),
+            [],
         )
 
     def test_serialize_operations_sends_null_for_an_operation_without_a_trace(self):

@@ -461,21 +461,16 @@ def serialize_operation(
 
     id = operation_data.pop("operation_id", None)
 
-    # The operation's rank's row, else any rank's. Of repeated rows, the last, as
-    # `serialize_operations` and the operation summaries keep, so an expanded operation
-    # draws the graph its badge counts. #2460
-    same_rank_row = None
-    any_rank_row = None
-    for do in device_operations:
-        if do.operation_id == operation.operation_id:
-            any_rank_row = do
-            if do.rank == operation.rank:
-                same_rank_row = do
-    chosen_row = same_rank_row if same_rank_row is not None else any_rank_row
-    device_operations_data = (
-        _captured_graph_fragment(chosen_row.captured_graph)
-        if chosen_row is not None
-        else _EMPTY_DEVICE_OPERATIONS
+    # The operation's rank's row, else rank 0's, and of repeated rows the last, as
+    # `serialize_operations` and the operation summaries choose, so an expanded
+    # operation draws the graph its badge counts. #2460
+    graphs_by_key = {
+        (do.operation_id, do.rank): do.captured_graph
+        for do in device_operations
+        if do.operation_id == operation.operation_id
+    }
+    device_operations_data = _captured_graph_fragment(
+        _for_operation(graphs_by_key, operation)
     )
 
     # Convert error record to nested dict if it exists (excludes operation_id and operation_name)

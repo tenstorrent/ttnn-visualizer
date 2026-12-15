@@ -86,7 +86,9 @@ const findIntermediates = (operations: readonly { id: number; device_operations:
         const liveOccurrence = new Map<number, number>();
 
         operation.device_operations?.forEach((node) => {
-            const params = node.params as GraphMemoryParams | null;
+            // A captured graph may hold an entry that is not a node: it changes nothing,
+            // as in the backend's `_params`. #2460
+            const params = (node as Node | null)?.params as GraphMemoryParams | null;
 
             const address = isL1ResidentNode(params) ? getGraphNodeAddress(params) : null;
 
@@ -125,8 +127,9 @@ interface ReplayState {
  * so the caller only measures at the instants that can move the peak.
  */
 function applyNode(node: Node, state: ReplayState, operationId: number, context: ReplayContext): boolean {
-    // `capture_start` and `capture_end` carry a null `params`.
-    const params = node.params as GraphMemoryParams | null;
+    // `capture_start` and `capture_end` carry a null `params`; an entry that is not a node
+    // carries none at all. #2460
+    const params = (node as Node | null)?.params as GraphMemoryParams | null;
 
     if (params === null || params === undefined) {
         return false;
