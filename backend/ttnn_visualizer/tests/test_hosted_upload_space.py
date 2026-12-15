@@ -435,6 +435,16 @@ def test_a_reservation_this_worker_never_gave_back_stops_counting_at_its_next_up
     assert _reservations(hosted_app) == {}
 
 
+def test_this_workers_own_upload_in_flight_keeps_counting(tmp_path):
+    path = tmp_path / "upload-reservations.json"
+    room = Volume(_VOLUME_BYTES, _PLENTY, 0, 0, _BLOCK)
+    first = reserve(path, Reservation(1, 0, os.getpid(), time.time()), lambda: room, 1)
+
+    second = reserve(path, Reservation(2, 0, os.getpid(), time.time()), lambda: room, 1)
+
+    assert set(orjson.loads(path.read_bytes())) == {first, second}
+
+
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
 def test_a_release_that_cannot_rewrite_still_ends_the_request(tmp_path):
     path = tmp_path / "upload-reservations.json"
@@ -504,6 +514,7 @@ def test_a_rewrite_cut_short_leaves_the_last_full_file_and_refuses(
 
     assert _refused(response), response.get_data(as_text=True)
     assert path.read_bytes() == before
+    assert hosted_uploads._own_tokens == set()
 
 
 def test_an_upload_is_refused_when_the_volume_cannot_be_measured(hosted_app, volume):
