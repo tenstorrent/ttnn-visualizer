@@ -1577,6 +1577,18 @@ _RUNNING_TOTAL_CASES = {
         ],
         None,
     ),
+    # 64 sizes of 2^-53 each round away when the app adds them to 1, but their exact
+    # sum does not: the interval must be wide enough to hold both, so the later
+    # 1 + 2^-52 rises above the app's 1.0. A narrower one reads 1.0 with 65 residents.
+    "rounding-interval-width": (
+        [
+            [_allocate(0, 1.0)]
+            + [_allocate(address, 2.0**-53) for address in range(1, 65)]
+            + [_free(address) for address in range(65)]
+            + [_allocate(100, 1.0 + 2.0**-52), _free(100)]
+        ],
+        1.0 + 2.0**-52,
+    ),
 }
 
 
@@ -1808,9 +1820,41 @@ def test_a_pin_down_is_charged_the_prefix_it_replays_and_the_residents_it_measur
     )
 
     assert result.peak is not None
-    # Rebuilt through the third node, with three residents, then the tie summed
+    # Rebuilt through the third event, with three residents, then the tie summed
     # afresh with three residents.
-    assert recorded_budgets[0]._fresh == 20 * 3 + 5 * 3 + 3
+    assert recorded_budgets[0]._fresh == 2 * 3 + 5 * 3 + 3
+
+
+def test_a_pin_down_replays_parsed_events_whatever_the_nodes_text(
+    monkeypatch, recorded_budgets
+):
+    """Each node is parsed once, so a size padded to a million characters costs a
+    pin-down no more than a plain one: the work limit then bounds time. #2460"""
+    applied = []
+    apply = l1_peak._apply
+    monkeypatch.setattr(
+        l1_peak, "_apply", lambda *args: applied.append(1) or apply(*args)
+    )
+    plain = _pin_downs(50)
+    padded = [_allocate(0, " " * 1_000_000 + "1.5")] + plain
+
+    _replay([[_allocate(0, 1.5)] + plain], bound_work=True)
+    _replay([padded], bound_work=True)
+
+    assert len(applied) == 2 * len(padded)
+    assert recorded_budgets[0]._fresh == recorded_budgets[1]._fresh
+
+
+def test_a_refusal_names_what_can_tie():
+    """Non-finite totals are compared exactly; fractional sizes and whole sizes past
+    2^53 are what leave instants within rounding of each other. #2460"""
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    with pytest.raises(
+        l1_peak.ReplayTooCostlyError,
+        match=r"fractional sizes, or whole sizes past 2\^53, leave",
+    ):
+        budget.charge(40_000_001, 1)
 
 
 def _pin_down_once(address: int) -> List:
@@ -1859,8 +1903,8 @@ def test_a_long_report_the_ratio_keeps_under_the_limit_is_served():
 )
 def test_an_operation_whose_ties_each_force_a_pin_down_is_refused(monkeypatch, padding):
     """Unbounded, 2,667 pin-downs replay the operation's prefix each time, for about
-    15 s. Bounded, the replay is refused after a few hundred, however many nodes
-    that change no L1 came before. #2460"""
+    3 s. Bounded, the replay is refused after about 900, in about 0.3 s, however many
+    nodes that change no L1 came before. #2460"""
     rebuilds = []
     rebuild = l1_peak._rebuild
     monkeypatch.setattr(
@@ -1873,7 +1917,7 @@ def test_an_operation_whose_ties_each_force_a_pin_down_is_refused(monkeypatch, p
 
     with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
         _replay(graphs, bound_work=True)
-    assert len(rebuilds) < 400
+    assert len(rebuilds) < 1_000
 
 
 @pytest.mark.parametrize("nodes", [{"node_type": "function_start"}, "Matmul", None, 7])

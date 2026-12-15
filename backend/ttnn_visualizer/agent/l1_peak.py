@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
+from itertools import islice
 from typing import (
     Callable,
     Dict,
@@ -291,6 +292,17 @@ class _Totals:
         )
 
 
+class _EventType(Enum):
+    SET_CIRCULAR_BUFFER = 0
+    CLEAR_CIRCULAR_BUFFERS = 1
+    SET_TENSOR = 2
+    POP_TENSOR = 3
+
+
+# A change to what is resident: its type, the address, and the size or tensor set.
+_Event = Tuple[_EventType, float, object]
+
+
 @dataclass
 class _State:
     tensors: Dict[float, _Tensor] = field(default_factory=dict)
@@ -298,6 +310,9 @@ class _State:
     allocations_seen: Dict[float, int] = field(default_factory=dict)
     # Kept up to date by the setters below while an operation's nodes apply.
     totals: Optional[_Totals] = None
+    # What the setters changed, in order, while an operation's nodes apply: a pin-down
+    # replays these rather than the nodes, so it costs the same whatever their text.
+    events: Optional[List[_Event]] = None
 
     def track(
         self, operation_id: int, last_use_by_address: Mapping[float, int]
@@ -308,7 +323,14 @@ class _State:
         for address, tensor in self.tensors.items():
             totals.add(totals.kind(address, tensor), tensor.bytes, 1)
         self.totals = totals
+        self.events = []
         return totals
+
+    def untrack(self) -> List[_Event]:
+        events = self.events or []
+        self.totals = None
+        self.events = None
+        return events
 
     def set_circular_buffer(self, address: float, size: float) -> None:
         if self.totals is not None:
@@ -317,12 +339,16 @@ class _State:
                     ResidentKind.CIRCULAR_BUFFER, self.circular_buffers[address], -1
                 )
             self.totals.add(ResidentKind.CIRCULAR_BUFFER, size, 1)
+        if self.events is not None:
+            self.events.append((_EventType.SET_CIRCULAR_BUFFER, address, size))
         self.circular_buffers[address] = size
 
     def clear_circular_buffers(self) -> None:
         if self.totals is not None:
             for size in self.circular_buffers.values():
                 self.totals.add(ResidentKind.CIRCULAR_BUFFER, size, -1)
+        if self.events is not None:
+            self.events.append((_EventType.CLEAR_CIRCULAR_BUFFERS, 0.0, None))
         self.circular_buffers.clear()
 
     def set_tensor(self, address: float, tensor: _Tensor) -> None:
@@ -331,12 +357,16 @@ class _State:
             if replaced is not None:
                 self.totals.add(self.totals.kind(address, replaced), replaced.bytes, -1)
             self.totals.add(self.totals.kind(address, tensor), tensor.bytes, 1)
+        if self.events is not None:
+            self.events.append((_EventType.SET_TENSOR, address, tensor))
         self.tensors[address] = tensor
 
     def pop_tensor(self, address: float) -> Optional[_Tensor]:
         tensor = self.tensors.pop(address, None)
         if tensor is not None and self.totals is not None:
             self.totals.add(self.totals.kind(address, tensor), tensor.bytes, -1)
+        if tensor is not None and self.events is not None:
+            self.events.append((_EventType.POP_TENSOR, address, None))
         return tensor
 
     @property
@@ -497,7 +527,8 @@ class _Instant:
     """The tightest instant so far, known by its estimate; its residents, and its
     total when only an interval is known, are rebuilt only if needed (`_rebuild`)."""
 
-    node_index: int
+    # How many of the operation's events lead to it.
+    event_count: int
     resident_count: int
     # Known when the sizes are whole, or the instant was summed afresh.
     total_bytes: Optional[float]
@@ -522,35 +553,45 @@ class _Instant:
 
 def _rebuild(
     carried_in: Tuple[Dict[float, _Tensor], Dict[float, float]],
-    nodes: Sequence[object],
+    events: Sequence[_Event],
+    event_count: int,
     *,
     operation_id: int,
-    bank_count: int,
-    intermediates: Set[Tuple[int, float, int]],
     last_use_by_address: Mapping[float, int],
 ) -> Decomposition:
-    """The instant after `nodes`, residents and all, replayed from what the operation
-    carried in. Once per operation, so the replay stays linear in its nodes."""
-    tensors, circular_buffers = carried_in
-    state = _State(dict(tensors), dict(circular_buffers))
-    for node in nodes:
-        _apply(node, state, operation_id, bank_count, intermediates)
-    return _measure(state, operation_id, last_use_by_address)
+    """The instant after the operation's first `event_count` events, residents and
+    all, replayed from what it carried in. The events were parsed from the graph once,
+    so a replay costs the same per event whatever the nodes' text held."""
+    tensors, circular_buffers = dict(carried_in[0]), dict(carried_in[1])
+    for event_type, address, value in islice(events, event_count):
+        if event_type is _EventType.SET_TENSOR:
+            tensors[address] = cast(_Tensor, value)
+        elif event_type is _EventType.POP_TENSOR:
+            del tensors[address]
+        elif event_type is _EventType.SET_CIRCULAR_BUFFER:
+            circular_buffers[address] = cast(float, value)
+        else:
+            circular_buffers.clear()
+    return _measure(
+        _State(tensors, circular_buffers), operation_id, last_use_by_address
+    )
 
 
 class ReplayTooCostlyError(ValueError):
     """The replay would sum residents afresh far more often than its input is long, or
     for longer than a request may take.
 
-    Only a request bounds it (`bound_work`): fractional or non-finite sizes can leave
-    instants within rounding of each other, and each such tie is summed afresh. #2460
+    Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
+    can leave instants within rounding of each other, and each such tie is summed
+    afresh. A non-finite total is compared exactly, so never ties. #2460
     """
 
 
 # Work is counted in units of one resident summed afresh, about 0.1 µs. Pinning an
-# instant down replays a prefix of its operation's nodes and measures what that leaves,
-# which cost about this many units per node and per resident.
-_REBUILT_NODE_COST = 20
+# instant down replays a prefix of its operation's events and measures what that
+# leaves, which cost about this many units per event and per resident. The events are
+# parsed once, in the main pass, so neither cost grows with the graph's text.
+_REPLAYED_EVENT_COST = 2
 _MEASURED_RESIDENT_COST = 5
 # Summing afresh is allowed this many units per carried-in resident and per node that
 # changed occupancy, and at least `_FRESH_WORK_FLOOR`, so the bounded replay stays
@@ -559,6 +600,10 @@ _MEASURED_RESIDENT_COST = 5
 _FRESH_WORK_RATIO = 64
 _FRESH_WORK_FLOOR = 5_000_000
 _FRESH_WORK_LIMIT = 40_000_000
+_TIES_CAUSE = (
+    "fractional sizes, or whole sizes past 2^53, leave too many instants within "
+    "rounding of each other"
+)
 
 
 class _WorkBudget:
@@ -579,8 +624,7 @@ class _WorkBudget:
         if self._fresh > _FRESH_WORK_LIMIT:
             raise ReplayTooCostlyError(
                 f"replaying L1 up to operation {operation_id} would sum residents "
-                "afresh for longer than a request may take: fractional or non-finite "
-                "sizes leave too many instants within rounding of each other"
+                f"afresh for longer than a request may take: {_TIES_CAUSE}"
             )
         if (
             self._fresh > _FRESH_WORK_FLOOR
@@ -588,8 +632,7 @@ class _WorkBudget:
         ):
             raise ReplayTooCostlyError(
                 f"replaying L1 up to operation {operation_id} would sum its residents "
-                f"afresh more than {_FRESH_WORK_RATIO} times over: fractional or "
-                "non-finite sizes leave too many instants within rounding of each other"
+                f"afresh more than {_FRESH_WORK_RATIO} times over: {_TIES_CAUSE}"
             )
 
 
@@ -655,12 +698,13 @@ def build_l1_peak(
         state.allocations_seen.clear()
         carried_in = (dict(state.tensors), dict(state.circular_buffers))
         budget.replayed(state.resident_count)
+        totals = state.track(operation_id, last_use_by_address)
+        events = cast(List[_Event], state.events)
         rebuild = partial(
             _rebuild,
             carried_in,
+            events,
             operation_id=operation_id,
-            bank_count=banks,
-            intermediates=intermediates,
             last_use_by_address=last_use_by_address,
         )
         # Seeded from the state carried in, so a first node that frees is measured too.
@@ -668,8 +712,7 @@ def build_l1_peak(
         tightest_estimate = _Estimate.of(tightest.total_bytes)
         # Set once a node's instant is tighter than the one carried in.
         pending: Optional[_Instant] = None
-        totals = state.track(operation_id, last_use_by_address)
-        for index, node in enumerate(nodes):
+        for node in nodes:
             if not _apply(node, state, operation_id, banks, intermediates):
                 continue
             budget.replayed(1)
@@ -678,11 +721,11 @@ def build_l1_peak(
             if rises is None and pending is not None and pending.total_bytes is None:
                 # Too close to call on an interval: pin the tightest down first.
                 budget.charge(
-                    _REBUILT_NODE_COST * (pending.node_index + 1)
+                    _REPLAYED_EVENT_COST * pending.event_count
                     + _MEASURED_RESIDENT_COST * pending.resident_count,
                     operation_id,
                 )
-                pending.built = rebuild(nodes[: pending.node_index + 1])
+                pending.built = rebuild(pending.event_count)
                 pending.total_bytes = pending.built.total_bytes
                 tightest_estimate = _Estimate.of(pending.total_bytes)
                 rises = _rises(candidate, tightest_estimate)
@@ -694,15 +737,15 @@ def build_l1_peak(
             if rises:
                 assert candidate is not None
                 pending = _Instant(
-                    index,
+                    len(events),
                     state.resident_count,
                     candidate.value,
                     totals.figures() if totals.exact else None,
                 )
                 tightest_estimate = candidate
-        state.totals = None
+        state.untrack()
         if pending is not None and pending.total_bytes is None:
-            pending.built = rebuild(nodes[: pending.node_index + 1])
+            pending.built = rebuild(pending.event_count)
             pending.total_bytes = pending.built.total_bytes
         tightest_total = (
             tightest.total_bytes
@@ -749,7 +792,7 @@ def build_l1_peak(
             or keep_largest_contributor
             or pending.figures is None
         ):
-            best = rebuild(nodes[: pending.node_index + 1])
+            best = rebuild(pending.event_count)
         else:
             best = pending.decomposition(operation_id)
         best.reconciled_away_count = reconciled_here

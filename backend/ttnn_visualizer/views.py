@@ -898,9 +898,9 @@ def l1_peak_decomposition(instance: Instance):
     operation's captured graph from `GET /operations`. A report without a devices row
     has no bank count or L1 size to replay against, and is refused with a 422, as is
     one with a captured graph that is not a JSON list, which the app's replay threw on
-    and the tool reads as empty. A replay that ties between fractional sizes would make
-    superlinear, or longer than a few seconds, is refused with a 422 too, since it runs
-    inside the request.
+    and the tool reads as empty. So is a replay that ties within rounding, between
+    fractional sizes or whole sizes past 2^53, would make superlinear or longer than a
+    few seconds, since it runs inside the request.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
