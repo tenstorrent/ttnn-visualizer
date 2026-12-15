@@ -96,3 +96,17 @@ def typescript_string_constant(path: Path, name: str) -> str:
         raise AssertionError(f"No `export const {name} = '...';` in {path.name}")
 
     return found.group(1)
+
+
+def typescript_raw_string_constant(path: Path, name: str) -> str:
+    """The text of one `const NAME = String.raw\\`...\\`;` in ``path``, or a failure."""
+    found = re.search(
+        rf"^(?:export )?const {name} = String\.raw`([^`]*)`;$",
+        path.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+
+    if found is None:
+        raise AssertionError(f"No `const {name} = String.raw`...`;` in {path.name}")
+
+    return found.group(1)

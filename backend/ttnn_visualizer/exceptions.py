@@ -47,8 +47,12 @@ def error_response(
     return jsonify(error_payload(status, message, detail, sync_method, reason)), status
 
 
-def response_bad_request(message: Optional[str] = None, detail: Optional[str] = None):
-    return error_response(HTTPStatus.BAD_REQUEST, message, detail)
+def response_bad_request(
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    reason: Optional[str] = None,
+):
+    return error_response(HTTPStatus.BAD_REQUEST, message, detail, reason=reason)
 
 
 def response_not_found(message: Optional[str] = None, detail: Optional[str] = None):
