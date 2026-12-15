@@ -88,6 +88,10 @@ from ttnn_visualizer.file_uploads import (
     save_uploaded_files,
     validate_files,
 )
+from ttnn_visualizer.hosted_uploads import (
+    hosted_upload_space_required,
+    release_upload_reservation,
+)
 from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
     get_instances,
@@ -241,6 +245,10 @@ def test_ssh_connection(connection) -> bool:
 logger = logging.getLogger(__name__)
 
 api = Blueprint("api", __name__)
+
+# Whatever ends a hosted upload's request, the room `hosted_upload_space_required`
+# reserved for it goes back.
+api.teardown_request(release_upload_reservation)
 
 # Sent on JSON endpoints that stream report-derived content so browsers can't
 # MIME-sniff the response as HTML and execute embedded markup.
@@ -2222,6 +2230,7 @@ def _created_report_root(paths: List[Path], target_directory: Path) -> Path:
 
 @api.route("/local/upload/profiler", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_profiler_files():
     files = request.files.getlist("files")
     folder_name = request.form.get(
@@ -2288,6 +2297,7 @@ def create_profiler_files():
 
 @api.route("/local/upload/performance", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_performance_files():
     files = request.files.getlist("files")
     folder_name = request.form.get("folderName")  # Optional folder name
@@ -2360,6 +2370,7 @@ def create_performance_files():
 
 @api.route("/local/upload/npe", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_npe_files():
     files = request.files.getlist("files")
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from flask import current_app
 from ttnn_visualizer.exceptions import DataFormatError, InvalidRequestPayload
+from ttnn_visualizer.hosted_uploads import upload_spool_directory
 from ttnn_visualizer.utils import NPE_UPLOAD_NAME_SUFFIXES
 
 logger = logging.getLogger(__name__)
@@ -291,11 +292,12 @@ def scan_uploaded_files(files):
     propagates: a scanner that cannot run refuses the upload rather than failing it.
     """
     temp_paths = []
+    scan_directory = _scan_directory()
     try:
         for file in files:
             # Closed at once: ``file.save`` opens the path itself, and the descriptor
             # ``mkstemp`` returns would otherwise leak one per scanned part.
-            descriptor, temp_path = tempfile.mkstemp()
+            descriptor, temp_path = tempfile.mkstemp(dir=scan_directory)
             os.close(descriptor)
             temp_paths.append(temp_path)
             file.save(temp_path)
@@ -312,6 +314,17 @@ def scan_uploaded_files(files):
         raise
 
     return temp_paths
+
+
+def _scan_directory():
+    """Where a part waits for the scanner: under SERVER_MODE, in the upload's spool on
+    the upload volume, whose room the upload reserved; locally, the system's temporary
+    directory."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    directory = upload_spool_directory(current_app.config)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def _run_scanner(cmd_list, file_name):

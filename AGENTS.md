@@ -171,6 +171,7 @@ Applies on touch to views that draw data-proportional visuals (NPE chip cluster 
 
 - All **single-file** upload handlers must apply `Path(filename).name` to the user-supplied filename before composing a destination path, and carry a regression test that submits a crafted traversal filename and asserts where the file lands. `.name` is not a full cross-platform sanitiser — backslash and drive-letter forms survive it — and the **folder-upload** branch uses a resolved-path containment check instead, not this collapse. The report folder name is client input too: it must be one plain path segment, enforced in `validate_files` and `construct_dest_path` (ITSEC-561). Both caveats: [CONVENTIONS.md](./CONVENTIONS.md#upload-security).
 - **The hosted session cookie holds upload names, never server paths:** it is signed, not encrypted, so record an upload with `_record_hosted_upload`. [More](./CONVENTIONS.md#upload-security).
+- **A hosted upload reserves room on the upload volume before its body is read:** a new upload route takes `@hosted_upload_space_required` (`hosted_uploads.py`) after `@hosted_instance_owner_required`, and hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` first, so the volume keeps its free-space floor (`MIN_HOSTED_FREE_BYTES`). [More](./CONVENTIONS.md#hosted-uploads-reserve-room-before-their-body-is-read).
 
 ### Toolchain and package management
 

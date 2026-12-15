@@ -29,6 +29,8 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.settings import (
     _DEFAULT_MAX_NPE_TRACE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_DIVISOR,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -49,6 +51,7 @@ from ttnn_visualizer.settings import (
     _parse_env_bool,
     _parse_max_content_length,
     build_socketio_origin_check,
+    get_min_hosted_free_bytes,
 )
 from ttnn_visualizer.tests.fixture_settings import (
     PINNED_ENV_SETTINGS,
@@ -693,6 +696,85 @@ def test_importing_settings_reads_the_npe_trace_cap(env_value):
     assert int(result.stdout.strip()) == 1048576
 
 
+_GIB = 1024 * 1024 * 1024
+
+
+def test_the_hosted_free_space_floor_is_a_tenth_of_the_volume_and_at_least_5_gib():
+    # Literals, not the constants: how much of the volume uploads must leave free is a
+    # policy decision, and a change to it should fail here.
+    assert _DEFAULT_MIN_HOSTED_FREE_BYTES == 5_368_709_120
+    assert _DEFAULT_MIN_HOSTED_FREE_DIVISOR == 10
+    assert get_min_hosted_free_bytes(None, 100 * _GIB) == 10 * _GIB
+    assert get_min_hosted_free_bytes(None, 20 * _GIB) == 5 * _GIB
+    assert get_min_hosted_free_bytes(None, 0) == 5 * _GIB
+
+
+def test_a_configured_hosted_free_space_floor_replaces_the_derived_one():
+    assert get_min_hosted_free_bytes(4096, 100 * _GIB) == 4096
+    assert get_min_hosted_free_bytes(200 * _GIB, 100 * _GIB) == 200 * _GIB
+
+
+def test_the_hosted_free_space_floor_is_derived_unless_configured():
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
+        absent_env=("MIN_HOSTED_FREE_BYTES",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None"
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_env_override_sets_the_hosted_free_space_floor(env_value, monkeypatch):
+    monkeypatch.setenv("MIN_HOSTED_FREE_BYTES", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.MIN_HOSTED_FREE_BYTES == 1048576
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "5GiB", "", "   "])
+def test_an_unusable_hosted_free_space_floor_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero would remove the floor; anything unreadable is reported, never obeyed.
+    monkeypatch.setenv("MIN_HOSTED_FREE_BYTES", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.MIN_HOSTED_FREE_BYTES == DefaultConfig.MIN_HOSTED_FREE_BYTES
+    assert "MIN_HOSTED_FREE_BYTES" in caplog.text
+
+
+@pytest.mark.parametrize("env_value", ["0", "-1", "5GiB", "", "   "])
+def test_importing_settings_derives_the_floor_for_an_unusable_value(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
+        MIN_HOSTED_FREE_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None"
+
+
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_importing_settings_reads_the_hosted_free_space_floor(env_value):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
+        MIN_HOSTED_FREE_BYTES=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == 1048576
+
+
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
     # Coercion follows the declared type, keeping these strings for gunicorn's argv.
     monkeypatch.setenv("PORT", "9123")
@@ -1192,6 +1274,7 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "MIN_HOSTED_FREE_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",

@@ -1311,6 +1311,22 @@ Without the guard, downstream `files[0]` indexing or empty-collection iteration 
 
 **The hosted session cookie holds upload names, never server paths:** it is signed but not encrypted, so any visitor can read it. Record an upload with `_record_hosted_upload`, never by adding `str(path)` to a session list (#2623).
 
+### Hosted uploads reserve room before their body is read
+
+Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it. Nothing goes to the worker's memory or the system's temporary directory, and a text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`.
+
+`@hosted_upload_space_required` then reserves room before anything reads `request.files`:
+- It reserves twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends; three times with a scanner. A body that declares no size reserves the request cap.
+- It answers 507 `upload_storage_full` when what is free, less every upload in flight, would fall below the floor. The floor is `MIN_HOSTED_FREE_BYTES`; unset, it is a tenth of the volume and at least 5 GiB, and a twentieth of the volume's inodes stay free too.
+- Reservations live in one `flock`ed file that every worker shares, as `perf_report_cache`'s size ledger does.
+- `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. A reservation whose worker has died, or that is over an hour old, stops counting.
+
+So:
+- A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`.
+- Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing. Bytes already written show up in what the volume reports free; bytes about to be written don't.
+
+`tests/test_hosted_upload_space.py` pins each part.
+
 ---
 
 ## Toolchain and package management
