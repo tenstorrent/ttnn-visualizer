@@ -193,21 +193,29 @@ def cached_index_paths(trace_folder: Path, cache_directory: Path) -> List[Path]:
 
 
 def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
-    """Remove these cached indexes and their build locks. Never raises: the report they
-    belonged to is already gone, and a file left behind only holds space.
+    """Remove these cached indexes with their build locks and temporary files. Never
+    raises: the report they belonged to is already gone, and a file left behind only
+    holds space.
 
-    A build still running for one of them swaps its index in afterwards; that index's
-    trace is gone, so it is never read again.
+    One still being read or built goes too, as its trace is gone, though its lock stays
+    for an eviction to sweep once released (see `_unlink_index_files`). A build still
+    running for one of them fails to swap its index in.
     """
     for db_path in db_paths:
-        for path in (db_path, Path(f"{db_path}.lock")):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                logger.warning(f"Could not remove cached NPE index file {path}")
+        _remove_index(db_path, only_if_unused=False)
 
 
 _TEMPORARY_SUFFIX = ".tmp"
+_LOCK_SUFFIX = ".lock"
+
+# An index used this recently is never evicted: it may have just been built, for a
+# request about to take its read lock. Also how stale its mtime may grow before a read
+# refreshes it, so a burst of seeks doesn't write its inode on each one.
+_RECENT_USE_SECONDS = 60
+
+
+def _lock_path(db_path: Path) -> Path:
+    return Path(f"{db_path}{_LOCK_SUFFIX}")
 
 
 def _index_name_of(name: str) -> Optional[str]:
@@ -215,8 +223,8 @@ def _index_name_of(name: str) -> Optional[str]:
     its lock, or a build's temporary file. None for any other file."""
     if name.endswith(INDEX_SUFFIX):
         return name
-    if name.endswith(f"{INDEX_SUFFIX}.lock"):
-        return name[: -len(".lock")]
+    if name.endswith(f"{INDEX_SUFFIX}{_LOCK_SUFFIX}"):
+        return name[: -len(_LOCK_SUFFIX)]
     if name.endswith(_TEMPORARY_SUFFIX) and f"{INDEX_SUFFIX}." in name:
         return name[: name.index(INDEX_SUFFIX) + len(INDEX_SUFFIX)]
     return None
@@ -231,17 +239,17 @@ class _IndexFiles(NamedTuple):
     built: bool
 
 
-def evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
+def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
     """Bring the indexes in `directory` within `max_bytes`, least recently used first.
 
     An index's lock and any temporary file of a build go with it; such files left
     without an index, by a killed or failed build, go whatever the total. One being
-    built or read is skipped, as is `keep`, so the folder passes `max_bytes` only by
-    those. Run after each build, the only time it grows, so a scan, which reads only
-    the folder's listing, never runs for a read. Never raises: the build it follows has
-    succeeded whatever happens here.
+    built or read, or used in the last `_RECENT_USE_SECONDS`, is skipped, as is `keep`,
+    so the folder passes `max_bytes` only by those. Run after each build, the only time
+    it grows, so a scan, which reads only the folder's listing, never runs for a read.
+    Never raises: the build it follows has succeeded whatever happens here.
     """
-    found: Dict[str, _IndexFiles] = {}
+    files_by_index_name: Dict[str, _IndexFiles] = {}
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
@@ -252,77 +260,90 @@ def evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
                     stat = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                files = found.get(name, _IndexFiles(0.0, 0, False))
+                files = files_by_index_name.get(name, _IndexFiles(0.0, 0, False))
                 if entry.name == name:
                     files = files._replace(used=stat.st_mtime, built=True)
-                found[name] = files._replace(size=files.size + stat.st_size)
+                files_by_index_name[name] = files._replace(
+                    size=files.size + stat.st_size
+                )
     except OSError:
         logger.warning(f"Could not scan cached NPE indexes in {directory}")
         return
 
-    total = sum(files.size for files in found.values())
+    total = sum(files.size for files in files_by_index_name.values())
+    recent = time.time() - _RECENT_USE_SECONDS
     # Leftovers without an index first, then the least recently used.
     for name, files in sorted(
-        found.items(), key=lambda item: (item[1].built, item[1].used)
+        files_by_index_name.items(), key=lambda item: (item[1].built, item[1].used)
     ):
-        if name == keep.name:
-            continue
-        if files.built and total <= max_bytes:
+        if files.built and (total <= max_bytes or files.used > recent):
+            # Sorted by use, so every index after this one is as recent.
             break
-        if _remove_unused_index(directory / name):
+        if name != keep.name and _remove_index(directory / name, only_if_unused=True):
             total -= files.size
     if total > max_bytes:
         logger.warning(
             f"Cached NPE indexes in {directory} hold {total:,} bytes, past "
-            f"{max_bytes:,}: the rest are in use"
+            f"{max_bytes:,}: the rest are in use or were used in the last "
+            f"{_RECENT_USE_SECONDS} s"
         )
 
 
-def _remove_unused_index(db_path: Path) -> bool:
-    """Remove the index at `db_path` with its lock and temporary files, unless it is
-    being built or read. Whether it was removed."""
+def _remove_index(db_path: Path, *, only_if_unused: bool) -> bool:
+    """Remove the index at `db_path` with its lock and temporary files; whether its
+    files went. With `only_if_unused`, none go while it is being built or read."""
     if fcntl is None:
         # Windows refuses to remove a file that is open, so one in use stays.
-        return _unlink_index_files(db_path)
+        return _unlink_index_files(db_path, holding_lock=True)
     try:
         fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
     except OSError:
-        return False
-    if fd is None:
+        fd = None
+    if fd is None and only_if_unused:
         return False
     try:
-        return _unlink_index_files(db_path)
+        return _unlink_index_files(db_path, holding_lock=fd is not None)
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
-def _unlink_index_files(db_path: Path) -> bool:
-    # The lock last: whoever opens it meanwhile waits on this eviction's hold.
+def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
+    """Unlink an index, its temporary files and, if `holding_lock`, its lock.
+
+    Only the lock's holder unlinks it: a lock taken on an unlinked file is retaken at
+    the path (see `_take_lock`), which holds only while nobody else can be holding the
+    one unlinked. The lock goes last, so whoever opens it meanwhile waits on this hold.
+    """
     paths = [
         db_path,
         *db_path.parent.glob(f"{db_path.name}.*{_TEMPORARY_SUFFIX}"),
-        _lock_path(db_path),
     ]
+    if holding_lock:
+        paths.append(_lock_path(db_path))
     try:
         for path in paths:
             path.unlink(missing_ok=True)
     except OSError:
-        logger.warning(f"Could not evict cached NPE index {db_path}")
+        logger.warning(f"Could not remove cached NPE index {db_path}")
         return False
-    logger.info(f"Evicted cached NPE index {db_path}")
+    logger.info(f"Removed cached NPE index {db_path}")
     return True
 
 
 # Polled rather than blocking: under the default gevent worker a blocking `flock`
-# stalls the whole worker, the greenlet holding the lock included.
+# stalls the whole worker, the greenlet holding the lock included. Backed off, so the
+# requests waiting out a build of minutes wake a few times a second, not a hundred.
 _LOCK_POLL_SECONDS = 0.01
+_MAX_LOCK_POLL_SECONDS = 0.25
 
-# Times `held_index` builds an index that is evicted again before it can hold it.
+# Times `held_index` looks for an index that is evicted again before it can hold it.
 _HOLD_ATTEMPTS = 3
 
 
-def _lock_path(db_path: Path) -> Path:
-    return Path(f"{db_path}.lock")
+class IndexUnavailable(RuntimeError):
+    """An index `held_index` could not hold: evicted as soon as built each time, or its
+    trace changed while it was built."""
 
 
 def _take_lock(db_path: Path, operation: int, wait: bool) -> Optional[int]:
@@ -338,6 +359,7 @@ def _take_lock(db_path: Path, operation: int, wait: bool) -> Optional[int]:
     while True:
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
         try:
+            delay = _LOCK_POLL_SECONDS
             while True:
                 try:
                     fcntl.flock(fd, operation | fcntl.LOCK_NB)
@@ -346,7 +368,8 @@ def _take_lock(db_path: Path, operation: int, wait: bool) -> Optional[int]:
                     if not wait:
                         os.close(fd)
                         return None
-                    time.sleep(_LOCK_POLL_SECONDS)
+                    time.sleep(delay)
+                    delay = min(delay * 2, _MAX_LOCK_POLL_SECONDS)
             if _is_at(fd, lock_path):
                 return fd
         except BaseException:
@@ -1194,7 +1217,7 @@ def ensure_index(
         if not _is_index_fresh(db_path, source_identity):
             _build_index(source, db_path, source_identity)
             if max_cache_bytes is not None:
-                evict_cached_indexes(db_path.parent, max_cache_bytes, keep=db_path)
+                _evict_cached_indexes(db_path.parent, max_cache_bytes, keep=db_path)
     return db_path
 
 
@@ -1207,19 +1230,32 @@ def held_index(
     source = Path(npe_path)
     if db_path is None:
         db_path = get_index_path(npe_path)
+    ensured = False
     for _ in range(_HOLD_ATTEMPTS):
         with _read_guard(db_path):
             if _is_index_fresh(db_path, _source_identity(source.stat())):
-                with contextlib.suppress(OSError):
-                    os.utime(db_path)
+                _mark_used(db_path)
                 yield db_path
                 return
+            if ensured and db_path.exists():
+                # Built for a trace that has changed since: building again would
+                # only race the next change.
+                raise IndexUnavailable(f"{npe_path} changed while it was indexed")
         ensure_index(npe_path, db_path, max_cache_bytes)
-    raise RuntimeError(f"NPE index {db_path} was evicted as soon as it was built")
+        ensured = True
+    raise IndexUnavailable(f"NPE index {db_path} was evicted as soon as it was built")
+
+
+def _mark_used(db_path: Path) -> None:
+    """Refresh the index's mtime, which eviction orders by, unless it is recent."""
+    with contextlib.suppress(OSError):
+        if db_path.stat().st_mtime < time.time() - _RECENT_USE_SECONDS / 2:
+            os.utime(db_path)
 
 
 def read_summary(db_path: Path) -> dict:
-    conn = sqlite3.connect(db_path)
+    # Read-only, so an index removed since it was found fails, not reappears empty.
+    conn = _read_only(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         # _SUMMARY_COLUMNS are hardcoded constants, not user input — safe to inline.
@@ -1250,7 +1286,8 @@ def read_summary(db_path: Path) -> dict:
 
 
 def read_window(db_path: Path, t: int) -> Optional[dict]:
-    conn = sqlite3.connect(db_path)
+    # Read-only, so an index removed since it was found fails, not reappears empty.
+    conn = _read_only(db_path)
     try:
         row = conn.execute(
             "SELECT avg_link_demand, avg_link_util, max_link_demand, "

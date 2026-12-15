@@ -644,50 +644,69 @@ def test_the_hosted_npe_trace_cap_defaults_to_512_mib():
     assert _DEFAULT_MAX_NPE_TRACE_BYTES == 536_870_912
 
 
+def test_the_npe_index_cache_cap_defaults_to_4_gib():
+    # A literal, not the constant: the default is a policy decision, room for several
+    # of the largest traces' indexes, and a change to it should fail here.
+    assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
+
+
+# Byte caps parsed by `_parse_byte_cap` and `_require_positive_byte_count`.
+_BYTE_CAPS = pytest.mark.parametrize(
+    "name, default",
+    [
+        ("MAX_NPE_TRACE_BYTES", _DEFAULT_MAX_NPE_TRACE_BYTES),
+        ("NPE_INDEX_CACHE_MAX_BYTES", _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES),
+    ],
+)
+
+
+@_BYTE_CAPS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_env_override_sets_the_npe_trace_cap(env_value, monkeypatch):
-    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
+def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
+    monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
     config.override_with_env_variables()
 
-    assert config.MAX_NPE_TRACE_BYTES == 1048576
+    assert getattr(config, name) == 1048576
 
 
+@_BYTE_CAPS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_an_unusable_npe_trace_cap_keeps_the_declared_one(
-    env_value, monkeypatch, caplog
+def test_an_unusable_byte_cap_keeps_the_declared_one(
+    name, default, env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace. An empty one is reported here too,
-    # unlike at import, so an operator expecting it to lift the cap is told it didn't.
-    monkeypatch.setenv("MAX_NPE_TRACE_BYTES", env_value)
+    # Zero or a negative cap would refuse every trace, or evict every index but the one
+    # just built. An empty one is reported here too, unlike at import, so an operator
+    # expecting it to lift the cap is told it didn't.
+    monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
     with caplog.at_level(logging.WARNING):
         config.override_with_env_variables()
 
-    assert config.MAX_NPE_TRACE_BYTES == DefaultConfig.MAX_NPE_TRACE_BYTES
-    assert "MAX_NPE_TRACE_BYTES" in caplog.text
+    assert getattr(config, name) == getattr(DefaultConfig, name)
+    assert name in caplog.text
 
 
+@_BYTE_CAPS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_importing_settings_substitutes_the_default_npe_trace_cap(env_value):
+def test_importing_settings_substitutes_the_default_byte_cap(name, default, env_value):
     result = _import_settings_with(
-        "import ttnn_visualizer.settings as s;"
-        " print(s.DefaultConfig.MAX_NPE_TRACE_BYTES)",
-        MAX_NPE_TRACE_BYTES=env_value,
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
+        **{name: env_value},
     )
 
     assert result.returncode == 0, result.stderr
-    assert int(result.stdout.strip()) == _DEFAULT_MAX_NPE_TRACE_BYTES
+    assert int(result.stdout.strip()) == default
 
 
+@_BYTE_CAPS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_importing_settings_reads_the_npe_trace_cap(env_value):
+def test_importing_settings_reads_a_byte_cap(name, default, env_value):
     result = _import_settings_with(
-        "import ttnn_visualizer.settings as s;"
-        " print(s.DefaultConfig.MAX_NPE_TRACE_BYTES)",
-        MAX_NPE_TRACE_BYTES=env_value,
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
+        **{name: env_value},
     )
 
     assert result.returncode == 0, result.stderr
@@ -1178,49 +1197,6 @@ def test_a_setting_with_no_coercible_type_is_reported_and_discarded(
 # ``dict``, so a new derived string or constant that nobody classified would silently
 # become configurable. Deleting a name from here without deleting the setting fails too,
 # which is what the old ``_REQUIRED_ENV_OVERRIDE_SKIPS`` list existed to catch.
-def test_the_npe_index_cache_cap_defaults_to_4_gib():
-    # A literal, not the constant: the default is a policy decision, room for several
-    # of the largest traces' indexes, and a change to it should fail here.
-    assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
-
-
-@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_env_override_sets_the_npe_index_cache_cap(env_value, monkeypatch):
-    monkeypatch.setenv("NPE_INDEX_CACHE_MAX_BYTES", env_value)
-
-    config = DefaultConfig()
-    config.override_with_env_variables()
-
-    assert config.NPE_INDEX_CACHE_MAX_BYTES == 1048576
-
-
-@pytest.mark.parametrize("env_value", ["0", "-1", "4GiB", "", "   "])
-def test_an_unusable_npe_index_cache_cap_keeps_the_declared_one(
-    env_value, monkeypatch, caplog
-):
-    # Zero or a negative cap would evict every index but the one just built.
-    monkeypatch.setenv("NPE_INDEX_CACHE_MAX_BYTES", env_value)
-
-    config = DefaultConfig()
-    with caplog.at_level(logging.WARNING):
-        config.override_with_env_variables()
-
-    assert config.NPE_INDEX_CACHE_MAX_BYTES == DefaultConfig.NPE_INDEX_CACHE_MAX_BYTES
-    assert "NPE_INDEX_CACHE_MAX_BYTES" in caplog.text
-
-
-@pytest.mark.parametrize("env_value", ["0", "-1", "4GiB", "", "   "])
-def test_importing_settings_substitutes_the_default_npe_index_cache_cap(env_value):
-    result = _import_settings_with(
-        "import ttnn_visualizer.settings as s;"
-        " print(s.DefaultConfig.NPE_INDEX_CACHE_MAX_BYTES)",
-        NPE_INDEX_CACHE_MAX_BYTES=env_value,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert int(result.stdout.strip()) == _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
-
-
 _OVERRIDABLE_SETTINGS = frozenset(
     {
         "BASE_PATH",

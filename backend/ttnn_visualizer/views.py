@@ -3719,12 +3719,13 @@ def _resolve_npe_index(
         return None, response_internal_server_error()
 
 
-# @local_only: ensure_index() parses the whole report and writes a large sidecar
+# @local_only: held_index() parses the whole report and writes a large sidecar
 # DB — beside an uploaded report, or under the app data directory for a performance
-# report's trace named by `filename`. The SPA calls these routes from any local
+# report's trace named by `filename`, where it also evicts older indexes past
+# NPE_INDEX_CACHE_MAX_BYTES. The SPA calls these routes from any local
 # (non-SERVER_MODE) build — dev and local prod — behind the same SERVER_MODE gate,
 # but the blueprint registers them unconditionally, so on a hosted (SERVER_MODE)
-# deploy an untrusted caller could still reach ensure_index() directly — a DoS + disk-growth vector. The gate
+# deploy an untrusted caller could still reach held_index() directly — a DoS + disk-growth vector. The gate
 # returns 403 under SERVER_MODE, matching the feature's local-only scope; hosted
 # promotion (build/RSS/disk quotas) is tracked in #1802.
 @api.route("/npe/summary", methods=["GET"])
