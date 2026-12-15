@@ -3,7 +3,6 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { join } from 'path';
-import { sassNodeModulesLoadPaths } from '@blueprintjs/node-build-scripts';
 import { legacySassSvgInlinerFactory } from './legacySassSvgInlinerFactory.js';
 
 /**
@@ -23,5 +22,7 @@ export const createSassOptions = (rootDirectory) => ({
             },
         ),
     },
-    loadPaths: sassNodeModulesLoadPaths,
+    // Resolves Blueprint's `@blueprintjs/core/...` Sass imports. This is the one path
+    // @blueprintjs/node-build-scripts' sassNodeModulesLoadPaths gave outside a monorepo.
+    loadPaths: [join(rootDirectory, 'node_modules')],
 });
