@@ -225,14 +225,14 @@ def test_the_floor_is_measured_on_the_upload_volume(hosted_app, volume):
 
 
 @pytest.mark.parametrize(
-    "room, accepted", [(3, True), (2, False)], ids=["three copies", "two copies"]
+    "room, accepted", [(0, True), (-1, False)], ids=["two copies", "a byte short"]
 )
-def test_a_scanned_upload_needs_room_for_three_copies(
+def test_a_scanned_upload_needs_room_for_two_copies_too(
     hosted_app, volume, room, accepted
 ):
     hosted_app.config["MALWARE_SCANNER"] = "true"
     body = _multipart(_UPLOADS["profiler"])
-    volume(_FLOOR + room * len(body))
+    volume(_FLOOR + 2 * len(body) + room)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -644,6 +644,36 @@ def test_a_part_waits_for_the_scanner_in_the_spool_only_when_hosted(
     assert not scanned.exists()
     if server_mode:
         assert list(spool.iterdir()) == []
+
+
+_INODE_RECORDING_SCANNER = textwrap.dedent("""
+    import os
+    import sys
+    from pathlib import Path
+
+    with Path(sys.argv[1]).open("a") as record:
+        record.write(f"{os.stat(sys.argv[2]).st_ino}\\n")
+    """)
+
+
+def test_a_scanned_part_is_saved_by_rename_so_it_adds_no_copy(
+    hosted_app, volume, tmp_path
+):
+    # Why a scanned upload reserves two copies, not three: the scanner's is the one saved.
+    script = tmp_path / "scanner.py"
+    script.write_text(_INODE_RECORDING_SCANNER)
+    record = tmp_path / "inodes.txt"
+    hosted_app.config["MALWARE_SCANNER"] = shlex.join(
+        [sys.executable, str(script), str(record)]
+    )
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _ok(response), response.get_data(as_text=True)
+    (saved,) = _upload_directory(hosted_app, "profiler").glob("*/db.sqlite")
+    assert int(record.read_text()) == saved.stat().st_ino
 
 
 def test_a_scanner_copy_left_by_a_dead_worker_is_swept(hosted_app, volume):

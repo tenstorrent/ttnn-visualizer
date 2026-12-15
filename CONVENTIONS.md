@@ -1316,7 +1316,7 @@ Without the guard, downstream `files[0]` indexing or empty-collection iteration 
 Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it. Nothing goes to the worker's memory or the system's temporary directory, and a text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`.
 
 `@hosted_upload_space_required` then reserves room before anything reads `request.files`:
-- It reserves twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends; three times with a scanner. A body that declares no size reserves the request cap.
+- It reserves twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends. A scanner's copy waits in the spool and becomes the saved copy by rename, so it adds none. A body that declares no size reserves the request cap.
 - It answers 507 `upload_storage_full` when what is free, less every upload in flight, would fall below the floor. The floor is `MIN_HOSTED_FREE_BYTES`; unset, it is a tenth of the volume and at least 5 GiB, and a twentieth of the volume's inodes stay free too.
 - Reservations live in one `flock`ed file that every worker shares, as `perf_report_cache`'s size ledger does.
 - `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. A reservation whose worker has died, or that is over an hour old, stops counting.

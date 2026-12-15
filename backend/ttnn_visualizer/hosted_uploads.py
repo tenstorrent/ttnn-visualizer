@@ -8,10 +8,10 @@ Under `SERVER_MODE` every uploaded file part spools to a folder on the volume up
 are saved to, never to the worker's memory or the system's temporary directory, so all
 the space an upload takes is on the one volume this module watches. An upload reserves
 twice its size there before its body is read, since its spooled parts and its saved
-copy both exist until the request ends; three times with a malware scanner, whose copy
-of each part waits beside them. It is refused while what is free, less every upload in
-flight, would fall below the volume's floor. Every worker shares the reservations
-through one small file and its `flock`.
+copy both exist until the request ends. A malware scanner's copy of a part waits in the
+spool and then becomes the saved copy by rename, so it adds none. An upload is refused
+while what is free, less every upload in flight, would fall below the volume's floor.
+Every worker shares the reservations through one small file and its `flock`.
 """
 
 import contextlib
@@ -57,10 +57,10 @@ UNBOUNDED_UPLOAD_RESERVATION_BYTES = 1 << 30
 # Parts reserved an inode each when no MAX_FORM_PARTS bounds them: Flask's default.
 UNBOUNDED_UPLOAD_RESERVATION_PARTS = 1000
 
-# Copies of an upload on the volume at once: its spooled parts and the saved copy, plus
-# the malware scanner's copy of each part when one is configured.
+# Copies of an upload on the volume at once: its spooled parts and its saved copy. A
+# malware scanner's copy of a part is moved into place by rename, the spool sharing the
+# upload folders' filesystem, so it is the saved copy rather than a third.
 UPLOAD_COPIES = 2
-SCANNED_UPLOAD_COPIES = 3
 
 # Uploads are refused while fewer than this share of the volume's inodes would stay free.
 # Each part takes an inode when spooled and another when saved.
@@ -425,11 +425,10 @@ def _reserve_for_this_upload() -> Optional[Any]:
     if upload_bytes is None:
         return None
 
-    copies = SCANNED_UPLOAD_COPIES if config["MALWARE_SCANNER"] else UPLOAD_COPIES
     parts = request.max_form_parts or UNBOUNDED_UPLOAD_RESERVATION_PARTS
     need = Reservation(
-        bytes=copies * upload_bytes,
-        inodes=copies * parts,
+        bytes=UPLOAD_COPIES * upload_bytes,
+        inodes=UPLOAD_COPIES * parts,
         pid=os.getpid(),
         created=time.time(),
     )
