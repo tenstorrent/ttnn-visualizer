@@ -11,6 +11,10 @@ and of the modal's `sortDeviceOperationsByBufferDeallocation`
 (`src/model/OperationDetails.ts`), which orders the graph that walk reads; mirror a
 change there. It reads nodes as `captured_graph.parse_graph` gives them, with an
 older capture's `counter` already renamed to `id`, as the app's are by fetch time.
+
+`circular_buffer_allocations` ports `getCircularBufferAllocations`
+(`src/functions/allocationSizes.ts`), the allocation-size histogram's count, held to it
+by the `circularBufferAllocationsParity` golden. #2460
 """
 
 import math
@@ -694,6 +698,67 @@ def operation_circular_buffers(
     )
 
 
+def _graph_node_address(params: Dict) -> Optional[float]:
+    """`getGraphNodeAddress`: null or absent is none, which `Number` would read as 0."""
+    value = params.get("address", MISSING)
+    if isinstance(value, Missing) or value is None:
+        return None
+    address = js_number(value)
+    return address if math.isfinite(address) else None
+
+
+def _is_global_view(params: Dict) -> bool:
+    """`isGloballyAllocatedCircularBuffer`, `Number(flag) === 1`, which reads `true`,
+    `"1.0"` and `" 1"` as set, where `processMemoryAllocations`' check does not."""
+    return js_number(params.get("globally_allocated", MISSING)) == 1
+
+
+def circular_buffer_allocations(nodes: Sequence[object]) -> List[Tuple[float, float]]:
+    """`getCircularBufferAllocations` for one operation's graph: the `(address, size)`
+    of each circular buffer it counts, in graph order. #2460
+
+    A mesh records one node per device for a circular buffer; they fold to one, while a
+    repeat on one device is a second allocation, as Operation details counts them.
+    """
+    allocations: List[Tuple[float, float]] = []
+    slot_of = _slot_keys()
+    counted: Set[str] = set()
+    scope_id: object = None
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        node_type = node.get("node_type")
+        if node_type == _FUNCTION_START:
+            scope_id = _node_id(node)
+            continue
+        params = node.get("params")
+        if node_type != _ALLOCATE or not isinstance(params, dict):
+            continue
+        address = _graph_node_address(params)
+        size = js_number(params.get("size", MISSING))
+        if (
+            _is_global_view(params)
+            or address is None
+            or not (math.isfinite(size) and size >= 1)
+        ):
+            continue
+        identity = "|".join(
+            js_template(value)
+            for value in (
+                scope_id,
+                address,
+                size,
+                params.get("core_range_set", MISSING),
+            )
+        )
+        slot = slot_of(identity, _device_key(params.get("device_id", MISSING)))
+        if slot in counted:
+            continue
+        counted.add(slot)
+        allocations.append((address, size))
+    return allocations
+
+
 __all__ = [
     "CIRCULAR_BUFFERS_NOTE",
     "MAX_CORE_RANGE_SET_CHARS",
@@ -702,6 +767,7 @@ __all__ = [
     "Launch",
     "Snapshot",
     "Summary",
+    "circular_buffer_allocations",
     "cores_in_range",
     "fold_devices",
     "operation_circular_buffers",

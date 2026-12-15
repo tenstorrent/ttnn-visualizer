@@ -117,6 +117,7 @@ import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
     BUFFER_CHUNKS_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     CLUSTER_DESCRIPTION_QUERY_KEY,
     CLUSTER_TOPOLOGY_QUERY_KEY,
     DEVICES_QUERY_KEY,
@@ -164,6 +165,7 @@ import { formatFrameLabel, getOperationFileIdentifier } from '../functions/stack
 import { toAllocationFailureDetail, toDramFallback } from '../functions/failureResponses';
 import { AllocationFailureDetail, AllocationFailureResponseEntry } from '../model/AllocationFailure';
 import { DramFallback, DramFallbackResponseEntry } from '../model/DramFallback';
+import { CircularBufferAllocationResponseEntry } from '../model/AllocationSizes';
 import {
     getSourceFileAvailabilityReportKey,
     resetSourceFileAvailability,
@@ -840,6 +842,26 @@ export const useAllocationFailureDetails = (enabled: boolean) => {
         queryFn: () => fetchAllocationFailureDetails(getFolderReportId(activeProfilerReport)),
         queryKey: [ALLOCATION_FAILURES_QUERY_KEY, activeProfilerReport?.path],
         enabled: enabled && activeProfilerReport !== null,
+        ...getMemoryReportRetry(),
+        staleTime: Infinity,
+    });
+};
+
+const fetchCircularBufferAllocations = async (
+    reportId: string | null,
+): Promise<CircularBufferAllocationResponseEntry[]> =>
+    fetchMemoryReportData<CircularBufferAllocationResponseEntry[]>(Endpoints.CIRCULAR_BUFFER_ALLOCATIONS, reportId);
+
+/**
+ * @description Every circular buffer the allocation-size histogram counts in the active memory
+ * report. The server reads them from the captured graphs, so none is downloaded. #2460
+ */
+export const useCircularBufferAllocations = () => {
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    return useQuery<CircularBufferAllocationResponseEntry[], AxiosError>({
+        queryFn: () => fetchCircularBufferAllocations(getFolderReportId(activeProfilerReport)),
+        queryKey: [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, activeProfilerReport?.path],
+        enabled: activeProfilerReport !== null,
         ...getMemoryReportRetry(),
         staleTime: Infinity,
     });
