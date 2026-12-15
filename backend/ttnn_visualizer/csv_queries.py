@@ -3152,7 +3152,7 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
 
     Opened as the build opens it, so names read alike, and read in chunks.
     """
-    with Path(source.path).open() as csv_file:
+    with open_perf_csv(source.path, newline=None) as csv_file:
         _require_unchanged(source, csv_file)
         try:
             signposts = read_signposts(csv_file, tracing_mode, low_memory=True)

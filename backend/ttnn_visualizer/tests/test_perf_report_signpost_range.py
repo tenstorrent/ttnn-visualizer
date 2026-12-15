@@ -43,12 +43,17 @@ from ttnn_visualizer.perf_report_cache import (
     entry_key,
     performance_report_cache_directory,
 )
+from ttnn_visualizer.tests.hardware_counter_capture import CP1252_MISREADS
 from ttnn_visualizer.tests.smoke_capture import (
+    MARKED_STARTS,
+    SIGNPOST_END_POSITION,
+    SIGNPOST_START_POSITION,
     SIGNPOSTED_WINDOW_IDS,
     host_time_reversed_rows,
     signpost,
     signposted_rows,
     smoke_rows,
+    write_marked_copy,
     write_ops_perf,
     write_unterminated_ops_perf,
 )
@@ -974,3 +979,50 @@ class TestSignpostsRecord:
         record = self._record(tmp_path, [("signpost", name) for name in names])
 
         assert list(record["positions_by_name"]) == names
+
+    @pytest.fixture(params=["host", "cp1252"])
+    def each_locale(self, request):
+        """The host's locale, then cp1252's, where a read in the locale's encoding
+        loses the first column of a marked CSV."""
+        if request.param == "cp1252":
+            request.getfixturevalue("cp1252_locale")
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_reads_as_its_unmarked_copy(
+        self, tmp_path, start, each_locale
+    ):
+        """Read past as the build reads past it, so a range on a CSV re-saved as
+        Excel's "CSV UTF-8" is checked against its names. #2473"""
+        plain = write_ops_perf(tmp_path / "plain", signposted_rows())
+        marked = write_marked_copy(plain, tmp_path / "marked", start)
+
+        plain_record, marked_record = (
+            signposts_record(FileSource.at(path), tracing_mode=False)
+            for path in (plain, marked)
+        )
+
+        assert marked_record == plain_record
+        assert plain_record["positions_by_name"] == {
+            "PERF_START": [SIGNPOST_START_POSITION],
+            "PERF_END": [SIGNPOST_END_POSITION],
+        }
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_a_cp1252_locale_reads_its_names_as_utf_8(
+        self, tmp_path, text, cp1252_locale
+    ):
+        """Decoded as the build decodes it: in cp1252, a name holding `µ` would be
+        refused as unknown, and a CSV holding `”` answered as unreadable. #2473"""
+        rows = signposted_rows()
+        rows[SIGNPOST_START_POSITION]["OP CODE"] = f"PERF_START {text}"
+        path = write_ops_perf(tmp_path, rows)
+
+        record = signposts_record(FileSource.at(path), tracing_mode=False)
+
+        assert record == {
+            "positions_by_name": {
+                f"PERF_START {text}": [SIGNPOST_START_POSITION],
+                "PERF_END": [SIGNPOST_END_POSITION],
+            },
+            "sorted_by_host_time": True,
+        }
