@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     getAllocationFailureDetail,
     getAllocationFailureDiagnosis,
@@ -411,6 +411,91 @@ describe('parseAllocationFailure on crafted circular-buffer messages', () => {
             kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
         });
         expect(parseAllocationFailure(clash)).toEqual(first);
+    });
+});
+
+// A message of each kind as tt-metal writes it, each figure a `{}` field.
+const FIGURE_TEMPLATES: [AllocationFailureKind, string][] = [
+    [
+        AllocationFailureKind.BANK_OUT_OF_MEMORY,
+        'Out of Memory: Not enough space to allocate {} B L1 buffer across {} banks, where each bank needs to store {} B, but bank size is {} B (allocated: {} B, free: {} B, largest free block: {} B)',
+    ],
+    [
+        AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES,
+        'Out of Memory: Not enough space after considering dependencies to allocate {} B L1 across {} banks ({} B per bank), bank size is {} B (allocated: {} B, free: {} B, largest free block: {} B). After subtracting 1 dependency range(s) and 0 additional occupied range(s), {} B remained placeable across 2 window(s), largest {} B',
+    ],
+    [
+        AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+        'Out of Memory: Cannot allocate at an address below {}. Allocation at {}',
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        `${BEYOND_L1_HEAD}${CORE_RANGE} grow to {} B which is beyond max L1 size of {} B`,
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+        `${CLASH_HEAD}${CORE_RANGE}. L1 buffer allocated at {} and static circular buffer region ends at {}`,
+    ],
+];
+
+const FIGURE_CASES = FIGURE_TEMPLATES.flatMap(([kind, template]) =>
+    Array.from({ length: template.split('{}').length - 1 }, (_, index) => ({ kind, template, field: index + 1 })),
+);
+
+// The largest unsigned 64-bit integer, which the parse reads.
+const LARGEST_FIGURE = '18446744073709551615';
+
+// The template with the figure in its 1-based field and a 1 in every other.
+const getMessageWithFigure = (template: string, field: number, figure: string): string => {
+    let index = 0;
+
+    return template.replace(/\{\}/g, () => {
+        index += 1;
+
+        return index === field ? figure : '1';
+    });
+};
+
+// As the agent's copy reads them, where `int` refuses the longer one; the parity golden holds only real figures.
+describe('parseAllocationFailure on figures', () => {
+    it('has a template for every kind', () => {
+        expect(new Set(FIGURE_TEMPLATES.map(([kind]) => kind))).toEqual(new Set(Object.values(AllocationFailureKind)));
+    });
+
+    it.each(FIGURE_CASES)(
+        'reads the largest 64-bit figure as figure $field of a $kind',
+        ({ kind, template, field }) => {
+            const failure = parseAllocationFailure(
+                operationError(getMessageWithFigure(template, field, LARGEST_FIGURE)),
+            );
+
+            expect(failure?.kind).toBe(kind);
+            expect(Object.values(failure ?? {})).toContain(Number(LARGEST_FIGURE));
+        },
+    );
+
+    it.each(FIGURE_CASES)('reads a $kind whose figure $field is past 64 bits as no failure', ({ template, field }) => {
+        ['18446744073709551616', '9'.repeat(40_000)].forEach((figure) => {
+            expect(parseAllocationFailure(operationError(getMessageWithFigure(template, field, figure)))).toBeNull();
+        });
+    });
+
+    // A conversion costs more than the run's length, so a crafted message would read in more than linear time.
+    it('never converts a run of digits longer than the largest figure', () => {
+        const toBigInt = vi.spyOn(window, 'BigInt');
+
+        try {
+            FIGURE_CASES.forEach(({ template, field }) => {
+                parseAllocationFailure(operationError(getMessageWithFigure(template, field, '9'.repeat(40_000))));
+            });
+
+            expect(toBigInt).toHaveBeenCalled();
+            expect(Math.max(...toBigInt.mock.calls.map(([value]) => String(value).length))).toBeLessThanOrEqual(
+                LARGEST_FIGURE.length,
+            );
+        } finally {
+            toBigInt.mockRestore();
+        }
     });
 });
 

@@ -428,6 +428,25 @@ class TestErrors:
         assert error["allocation_failure"]["kind"] == kind
         assert listed["failure"] == error["allocation_failure"]
 
+    def test_a_figure_past_int_s_digit_limit_is_no_failure(self, tmp_path):
+        """`int` refuses a run past 4,300 digits, which no figure tt-metal writes
+        reaches, so the error is listed as one the parse does not know. #2195"""
+        message = (
+            f"{BEYOND_L1_HEAD}{CORE_RANGE} grow to {'9' * 40_000} B which is beyond "
+            "max L1 size of 1499136 B"
+        )
+        report = _report(
+            tmp_path,
+            operations=[(1, "ttnn.conv2d")],
+            errors=[(1, "ttnn.conv2d", "TT_THROW", message)],
+        )
+
+        (error,) = failures.errors(*report)["errors"]
+
+        assert error["attached"] is True
+        assert "allocation_failure" not in error
+        assert routes_answer(report, failures.report_allocation_failures) == []
+
     def test_a_long_core_range_is_cut_by_the_tool_and_listed_whole(self, tmp_path):
         """The tool cuts it like a message; the hosted route sends the app every core
         range a real message can hold whole. #2195"""

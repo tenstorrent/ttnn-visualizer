@@ -7,7 +7,8 @@ reach. #2195
 
 The golden holds the port to the app on messages tt-metal writes. These hold that a
 crafted message parses in linear time, and that the circular-buffer patterns, rewritten
-for it, find what the lazy regexes they replace found. One more holds the shared test
+for it, find what the lazy regexes they replace found, and that a figure no tt-metal
+writes, past 64 bits, makes a message no failure. One more holds the shared test
 messages to every circular-buffer kind the parse can return.
 """
 
@@ -92,6 +93,45 @@ _FRAGMENTS = [
 ]
 _SEED = 2195
 
+# A message of each kind as tt-metal writes it, each figure a field.
+_FIGURE_TEMPLATES = [
+    (
+        AllocationFailureKind.BANK_OUT_OF_MEMORY,
+        "Out of Memory: Not enough space to allocate {} B L1 buffer across {} banks, "
+        "where each bank needs to store {} B, but bank size is {} B (allocated: {} B, "
+        "free: {} B, largest free block: {} B)",
+    ),
+    (
+        AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES,
+        "Out of Memory: Not enough space after considering dependencies to allocate {} "
+        "B L1 across {} banks ({} B per bank), bank size is {} B (allocated: {} B, "
+        "free: {} B, largest free block: {} B). After subtracting 1 dependency "
+        "range(s) and 0 additional occupied range(s), {} B remained placeable across 2 "
+        "window(s), largest {} B",
+    ),
+    (
+        AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+        "Out of Memory: Cannot allocate at an address below {}. Allocation at {}",
+    ),
+    (
+        AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        f"{BEYOND_L1_HEAD}{CORE_RANGE} grow to {{}} B which is beyond max L1 size of "
+        "{} B",
+    ),
+    (
+        AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+        f"{CLASH_HEAD}{CORE_RANGE}. L1 buffer allocated at {{}} and static circular "
+        "buffer region ends at {}",
+    ),
+]
+_FIGURE_CASES = [
+    pytest.param(kind, template, field, id=f"{kind.value} figure {field + 1}")
+    for kind, template in _FIGURE_TEMPLATES
+    for field in range(template.count("{}"))
+]
+# The largest unsigned 64-bit integer, which the parse reads.
+_LARGEST_FIGURE = "18446744073709551615"
+
 
 def _as_the_lazy_patterns_read(message: str) -> Optional[Tuple[object, ...]]:
     """The kind and the groups the old patterns found, with the figures as numbers."""
@@ -107,6 +147,13 @@ def _kind_and_groups(message: str) -> Optional[Tuple[object, ...]]:
     """The parse's kind and its values, which follow the order of the patterns' groups."""
     failure = parse_allocation_failure(message)
     return None if failure is None else tuple(failure.values())
+
+
+def _with_figure(template: str, field: int, figure: str) -> str:
+    """*template* with *figure* in *field* and a 1 in every other."""
+    figures = ["1"] * template.count("{}")
+    figures[field] = figure
+    return template.format(*figures)
 
 
 def _crafted_messages(count: int) -> List[str]:
@@ -236,3 +283,33 @@ def test_the_shared_messages_build_every_circular_buffer_kind():
         for kind in AllocationFailureKind
         if kind.name.startswith("CIRCULAR_BUFFERS_")
     }
+
+
+class TestFigures:
+    @pytest.mark.parametrize(("kind", "template", "field"), _FIGURE_CASES)
+    def test_the_largest_64_bit_figure_is_read(self, kind, template, field):
+        failure = parse_allocation_failure(
+            _with_figure(template, field, _LARGEST_FIGURE)
+        )
+
+        assert failure is not None
+        assert failure["kind"] == kind.value
+        assert int(_LARGEST_FIGURE) in failure.values()
+
+    @pytest.mark.parametrize(("kind", "template", "field"), _FIGURE_CASES)
+    @pytest.mark.parametrize(
+        "figure",
+        [
+            pytest.param("18446744073709551616", id="one past 64 bits"),
+            pytest.param("9" * 40_000, id="past int's 4,300 digits"),
+        ],
+    )
+    def test_a_message_with_a_figure_past_64_bits_is_no_failure(
+        self, kind, template, field, figure
+    ):
+        """tt-metal writes none, and `int` refuses the longer one, so the message is
+        malformed, as the app reads it."""
+        assert parse_allocation_failure(_with_figure(template, field, figure)) is None
+
+    def test_the_templates_hold_every_kind(self):
+        assert {kind for kind, _ in _FIGURE_TEMPLATES} == set(AllocationFailureKind)

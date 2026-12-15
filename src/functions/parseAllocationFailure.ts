@@ -55,6 +55,11 @@ const CIRCULAR_BUFFERS_CLASH_PATTERN: CoreRangePattern = {
     tail: /\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)/,
 };
 
+// tt-metal writes each figure from an unsigned 64-bit integer, and the agent's copy reads no larger one. The length
+// is checked first, so a crafted run of digits is never converted.
+const MAX_FIGURE = 2n ** 64n - 1n;
+const MAX_FIGURE_DIGITS = MAX_FIGURE.toString().length;
+
 // What `.` does not match without the `s` flag. Global for `lastIndex`, which is set before each `exec`.
 const LINE_TERMINATOR = /[\n\r\u2028\u2029]/g;
 
@@ -86,6 +91,14 @@ const getCoreRangeMatch = (message: string, { head, tail }: CoreRangePattern): s
     return null;
 };
 
+/**
+ * Whether each digit run a pattern captured is a figure tt-metal can write; a message with any other is malformed.
+ *
+ * Mirrored as `_are_figures` in `backend/ttnn_visualizer/agent/allocation_failures.py`.
+ */
+const areFigures = (...values: (string | undefined)[]): boolean =>
+    values.every((value) => value === undefined || (value.length <= MAX_FIGURE_DIGITS && BigInt(value) <= MAX_FIGURE));
+
 const toNumber = (value: string | undefined): number | null => (value === undefined ? null : Number(value));
 
 /**
@@ -114,6 +127,10 @@ export const parseAllocationFailure = ({
     if (bankMatch) {
         const [, size, bufferType, numBanks, perBank, bankSize, allocated, free, largestFree] = bankMatch;
 
+        if (!areFigures(size, numBanks, perBank, bankSize, allocated, free, largestFree)) {
+            return null;
+        }
+
         return {
             ...operation,
             kind: AllocationFailureKind.BANK_OUT_OF_MEMORY,
@@ -136,6 +153,10 @@ export const parseAllocationFailure = ({
         const [, size, bufferType, numBanks, perBank, bankSize, allocated, free, largestFree, placeable, largest] =
             dependenciesMatch;
 
+        if (!areFigures(size, numBanks, perBank, bankSize, allocated, free, largestFree, placeable, largest)) {
+            return null;
+        }
+
         return {
             ...operation,
             kind: AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES,
@@ -157,6 +178,10 @@ export const parseAllocationFailure = ({
     if (limitMatch) {
         const [, addressLimit, allocatedAddress] = limitMatch;
 
+        if (!areFigures(addressLimit, allocatedAddress)) {
+            return null;
+        }
+
         return {
             ...operation,
             kind: AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
@@ -169,6 +194,10 @@ export const parseAllocationFailure = ({
 
     if (beyondMatch) {
         const [coreRange, regionEnd, maxL1] = beyondMatch;
+
+        if (!areFigures(regionEnd, maxL1)) {
+            return null;
+        }
 
         return {
             ...operation,
@@ -183,6 +212,10 @@ export const parseAllocationFailure = ({
 
     if (clashMatch) {
         const [coreRange, l1Address, regionEnd] = clashMatch;
+
+        if (!areFigures(l1Address, regionEnd)) {
+            return null;
+        }
 
         return {
             ...operation,
