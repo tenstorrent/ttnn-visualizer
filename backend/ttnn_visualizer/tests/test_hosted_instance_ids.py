@@ -8,12 +8,16 @@ Each new ID a hosted request names becomes a stored instance, so an ID the app c
 never have made is refused before anything is stored. Local installs take any ID.
 """
 
+import logging
 import uuid
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
+from socketio import packet
+from ttnn_visualizer import sockets
 from ttnn_visualizer.decorators import (
     INSTANCE_ID_MALFORMED,
     INVALID_HOSTED_INSTANCE_ID,
@@ -98,6 +102,14 @@ def _upload_files(route):
 def _written_files(app):
     root = Path(app.config["LOCAL_DATA_DIRECTORY"])
     return sorted(path for path in root.rglob("*") if path.is_file())
+
+
+@pytest.fixture
+def tab_clients():
+    """The module-global map of joined sockets, empty before and after the test."""
+    sockets.tab_clients.clear()
+    yield sockets.tab_clients
+    sockets.tab_clients.clear()
 
 
 def test_a_hosted_instance_id_may_be_up_to_64_characters():
@@ -208,13 +220,21 @@ def test_the_message_names_the_shape_an_id_must_have():
         (True, "tab-1", True),
         (True, "tab.1", False),
         (True, "a" * 65, False),
+        (True, "tab%0A1", False),
         (False, "tab.1", True),
     ],
-    ids=["hosted, made by the app", "hosted, a dot", "hosted, too long", "local"],
+    ids=[
+        "hosted, made by the app",
+        "hosted, a dot",
+        "hosted, too long",
+        "hosted, a newline",
+        "local",
+    ],
 )
 def test_a_socket_joins_only_with_an_id_the_app_could_make(
-    app, server_mode, instance_id, connected
+    app, tab_clients, caplog, server_mode, instance_id, connected
 ):
+    caplog.set_level(logging.DEBUG)
     app.config["SERVER_MODE"] = server_mode
     sio = socketio.test_client(
         app,
@@ -223,6 +243,34 @@ def test_a_socket_joins_only_with_an_id_the_app_could_make(
     )
     try:
         assert sio.is_connected("/") is connected
+        received = unquote(instance_id)
+        assert (received in tab_clients) is connected
+        if not connected:
+            assert not [r for r in caplog.records if received in r.getMessage()]
     finally:
         if sio.is_connected("/"):
             sio.disconnect()
+
+
+@pytest.mark.parametrize(
+    "server_mode, query_string",
+    [(True, "instanceId=tab.1"), (True, ""), (False, "")],
+    ids=["hosted, a malformed ID", "hosted, no ID", "local, no ID"],
+)
+def test_a_refused_socket_is_never_told_it_connected(
+    app, monkeypatch, server_mode, query_string
+):
+    app.config["SERVER_MODE"] = server_mode
+    # The test client connects as it is made, so the handshake under test is a second one.
+    sio = socketio.test_client(app, flask_test_client=app.test_client())
+    replies = []
+    send_packet = socketio.server._send_packet
+
+    def _record(eio_sid, pkt):
+        replies.append(pkt.packet_type)
+        send_packet(eio_sid, pkt)
+
+    monkeypatch.setattr(socketio.server, "_send_packet", _record)
+    sio.connect(query_string=query_string)
+
+    assert replies == [packet.CONNECT_ERROR]

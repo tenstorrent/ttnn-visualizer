@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Any
 
 from flask import current_app
-from flask_socketio import disconnect, join_room, leave_room
+from flask_socketio import join_room, leave_room
 from ttnn_visualizer.utils import SerializeableDataclass, is_valid_hosted_instance_id
 
 logger = logging.getLogger(__name__)
@@ -181,18 +181,17 @@ def register_handlers(socketio_instance):
 
         sid = getattr(request, "sid", "")
 
+        # False refuses the handshake; after disconnect(), Socket.IO still acknowledges it.
         instance_id = request.args.get("instanceId")
         if not instance_id:
-            logger.warning("No instanceId provided, disconnecting client.")
-            disconnect()
-            return
+            logger.warning("No instanceId provided, refusing the connection.")
+            return False
         # Checked before it is logged: a hosted caller chooses it.
         if current_app.config["SERVER_MODE"] and not is_valid_hosted_instance_id(
             instance_id
         ):
-            logger.warning("Malformed instanceId provided, disconnecting client.")
-            disconnect()
-            return
+            logger.warning("Malformed instanceId provided, refusing the connection.")
+            return False
 
         logger.info(f"Received instanceId: {instance_id}, socket ID: {sid}")
         join_room(instance_id)  # Join the room identified by the instanceId
