@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 import zlib
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional, Tuple
 
@@ -122,9 +123,14 @@ MAX_LOGGED_CHILD_STDERR_BYTES = 4_000
 # still be running.
 WORKSPACE_DIRECTORY_NAME = "builds"
 
+# CSVs whose signposts this worker's build children read and handed on, so a range on
+# one the worker never parses itself is checked before building. #2620
+MAX_KEPT_CHILD_SIGNPOSTS = 64
+
 _RESULT_FILE_NAME = "result.json"
 _FRAME_FILE_NAME = "report.json.zst"
 _STDERR_FILE_NAME = "stderr.log"
+_SIGNPOSTS_FILE_NAME = "signposts.json"
 
 # A build's JSON, and whether it is healthy enough to store.
 InlineBuild = Callable[[], Tuple[bytes, bool]]
@@ -198,6 +204,45 @@ class _PrebuildYielded(Exception):
 
 _flights_by_key: Dict[str, _Flight] = {}
 _flights_lock = threading.Lock()
+
+_child_signposts: "OrderedDict[Tuple[FileSource, bool], Any]" = OrderedDict()
+_child_signposts_lock = threading.Lock()
+
+
+def builds_inline(source: FileSource) -> bool:
+    """Whether a report of `source` builds in the worker rather than in a child: the
+    only CSVs the worker parses itself."""
+    return source.size < MAX_INLINE_REPORT_CSV_BYTES
+
+
+def child_signposts(source: FileSource, tracing_mode: bool) -> Any:
+    """What a build child of this worker read of `source`'s signposts in
+    `tracing_mode`, as `csv_queries.signposts_record` gives them, or None. #2620"""
+    key = (source, tracing_mode)
+    with _child_signposts_lock:
+        record = _child_signposts.get(key)
+        if record is not None:
+            _child_signposts.move_to_end(key)
+        return record
+
+
+def clear_child_signposts() -> None:
+    with _child_signposts_lock:
+        _child_signposts.clear()
+
+
+def _keep_child_signposts(source: FileSource, workspace: Path) -> None:
+    try:
+        handed_on = orjson.loads((workspace / _SIGNPOSTS_FILE_NAME).read_bytes())
+        key = (source, bool(handed_on["tracing_mode"]))
+        record = handed_on["record"]
+    except (OSError, orjson.JSONDecodeError, KeyError, TypeError):
+        return
+    with _child_signposts_lock:
+        _child_signposts[key] = record
+        _child_signposts.move_to_end(key)
+        while len(_child_signposts) > MAX_KEPT_CHILD_SIGNPOSTS:
+            _child_signposts.popitem(last=False)
 
 
 @functools.lru_cache(maxsize=None)
@@ -299,7 +344,7 @@ def start_prebuild(
     the loop unasked. Returns whether one was started. A failure is logged, never
     raised: the request that wanted it will build it again and report the error.
     """
-    if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+    if builds_inline(source):
         return False
 
     def _prebuild() -> None:
@@ -322,7 +367,7 @@ def _build_once_across_workers(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
-    if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+    if builds_inline(source):
         with _cross_worker_lock(directory, key):
             # Another worker may have stored it while this one waited for the lock.
             frame = read_entry(directory, key)
@@ -640,6 +685,7 @@ def _child_report(
             "Performance report build of %s warned: %s", source.path, stderr_tail
         )
 
+    _keep_child_signposts(source, workspace)
     result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
     outcome = result["outcome"]
     if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
@@ -758,7 +804,11 @@ def _exit_when_cancelled(workspace: Path, finished: threading.Event) -> None:
 
 def _build(args: argparse.Namespace) -> int:
     # Here, not at the top: `csv_queries` imports this module.
-    from ttnn_visualizer.csv_queries import build_report_json, report_options
+    from ttnn_visualizer.csv_queries import (
+        build_report_json,
+        report_options,
+        signposts_record,
+    )
 
     source = FileSource(**orjson.loads(args.source))
     options = report_options(orjson.loads(args.options))
@@ -769,6 +819,14 @@ def _build(args: argparse.Namespace) -> int:
         result = {"outcome": _Outcome.OTHER_CODE}
         (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
         return 0
+    try:
+        handed_on = {
+            "tracing_mode": options.tracing_mode,
+            "record": signposts_record(source, options.tracing_mode),
+        }
+        (args.workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(handed_on))
+    except (DataFormatError, OSError):
+        pass  # Changed or gone: the build raises why, and the worker goes without.
     try:
         report_json, healthy = build_report_json(source, options)
     except InvalidSignpostRange as error:

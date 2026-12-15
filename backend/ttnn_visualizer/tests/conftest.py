@@ -17,8 +17,7 @@ from ttnn_visualizer import event_logging, usage_collection
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
-    clear_signpost_reads,
-    clear_sum_profiling_cache,
+    clear_csv_read_caches,
 )
 from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
@@ -84,20 +83,12 @@ def captured_report_kwargs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _clear_sum_profiling_cache():
-    """Whether a CSV ran with sum profiling is cached per process, so it would
-    outlive its test."""
-    clear_sum_profiling_cache()
+def csv_read_caches_cleared():
+    """What a CSV holds is cached per process, so it would outlive its test: whether
+    it ran with sum profiling, and the signposts a report range is checked against."""
+    clear_csv_read_caches()
     yield
-    clear_sum_profiling_cache()
-
-
-@pytest.fixture(autouse=True)
-def _clear_signpost_reads():
-    """A CSV's signposts are cached per process too, for the report route's checks."""
-    clear_signpost_reads()
-    yield
-    clear_signpost_reads()
+    clear_csv_read_caches()
 
 
 @pytest.fixture(autouse=True)

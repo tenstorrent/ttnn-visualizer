@@ -20,14 +20,21 @@ import pytest
 from tt_perf_report import perf_report
 from ttnn_visualizer import csv_queries
 from ttnn_visualizer.csv_queries import (
+    IGNORED_SIGNPOST_RANGE,
+    MAX_CACHED_SIGNPOST_READS,
+    MAX_CHECKED_SIGNPOST_NAME_CHARS,
+    MAX_CHECKED_SIGNPOST_NAMES,
     MAX_LISTED_SIGNPOST_CHARS,
     MAX_LISTED_SIGNPOSTS,
+    OpsPerformanceReportQueries,
     check_signpost_range,
     resolve_signposts,
     signpost_range_ignored,
+    signposts_record,
 )
-from ttnn_visualizer.exceptions import InvalidSignpostRange
+from ttnn_visualizer.exceptions import InvalidSignpostRange, PerformanceSourceChanged
 from ttnn_visualizer.extensions import db
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import (
     ENTRY_SUFFIX,
@@ -374,9 +381,25 @@ class TestSignpostListing:
 
 
 def _write_capture(app, tmp_path, rows, instance_id) -> str:
-    performance_path = tmp_path / instance_id
-    write_ops_perf(performance_path, rows)
+    write_ops_perf(tmp_path / instance_id, rows)
+    return _mounted(app, tmp_path / instance_id, instance_id)
 
+
+def _write_unreadable_capture(app, tmp_path, instance_id) -> str:
+    """A capture cut off inside a quoted cell, which the signpost read can't parse.
+
+    A merely ragged row would not do: the read keeps a few columns and tolerates an
+    extra field, so the 422 would come from tt-perf-report instead.
+    """
+    performance_path = tmp_path / instance_id
+    performance_path.mkdir()
+    (performance_path / "ops_perf_results.csv").write_text(
+        'OP TYPE,OP CODE\nsignpost,"A\n'
+    )
+    return _mounted(app, performance_path, instance_id)
+
+
+def _mounted(app, performance_path, instance_id) -> str:
     with app.app_context():
         db.session.add(
             InstanceTable(
@@ -521,31 +544,15 @@ class TestReportRoute:
     def test_a_capture_the_signpost_read_cannot_parse_is_unprocessable(
         self, app, client, tmp_path, signposts
     ):
-        """A CSV pandas cannot tokenise is the caller's data: a 422, not a 500.
-
-        An unterminated quote fails the signpost read itself. A merely ragged row
-        would not: the read keeps three columns and tolerates the extra field, so the
-        422 would come from tt-perf-report and this would pass without the handling.
-        """
-        performance_path = tmp_path / "unterminated"
-        performance_path.mkdir()
-        (performance_path / "ops_perf_results.csv").write_text(
-            'OP TYPE,OP CODE\nsignpost,"A\n'
+        """A CSV pandas cannot tokenise is the caller's data: a 422, not a 500."""
+        instance_id = _write_unreadable_capture(
+            app, tmp_path, "pytest-signpost-unterminated"
         )
-        with app.app_context():
-            db.session.add(
-                InstanceTable(
-                    instance_id="pytest-signpost-unterminated",
-                    active_report={},
-                    performance_path=str(performance_path),
-                )
-            )
-            db.session.commit()
 
         with mock.patch(
             "ttnn_visualizer.csv_queries.perf_report.generate_perf_report"
         ) as generate:
-            response = self._get(client, "pytest-signpost-unterminated", **signposts)
+            response = self._get(client, instance_id, **signposts)
 
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
         assert "could not read the report's signposts" in response.get_json()["error"]
@@ -706,3 +713,222 @@ class TestReportRoute:
         assert before.get_json()["signpost_range_ignored"] is True
         assert after.status_code == HTTPStatus.OK
         assert after.get_json()["signpost_range_ignored"] is False
+
+    def test_a_capture_that_cannot_be_read_is_read_once(self, app, client, tmp_path):
+        """Its failure is kept as its signposts would be, so a range costs no read."""
+        instance_id = _write_unreadable_capture(app, tmp_path, "pytest-signpost-bad")
+
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.read_signposts",
+            wraps=csv_queries.read_signposts,
+        ) as read:
+            responses = [
+                self._get(client, instance_id, start_signpost=name)
+                for name in ("A", "B")
+            ]
+
+        assert [response.status_code for response in responses] == [
+            HTTPStatus.UNPROCESSABLE_ENTITY
+        ] * 2
+        assert read.call_count == 1
+
+    def test_a_valid_range_and_an_unknown_name_share_one_read(
+        self, client, signposted_instance
+    ):
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.read_signposts",
+            wraps=csv_queries.read_signposts,
+        ) as read:
+            honoured = self._get(
+                client,
+                signposted_instance,
+                start_signpost="PERF_START",
+                end_signpost="PERF_END",
+            )
+            refused = self._get(client, signposted_instance, start_signpost="PERF_ED")
+
+        assert honoured.status_code == HTTPStatus.OK
+        assert refused.status_code == HTTPStatus.BAD_REQUEST
+        # The second is the build's own read, of the file it opened.
+        assert [call.kwargs.get("low_memory") for call in read.call_args_list] == [
+            True,
+            None,
+        ]
+
+    def test_an_unknown_name_is_refused_whatever_copy_the_client_holds(
+        self, client, signposted_instance
+    ):
+        whole = self._get(client, signposted_instance)
+
+        response = client.get(
+            REPORT_ENDPOINT,
+            query_string={
+                "instanceId": signposted_instance,
+                "hide_host_ops": "false",
+                "start_signpost": "PERF_STRAT",
+            },
+            headers={"If-None-Match": whole.headers["ETag"]},
+        )
+
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+
+    def test_a_check_evicted_from_the_cache_costs_one_read_not_a_build(
+        self, client, tmp_path, signposted_instance
+    ):
+        """What a copy's revalidation costs once enough other CSVs have been checked."""
+        signposts = {"start_signpost": "PERF_START", "end_signpost": "PERF_END"}
+        first = self._get(client, signposted_instance, **signposts)
+        for index in range(MAX_CACHED_SIGNPOST_READS):
+            other = write_ops_perf(tmp_path / f"other-{index}", smoke_rows())
+            OpsPerformanceReportQueries._range_checked_options(
+                FileSource.at(other), start_signpost="x"
+            )
+
+        with (
+            mock.patch(
+                "ttnn_visualizer.csv_queries.read_signposts",
+                wraps=csv_queries.read_signposts,
+            ) as read,
+            mock.patch("ttnn_visualizer.csv_queries.report_frame") as report_frame,
+        ):
+            response = client.get(
+                REPORT_ENDPOINT,
+                query_string={
+                    "instanceId": signposted_instance,
+                    "hide_host_ops": "false",
+                    **signposts,
+                },
+                headers={"If-None-Match": first.headers["ETag"]},
+            )
+
+        assert response.status_code == HTTPStatus.NOT_MODIFIED
+        assert read.call_count == 1
+        report_frame.assert_not_called()
+
+    def test_a_csv_too_many_names_to_keep_leaves_its_range_to_the_build(
+        self, app, client, tmp_path
+    ):
+        """No refusal of its own, so a capture with more names is answered as before."""
+        rows = smoke_rows()
+        named = [
+            signpost(f"S{index}", rows[0])
+            for index in range(MAX_CHECKED_SIGNPOST_NAMES + 1)
+        ]
+        instance_id = _write_capture(
+            app, tmp_path, named + rows, "pytest-signpost-many"
+        )
+
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.report_frame",
+            wraps=csv_queries.report_frame,
+        ) as report_frame:
+            response = self._get(client, instance_id, start_signpost="NO_SUCH")
+
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert "no signpost named 'NO_SUCH'" in response.get_json()["error"]
+        report_frame.assert_called_once()
+
+
+class TestRangeCheckedOptions:
+    """What a report is keyed and built with, for a range on a CSV the worker reads."""
+
+    def test_a_range_the_csv_honours_keeps_the_callers_names(self, tmp_path):
+        source = FileSource.at(write_ops_perf(tmp_path, signposted_rows()))
+
+        options = OpsPerformanceReportQueries._range_checked_options(
+            source, start_signpost="PERF_START", end_signpost="PERF_END"
+        )
+
+        assert (options.start_signpost, options.end_signpost) == (
+            "PERF_START",
+            "PERF_END",
+        )
+
+    def test_any_range_on_a_csv_without_signposts_is_the_stand_in(self, tmp_path):
+        source = FileSource.at(write_ops_perf(tmp_path, smoke_rows()))
+
+        options = OpsPerformanceReportQueries._range_checked_options(
+            source, start_signpost="x0", end_signpost="y0"
+        )
+
+        assert (options.start_signpost, options.end_signpost) == IGNORED_SIGNPOST_RANGE
+
+    def test_a_csv_rewritten_before_its_read_is_refused_and_not_kept(self, tmp_path):
+        """Not even parsed: its names would be kept under the file's old identity."""
+        path = write_ops_perf(tmp_path, signposted_rows())
+        before = FileSource.at(path)
+        write_ops_perf(tmp_path, smoke_rows())
+
+        with (
+            mock.patch("ttnn_visualizer.csv_queries.read_signposts") as read,
+            pytest.raises(PerformanceSourceChanged),
+        ):
+            OpsPerformanceReportQueries._range_checked_options(
+                before, start_signpost="PERF_START"
+            )
+
+        read.assert_not_called()
+        assert csv_queries._read_signposts_once.cache_info().currsize == 0
+
+    def test_a_csv_rewritten_during_its_read_is_refused_and_not_kept(self, tmp_path):
+        """In place, as `write_ops_perf` rewrites it: the names may mix two captures."""
+        path = write_ops_perf(tmp_path, signposted_rows())
+        source = FileSource.at(path)
+        read_signposts = csv_queries.read_signposts
+
+        def _rewritten_mid_read(*args, **kwargs):
+            signposts = read_signposts(*args, **kwargs)
+            write_ops_perf(tmp_path, smoke_rows())
+            return signposts
+
+        with mock.patch(
+            "ttnn_visualizer.csv_queries.read_signposts", _rewritten_mid_read
+        ):
+            with pytest.raises(PerformanceSourceChanged):
+                OpsPerformanceReportQueries._range_checked_options(
+                    source, start_signpost="PERF_START"
+                )
+
+        assert csv_queries._read_signposts_once.cache_info().currsize == 0
+
+
+class TestSignpostsRecord:
+    """What a range is checked against, kept per CSV: bounded whatever the CSV holds."""
+
+    def _record(self, tmp_path, rows):
+        path = tmp_path / "ops_perf_results.csv"
+        path.write_text(_raw_csv(rows))
+        return signposts_record(FileSource.at(path), tracing_mode=False)
+
+    def test_each_name_keeps_its_first_two_positions(self, tmp_path):
+        """All a range needs: a name's second is the end when it names both bounds."""
+        record = self._record(tmp_path, REPEATED + [("signpost", "A")])
+
+        assert record == {
+            "positions_by_name": {"A": [0, 4], "B": [2, 6]},
+            "sorted_by_host_time": False,
+        }
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            [f"S{index}" for index in range(MAX_CHECKED_SIGNPOST_NAMES + 1)],
+            [
+                "S" * (MAX_CHECKED_SIGNPOST_NAME_CHARS // 2 + 1),
+                "T" * (MAX_CHECKED_SIGNPOST_NAME_CHARS // 2),
+            ],
+        ],
+        ids=["too many names", "too many characters"],
+    )
+    def test_a_csv_past_either_limit_keeps_nothing_to_check(self, tmp_path, names):
+        record = self._record(tmp_path, [("signpost", name) for name in names])
+
+        assert record == {}
+
+    def test_a_csv_at_both_limits_is_kept(self, tmp_path):
+        names = [f"S{index}" for index in range(MAX_CHECKED_SIGNPOST_NAMES)]
+        names[0] += "x" * (MAX_CHECKED_SIGNPOST_NAME_CHARS - sum(map(len, names)))
+
+        record = self._record(tmp_path, [("signpost", name) for name in names])
+
+        assert list(record["positions_by_name"]) == names
