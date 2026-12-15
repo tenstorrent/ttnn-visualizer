@@ -81,9 +81,9 @@ from ttnn_visualizer.serializers import (
 
 # A message carries tt-metal's header and backtrace; the part a diagnosis reads is first.
 MAX_ERROR_TEXT_CHARS = 1000
-# The failure patterns are unanchored and lazy, so a crafted message costs the square of
-# its length; the longest real one across 141 local captures is 14,248 characters.
-MAX_PARSED_MESSAGE_CHARS = 32_768
+# The allocation-failures route sends a core range whole up to here, past any real
+# message (14,248 characters at most across 141 captures); a crafted one is cut.
+MAX_LISTED_CORE_RANGE_CHARS = 32_768
 # A crash leaves one or two launches open; a graph left with every scope open names all.
 MAX_FAILED_DEVICE_OPERATIONS = 20
 # The peak's largest residents; the rest are counted.
@@ -279,23 +279,22 @@ def _readable_graph_for(
         ) from None
 
 
-def _allocation_failure(message: Optional[str]) -> Optional[Dict[str, object]]:
-    """`parse_allocation_failure` on the part of a message a real failure fits in."""
-    return allocation_failures.parse_allocation_failure(
-        message[:MAX_PARSED_MESSAGE_CHARS] if isinstance(message, str) else message
-    )
-
-
-def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
-    failure = _allocation_failure(message)
-    if failure is None:
-        return {}
+def _shown_failure(failure: Dict[str, object], limit: int) -> Dict[str, object]:
+    """`failure` with its core range cut at `limit` like a message, as a crafted one can
+    be as long as its message."""
     shown = dict(failure)
     core_range = failure.get("core_range")
     if isinstance(core_range, str):
-        shown.update(cut_text("core_range", core_range, MAX_ERROR_TEXT_CHARS))
+        shown.update(cut_text("core_range", core_range, limit))
+    return shown
+
+
+def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
+    failure = allocation_failures.parse_allocation_failure(message)
+    if failure is None:
+        return {}
     return {
-        "allocation_failure": shown,
+        "allocation_failure": _shown_failure(failure, MAX_ERROR_TEXT_CHARS),
         "diagnosis": allocation_failures.diagnose(failure),
     }
 
@@ -488,7 +487,9 @@ def _attached_failures(
     failures: List[Tuple[Operation, Dict]] = []
     for operation in operations:
         error = attached.get(error_key(operation))
-        failure = _allocation_failure(error.error_message if error else None)
+        failure = allocation_failures.parse_allocation_failure(
+            error.error_message if error else None
+        )
         if failure is not None:
             failures.append((operation, failure))
     return failures
@@ -503,6 +504,12 @@ def _failure_by_operation_id(
     }
 
 
+def listed_failure(failure: Dict[str, object]) -> Dict[str, object]:
+    """`failure` as `report_allocation_failures` lists it; the parity golden builds its
+    listed failures through it too, so a change here changes the golden."""
+    return _shown_failure(failure, MAX_LISTED_CORE_RANGE_CHARS)
+
+
 def report_allocation_failures(
     queries: DatabaseQueries, scope: RankScope
 ) -> List[Dict[str, object]]:
@@ -512,8 +519,8 @@ def report_allocation_failures(
     Uncapped, unlike `errors`: `GET /api/allocation-failures` serves it to the app,
     whose `getAllocationFailureDetail` it restates. Only failed operations' graphs are
     read, behind the `ensure_graph_readable` guard; an unreadable one names no failed
-    device operation, as `errors` reads it. A message is parsed only as far as
-    `MAX_PARSED_MESSAGE_CHARS`, where the app parses it whole.
+    device operation, as `errors` reads it. A core range is cut only past
+    `MAX_LISTED_CORE_RANGE_CHARS`, where `errors` cuts one past `MAX_ERROR_TEXT_CHARS`.
     """
     failures = _attached_failures(queries, scope, _operations(queries, scope))
     if not failures:
@@ -533,7 +540,7 @@ def report_allocation_failures(
             {
                 "operation_id": operation.operation_id,
                 "operation_name": operation.name,
-                "failure": failure,
+                "failure": listed_failure(failure),
                 "failed_device_operations": failed_device_operation_names(
                     _graph_for(graphs, operation)
                 ),
@@ -1358,10 +1365,10 @@ __all__ = [
     "MAX_CALL_SITE_TEXT_CHARS",
     "MAX_ERROR_TEXT_CHARS",
     "MAX_FAILED_DEVICE_OPERATIONS",
+    "MAX_LISTED_CORE_RANGE_CHARS",
     "MAX_LISTED_HOLDS",
     "MAX_LISTED_LAST_USES",
     "MAX_LISTED_PRODUCERS",
-    "MAX_PARSED_MESSAGE_CHARS",
     "MAX_PEAK_CONTRIBUTORS",
     "MAX_REPEAT_OPERATION_IDS",
     "STACK_TRACE_IDS_PER_READ",
@@ -1374,6 +1381,7 @@ __all__ = [
     "errors",
     "l1_peak",
     "late_deallocations",
+    "listed_failure",
     "operation_failure_fields",
     "read_call_sites",
     "report_allocation_failures",

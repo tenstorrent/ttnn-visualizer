@@ -59,7 +59,20 @@ ssh -L 8000:localhost:8000 <remote-machine>
 then open [http://localhost:8000](http://localhost:8000) locally. Without `--server` the
 visualizer runs in local mode, which serves that machine's files without authentication, so
 it only ever listens on the machine's loopback interface: a `--host` or `HOST` naming any
-other address is replaced with `localhost`, and a warning says so. When working directly
+other address is replaced with `localhost`, and a warning says so. A local-mode server started
+some other way, such as `gunicorn` or `flask run` on a wider address, still listens there, but
+the app answers 403 to every request whose connection does not come from a loopback address.
+A request relayed by something on the machine itself, such as the SSH tunnel above or a local
+reverse proxy, arrives from loopback and is served, unless the server rewrites the client
+address (`REMOTE_ADDR`) from a header, as uvicorn does by default for a proxy on `127.0.0.1`
+(`FORWARDED_ALLOW_IPS`); the request is then judged by the client the header names. A relay
+on the machine that accepts connections from other machines passes their requests on the same
+way, so they are served too: a service-mesh sidecar such as Istio's Envoy,
+`kubectl port-forward --address 0.0.0.0`, a tunnel such as ngrok or cloudflared, or a VS Code
+port forwarded with public visibility. Run the visualizer with `--server` behind any of these.
+A proxy that reaches the server over a unix socket instead (`gunicorn -b unix:/path`) gets a
+403 on every request, because a unix socket reports no IP address
+([#2678](https://github.com/tenstorrent/ttnn-visualizer/issues/2678)). When working directly
 with the TT-Metal home directory, the remote sync and upload features are disabled, and you
 can see the reports generated on that machine only.
 
