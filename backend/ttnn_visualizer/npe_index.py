@@ -210,6 +210,14 @@ def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
 _TEMPORARY_SUFFIX = ".tmp"
 _LOCK_SUFFIX = ".lock"
 
+# A build's temporary file as `_build_index`'s `mkstemp` names it: the index's name, a
+# random part without dots, the suffix. The index is the longest name that fits, so
+# another index whose name starts with this one's keeps its own temporary files, as
+# with uploads `a.json` and `a.json.npeidx.sqlite.b.json` side by side.
+_TEMPORARY_NAME = re.compile(
+    rf"(?P<index>.*{re.escape(INDEX_SUFFIX)})\.[^.]+{re.escape(_TEMPORARY_SUFFIX)}"
+)
+
 # An index used this recently is never evicted: it may have just been built, for a
 # request about to take its read lock. Also how stale its mtime may grow before a read
 # refreshes it, so a burst of seeks doesn't write its inode on each one.
@@ -227,9 +235,14 @@ def _index_name_of(name: str) -> Optional[str]:
         return name
     if name.endswith(f"{INDEX_SUFFIX}{_LOCK_SUFFIX}"):
         return name[: -len(_LOCK_SUFFIX)]
-    if name.endswith(_TEMPORARY_SUFFIX) and f"{INDEX_SUFFIX}." in name:
-        return name[: name.index(INDEX_SUFFIX) + len(INDEX_SUFFIX)]
-    return None
+    return _temporary_index_name(name)
+
+
+def _temporary_index_name(name: str) -> Optional[str]:
+    """The name of the index whose build's temporary file this is, None for any
+    other file."""
+    found = _TEMPORARY_NAME.fullmatch(name)
+    return found["index"] if found else None
 
 
 class _IndexFiles(NamedTuple):
@@ -370,9 +383,13 @@ def _unlink_index_files(
 
 def _temporary_files(db_path: Path) -> List[Path]:
     """The temporary files of the index's builds, as `_build_index` names them."""
-    return list(
-        db_path.parent.glob(f"{glob.escape(db_path.name)}.*{_TEMPORARY_SUFFIX}")
-    )
+    return [
+        path
+        for path in db_path.parent.glob(
+            f"{glob.escape(db_path.name)}.*{_TEMPORARY_SUFFIX}"
+        )
+        if _temporary_index_name(path.name) == db_path.name
+    ]
 
 
 def _remove_temporary_files(db_path: Path) -> None:

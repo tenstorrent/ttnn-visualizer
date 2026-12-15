@@ -10,6 +10,7 @@ busy timesteps, and the single-flight build lock under concurrency. Also the
 readers `noc_congestion` uses, which must never write beside the trace (#2156).
 """
 
+import functools
 import json
 import logging
 import os
@@ -792,6 +793,11 @@ def test_eviction_of_a_missing_folder_does_nothing(tmp_path):
         ("ab.npeidx.sqlite", "ab.npeidx.sqlite"),
         ("ab.npeidx.sqlite.lock", "ab.npeidx.sqlite"),
         ("ab.npeidx.sqlite.k3j2.tmp", "ab.npeidx.sqlite"),
+        (
+            "ab.npeidx.sqlite.cd.npeidx.sqlite.k3j2.tmp",
+            "ab.npeidx.sqlite.cd.npeidx.sqlite",
+        ),
+        ("ab.npeidx.sqlite.k3.j2.tmp", None),
         ("ab.tmp", None),
         ("ab.lock", None),
         ("notes.txt", None),
@@ -1004,6 +1010,54 @@ def test_a_rebuild_beside_a_trace_named_with_glob_characters_keeps_its_neighbour
     assert read_summary(ensure_index(str(npe_path)))["n_timesteps"] == 7
     assert not killed.exists()
     assert neighbours.exists()
+
+
+def test_a_rebuild_keeps_the_temporary_file_of_an_index_named_after_its_own(tmp_path):
+    """An upload may be named after another's index, so its index's name starts with
+    that index's: `a.json.npeidx.sqlite.b.json` beside `a.json`."""
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object(n_timesteps=3), "a.json"))
+    ensure_index(str(npe_path))
+    longer = f"a.json{npe_index.INDEX_SUFFIX}.b.json{npe_index.INDEX_SUFFIX}"
+    building = tmp_path / f"{longer}.k3j2.tmp"
+    building.write_bytes(b"half an index")
+    npe_path.write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+
+    assert read_summary(ensure_index(str(npe_path)))["n_timesteps"] == 7
+    assert building.exists()
+
+
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "without-flock"])
+def test_a_build_waiter_keeps_the_temporary_file_of_the_build_it_waits_on(
+    tmp_path, monkeypatch, flock
+):
+    """Leftovers are removed only under the guard, never while another build of the
+    index is writing its temporary file."""
+    _flock_or_not(monkeypatch, flock)
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object(n_timesteps=3)))
+    cached = tmp_path / "cache" / f"trace{npe_index.INDEX_SUFFIX}"
+    cached.parent.mkdir()
+    building = cached.parent / f"{cached.name}.k3j2.tmp"
+    building.write_bytes(b"half an index")
+    if flock:
+        fd = _held_fd(npe_index._take_lock(cached, npe_index.fcntl.LOCK_EX, False))
+        release: Callable[[], None] = functools.partial(os.close, fd)
+    else:
+        npe_index._BUILD_LOCK.acquire()
+        release = npe_index._BUILD_LOCK.release
+    waiter = threading.Thread(target=ensure_index, args=(str(npe_path), cached))
+    try:
+        waiter.start()
+        time.sleep(0.2)
+        assert waiter.is_alive()
+        assert building.exists()
+    finally:
+        release()
+        waiter.join(timeout=5)
+
+    assert not waiter.is_alive()
+    # The build it waited on never finished, so it built the index and swept the file.
+    assert read_summary(cached)["n_timesteps"] == 3
+    assert not building.exists()
 
 
 def test_held_index_builds_a_missing_index_and_holds_it(tmp_path):
