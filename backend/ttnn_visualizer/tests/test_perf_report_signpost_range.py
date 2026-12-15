@@ -28,6 +28,7 @@ from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOSTS,
     OpsPerformanceReportQueries,
     check_signpost_range,
+    ignored_range_key,
     range_checked_against,
     resolve_signposts,
     signpost_range_ignored,
@@ -39,10 +40,12 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import (
     ENTRY_SUFFIX,
+    entry_key,
     performance_report_cache_directory,
 )
 from ttnn_visualizer.tests.smoke_capture import (
     SIGNPOSTED_WINDOW_IDS,
+    host_time_reversed_rows,
     signpost,
     signposted_rows,
     smoke_rows,
@@ -441,17 +444,10 @@ def signposted_instance(app, tmp_path):
 
 @pytest.fixture
 def host_time_reversed_instance(app, tmp_path):
-    """The smoke capture with PERF_START twice, its later row the earlier by host time.
-
-    Positions: PERF_START at 4, PERF_END at 13, PERF_START again at 15. Sorted by
-    host time the start is position 15, after the end; in file order it is 4.
-    """
-    rows = smoke_rows()
-    host_starts = [int(row["HOST START TS"]) for row in rows]
-    rows.insert(4, signpost("PERF_START", rows[4], max(host_starts) + 1000))
-    rows.insert(13, signpost("PERF_END", rows[13]))
-    rows.insert(15, signpost("PERF_START", rows[15], min(host_starts) - 1000))
-    return _write_capture(app, tmp_path, rows, "pytest-signpost-host-time")
+    """See `host_time_reversed_rows`: the two tracing modes resolve its bounds apart."""
+    return _write_capture(
+        app, tmp_path, host_time_reversed_rows(), "pytest-signpost-host-time"
+    )
 
 
 class TestReportRoute:
@@ -921,6 +917,21 @@ def test_a_report_asked_for_whole_is_built_whole_whatever_its_signposts(record):
     options = OpsPerformanceReportQueries._report_options()
 
     assert range_checked_against(record, options) is options
+
+
+def test_the_key_a_child_may_move_a_range_to_is_the_one_its_check_gives(tmp_path):
+    """A worker takes a child's report under `ignored_range_key` besides the key it
+    asked for, so that must be the key the child's own check moves a range to."""
+    source = FileSource.at(write_ops_perf(tmp_path, smoke_rows()))
+    ranged = OpsPerformanceReportQueries._report_options(start_signpost="x0")
+    no_signposts = {"positions_by_name": {}, "sorted_by_host_time": True}
+
+    moved = range_checked_against(no_signposts, ranged)
+
+    assert ignored_range_key(source, ranged) == entry_key(source, moved)
+    assert (
+        ignored_range_key(source, OpsPerformanceReportQueries._report_options()) is None
+    )
 
 
 class TestSignpostsRecord:

@@ -39,6 +39,7 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.instances import update_instance
 from ttnn_visualizer.models import Instance, InstanceTable
 from ttnn_visualizer.tests.smoke_capture import (
+    host_time_reversed_rows,
     signpost,
     signposted_rows,
     smoke_rows,
@@ -284,24 +285,28 @@ class TestBuiltInAChild:
         # Storing it again would have swapped in a new file.
         assert entry.stat().st_ino == stored
 
+    @pytest.mark.parametrize(
+        "holds_it", [True, False], ids=["the shared report's tag", "another tag"]
+    )
     def test_a_worker_without_the_signposts_revalidates_a_copy_of_the_shared_report(
-        self, app, client, tmp_path, children_only
+        self, app, client, tmp_path, children_only, holds_it
     ):
         """It keys the range as asked, so the copy is matched against the key its
         child found the report under: a 304, not the whole report again."""
         write_ops_perf(tmp_path / "smoke", smoke_rows())
         instance_id = _mounted(app, tmp_path / "smoke")
         [first] = _ranged(client, instance_id, "x0")
+        tag = first.headers["ETag"] if holds_it else 'W/"another-report"'
 
         perf_report_builder.clear_child_signposts()
         response = client.get(
             REPORT_ENDPOINT,
             query_string={"instanceId": instance_id, "start_signpost": "x1"},
-            headers={"If-None-Match": first.headers["ETag"]},
+            headers={"If-None-Match": tag},
         )
 
-        assert response.status_code == 304
-        assert response.data == b""
+        assert response.status_code == (304 if holds_it else 200)
+        assert response.data == (b"" if holds_it else first.data)
         assert response.headers["ETag"] == first.headers["ETag"]
         assert len(children_only) == 2
 
@@ -329,6 +334,29 @@ class TestBuiltInAChild:
         assert zstd.uncompress(entry.read_bytes()) == second.data
         # Then the rebuild's child, after the one that found the damage if any.
         assert len(children_only) == (2 if worker_holds_signposts else 3)
+
+    def test_a_range_is_checked_in_the_tracing_mode_it_was_asked_in(
+        self, app, client, tmp_path, children_only
+    ):
+        """PERF_END..PERF_START holds rows only by host time: in file order, as tracing
+        mode reads, its end comes first."""
+        write_ops_perf(tmp_path / "reversed", host_time_reversed_rows())
+        instance_id = _mounted(app, tmp_path / "reversed")
+
+        [traced] = _ranged(
+            client, instance_id, "PERF_START", end_signpost="PERF_END", tracing_mode="1"
+        )
+        [refused] = _ranged(
+            client, instance_id, "PERF_END", end_signpost="PERF_START", tracing_mode="1"
+        )
+        [untraced] = _ranged(client, instance_id, "PERF_END", end_signpost="PERF_START")
+
+        assert traced.status_code == 200
+        assert refused.status_code == 400
+        assert "before start signpost" in refused.get_json()["error"]
+        assert untraced.status_code == 200
+        # The traced range's child, then the untraced one's: the refusal took none.
+        assert len(children_only) == 2
 
     def test_a_name_kept_at_two_positions_still_bounds_both_ends(
         self, app, client, tmp_path, children_only
@@ -613,6 +641,32 @@ class TestChildMain:
             "sorted_by_host_time": False,
         }
 
+    def test_the_child_reads_the_signposts_in_the_tracing_mode_it_builds_in(
+        self, tmp_path, built
+    ):
+        """Its worker keeps the record under the mode it asked for, so the two must
+        agree: by host time the reversed capture's first PERF_START is its second."""
+        built(True)
+        source = FileSource.at(
+            write_ops_perf(tmp_path / "reversed", host_time_reversed_rows())
+        )
+        handed_on = {}
+        for tracing_mode in (True, False):
+            run = tmp_path / f"tracing-{tracing_mode}"
+            run.mkdir()
+            options = dataclasses.replace(
+                LINKED_VIEW_OPTIONS, tracing_mode=tracing_mode
+            )
+            status, _, workspace = self._main(run, options, source)
+            assert status == 0
+            signposts = workspace / perf_report_builder._SIGNPOSTS_FILE_NAME
+            handed_on[tracing_mode] = orjson.loads(signposts.read_bytes())
+
+        assert handed_on[True]["sorted_by_host_time"] is False
+        assert handed_on[False]["sorted_by_host_time"] is True
+        assert handed_on[True]["positions_by_name"]["PERF_START"] == [4, 15]
+        assert handed_on[False]["positions_by_name"]["PERF_START"] == [15, 4]
+
     def test_a_child_whose_csv_changed_hands_on_nothing_but_still_builds(
         self, tmp_path, built, monkeypatch
     ):
@@ -759,11 +813,7 @@ class TestChildMain:
         assert status == 0
         assert _entries(directory) == []
         report = perf_report_builder._child_report(
-            source,
-            perf_report_cache.entry_key(source, options),
-            options.tracing_mode,
-            workspace,
-            status,
+            source, perf_report_cache.entry_key(source, options), options, workspace, 0
         )
         assert report.key is None
         assert zstd.uncompress(report.frame) == b'{"report":[]}'
@@ -872,6 +922,41 @@ def test_a_workspace_is_made_elsewhere_on_a_nearly_full_disk(tmp_path, monkeypat
             },
             id="an error beside names",
         ),
+        pytest.param(
+            {"positions_by_name": {"A": [0, 4, 8]}, "sorted_by_host_time": True},
+            id="three positions",
+        ),
+        pytest.param(
+            {
+                "positions_by_name": {
+                    f"S{index}": [index]
+                    for index in range(
+                        perf_report_builder.MAX_CHECKED_SIGNPOST_NAMES + 1
+                    )
+                },
+                "sorted_by_host_time": True,
+            },
+            id="too many names",
+        ),
+        pytest.param(
+            {
+                "positions_by_name": {
+                    "S" * (perf_report_builder.MAX_CHECKED_SIGNPOST_NAME_CHARS + 1): [0]
+                },
+                "sorted_by_host_time": True,
+            },
+            id="too long a name",
+        ),
+        pytest.param(
+            {
+                "tracing_mode": False,
+                "record": {
+                    "positions_by_name": {"A": [0]},
+                    "sorted_by_host_time": True,
+                },
+            },
+            id="an envelope around a record",
+        ),
     ],
 )
 def test_signposts_a_child_could_not_hand_on_are_not_kept(tmp_path, handed_on, caplog):
@@ -903,14 +988,28 @@ def test_signposts_a_child_could_not_hand_on_are_not_kept(tmp_path, handed_on, c
     )
 
 
+def _names_at_every_bound():
+    names = [
+        f"S{index}" for index in range(perf_report_builder.MAX_CHECKED_SIGNPOST_NAMES)
+    ]
+    names[0] += "x" * (
+        perf_report_builder.MAX_CHECKED_SIGNPOST_NAME_CHARS - sum(map(len, names))
+    )
+    return {name: [index, index + 1] for index, name in enumerate(names)}
+
+
+AT_EVERY_BOUND = _names_at_every_bound()
+
+
 @pytest.mark.parametrize(
     "record",
     [
         {},
         {"error": "could not read the report's signposts: EOF inside string"},
         {"positions_by_name": {"A": [0, 4], "B": [2]}, "sorted_by_host_time": True},
+        {"positions_by_name": AT_EVERY_BOUND, "sorted_by_host_time": False},
     ],
-    ids=["too many names", "unreadable", "named"],
+    ids=["too many names", "unreadable", "named", "at every bound"],
 )
 def test_each_kind_of_record_a_child_hands_on_is_kept_as_written(tmp_path, record):
     workspace = tmp_path / "workspace"
@@ -954,37 +1053,64 @@ def test_the_signposts_children_hand_on_are_kept_for_a_bounded_number_of_csvs(
     assert perf_report_builder.child_signposts(sources[-1], False) is None
 
 
+RANGED_OPTIONS = OpsPerformanceReportQueries._report_options(start_signpost="x0")
+
+
 @pytest.mark.parametrize(
-    "malformed",
+    "options, named",
     [
-        lambda own, other: "../../escaped",
-        lambda own, other: 1,
-        lambda own, other: f"{other}-{'0' * 64}",
-        lambda own, other: f"{own}-{'0' * 63}",
-        lambda own, other: f"{own}-{'0' * 63}g",
+        pytest.param(RANGED_OPTIONS, lambda source: "../../escaped", id="a path"),
+        pytest.param(RANGED_OPTIONS, lambda source: 1, id="not text"),
+        pytest.param(
+            RANGED_OPTIONS,
+            lambda source: perf_report_cache.entry_key(
+                source,
+                dataclasses.replace(
+                    RANGED_OPTIONS, hide_host_ops=not RANGED_OPTIONS.hide_host_ops
+                ),
+            ),
+            id="another report of its csv",
+        ),
+        pytest.param(
+            RANGED_OPTIONS,
+            lambda source: perf_report_cache.entry_key(
+                source, _ignored(dataclasses.replace(RANGED_OPTIONS, tracing_mode=True))
+            ),
+            id="the shared key in the other tracing mode",
+        ),
+        pytest.param(
+            LINKED_VIEW_OPTIONS,
+            lambda source: perf_report_cache.entry_key(
+                source, _ignored(LINKED_VIEW_OPTIONS)
+            ),
+            id="the shared key of a whole report",
+        ),
     ],
-    ids=["a path", "not text", "another folder's", "a short digest", "not hex"],
 )
-def test_a_child_result_with_no_key_of_its_csv_is_a_failed_build(
-    tmp_path, malformed, caplog
+def test_a_child_result_naming_another_key_is_a_failed_build(
+    tmp_path, options, named, caplog
 ):
-    """The key names cache files this worker reads, writes and removes."""
+    """The key names cache files this worker reads, writes and removes, so only the
+    one it asked for, or the one any range moves to on a CSV without signposts."""
     source = _source(tmp_path)
-    own = perf_report_cache.report_prefix(tmp_path)
-    other = perf_report_cache.report_prefix(tmp_path / "elsewhere")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    record = {"positions_by_name": {}, "sorted_by_host_time": False}
+    (workspace / perf_report_builder._SIGNPOSTS_FILE_NAME).write_bytes(
+        orjson.dumps(record)
+    )
     (workspace / "report.json.zst").write_bytes(zstd.compress(b"{}"))
     (workspace / "result.json").write_bytes(
-        orjson.dumps({"outcome": "ok", "key": malformed(own, other)})
+        orjson.dumps({"outcome": "ok", "key": named(source)})
     )
+    asked = perf_report_cache.entry_key(source, options)
 
-    asked = perf_report_cache.entry_key(source, LINKED_VIEW_OPTIONS)
+    with pytest.raises(PerformanceReportBuildFailed, match="unexpected cache key"):
+        perf_report_builder._child_report(source, asked, options, workspace, 0)
 
-    with pytest.raises(PerformanceReportBuildFailed, match="malformed cache key"):
-        perf_report_builder._child_report(source, asked, False, workspace, 0)
-
-    assert "named no key of its CSV" in caplog.text
+    assert "named an unexpected cache key" in caplog.text
+    # Kept before the result is read, as a refusing child's are: only its key is bad.
+    assert perf_report_builder.child_signposts(source, options.tracing_mode) == record
 
 
 def test_only_the_tail_of_a_childs_stderr_is_read(tmp_path):

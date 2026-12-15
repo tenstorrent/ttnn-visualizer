@@ -21,7 +21,6 @@ import gzip
 import hashlib
 import logging
 import os
-import re
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError
@@ -217,22 +216,6 @@ def entry_key(source: FileSource, options: Any) -> str:
         orjson.dumps(identity, option=orjson.OPT_SORT_KEYS)
     ).hexdigest()
     return f"{report_prefix(Path(source.path).parent)}-{digest}"
-
-
-_ENTRY_DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
-def is_entry_key(key: Any, source: FileSource) -> bool:
-    """Whether `key` has the shape `entry_key` gives a report of `source`: its
-    folder's prefix, then a SHA-256 digest. A key names cache files, so one another
-    process hands back is checked before it is used."""
-    if not isinstance(key, str):
-        return False
-    prefix, _, digest = key.partition("-")
-    return (
-        prefix == report_prefix(Path(source.path).parent)
-        and _ENTRY_DIGEST.fullmatch(digest) is not None
-    )
 
 
 def _entry_path(directory: Path, key: str) -> Path:

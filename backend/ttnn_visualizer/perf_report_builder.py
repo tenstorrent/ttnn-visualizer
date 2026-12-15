@@ -60,7 +60,6 @@ from ttnn_visualizer.perf_report_cache import (
     clear_failure,
     compress_report,
     entry_key,
-    is_entry_key,
     read_entry,
     read_failure,
     write_entry,
@@ -137,6 +136,12 @@ WORKSPACE_DIRECTORY_NAME = "builds"
 # CSVs whose signposts this worker's build children read and handed on, so a range on
 # one the worker never parses itself is checked before building. #2620
 MAX_KEPT_CHILD_SIGNPOSTS = 64
+
+# A signposts record's bounds, whatever its CSV holds: past either of the first two it
+# keeps no names, and a range needs no occurrence of a name past its second. #2620
+MAX_CHECKED_SIGNPOST_NAMES = 1_000
+MAX_CHECKED_SIGNPOST_NAME_CHARS = 64 * 1024
+KEPT_POSITIONS_PER_NAME = 2
 
 _RESULT_FILE_NAME = "result.json"
 _FRAME_FILE_NAME = "report.json.zst"
@@ -301,9 +306,11 @@ def _is_signposts_record(record: Any) -> bool:
     return (
         isinstance(record["sorted_by_host_time"], bool)
         and isinstance(positions_by_name, dict)
+        and len(positions_by_name) <= MAX_CHECKED_SIGNPOST_NAMES
+        and sum(map(len, positions_by_name)) <= MAX_CHECKED_SIGNPOST_NAME_CHARS
         and all(
             isinstance(positions, list)
-            and positions
+            and 0 < len(positions) <= KEPT_POSITIONS_PER_NAME
             and all(type(position) is int for position in positions)
             for positions in positions_by_name.values()
         )
@@ -726,17 +733,15 @@ def _build_in_child(
             # Ctrl+C reached the child with the launcher that prebuilt it (#2649):
             # a shutdown, not a failure worth a traceback or a failure record.
             raise _PrebuildYielded("interrupted")
-        return _child_report(
-            source, key, options.tracing_mode, workspace, completed.returncode
-        )
+        return _child_report(source, key, options, workspace, completed.returncode)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _child_report(
-    source: FileSource, key: str, tracing_mode: bool, workspace: Path, returncode: int
+    source: FileSource, key: str, options: Any, workspace: Path, returncode: int
 ) -> ReportFrame:
-    """The report a child asked to build `key` in `tracing_mode` left in `workspace`,
+    """The report a child asked to build `key` with `options` left in `workspace`,
     having exited with `returncode`."""
     stderr_path = workspace / _STDERR_FILE_NAME
     if returncode == _PAST_DEADLINE_EXIT_CODE:
@@ -759,7 +764,8 @@ def _child_report(
             "Performance report build of %s warned: %s", source.path, stderr_tail
         )
 
-    _keep_child_signposts(source, tracing_mode, workspace)
+    # Kept whatever the outcome, as a child that refuses a range reads them first too.
+    _keep_child_signposts(source, options.tracing_mode, workspace)
     result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
     outcome = result["outcome"]
     if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
@@ -779,14 +785,22 @@ def _child_report(
     # Not always the key asked for: a range the CSV ignores is under the one all
     # share, and a degraded report, never stored, has none. It names cache files.
     stored_under = result["key"]
-    if stored_under not in (None, key) and not is_entry_key(stored_under, source):
+    if stored_under not in (None, key) and stored_under != _ignored_range_key(
+        source, options
+    ):
         logger.error(
-            "Performance report build of %s named no key of its CSV: %r",
+            "Performance report build of %s named an unexpected cache key: %r",
             source.path,
             stored_under,
         )
-        raise PerformanceReportBuildFailed("returned a malformed cache key")
+        raise PerformanceReportBuildFailed("returned an unexpected cache key")
     return ReportFrame((workspace / _FRAME_FILE_NAME).read_bytes(), stored_under)
+
+
+def _ignored_range_key(source: FileSource, options: Any) -> Optional[str]:
+    from ttnn_visualizer.csv_queries import ignored_range_key  # As in `_build`.
+
+    return ignored_range_key(source, options)
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:

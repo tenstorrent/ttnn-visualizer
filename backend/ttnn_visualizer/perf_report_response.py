@@ -98,17 +98,16 @@ def not_modified(key: str) -> Optional[Response]:
     # Weak, as the tag covers every encoding of the report.
     if if_none_match.star_tag or not if_none_match.contains_weak(key):
         return None
-    response = Response(status=304)
-    _set_caching_headers(response, key)
-    return response
+    return _not_modified_response(key)
 
 
 def report_response(
     report: ReportFrame, directory: Path, rebuild: Callable[[], ReportFrame]
 ) -> Response:
     """`report` in the best encoding the client accepts, or a 304 if the client
-    holds it: for `*`, or for a tag naming the key it turned out to be stored under
-    when that isn't the key it was asked for by (a range a CSV ignores). #2620
+    holds it: for `*`, or for a tag naming `report.key`. `not_modified` has already
+    answered a tag naming the key the route asked for, so a named tag matches here
+    only when the report was found under another: a range a CSV ignores. #2620
 
     `rebuild` builds it again if its stored entry turns out damaged. A degraded
     report (no key) is compressed for this response alone and carries no tag.
@@ -117,9 +116,7 @@ def report_response(
     if report.key is not None and (
         if_none_match.star_tag or if_none_match.contains_weak(report.key)
     ):
-        response = Response(status=304)
-        _set_caching_headers(response, report.key)
-        return response
+        return _not_modified_response(report.key)
 
     encoding = _negotiated_encoding()
     if encoding == "zstd":
@@ -134,6 +131,12 @@ def report_response(
     if encoding is not None:
         response.headers["Content-Encoding"] = encoding
     _set_caching_headers(response, report.key)
+    return response
+
+
+def _not_modified_response(key: str) -> Response:
+    response = Response(status=304)
+    _set_caching_headers(response, key)
     return response
 
 

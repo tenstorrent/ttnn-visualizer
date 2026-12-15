@@ -63,6 +63,9 @@ from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import read_trace_json
 from ttnn_visualizer.perf_report_builder import (
+    KEPT_POSITIONS_PER_NAME,
+    MAX_CHECKED_SIGNPOST_NAME_CHARS,
+    MAX_CHECKED_SIGNPOST_NAMES,
     SignpostsRecord,
     builds_inline,
     child_signposts,
@@ -370,13 +373,9 @@ MAX_KEPT_ZONE_INTERVALS = 4_000_000
 MAX_CACHED_SUM_PROFILING_FACTS = 64
 
 # Signposts a report range is checked against before building, one read per CSV and
-# tracing mode, so a refusal or a hit costs no read. Each is bounded by the two below.
+# tracing mode, so a refusal or a hit costs no read. Each is bounded as every record
+# is: one past `MAX_CHECKED_SIGNPOST_NAMES` keeps none, and its build checks the range.
 MAX_CACHED_SIGNPOST_READS = 64
-
-# A CSV with more signpost names than this, or more characters across them, keeps none
-# to check a range against: its build checks the range, as it did before #2620.
-MAX_CHECKED_SIGNPOST_NAMES = 1_000
-MAX_CHECKED_SIGNPOST_NAME_CHARS = 64 * 1024
 
 # How a report with no signposts keys and builds any range: tt-perf-report ignores the
 # names, so one stands for all. Still a range, so the report says it was ignored. #2620
@@ -3226,7 +3225,8 @@ def _checkable(signposts: ResolvedSignposts) -> SignpostsRecord:
     # A range needs no occurrence past a name's second: the end, when it names both.
     return {
         "positions_by_name": {
-            name: positions[:2] for name, positions in positions_by_name.items()
+            name: positions[:KEPT_POSITIONS_PER_NAME]
+            for name, positions in positions_by_name.items()
         },
         "sorted_by_host_time": signposts.sorted_by_host_time,
     }
@@ -3255,6 +3255,21 @@ def range_checked_against(
     check_signpost_range(signposts, start, end)
     if not signpost_range_ignored(signposts, start, end):
         return options
+    return _range_ignored(options)
+
+
+def ignored_range_key(
+    source: FileSource, options: _PerformanceReportOptions
+) -> Optional[str]:
+    """The key a ranged report of `source` is stored under once its CSV proves to
+    have no signposts, or None for a report asked for whole: besides the key it was
+    asked for, the only one a build child may store a report under. #2620"""
+    if not (options.start_signpost or options.end_signpost):
+        return None
+    return entry_key(source, _range_ignored(options))
+
+
+def _range_ignored(options: _PerformanceReportOptions) -> _PerformanceReportOptions:
     ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
     return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
 
