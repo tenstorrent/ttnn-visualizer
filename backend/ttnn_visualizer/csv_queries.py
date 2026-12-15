@@ -50,6 +50,7 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -156,100 +157,6 @@ def _stacked_report_plot_skipped():
         perf_report.HAS_MATPLOTLIB = has_matplotlib
 
 
-def _has_groupable_device_rows(df: pd.DataFrame) -> bool:
-    """Whether `merge_device_rows` must group some of `df`: a device op whose device
-    id is usable. Without one, every row passes through and the column never appears.
-
-    Usable is tt-perf-report's rule (`get_int`, 1.5.0): a whole, non-negative, finite
-    number. NaN and infinity give NaN from the modulo, so neither passes."""
-    if _OP_TYPE_COLUMN not in df.columns or _DEVICE_ID_COLUMN not in df.columns:
-        return False
-    device_ids = pd.to_numeric(df[_DEVICE_ID_COLUMN], errors="coerce")
-    usable = (device_ids % 1 == 0) & (device_ids >= 0)
-    return bool(((df[_OP_TYPE_COLUMN] == _DEVICE_OP_TYPE) & usable).any())
-
-
-def _read_merged_device_rows(merged: pd.DataFrame) -> Dict[int, Tuple[int, ...]]:
-    """Each merged row's id, mapped to the ids of the per-device rows it stands for."""
-    column = perf_report.MERGED_ROWS_COLUMN
-    if column not in merged.columns:
-        return {}
-    # Host ops, signposts and device ops without a usable device id are passed
-    # through unmerged and leave the column blank (NaN), so only tuples are groups.
-    return {
-        int(row_id): tuple(int(member) for member in members)
-        for row_id, members in zip(merged["ORIGINAL_ROW"], merged[column])
-        if isinstance(members, tuple)
-    }
-
-
-@contextmanager
-def _merged_device_rows_captured(
-    enabled: bool,
-) -> Iterator[Dict[int, Tuple[int, ...]]]:
-    """Record which per-device rows each merged row stands for (#2177).
-
-    `merge_device_rows` works this out for every merged row, in its
-    `MERGED_ROWS_COLUMN` (1.5.0), but tt-perf-report writes no such column to its
-    output, so this wraps the module's function for the duration of one build and
-    reads the column from what it returns. Reading the merge's own answer is what
-    lets the frontend link every device's row of an operation without reproducing
-    the merge.
-
-    TODO(#2178): read tt-perf-report's own merge-group column instead, once it
-    writes one, and drop this wrapper.
-
-    Enter it inside `_perf_report_output_bounded`, so the module global is only
-    swapped while the build lock is held. Entering it while no build holds the lock
-    raises, which catches the build's context managers being reordered; the lock has
-    no owner, so it cannot tell this build's hold from another's. A
-    failure to read the column must not fail the report: tt-perf-report's caller
-    turns any exception into a 422, so it is logged and the map left empty, and rows
-    then simply carry no members. The tests pin both names, and a merge that had
-    rows to group but wrote no column is logged, in case an upstream rename
-    silently drops the field.
-    """
-    members_by_row: Dict[int, Tuple[int, ...]] = {}
-    if not enabled:
-        yield members_by_row
-        return
-    if not _PERF_REPORT_OUTPUT_LOCK.locked():
-        # Swapped outside the lock, another build could call this one's wrapper and
-        # write its rows into this map.
-        raise RuntimeError(
-            "merge_device_rows is only swapped under _PERF_REPORT_OUTPUT_LOCK"
-        )
-
-    # Looked up on entry rather than at import, so whatever is installed now -- a
-    # test's patch included -- is what gets wrapped and put back.
-    merge_device_rows = perf_report.merge_device_rows
-
-    def merge_device_rows_capturing(df):
-        merged = merge_device_rows(df)
-        try:
-            if (
-                perf_report.MERGED_ROWS_COLUMN not in merged.columns
-                and _has_groupable_device_rows(df)
-            ):
-                # The frontend falls back to linking only the row the merge kept.
-                logger.warning(
-                    "tt-perf-report merged device rows but named none of their members"
-                )
-            members_by_row.update(_read_merged_device_rows(merged))
-        except Exception:
-            members_by_row.clear()
-            logger.warning(
-                "Could not read tt-perf-report's merged device rows", exc_info=True
-            )
-        return merged
-
-    perf_report.merge_device_rows = merge_device_rows_capturing
-    try:
-        yield members_by_row
-    finally:
-        perf_report.merge_device_rows = merge_device_rows
-
-
 _PERF_REPORT_DIR = os.path.dirname(os.path.abspath(perf_report.__file__))
 
 # Stdlib frames that sit between a library's call and the `SystemExit`: the `exit()`
@@ -307,6 +214,28 @@ _DEVICE_ID_COLUMN = "DEVICE ID"
 
 # The `OP TYPE` of a device op: the only rows `merge_device_rows` groups across devices.
 _DEVICE_OP_TYPE = "tt_dnn_device"
+
+# The --csv column naming the per-device rows a merged row stands for (1.6.0). Bound
+# from tt-perf-report, so a removal fails at import; a binding of its own, so a test
+# can rename what is read without renaming what tt-perf-report writes.
+_DEVICE_ROW_IDS_HEADER = perf_report.DEVICE_ROW_IDS_HEADER
+
+
+def _device_row_ids(cell: str) -> Optional[List[int]]:
+    """The per-device row ids a `Device Row IDs` cell names (#2177), or None when the
+    row stands only for itself or the cell cannot be read.
+
+    Never raises: the caller drops a whole row on `ValueError`, and an unreadable
+    cell should cost the row its links, not the row."""
+    try:
+        members = [int(member) for member in cell.split()]
+    except ValueError:
+        logger.warning("Could not read %s cell %r", _DEVICE_ROW_IDS_HEADER, cell)
+        return None
+    # A row that stands only for itself has no other device's row to link, so it's
+    # left off: most captures are single-device.
+    return members if len(members) > 1 else None
+
 
 # A row's program and whether the program cache held it. Older captures lack both.
 PROGRAM_HASH_COLUMN = "PROGRAM HASH"
@@ -2060,7 +1989,9 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open(OpsPerformanceQueries.get_local_ops_perf_file_path(instance)) as f:
+        with open_perf_csv(
+            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
+        ) as f:
             return f.read()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -2567,16 +2498,13 @@ class OpsPerformanceReportQueries:
             else:
                 ignore_signposts = cls.DEFAULT_IGNORE_SIGNPOSTS
 
-            # Only a merged build calls `merge_device_rows` with more than one device.
-            capture_device_rows = options.device_row_ids and merge_devices
+            # Only a merged build's `--csv` names any row's device rows.
+            read_device_rows = options.device_row_ids and merge_devices
             open_figures = set(plt.get_fignums())
             try:
                 with (
                     _stacked_report_plot_skipped(),
                     _perf_report_output_bounded(),
-                    _merged_device_rows_captured(
-                        capture_device_rows
-                    ) as device_rows_by_id,
                 ):
                     perf_report.generate_perf_report(
                         [csv_file],
@@ -2622,9 +2550,10 @@ class OpsPerformanceReportQueries:
             finally:
                 _close_figures_opened_since(open_figures)
 
-            # Each kept row's cells from tt-perf-report, and the raw record it came
-            # from: the raw CSV is read once these are known, for those records only.
-            parsed_rows: List[Tuple[Dict, int, int]] = []
+            # Each kept row's cells from tt-perf-report, the raw record it came from,
+            # and the per-device rows it stands for: the raw CSV is read once these
+            # are known, for those records only.
+            parsed_rows: List[Tuple[Dict, int, Optional[List[int]]]] = []
             output_failed = False
 
             try:
@@ -2643,6 +2572,24 @@ class OpsPerformanceReportQueries:
                                 column_indexes = cls._resolve_report_column_indexes(
                                     header
                                 )
+                                # Read by itself rather than through
+                                # REPORT_COLUMN_HEADERS, which would put the raw cell on
+                                # every row, asked for or not.
+                                device_row_ids_index = (
+                                    header.index(_DEVICE_ROW_IDS_HEADER)
+                                    if read_device_rows
+                                    and _DEVICE_ROW_IDS_HEADER in header
+                                    else None
+                                )
+                                if read_device_rows and device_row_ids_index is None:
+                                    # tt-perf-report writes the column whatever the
+                                    # input, so its absence is a version mismatch. The
+                                    # frontend falls back to linking only the row the
+                                    # merge kept.
+                                    logger.warning(
+                                        "tt-perf-report wrote no %s column",
+                                        _DEVICE_ROW_IDS_HEADER,
+                                    )
                                 id_index = column_indexes.get("id")
                                 for row in reader:
                                     try:
@@ -2654,6 +2601,12 @@ class OpsPerformanceReportQueries:
                                         op_id = int(row[id_index])
                                         processed_row = cls._parse_report_row(
                                             column_indexes, row
+                                        )
+                                        device_row_ids = (
+                                            _device_row_ids(row[device_row_ids_index])
+                                            if device_row_ids_index is not None
+                                            and device_row_ids_index < len(row)
+                                            else None
                                         )
 
                                         if (
@@ -2670,7 +2623,7 @@ class OpsPerformanceReportQueries:
                                             (
                                                 processed_row,
                                                 op_id - REPORT_ROW_ID_OFFSET,
-                                                op_id,
+                                                device_row_ids,
                                             )
                                         )
                                     except (ValueError, IndexError) as e:
@@ -2739,7 +2692,7 @@ class OpsPerformanceReportQueries:
 
             if not output_failed:
                 try:
-                    for processed_row, idx, op_id in parsed_rows:
+                    for processed_row, idx, device_row_ids in parsed_rows:
                         try:
                             for key, column in passthrough_columns.items():
                                 processed_row[key] = raw_cells.get(idx, column)
@@ -2754,13 +2707,10 @@ class OpsPerformanceReportQueries:
                             # not returned from tt-perf-report
                             cls.set_op_type_from_results(processed_row, idx, raw_cells)
                             cls.set_hash_from_results(processed_row, idx, raw_cells)
-
-                            # A row that stands only for itself has no other device's
-                            # row to link, so it's left off: most captures are
-                            # single-device.
-                            device_row_ids = device_rows_by_id.get(op_id)
-                            if device_row_ids and len(device_row_ids) > 1:
-                                processed_row["device_row_ids"] = list(device_row_ids)
+                            # Attached last, after every other key, so the field adds
+                            # to the serialised row without reordering it.
+                            if device_row_ids:
+                                processed_row["device_row_ids"] = device_row_ids
 
                             report.append(processed_row)
                         except (ValueError, IndexError) as e:
@@ -3080,9 +3030,9 @@ def _generate_performance_report(
     source: FileSource, options: _PerformanceReportOptions
 ) -> Dict:
     csv_path = Path(source.path)
-    # Opened as `read_text` read it, with the locale's encoding and universal
-    # newlines, so every cell reads as it did when the whole text was held. #2333
-    with csv_path.open() as csv_file:
+    # With universal newlines, as `read_text` read it, so a cell's line breaks read as
+    # they did when the whole text was held. #2333
+    with open_perf_csv(csv_path, newline=None) as csv_file:
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3143,7 +3093,7 @@ def clear_sum_profiling_cache() -> None:
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)
 def _sum_profiled(source: FileSource) -> bool:
     try:
-        with open(source.path, newline="") as csv_file:
+        with open_perf_csv(source.path) as csv_file:
             return pipeline_stalls.capture_has_cb_waits(csv_file)
     except DataFormatError as error:
         logger.warning("Read %s as without sum profiling: %s", source.path, error)

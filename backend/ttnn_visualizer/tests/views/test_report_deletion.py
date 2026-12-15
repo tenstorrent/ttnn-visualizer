@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.app import create_app
-from ttnn_visualizer.csv_queries import LINKED_VIEW_OPTIONS
+from ttnn_visualizer.csv_queries import LINKED_VIEW_OPTIONS, NPEQueries
 from ttnn_visualizer.decorators import DIRECT_REPORT_MODE_DELETE_REFUSAL
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
@@ -28,6 +28,11 @@ from ttnn_visualizer.instances import (
     KEY_PROFILER_NAME,
 )
 from ttnn_visualizer.models import InstanceTable, RemoteConnection, ReportLocation
+from ttnn_visualizer.npe_index import (
+    CACHED_INDEX_DIRECTORY_NAME,
+    ensure_index,
+    get_cached_index_path,
+)
 from ttnn_visualizer.perf_report_cache import (
     ENTRY_SUFFIX,
     GZIP_SUFFIX,
@@ -123,6 +128,17 @@ def _cache_report(report_directory, cache_directory):
     return key
 
 
+def _index_trace(report_directory, index_folder):
+    """Index a trace in the report's `npe_viz` as opening it would, and return the index."""
+    npe_viz = report_directory / NPEQueries.NPE_FOLDER
+    npe_viz.mkdir()
+    trace = npe_viz / "_ID1.npeviz.json"
+    trace.write_text('{"noc_transfers": [], "timestep_data": []}')
+    index = ensure_index(str(trace), get_cached_index_path(trace, index_folder))
+    Path(f"{index}.lock").touch()
+    return index
+
+
 def _register_instance(app, instance_id, active_report, *, remote=False):
     with app.app_context():
         db.session.add(
@@ -179,6 +195,26 @@ class TestPerformanceReportDeletion:
             f"{kept}{GZIP_SUFFIX}",
             f"{kept}{ENTRY_SUFFIX}",
         ]
+
+    def test_deleting_a_report_removes_its_trace_indexes(self, app, client):
+        parent = _local_reports(
+            app, "PERFORMANCE_DIRECTORY_NAME", "keep_me", "delete_me"
+        )
+        index_folder = Path(app.config["APP_DATA_DIRECTORY"]) / (
+            CACHED_INDEX_DIRECTORY_NAME
+        )
+        deleted = _index_trace(parent / "delete_me", index_folder)
+        kept = _index_trace(parent / "keep_me", index_folder)
+        _register_instance(app, "perf-local", {})
+
+        response = client.delete(
+            f"{API}/performance/delete_me", query_string={"instanceId": "perf-local"}
+        )
+
+        assert response.status_code == 204
+        assert not deleted.exists()
+        assert not Path(f"{deleted}.lock").exists()
+        assert kept.exists()
 
     def test_a_cache_removal_failure_does_not_fail_the_delete(
         self, app, client, monkeypatch

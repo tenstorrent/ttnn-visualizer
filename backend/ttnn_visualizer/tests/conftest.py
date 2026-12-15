@@ -6,6 +6,7 @@
 Pytest fixtures for API tests.
 """
 
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -28,6 +29,7 @@ from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
+from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
 
 @pytest.fixture
@@ -125,6 +127,42 @@ def _clear_sum_profiling_cache():
     clear_sum_profiling_cache()
     yield
     clear_sum_profiling_cache()
+
+
+@pytest.fixture
+def cp1252_locale(monkeypatch):
+    """Every text open of a performance CSV that names no encoding decodes it as cp1252,
+    as on a Windows host. Other files keep the host's: tt-perf-report's output, written
+    and read back in the locale, cannot hold its `μs` headers under cp1252. #2473"""
+    builtin_open = open
+    path_open = Path.open
+
+    def encoding_on_cp1252(file, mode, encoding):
+        if (
+            "b" not in mode
+            and encoding in (None, "locale")
+            and isinstance(file, (str, os.PathLike))
+            and Path(file).name.startswith(PERFORMANCE_OPS_PERF_PREFIX)
+        ):
+            return "cp1252"
+        return encoding
+
+    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        encoding = encoding_on_cp1252(file, mode, encoding)
+        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
+
+    def path_open_on_cp1252(
+        path, mode="r", buffering=-1, encoding=None, *args, **kwargs
+    ):
+        encoding = encoding_on_cp1252(path, mode, encoding)
+        return path_open(path, mode, buffering, encoding, *args, **kwargs)
+
+    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
+    # that would not reach it.
+    monkeypatch.setattr("builtins.open", open_on_cp1252)
+    monkeypatch.setattr("io.open", open_on_cp1252)
+    # 3.10's `Path.open` calls the `io.open` its accessor bound at import.
+    monkeypatch.setattr(Path, "open", path_open_on_cp1252)
 
 
 @pytest.fixture(autouse=True)

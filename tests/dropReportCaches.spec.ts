@@ -72,6 +72,8 @@ const PERFORMANCE_KEYS: QueryKey[] = [
     [ReportQueryKeys.PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY, 'instance', PERFORMANCE_NAME, 'local'],
     [ReportQueryKeys.NPE_MANIFEST_QUERY_KEY, { path: PERFORMANCE_NAME }],
     [ReportQueryKeys.NPE_TIMELINE_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME, 'saved.json'],
+    [ReportQueryKeys.NPE_PERFORMANCE_SUMMARY_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME, 'saved.json'],
+    [ReportQueryKeys.NPE_PERFORMANCE_WINDOW_QUERY_KEY, 'instance', 'local', PERFORMANCE_NAME, 'saved.json', 4],
     [ReportQueryKeys.REPORT_FINGERPRINTS_QUERY_KEY, ReportLinkRole.PERFORMANCE, PERFORMANCE_NAME, PERFORMANCE_NAME],
 ];
 
