@@ -20,7 +20,12 @@ from ttnn_visualizer.pipeline_stalls import (
     StallState,
     operation_stalls,
 )
-from ttnn_visualizer.tests.hardware_counter_capture import STATS, stat_column
+from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
+    STATS,
+    stat_column,
+    with_misread_text,
+)
 from ttnn_visualizer.tests.smoke_capture import (
     MARKED_STARTS,
     write_marked_copy,
@@ -279,6 +284,16 @@ class TestCaptureHasCbWaits:
             OpsPerformanceReportQueries.read_sum_profiled(str(path))
             for path in (plain, marked)
         ] == [True, True]
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_a_cp1252_locale_reads_it_as_utf_8(
+        self, tmp_path, rows, text, cp1252_locale
+    ):
+        """Through `read_sum_profiled`, whose scan would read a CSV the locale cannot
+        decode as without sum profiling. #2473"""
+        path = write_ops_perf(tmp_path, with_misread_text(rows, text))
+
+        assert OpsPerformanceReportQueries.read_sum_profiled(str(path))
 
     def test_without_one_it_had_none(self):
         assert not pipeline_stalls.capture_has_cb_waits(

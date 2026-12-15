@@ -29,7 +29,13 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph
-from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
+from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
+    counter_rows,
+    misread_label,
+    stat_column,
+    with_misread_text,
+)
 from ttnn_visualizer.tests.smoke_capture import (
     MARKED_STARTS,
     signposted_rows,
@@ -1225,6 +1231,61 @@ class TestByteOrderMark:
 
         assert len(marked_signatures.by_position) == len(signposted_rows())
         assert marked_signatures == plain_signatures
+
+
+class TestCp1252Locale:
+    """Each read decodes the CSV as UTF-8, not in the locale's encoding, which would
+    garble its text or refuse it. #2473"""
+
+    @staticmethod
+    def _loaded(tmp_path, text):
+        """A signposted counter capture holding `text`, loaded as the server loads it."""
+        write_ops_perf(
+            tmp_path, with_misread_text(counter_rows(signposted_rows()), text)
+        )
+        registry = ReportRegistry()
+        loaded = tools.with_signposts(
+            registry, load_report(registry, performance_path=str(tmp_path))
+        )
+        return registry, loaded, str(loaded["handle"])
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_the_csv_is_answerable(self, tmp_path, text, cp1252_locale):
+        registry, loaded, handle = self._loaded(tmp_path, text)
+
+        assert loaded["performance_csv_problem"] is None
+        assert "top_ops" in loaded["answerable"]
+        assert stat_column(misread_label(text), "Avg") in perf_csv_columns(
+            registry.get(handle)
+        )
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_signposts_are_read(self, tmp_path, text, cp1252_locale):
+        _, loaded, _ = self._loaded(tmp_path, text)
+
+        assert "signposts_problem" not in loaded
+        assert [signpost["name"] for signpost in loaded["signposts"]] == [
+            "PERF_START",
+            "PERF_END",
+        ]
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_op_signatures_are_read(self, tmp_path, text, cp1252_locale):
+        registry, _, handle = self._loaded(tmp_path, text)
+
+        signatures = tools._op_signatures(registry, handle).by_position
+
+        assert len(signatures) == len(signposted_rows())
+        assert all(signature and text in signature for signature in signatures)
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_counter_table_is_read(self, tmp_path, text, cp1252_locale):
+        registry, _, handle = self._loaded(tmp_path, text)
+
+        table = tools.counter_table(registry, handle)
+
+        assert stat_column(misread_label(text), "Avg") in table.values
+        assert table.row_count == len(signposted_rows())
 
 
 class TestTransport:

@@ -28,13 +28,16 @@ from ttnn_visualizer.hardware_counters import CounterStat
 from ttnn_visualizer.models import Instance, InstanceTable
 from ttnn_visualizer.tests.frontend_parity import typescript_interface_keys
 from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
     PERCENT_LABELS,
     UNKNOWN_LABEL,
     WORMHOLE_PREAMBLE,
     counter_rows,
     is_counted,
     label_values,
+    misread_label,
     stat_column,
+    with_misread_text,
     write_counter_capture,
     write_device_log,
 )
@@ -287,27 +290,13 @@ def test_the_raw_csv_is_served_without_a_byte_order_mark(app, client, tmp_path, 
     assert responses[1].data == after_mark(start) + responses[0].data
 
 
-def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, monkeypatch):
+def test_the_raw_csv_is_read_as_utf_8_whatever_the_locale(tmp_path, cp1252_locale):
     """`open` decodes in the locale's encoding unless given one, and a cp1252 locale
     would read a capture's UTF-8 `µ` as `Âµ`. #2473"""
     text = "OP CODE,DURATION [µs]\nMatmul,12.5\n"
     csv_path = tmp_path / "ops_perf_results.csv"
     csv_path.write_bytes(text.encode("utf-8"))
     instance = Instance(instance_id="cp1252", performance_path=str(tmp_path))
-    builtin_open = open
-
-    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
-        if "b" not in mode and encoding in (None, "locale"):
-            encoding = "cp1252"
-        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
-
-    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
-    # that would not reach it.
-    monkeypatch.setattr("builtins.open", open_on_cp1252)
-    monkeypatch.setattr("io.open", open_on_cp1252)
-    # 3.10's `Path.open` calls the `io.open` its accessor bound at import, so the
-    # encoding it asks `io.text_encoding` for is patched instead.
-    monkeypatch.setattr("io.text_encoding", lambda encoding, *_: encoding or "cp1252")
 
     for open_text in (open, io.open, Path.open):
         with open_text(csv_path) as misread:
@@ -321,6 +310,23 @@ def test_a_label_this_version_does_not_know_is_listed_under_other(client, counte
     assert [metric["label"] for metric in _families(body)["other"]["metrics"]] == [
         UNKNOWN_LABEL
     ]
+
+
+@pytest.mark.parametrize("text", CP1252_MISREADS)
+def test_a_cp1252_locale_reads_the_row_as_utf_8(
+    app, client, tmp_path, text, cp1252_locale
+):
+    """Not in the locale's encoding, which would garble a label or refuse the row. #2473"""
+    write_ops_perf(tmp_path / "misread", with_misread_text(counter_rows(), text))
+    write_device_log(tmp_path / "misread")
+    instance_id = _mount(app, tmp_path / "misread")
+
+    response = _get(client, instance_id, COUNTED_POSITION + REPORT_ROW_ID_OFFSET)
+
+    assert response.status_code == HTTPStatus.OK
+    assert [
+        metric["label"] for metric in _families(response.get_json())["other"]["metrics"]
+    ] == [UNKNOWN_LABEL, misread_label(text)]
 
 
 def test_the_full_grid_columns_come_apart_from_the_units(client, counted):

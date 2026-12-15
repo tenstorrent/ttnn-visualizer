@@ -44,7 +44,11 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
-from ttnn_visualizer.tests.hardware_counter_capture import counter_rows
+from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
+    counter_rows,
+    with_misread_text,
+)
 from ttnn_visualizer.tests.smoke_capture import (
     BYTE_ORDER_MARK,
     MARKED_STARTS,
@@ -263,6 +267,21 @@ def test_a_byte_order_mark_changes_no_report(
     )
     assert answer in unmarked_report
     assert marked_report == unmarked_report
+
+
+@pytest.mark.parametrize("options_name", ["route", "agent"])
+@pytest.mark.parametrize("text", CP1252_MISREADS)
+def test_a_cp1252_locale_reads_the_capture_as_utf_8(
+    tmp_path, text, options_name, cp1252_locale
+):
+    """Not in the locale's encoding, which would garble a cell or refuse the CSV. #2473"""
+    csv_path = tmp_path / "ops_perf_results.csv"
+    csv_path.write_bytes(_csv_text(with_misread_text(counter_rows(), text)).encode())
+
+    generated = _generated(csv_path, _OPTIONS[options_name])
+
+    assert generated.get("error") is None
+    assert text in generated["report"]
 
 
 def _digest(csv_path: Path, options: Dict[str, object]) -> str:

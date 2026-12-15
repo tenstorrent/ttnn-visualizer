@@ -76,10 +76,11 @@ def signposted_rows() -> List[Dict[str, str]]:
 
 
 def write_ops_perf(directory: Path, rows: List[Dict[str, str]]) -> Path:
-    """Write `rows` as the directory's `ops_perf_results.csv`, creating it."""
+    """Write `rows` as the directory's `ops_perf_results.csv`, in UTF-8 as tt-metal
+    writes it, creating the directory."""
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / "ops_perf_results.csv"
-    with destination.open("w", newline="") as out:
+    with destination.open("w", encoding="utf-8", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
