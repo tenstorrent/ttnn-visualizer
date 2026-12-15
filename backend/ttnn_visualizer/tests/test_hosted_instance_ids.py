@@ -11,9 +11,10 @@ never have made is refused before anything is stored. Local installs take any ID
 import uuid
 from http import HTTPStatus
 from io import BytesIO
+from pathlib import Path
 
 import pytest
-from ttnn_visualizer.decorators import INVALID_HOSTED_INSTANCE_ID
+from ttnn_visualizer.decorators import INVALID_HOSTED_INSTANCE_ID, MISSING_INSTANCE_ID
 from ttnn_visualizer.extensions import db, socketio
 from ttnn_visualizer.instances import create_random_instance_id
 from ttnn_visualizer.models import InstanceTable
@@ -28,6 +29,7 @@ _MALFORMED_IDS = {
     "a space": "tab 1",
     "a slash": "tab/1",
     "a newline": "tab\n1",
+    "a trailing newline": "tab\n",
     "a percent sign": "tab%201",
     "a non-ASCII letter": "tabé",
     "a non-ASCII digit": "tab٣",
@@ -43,6 +45,14 @@ _ROUTES = {
     "a local-only delete": ("DELETE", "/api/profiler/report"),
     "an upload": ("POST", "/api/local/upload/npe"),
 }
+
+_UPLOAD_ROUTES = [
+    "/api/local/upload/npe",
+    "/api/local/upload/performance",
+    "/api/local/upload/profiler",
+]
+
+_MALFORMED_ID_REFUSAL = {"error": INVALID_HOSTED_INSTANCE_ID}
 
 
 def _request(client, route, instance_id):
@@ -64,6 +74,23 @@ def _stored(app, instance_id) -> bool:
             db.session.query(InstanceTable).filter_by(instance_id=instance_id).first()
             is not None
         )
+
+
+def _upload_files(route):
+    """Files each upload route accepts, built fresh because a stream is read once."""
+    if route.endswith("/profiler"):
+        return [(BytesIO(b"sqlite-bytes"), "report/db.sqlite")]
+    if route.endswith("/performance"):
+        return [
+            (BytesIO(b"device-log"), "report/profile_log_device.csv"),
+            (BytesIO(b"ops"), "report/ops_perf_results_2026.csv"),
+        ]
+    return [(BytesIO(b"{}"), "trace.json")]
+
+
+def _written_files(app):
+    root = Path(app.config["LOCAL_DATA_DIRECTORY"])
+    return sorted(path for path in root.rglob("*") if path.is_file())
 
 
 def test_a_hosted_instance_id_may_be_up_to_64_characters():
@@ -106,8 +133,37 @@ def test_a_hosted_route_refuses_a_malformed_id_and_stores_nothing(
     assert response.status_code == HTTPStatus.BAD_REQUEST, response.get_data(
         as_text=True
     )
-    assert response.get_json() == {"error": INVALID_HOSTED_INSTANCE_ID}
+    assert response.get_json() == _MALFORMED_ID_REFUSAL
     assert not _stored(app, instance_id)
+
+
+@pytest.mark.parametrize(
+    "query_string, refusal",
+    [
+        ({"instanceId": ""}, _MALFORMED_ID_REFUSAL),
+        ({}, {"error": MISSING_INSTANCE_ID}),
+    ],
+    ids=["an empty ID", "no ID"],
+)
+@pytest.mark.parametrize("route", _UPLOAD_ROUTES)
+def test_a_hosted_upload_without_a_usable_id_is_refused_before_it_is_saved(
+    app, route, query_string, refusal
+):
+    before = _written_files(app)
+
+    response = app.test_client().post(
+        route,
+        query_string=query_string,
+        data={"files": _upload_files(route)},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.get_data(
+        as_text=True
+    )
+    assert response.get_json() == refusal
+    assert _written_files(app) == before
+    assert not _stored(app, "")
 
 
 @pytest.mark.parametrize("route", sorted(_ROUTES))
