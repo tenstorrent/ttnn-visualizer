@@ -334,7 +334,7 @@ describe('dropReportCaches', () => {
     );
 
     it('releases the counted allocations on a memory report switch, and keeps them on a performance one', () => {
-        const runData: Parameters<typeof getRunAllocations> = [[], [], [], []];
+        const runData: Parameters<typeof getRunAllocations> = [[], [], [], [], []];
         const counted = getRunAllocations(...runData);
 
         dropReportCaches(new QueryClient(), ReportKind.PERFORMANCE);

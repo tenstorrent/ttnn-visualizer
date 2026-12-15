@@ -24,6 +24,7 @@ from typing import (
     Tuple,
     TypedDict,
     Union,
+    cast,
 )
 
 from ttnn_visualizer.agent import allocation_failures, circular_buffers
@@ -244,8 +245,9 @@ def _graphs(
 def _graph_for(
     graphs: Dict[Tuple[int, int], str], operation: Operation
 ) -> List[object]:
-    """For `errors` and `l1_peak`, which read an unreadable graph as empty, where the
-    app would throw; `operation_detail` withholds what it would take from one."""
+    """For the readers that take an unreadable graph as empty (`errors`, `l1_peak` and
+    `report_allocation_failures`), where the app would throw; `operation_detail`
+    withholds what it would take from one."""
     raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
     if not raw:
         return []
@@ -253,6 +255,28 @@ def _graph_for(
         return parse_graph(raw)
     except UnreadableGraphError:
         return []
+
+
+class UnreadableCapturedGraphError(ValueError):
+    """An operation's captured graph is not a JSON list of nodes, so what it allocated
+    cannot be counted. Raised for the app's routes, which must not show a figure
+    missing it, as the app threw on such a graph; the tools read one as empty."""
+
+
+def _readable_graph_for(
+    graphs: Dict[Tuple[int, int], str], operation: Operation
+) -> List[object]:
+    """`_graph_for`, refusing an unreadable graph rather than reading it as empty."""
+    raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
+    if not raw:
+        return []
+    try:
+        return parse_graph(raw)
+    except UnreadableGraphError as error:
+        raise UnreadableCapturedGraphError(
+            f"operation {operation.operation_id}'s captured graph is unreadable "
+            f"({error}), so what it allocated cannot be counted"
+        ) from None
 
 
 def _shown_failure(failure: Dict[str, object], limit: int) -> Dict[str, object]:
@@ -527,6 +551,66 @@ def report_allocation_failures(
     return entries
 
 
+class _UnreadableGraph(NamedTuple):
+    """Why a graph could not be read, kept in place of the error: its traceback would
+    hold the graph's text and nodes until the whole read ends."""
+
+    reason: str
+
+
+def _graph_circular_buffers(raw: Optional[str]) -> object:
+    """One streamed graph reduced to its counted buffers, or why it cannot be."""
+    # SQL NULL, an empty string and JSON `null` are no graph: the app read `null`
+    # through `nodes?.forEach` and counted nothing.
+    if not raw or raw.strip() == "null":
+        return []
+    try:
+        return circular_buffers.circular_buffer_allocations(parse_graph(raw))
+    except UnreadableGraphError as error:
+        return _UnreadableGraph(str(error))
+    except RecursionError:
+        # A value nested past the interpreter's stack, as `core_range_set` can be.
+        return _UnreadableGraph("nested too deeply to read")
+
+
+def report_circular_buffer_allocations(
+    queries: DatabaseQueries, scope: RankScope
+) -> List[Dict[str, object]]:
+    """Every circular buffer the allocation-size histogram counts, in operation id
+    order, as `getCircularBufferAllocations` reads them from `/api/operations`. #2460
+
+    `GET /api/circular-buffer-allocations` serves it to the app. The graphs are
+    streamed in one read and each reduced to its buffers as it arrives, so one is held
+    at a time; a later row for the same operation and rank wins, as in `_graphs`. An
+    unreadable graph raises `UnreadableCapturedGraphError` when an operation reads it,
+    as the app threw on one, rather than counting none.
+    """
+    filters = scoped(queries, "captured_graph", scope)
+    ensure_graph_readable(queries, filters, "circular buffer allocations")
+    reduced: Dict[Tuple[int, int], object] = {
+        (graph.operation_id, graph.rank): _graph_circular_buffers(graph.captured_graph)
+        for graph in queries.iter_device_operations(filters)
+    }
+
+    entries: List[Dict[str, object]] = []
+    for operation in _operations(queries, scope):
+        allocations = rank_or_zero(reduced, operation.operation_id, operation.rank)
+        if isinstance(allocations, _UnreadableGraph):
+            raise UnreadableCapturedGraphError(
+                f"operation {operation.operation_id}'s captured graph is unreadable "
+                f"({allocations.reason}), so what it allocated cannot be counted"
+            )
+        entries.extend(
+            {
+                "operation_id": operation.operation_id,
+                "address": _whole(address),
+                "size": _whole(size),
+            }
+            for address, size in cast(List[Tuple[float, float]], allocations or [])
+        )
+    return entries
+
+
 class DramFallbackReport(NamedTuple):
     """Every likely fallback by operation id, and each operation's name."""
 
@@ -592,12 +676,17 @@ def dram_fallbacks(
     return response
 
 
+# The integers orjson writes; a whole float past them stays a float, which it writes.
+_SERIALISABLE_INTS = range(-(1 << 63), 1 << 64)
+
+
 def _whole(value: object) -> object:
-    """A float byte count or address as an int when it is one, and None when not finite."""
+    """A float byte count or address as an int when it is one orjson can write, and
+    None when not finite."""
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value.is_integer():
+        if value.is_integer() and int(value) in _SERIALISABLE_INTS:
             return int(value)
     return value
 
@@ -1296,6 +1385,7 @@ __all__ = [
     "operation_failure_fields",
     "read_call_sites",
     "report_allocation_failures",
+    "report_circular_buffer_allocations",
     "report_dram_fallbacks",
     "report_l1_peak",
     "report_late_deallocations",
