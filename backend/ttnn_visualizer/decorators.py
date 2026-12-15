@@ -28,7 +28,12 @@ from ttnn_visualizer.extensions import db
 from ttnn_visualizer.instances import get_or_create_instance
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
-from ttnn_visualizer.utils import INSTANCES_SESSION_KEY, append_capped
+from ttnn_visualizer.utils import (
+    INSTANCES_SESSION_KEY,
+    MAX_HOSTED_INSTANCE_ID_LENGTH,
+    append_capped,
+    is_valid_hosted_instance_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +45,12 @@ ACTIVE_MEMORY_REPORT_HEADER = "X-Active-Memory-Report"
 # The `reason` a hosted request gets when its instance belongs to another session. The
 # frontend matches it to start the tab afresh on a new instance ID.
 INSTANCE_NOT_OWNED = "instance_not_owned"
+
+# What a hosted request naming an instance ID the app could not have made is told.
+INVALID_HOSTED_INSTANCE_ID = (
+    f"instanceId must be 1 to {MAX_HOSTED_INSTANCE_ID_LENGTH} letters, digits, "
+    "hyphens or underscores."
+)
 
 
 def ensure_instance_owner() -> str:
@@ -96,13 +107,14 @@ def hosted_instance_owner_required(func):
         from flask import current_app
 
         instance_id = request.args.get("instanceId")
-        if (
-            current_app.config["SERVER_MODE"]
-            and instance_id
-            and _hosted_instance_for_session(instance_id) is None
-        ):
-            logger.warning("Refusing a hosted request for another session's instance")
-            return _instance_not_owned_response()
+        if current_app.config["SERVER_MODE"] and instance_id:
+            if not is_valid_hosted_instance_id(instance_id):
+                abort(400, description=INVALID_HOSTED_INSTANCE_ID)
+            if _hosted_instance_for_session(instance_id) is None:
+                logger.warning(
+                    "Refusing a hosted request for another session's instance"
+                )
+                return _instance_not_owned_response()
 
         return func(*args, **kwargs)
 
@@ -132,6 +144,8 @@ def with_instance(func):
             abort(400, description="Missing required query parameter: instanceId")
 
         if current_app.config["SERVER_MODE"]:
+            if not is_valid_hosted_instance_id(instance_id):
+                abort(400, description=INVALID_HOSTED_INSTANCE_ID)
             instance_query_data = _hosted_instance_for_session(instance_id)
             if instance_query_data is None:
                 logger.warning(
