@@ -1011,9 +1011,30 @@ def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
     assert unnumbered.exists()
 
 
-def test_a_hosted_text_field_is_held_to_64_kib():
-    # A literal: hosted routes read one short text field, and Werkzeug holds each in memory.
-    assert HOSTED_MAX_FORM_MEMORY_SIZE == 65_536
+def test_a_hosted_text_field_is_held_to_128_kib():
+    # A literal: hosted routes read one short text field, and Werkzeug holds each in
+    # memory. It also holds its 64 KiB reads to this, so it can't go lower.
+    assert HOSTED_MAX_FORM_MEMORY_SIZE == 131_072
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [("report/db.sqlite", os.urandom(5 << 20))],
+        [("report/db.sqlite", b"sqlite")]
+        + [(f"report/part-{index}.txt", b"x" * 100) for index in range(900)],
+    ],
+    ids=["one part of several reads", "many parts over several reads"],
+)
+def test_a_hosted_upload_over_several_of_werkzeugs_reads_is_saved(
+    hosted_app, volume, parts
+):
+    body = _multipart(parts)
+    assert len(body) > 2 * 64 * 1024
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert _ok(response), response.get_data(as_text=True)
 
 
 @pytest.mark.parametrize(

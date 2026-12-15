@@ -60,8 +60,9 @@ RESERVATIONS_FILE_NAME = "upload-reservations.json"
 
 # The longest a hosted text field may be, against Werkzeug's 500 KB: each is held in
 # memory, up to MAX_FORM_PARTS of them per request. Hosted routes read one, `folderName`,
-# whose segments are at most 255 bytes.
-HOSTED_MAX_FORM_MEMORY_SIZE = 64 * 1024
+# whose segments are at most 255 bytes. Werkzeug holds its read buffer to the same limit
+# and reads 64 KiB at a time, so anything less than twice that refuses large files too.
+HOSTED_MAX_FORM_MEMORY_SIZE = 128 * 1024
 
 # The most parts a hosted upload may have when MAX_FORM_PARTS sets no limit: Flask's
 # default. A reservation is counted per part, so the number has to be finite.
@@ -208,9 +209,6 @@ def reserve(
                 _live_reservations(_read_reservations(path)) if shared else {}
             )
             if not _has_room(measure, need, reservations, configured_min_free_bytes):
-                if shared:
-                    # Rewritten even on a refusal, which drops the stale ones it found.
-                    _write_reservations(path, reservations)
                 return None
             if need.pid == os.getpid():
                 _own_tokens.add(token)
