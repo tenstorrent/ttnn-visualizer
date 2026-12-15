@@ -335,30 +335,32 @@ _DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
 
 
 def _require_positive_byte_count(env_value: str) -> int:
-    """A whole number of bytes above zero, else ``ValueError``."""
-    count = int(env_value, 10)
-    if count < 1:
-        raise ValueError(f"{count} is not a positive byte count")
+    """Strict half of a byte cap, for the override loop: a whole number of bytes above
+    zero, else ``ValueError``, which the loop reports before keeping the declared cap.
+    """
+    cap = int(env_value, 10)
+    if cap < 1:
+        raise ValueError(f"cap {cap} is not a positive byte count")
 
-    return count
-
-
-def _require_max_npe_trace_bytes(env_value: str) -> int:
-    """Strict half, for the override loop: a whole number of bytes above zero, else
-    ``ValueError``, which the loop reports before keeping the declared cap."""
-    return _require_positive_byte_count(env_value)
+    return cap
 
 
-def _parse_max_npe_trace_bytes(env_value: Optional[str]) -> int:
-    """Lenient half, for the class body: anything unusable is the default, which still
-    caps every trace, so a typo can't lift the cap."""
+def _parse_byte_cap(env_value: Optional[str], default: int) -> int:
+    """Lenient half of a byte cap, for the class body: anything unusable is `default`,
+    which still caps, so a typo can't lift the cap."""
     if env_value is None or not env_value.strip():
-        return _DEFAULT_MAX_NPE_TRACE_BYTES
+        return default
 
     try:
-        return _require_max_npe_trace_bytes(env_value)
+        return _require_positive_byte_count(env_value)
     except ValueError:
-        return _DEFAULT_MAX_NPE_TRACE_BYTES
+        return default
+
+
+# Most bytes of NPE trace indexes kept under the app data directory, for the traces of
+# performance reports (#2461). An index is about the size of its trace's JSON, so this
+# keeps several of the largest traces: an 845 MiB trace's index is about 0.9 GB.
+_DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
 # What a hosted upload must leave free on its volume, unless configured: a tenth of the
@@ -404,7 +406,8 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SSH_DEFAULT_PORT": require_tcp_port,
     "MAX_CONTENT_LENGTH": _parse_max_content_length,
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
-    "MAX_NPE_TRACE_BYTES": _require_max_npe_trace_bytes,
+    "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
+    "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
     "MIN_HOSTED_FREE_BYTES": _require_min_hosted_free_bytes,
 }
 
@@ -647,7 +650,14 @@ class DefaultConfig(object):
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
     # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
-    MAX_NPE_TRACE_BYTES = _parse_max_npe_trace_bytes(os.getenv("MAX_NPE_TRACE_BYTES"))
+    MAX_NPE_TRACE_BYTES = _parse_byte_cap(
+        os.getenv("MAX_NPE_TRACE_BYTES"), _DEFAULT_MAX_NPE_TRACE_BYTES
+    )
+    # Most bytes the app data directory's NPE trace indexes may hold before the least
+    # recently used are removed. #2461
+    NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_cap(
+        os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+    )
     # Free space SERVER_MODE uploads must leave on their volume; None derives it from the
     # volume's size (`get_min_hosted_free_bytes`).
     MIN_HOSTED_FREE_BYTES = _parse_min_hosted_free_bytes(
