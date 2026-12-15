@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
@@ -11,7 +12,6 @@ import OperationGraphReactFlow from '../src/components/operation-graph/Operation
 import { buildOpGraph } from '../src/components/operation-graph/opGraphBuilder';
 import { OpGraphWorkerMessageType } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphBlockAction } from '../src/definitions/OpGraphBlockAction';
-import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
 import {
     FakeOpGraphWorker,
@@ -21,21 +21,24 @@ import {
 } from './helpers/fakeOpGraphWorker';
 import { dropFocusAsDisabled, dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
 import {
+    type GraphFixtureOperation,
     blockButton,
     hideDeallocateSwitch,
     operation,
     pressEnterOnBlueprintButton,
     pressSpaceOn,
+    queryClientWithDetails,
+    summariesFor,
 } from './helpers/opGraphFixtures';
 
-const CHAIN_OPERATIONS: OperationDescription[] = [
+const CHAIN_OPERATIONS: GraphFixtureOperation[] = [
     operation(1, 'matmul_a', [2]),
     operation(2, 'add_b', [3]),
     operation(3, 'relu_c', []),
 ];
 
 // prefix → (layer_a → layer_b) × 2 → suffix, so Expand all and Collapse all are on offer.
-const REPEAT_OPERATIONS: OperationDescription[] = [
+const REPEAT_OPERATIONS: GraphFixtureOperation[] = [
     operation(1, 'prefix', [2]),
     operation(2, 'layer_a', [3]),
     operation(3, 'layer_b', [4]),
@@ -62,14 +65,17 @@ const advance = (ms: number) => {
     });
 };
 
-const renderView = (operations: OperationDescription[]) => {
+const renderView = (operations: GraphFixtureOperation[]) => {
     render(
-        <MemoryRouter>
-            <OperationGraphReactFlow
-                operationList={operations}
-                isPerfReportLoaded={false}
-            />
-        </MemoryRouter>,
+        <QueryClientProvider client={queryClientWithDetails(operations)}>
+            <MemoryRouter>
+                <OperationGraphReactFlow
+                    operationList={operations}
+                    summaryById={summariesFor(operations)}
+                    isPerfReportLoaded={false}
+                />
+            </MemoryRouter>
+        </QueryClientProvider>,
     );
     landBuild();
 };

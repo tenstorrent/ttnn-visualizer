@@ -7,7 +7,12 @@ import { Helmet } from 'react-helmet-async';
 import { useParams } from 'react-router';
 
 import { useAtomValue } from 'jotai';
-import { useGetDeviceOperationListPerf, useLinkedPerformanceReport, useOperationsList } from '../hooks/useAPI';
+import {
+    useGetDeviceOperationListPerf,
+    useLinkedPerformanceReport,
+    useOperationRecords,
+    useOperationSummaries,
+} from '../hooks/useAPI';
 import OperationGraph from '../components/operation-graph/OperationGraphReactFlow';
 import FullHeightLoader from '../components/FullHeightLoader';
 import { filterByOperationRange } from '../functions/filterByOperationRange';
@@ -16,7 +21,11 @@ import { activePerformanceReportFolderNameAtom, selectedOperationRangeAtom } fro
 import { PerfOverlaySource } from '../functions/perfOverlay';
 
 const GraphView = () => {
-    const { data: operationList, isLoading } = useOperationsList();
+    // Records and summaries, not the full list: each operation's captured graph is fetched
+    // only when its device operations are expanded, and the summaries carry the counts
+    // and names the graph shows before then. #2460
+    const { data: operationList, isLoading: isLoadingRecords } = useOperationRecords();
+    const { data: operationSummaries, isLoading: isLoadingSummaries } = useOperationSummaries();
     const { operationId } = useParams<{ operationId?: string }>();
     const selectedOperationRange = useAtomValue(selectedOperationRangeAtom);
     // Read alongside the report rather than out of it: `useLinkedPerformanceReport`
@@ -51,6 +60,12 @@ const GraphView = () => {
                 ? filterByOperationRange(operationList, selectedOperationRange)
                 : operationList,
         [operationList, selectedOperationRange],
+    );
+
+    // Stable for the summaries' lifetime, so the memoised info panel is not re-rendered by it.
+    const summaryById = useMemo(
+        () => new Map((operationSummaries ?? []).map((summary) => [summary.id, summary])),
+        [operationSummaries],
     );
 
     // Source overlay rows from the matched op list so the row `id` is the
@@ -93,11 +108,15 @@ const GraphView = () => {
 
             {/* An empty list is a range that selected nothing, not a pending fetch: reading
                 it as loading left a spinner that never resolved. #1999 */}
-            {isLoading || filteredOperationList === undefined ? (
+            {isLoadingRecords ||
+            isLoadingSummaries ||
+            filteredOperationList === undefined ||
+            operationSummaries === undefined ? (
                 <FullHeightLoader label='Loading graph' />
             ) : (
                 <OperationGraph
                     operationList={filteredOperationList}
+                    summaryById={summaryById}
                     operationId={namedOperationId}
                     perfRows={perfOverlayRows}
                     isPerfReportLoaded={isPerfReportLoaded}

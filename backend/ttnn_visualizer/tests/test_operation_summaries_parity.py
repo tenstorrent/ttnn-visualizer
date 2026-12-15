@@ -130,6 +130,38 @@ _CURATED_GRAPHS: List[List[Dict]] = [
         },
         {"id": 3, "node_type": "function_end"},
     ],
+    # The graph draws `Tensor::` frames, which the names leave out, and no composite,
+    # Program, torch or `ttnn.` frame, nor one with an empty name.
+    [
+        _start(0, "ttnn::add"),
+        _start(1, "Tensor::to_device"),
+        _start(2, "BinaryDeviceOperation"),
+        _start(3, "tt::tt_metal::Program"),
+        _start(4, ""),
+        _start(5, "aten::add (torch)"),
+        _start(6, "ttnn.add"),
+        _start(7, "Tensor::reshape (torch)"),
+    ],
+    # Nodes sharing an id are one frame, the last: `processInputsOutputs` keys a `Map`.
+    [_start(0, "BinaryDeviceOperation"), _start(0, "ttnn::add")],
+    [_start(0, "ttnn::add"), _start(0, "BinaryDeviceOperation")],
+    [_start(1, "BinaryDeviceOperation"), _end(1, "BinaryDeviceOperation")],
+    # Keys as a `Map` holds them: 1 and 1.0 are one, `true` and "1" are not 1, two
+    # integers past 2^53 that read as one double are one, as are two missing ids; null
+    # is not missing, and each list is its own key.
+    [_start(1, "BinaryDeviceOperation"), _start(1.0, "MatmulDeviceOperation")],
+    [_start(1, "BinaryDeviceOperation"), _start(True, "MatmulDeviceOperation")],
+    [_start(1, "BinaryDeviceOperation"), _start("1", "MatmulDeviceOperation")],
+    [
+        _start(2**53, "BinaryDeviceOperation"),
+        _start(2**53 + 1, "MatmulDeviceOperation"),
+    ],
+    [
+        {"node_type": "function_start", "params": {"name": "BinaryDeviceOperation"}},
+        {"node_type": "function_start", "params": {"name": "MatmulDeviceOperation"}},
+        _start(None, "MatmulDeviceOperation"),
+    ],
+    [_start([1], "BinaryDeviceOperation"), _start([1], "MatmulDeviceOperation")],
     # Other node types between the lifecycle nodes.
     [
         {"id": 0, "node_type": "capture_start", "params": {}},
@@ -255,6 +287,19 @@ def test_the_golden_covers_linkable_and_unlinkable_scopes():
         > len(case["linkable_device_operations"]["starts"])
         for case in graphs
     )
+
+
+def test_the_golden_covers_frames_drawn_but_not_named_and_named_but_not_drawn():
+    graphs = _generate_golden()["graphs"]
+    assert isinstance(graphs, list)
+    counts = [
+        (case["graph_device_operation_count"], len(case["device_operation_names"]))
+        for case in graphs
+    ]
+    # `Tensor::` frames are drawn and not named; a frame a later id replaces is named
+    # and not drawn.
+    assert any(drawn > named for drawn, named in counts)
+    assert any(drawn < named for drawn, named in counts)
 
 
 def test_the_golden_covers_traces_with_and_without_a_call_site():

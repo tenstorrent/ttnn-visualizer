@@ -30,6 +30,7 @@ from ttnn_visualizer.agent.scope_outcomes import (
     completed_scopes,
     device_operation_names,
     is_device_operation,
+    is_extended_device_operation,
     node_name,
 )
 
@@ -37,6 +38,7 @@ GraphSummary = Dict[str, object]
 
 EMPTY_GRAPH_SUMMARY: GraphSummary = {
     "device_operation_names": [],
+    "graph_device_operation_count": 0,
     "linkable_device_operations": {"starts": [], "ends": []},
 }
 
@@ -131,6 +133,48 @@ def linkable_device_operations(nodes: List[Dict]) -> Dict[str, List[Dict[str, ob
     return {"starts": starts, "ends": ends}
 
 
+def _map_key(node: Dict, index: int) -> object:
+    """The key a JavaScript `Map` holds `node.id` under, as a Python key: `1` and `1.0`
+    are one number there and `true` is not `1`; an integer past 2^53 is read as the
+    double it becomes; a missing id is `undefined`, apart from `null`; and each list
+    or object is its own key."""
+    if "id" not in node:
+        return ("undefined",)
+    node_id = node["id"]
+    if isinstance(node_id, bool):
+        return ("boolean", node_id)
+    if isinstance(node_id, (int, float)):
+        return ("number", float(node_id))
+    if isinstance(node_id, str):
+        return ("string", node_id)
+    if node_id is None:
+        return ("null",)
+    return ("object", index)
+
+
+def graph_device_operation_count(nodes: List[Dict]) -> int:
+    """`countDeviceOperations` in `src/components/operation-graph/opGraphDeviceSubgraph.ts`
+    over the frames `processInputsOutputs` makes of the graph: how many device operations
+    the operation graph draws for it, which the operations list never needs.
+
+    `processInputsOutputs` keys the nodes by id in a `Map`, so of nodes sharing an id
+    only the last is a frame. A frame is drawn when its name is a non-empty string
+    `is_extended_device_operation` admits, which, unlike `device_operation_names`, takes
+    `Tensor::` frames. #2460
+    """
+    by_id: Dict[object, Dict] = {}
+    for index, node in enumerate(nodes):
+        by_id[_map_key(node, index)] = node
+    count = 0
+    for node in by_id.values():
+        if node.get("node_type") != FUNCTION_START:
+            continue
+        name = node_name(node)
+        if name and is_extended_device_operation(name):
+            count += 1
+    return count
+
+
 def summarise_graph(raw: object) -> Optional[GraphSummary]:
     """One operation's graph fields of the summary, or `None` when its graph is
     unreadable (see `graph_nodes`)."""
@@ -139,6 +183,7 @@ def summarise_graph(raw: object) -> Optional[GraphSummary]:
         return None
     return {
         "device_operation_names": device_operation_names(nodes),
+        "graph_device_operation_count": graph_device_operation_count(nodes),
         "linkable_device_operations": linkable_device_operations(nodes),
     }
 
@@ -180,6 +225,7 @@ __all__ = [
     "MAX_GRAPH_LENGTH",
     "GraphSummary",
     "call_site",
+    "graph_device_operation_count",
     "graph_nodes",
     "linkable_device_operations",
     "summarise_graph",

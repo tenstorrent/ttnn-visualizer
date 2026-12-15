@@ -16,6 +16,7 @@ import {
     useReactFlow,
     useStoreApi,
 } from '@xyflow/react';
+import { type UseQueryResult, useQueries } from '@tanstack/react-query';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import {
@@ -35,7 +36,9 @@ import { PerfOverlayStatus } from '../../definitions/PerfOverlayStatus';
 import { toReadableShape } from '../../functions/formatting';
 import { buildGraphFilterMatcher } from '../../functions/graphFilterMatcher';
 import isFocusOnPage from '../../functions/isFocusOnPage';
-import type { OperationDescription } from '../../model/APIData';
+import type { OperationDetailsData, OperationRecord, OperationSummary } from '../../model/APIData';
+import { operationDetailQueryOptions } from '../../hooks/useAPI';
+import { processInputsOutputs } from '../../functions/processMemoryAllocations';
 import type { PerfOverlaySource } from '../../functions/perfOverlay';
 import { type ReportScope, isSameReportScope } from '../../definitions/ReportScope';
 import {
@@ -59,7 +62,7 @@ import OpGraphInfoPanel from './OpGraphInfoPanel';
 import { buildHotOpRows, buildHotRankByNodeId, getMarkedHotOpRanks } from './opGraphHotOps';
 import OpGraphNode from './OpGraphNode';
 import OpGraphToolbar from './OpGraphToolbar';
-import { buildDeviceOperationSubgraph, countDeviceOperations } from './opGraphDeviceSubgraph';
+import { buildDeviceOperationSubgraph } from './opGraphDeviceSubgraph';
 import {
     OpGraphBlockExpansionContext,
     type OpGraphBlockToggleOptions,
@@ -378,8 +381,19 @@ const isDetailsPanelOpen = (selectedOperationId: number | null, isBuilding: bool
 // the details are closed. #2088
 const isSideStretchedFor = (selectedOperationId: number | null): boolean => selectedOperationId !== null;
 
+/**
+ * The expanded operations' details that have arrived, in expansion order. An array, not a
+ * map: `useQueries` shares a combined value structurally, which keeps a plain array's
+ * identity while its details are the same, so an expand still waiting on its detail
+ * changes nothing downstream. Module-level, so the combine itself is stable too.
+ */
+const combineArrivedDetails = (results: UseQueryResult<OperationDetailsData>[]): OperationDetailsData[] =>
+    results.flatMap(({ data }) => (data !== undefined ? [data] : []));
+
 interface OperationGraphReactFlowProps {
-    operationList: OperationDescription[];
+    operationList: OperationRecord[];
+    /** Each operation's summary, for the device operations it names and the graph draws. #2460 */
+    summaryById: ReadonlyMap<number, OperationSummary>;
     operationId?: number;
     perfRows?: PerfOverlaySource[];
     isPerfReportLoaded?: boolean;
@@ -398,6 +412,7 @@ interface StyledNodeCacheEntry {
 
 const OperationGraphInner = ({
     operationList,
+    summaryById,
     operationId,
     perfRows,
     isPerfReportLoaded = false,
@@ -516,7 +531,8 @@ const OperationGraphInner = ({
 
     // Path, not the `ReportFolder` object: a rebuilt-but-equivalent object would
     // otherwise read as a report swap. Matches the report-scoped query keys.
-    const profilerReportPath = useAtomValue(activeProfilerReportAtom)?.path ?? null;
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    const profilerReportPath = activeProfilerReport?.path ?? null;
     const performanceReportPath = useAtomValue(activePerformanceReportAtom)?.path ?? null;
 
     const reportScope = useMemo<ReportScope>(
@@ -589,10 +605,11 @@ const OperationGraphInner = ({
                     consumers: tensor.consumers,
                     tensorId: tensor.id,
                 })),
-                // Counted with the same predicate the subgraph is built from rather
-                // than from `deviceOperationNameList`, which the details panel uses
-                // and which screens out the `Tensor::` frames the graph draws.
-                deviceOperationCount: countDeviceOperations(operation),
+                // Counted on the server with the same predicate the subgraph is built
+                // from, rather than from `device_operation_names`, which the details
+                // panel lists and which screens out the `Tensor::` frames the graph
+                // draws. No graph is downloaded until an operation is expanded. #2460
+                deviceOperationCount: summaryById.get(operation.id)?.graph_device_operation_count ?? 0,
                 inputShapes: operation.inputs.map((tensor) => toReadableShape(tensor.shape)),
                 // Parsed here rather than forwarded raw: only this one field is needed
                 // downstream, and the arguments it comes from are 444-678 KiB per report.
@@ -600,11 +617,11 @@ const OperationGraphInner = ({
                 durationSeconds: operation.duration,
                 memoryDeltaBytes: tensorBytes(operation.outputs) - tensorBytes(operation.inputs),
             })),
-        [operationList],
+        [operationList, summaryById],
     );
 
     const operationById = useMemo(() => {
-        const byId = new Map<number, OperationDescription>();
+        const byId = new Map<number, OperationRecord>();
         for (const operation of operationList) {
             byId.set(operation.id, operation);
         }
@@ -725,26 +742,40 @@ const OperationGraphInner = ({
         [ownersOf, isBlockExpanded],
     );
 
+    // An expanded operation's frames come with its detail, fetched when it is first
+    // expanded and shared with Operation Details' cache: the operations the graph
+    // draws carry no captured graph. #2460
+    const expandedDetailQueries = useMemo(
+        () => [...expandedOperationIds].map((id) => operationDetailQueryOptions(id, activeProfilerReport)),
+        [expandedOperationIds, activeProfilerReport],
+    );
+    const arrivedDetails = useQueries({ queries: expandedDetailQueries, combine: combineArrivedDetails });
+
     // Only the expanded operations are assembled: one operation's frame stream
     // runs to thousands of nodes, so deriving all of them up front would pay for
-    // the ones nobody opens.
+    // the ones nobody opens. Built from the details that have arrived rather than
+    // the expanded ids, so an expand still waiting on its detail leaves this array
+    // as it was: no build runs, and the viewport anchor waits for the one that draws it.
     const deviceSubgraphs = useMemo<OpGraphDeviceSubgraph[]>(() => {
         const assembled: OpGraphDeviceSubgraph[] = [];
-        for (const expandedOperationId of expandedOperationIds) {
-            if (!collapsedMemberIds.has(expandedOperationId)) {
-                let subgraph = deviceSubgraphCache.get(expandedOperationId);
+        for (const detail of arrivedDetails) {
+            // An operation outside the list, as a narrowed range leaves one, draws nothing.
+            if (operationById.has(detail.id) && !collapsedMemberIds.has(detail.id)) {
+                let subgraph = deviceSubgraphCache.get(detail.id);
                 if (subgraph === undefined) {
-                    const operation = operationById.get(expandedOperationId);
-                    subgraph = operation === undefined ? null : buildDeviceOperationSubgraph(operation);
-                    deviceSubgraphCache.set(expandedOperationId, subgraph);
+                    subgraph = buildDeviceOperationSubgraph({
+                        id: detail.id,
+                        processedConnections: processInputsOutputs(detail.device_operations),
+                    });
+                    deviceSubgraphCache.set(detail.id, subgraph);
                 }
-                if (subgraph !== null) {
+                if (subgraph) {
                     assembled.push(subgraph);
                 }
             }
         }
         return assembled.length === 0 ? NO_DEVICE_SUBGRAPHS : assembled;
-    }, [expandedOperationIds, collapsedMemberIds, operationById, deviceSubgraphCache]);
+    }, [arrivedDetails, collapsedMemberIds, operationById, deviceSubgraphCache]);
 
     // React Flow reports selection by node id; the panel and the toolbar work in
     // operation ids.
@@ -2154,6 +2185,7 @@ const OperationGraphInner = ({
                         <OpGraphInfoPanel
                             operationId={selectedOperationId}
                             operationById={operationById}
+                            summaryById={summaryById}
                             operationNamesById={drawnOperationNamesById}
                             onLocateOperation={centerOperation}
                             isPerfOverlayActive={isPerfOverlayActive}
