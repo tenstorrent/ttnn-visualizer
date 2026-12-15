@@ -457,13 +457,20 @@ def update_instance(
 
 
 def _prebuild_performance_report(performance_path: str) -> None:
+    prebuild_performance_report(
+        performance_path, performance_report_cache_directory(current_app.config)
+    )
+
+
+def prebuild_performance_report(performance_path: str, cache_directory: Path) -> None:
     """Start building the newly opened report's first view, so it is ready sooner.
 
-    Never fails the activation: a report that can't be built fails its own request.
+    Never fails opening the report: a report that can't be built fails its own
+    request.
     """
     try:
         OpsPerformanceReportQueries.prebuild_linked_view(
-            performance_path, performance_report_cache_directory(current_app.config)
+            performance_path, cache_directory
         )
     except Exception:
         logger.exception("Could not start prebuilding %s", performance_path)
@@ -602,7 +609,13 @@ def _report_name(path: Optional[Path]) -> str:
     return path.name if path else ""
 
 
-def create_instance_from_local_paths(profiler_path, performance_path):
+def create_instance_from_local_paths(profiler_path, performance_path, prebuild=True):
+    """A new instance on report directories; with `prebuild`, starts building a large
+    performance report's first view.
+
+    The launcher passes `prebuild=False` and starts it itself once past its port
+    check: a build started here would outlive a launch refused there (#2649).
+    """
     _profiler_path = Path(profiler_path) if profiler_path else None
     _performance_path = Path(performance_path) if performance_path else None
 
@@ -631,4 +644,6 @@ def create_instance_from_local_paths(profiler_path, performance_path):
     )
     db.session.add(instance_data)
     db.session.commit()
+    if prebuild and instance_data.performance_path:
+        _prebuild_performance_report(instance_data.performance_path)
     return instance_data

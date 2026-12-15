@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Layout } from 'plotly.js';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
@@ -13,7 +13,10 @@ import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { getPerfChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
+import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
+
+const PICKER_NAME = getPerfChartOpCodePickerName(PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]);
 
 const matmulMarker = { opCode: 'Matmul', colour: MarkerColours[0] };
 const convMarker = { opCode: 'Conv2d', colour: MarkerColours[1] };
@@ -29,6 +32,12 @@ const row = (rawOpCode: string): TypedPerfTableRow =>
         isFirstHashOccurrence: true,
         id: 1,
     }) as unknown as TypedPerfTableRow;
+
+const openOpCodePicker = () => fireEvent.click(screen.getByRole('button', { name: PICKER_NAME }));
+
+const getPickerOptionText = async () => (await screen.findAllByRole('option')).map((option) => option.textContent);
+
+const queryOpCodePicker = () => screen.queryByRole('button', { name: PICKER_NAME });
 
 afterEach(() => {
     cleanup();
@@ -105,6 +114,45 @@ describe('PerfOpCountVsRuntimeChart', () => {
 
         expect(screen.queryAllByTestId(TEST_IDS.PERF_CHART_HINT)).toHaveLength(0);
         expect(getPlotInstances()[0]?.onClick).toBeUndefined();
+        expect(queryOpCodePicker()).not.toBeInTheDocument();
+    });
+
+    it('leaves out the controls row when none of the selected op codes is plotted', () => {
+        const { container } = render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[[row('Matmul')]]}
+                    selectedOpCodes={[convMarker]}
+                    onOpCodeClick={vi.fn()}
+                />
+            </TestProviders>,
+        );
+
+        expect(container.querySelector('.perf-chart-controls')).not.toBeInTheDocument();
+    });
+
+    // Only the selected op codes are plotted, so only they can be clicked, and the picker offers no more
+    it('offers the plotted op codes in a picker that filters like a bar click', async () => {
+        const onOpCodeClick = vi.fn();
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[[row('Matmul'), row('Conv2d'), row('Softmax')]]}
+                    selectedOpCodes={[matmulMarker, convMarker]}
+                    onOpCodeClick={onOpCodeClick}
+                />
+            </TestProviders>,
+        );
+
+        openOpCodePicker();
+
+        expect(await getPickerOptionText()).toEqual(['Matmul', 'Conv2d']);
+
+        const [, conv] = screen.getAllByRole('option');
+        fireEvent.click(within(conv).getByText('Conv2d'));
+
+        expect(onOpCodeClick.mock.calls).toEqual([['Conv2d']]);
     });
 
     it("plots each selected op code's share of ops and of device time per dataset", () => {

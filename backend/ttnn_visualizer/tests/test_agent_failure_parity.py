@@ -329,6 +329,7 @@ def _operation(
     outputs: List[Dict],
     error: Optional[str] = None,
     request: Optional[str] = None,
+    inputs: Optional[List[Dict]] = None,
 ) -> Dict:
     return {
         "id": operation_id,
@@ -338,7 +339,7 @@ def _operation(
             if request is None
             else [{"name": "memory_config", "value": _memory_config(request)}]
         ),
-        "inputs": [],
+        "inputs": inputs or [],
         "outputs": outputs,
         "error": None if error is None else {"error_message": error},
     }
@@ -347,7 +348,9 @@ def _operation(
 def _curated_fallback_runs() -> List[List[Dict]]:
     """Each retry rule once: in the window, at its edge, past it, kept in L1, a CB failure
     with and without an L1 request, an interleaved address-limit failure with and without
-    a DRAM request, and a later failure overwriting an earlier one."""
+    a DRAM request, and a later failure overwriting an earlier one. Then the implicit
+    request: a split with an L1 input and none, an L1 output, an explicit request either
+    way, an op that doesn't mirror its input, and a retry outranking it."""
     oom_l1, oom_dram, cb = _FALLBACK_ERRORS[0], _FALLBACK_ERRORS[1], _FALLBACK_ERRORS[2]
     below_limit = _FALLBACK_ERRORS[4]
     # Unreadable shapes count as NaN, which equals nothing, so this output is no view.
@@ -398,8 +401,37 @@ def _curated_fallback_runs() -> List[List[Dict]]:
             "MemoryConfig(buffer_type=BufferType::L1,\n)",
         )
     ]
+    # Sized apart from the input, so the outputs are no view of it.
+    split_output = {**_dram(20), "shape": "Shape([1, 16])"}
+    # One flagged case per mirroring op, so the app's list must equal this one.
+    implicit_requests = (
+        [
+            [_operation(1, name, [split_output], inputs=[_l1(21)])]
+            for name in sorted(dram_fallbacks.INPUT_MIRRORING_OPERATIONS)
+        ]
+        + [
+            [_operation(1, name, [split_output], request=request, inputs=inputs)]
+            for name, request, inputs in (
+                ("ttnn.split", None, [{**_l1(21), "buffer_type": 3}]),
+                ("ttnn.split", None, [_dram(21)]),
+                ("ttnn.split", None, []),
+                ("ttnn.split", "L1", [_l1(21)]),
+                ("ttnn.split", "DRAM", [_l1(21)]),
+                ("ttnn.concat", None, [_l1(21)]),
+                ("ttnn.conv2d", None, [_l1(21)]),
+            )
+        ]
+        + [
+            [_operation(1, "ttnn.split", [split_output, _l1(22)], inputs=[_l1(21)])],
+            [
+                _operation(1, "ttnn.split", [], _FALLBACK_ERRORS[0], inputs=[_l1(21)]),
+                _operation(2, "ttnn.split", [split_output], inputs=[_l1(21)]),
+            ],
+        ]
+    )
     return [
         [view_like],
+        *implicit_requests,
         *shape_whitespace,
         *unusual_requests,
         [
@@ -518,7 +550,7 @@ def _dram_fallback_cases(rng: random.Random) -> List[Dict]:
             operations.append(
                 {
                     "id": operation_id,
-                    "name": rng.choice(["ttnn.matmul", "ttnn.conv2d"]),
+                    "name": rng.choice(["ttnn.matmul", "ttnn.conv2d", "ttnn.split"]),
                     "arguments": arguments,
                     "inputs": inputs,
                     "outputs": outputs,

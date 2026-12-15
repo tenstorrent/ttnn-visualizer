@@ -40,7 +40,14 @@ export const PERF_CHART_GROUP_LABELS: Record<PerfChartGroup, string> = {
     [PerfChartGroup.CONV]: 'Conv operations',
 };
 
-export const PERF_CHART_TABLE_FILTER_HINT = 'Click an operation to filter the performance table';
+export const PERF_CHART_TABLE_FILTER_HINT =
+    'Click an operation, or choose one below the chart, to filter the performance table';
+
+export const PERF_CHART_OP_CODE_PICKER_LABEL = 'Filter table by operation';
+
+/** A list of controls shows one picker per clickable chart, so each names its chart. */
+export const getPerfChartOpCodePickerName = (chartName: string): string =>
+    `${PERF_CHART_OP_CODE_PICKER_LABEL} from ${chartName}`;
 
 export type OnOpCodeClick = (opCode: string) => void;
 

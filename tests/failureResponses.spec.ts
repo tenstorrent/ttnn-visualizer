@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
+import { DramFallbackSignal } from '../src/definitions/DramFallback';
 import { toAllocationFailureDetail, toDramFallback } from '../src/functions/failureResponses';
 import { AllocationFailure } from '../src/model/AllocationFailure';
 import { DramFallback } from '../src/model/DramFallback';
@@ -53,8 +54,8 @@ describe('toAllocationFailureDetail', () => {
 });
 
 describe('toDramFallback', () => {
-    it('meets both signals the golden holds', () => {
-        expect(new Set(fallbacks.map(({ signal }) => signal)).size).toBe(2);
+    it('meets every signal in the golden', () => {
+        expect(new Set(fallbacks.map(({ signal }) => signal))).toEqual(new Set(Object.values(DramFallbackSignal)));
     });
 
     it.each(indexedCases(fallbacks))('case %i: names each field as the golden does', (_, fallback) => {

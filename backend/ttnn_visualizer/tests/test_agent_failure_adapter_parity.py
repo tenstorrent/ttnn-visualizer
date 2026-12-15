@@ -20,7 +20,13 @@ from pathlib import Path
 from typing import Callable, Dict, List, Sequence, Tuple, TypeVar
 
 import pytest
-from ttnn_visualizer.agent import allocation_failures, dram_fallbacks, failures, l1_peak
+from ttnn_visualizer.agent import (
+    allocation_failures,
+    circular_buffers,
+    dram_fallbacks,
+    failures,
+    l1_peak,
+)
 from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
 from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
@@ -93,12 +99,13 @@ _LIVE_AFTER: Dict[int, List[Tuple[int, int, int]]] = {
             (600, 1000, _L1),
             (400, 1600, _L1),
         ]
-        for operation_id in range(4, 10)
+        for operation_id in range(4, 11)
     },
 }
 
 # 10 is read twice, 16 read but never produced, and 11 read last by a deallocate. 5 fails
-# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM.
+# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM. 10 splits
+# L1 tensor 10 into DRAM given no memory config, which it should have mirrored.
 _RUN: Dict[str, Sequence[Tuple]] = {
     "operations": [
         (1, "ttnn.from_torch", 1.0),
@@ -110,6 +117,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, "ttnn.matmul", 1.0),
         (8, "ttnn.reshape", 1.0),
         (9, "ttnn.typecast", 1.0),
+        (10, "ttnn.split", 1.0),
     ],
     "errors": [(5, "ttnn.conv2d", "TT_THROW", _OUT_OF_MEMORY, "", "")],
     "operation_arguments": [
@@ -124,6 +132,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         _tensor_row(15, 9500, _DRAM),
         _tensor_row(16, 600, _L1),
         _tensor_row(17, 9500, _DRAM),
+        _tensor_row(18, 9800, _DRAM),
     ],
     # 15 is a view of 14, so 8 is no fallback. 17 shares 15's address on device 0 but not
     # on device 1, so it is no view, and 9, asking for L1, is one.
@@ -146,6 +155,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 13),
         (8, 0, 14),
         (9, 0, 15),
+        (10, 0, 10),
     ],
     "output_tensors": [
         (1, 0, 10),
@@ -155,6 +165,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 14),
         (8, 0, 15),
         (9, 0, 17),
+        (10, 0, 18),
     ],
     "buffers": [
         (operation_id, 0, address, size, buffer_type, 0)
@@ -395,3 +406,25 @@ def test_the_failures_route_answers_as_the_app_did_from_the_full_list(
 
     assert served == expected
     assert served
+
+
+def test_the_circular_buffer_allocations_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/circular-buffer-allocations` serves what `getCircularBufferAllocations`
+    counted from each operation's graph in `/api/operations` before #2460, in the
+    list's order. The port is held to that function by its own golden."""
+    operations = _fetch_operations(client, instance_id)
+    expected = [
+        {"operation_id": operation["id"], "address": address, "size": size}
+        for operation in operations
+        for address, size in circular_buffers.circular_buffer_allocations(
+            operation["device_operations"]
+        )
+    ]
+
+    served = _get(client, instance_id, "/api/circular-buffer-allocations")
+
+    assert served == expected
+    # Else the comparison would agree vacuously.
+    assert len(served) > 1
