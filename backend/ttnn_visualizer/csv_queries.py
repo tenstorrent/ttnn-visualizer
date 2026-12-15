@@ -19,7 +19,7 @@ from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import (
@@ -50,6 +50,7 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -62,7 +63,17 @@ from ttnn_visualizer.exceptions import (
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.npe_index import read_trace_json
-from ttnn_visualizer.perf_report_builder import report_frame, start_prebuild
+from ttnn_visualizer.perf_report_builder import (
+    KEPT_POSITIONS_PER_NAME,
+    MAX_CHECKED_SIGNPOST_NAME_CHARS,
+    MAX_CHECKED_SIGNPOST_NAMES,
+    SignpostsRecord,
+    builds_inline,
+    child_signposts,
+    clear_child_signposts,
+    report_frame,
+    start_prebuild,
+)
 from ttnn_visualizer.perf_report_cache import ReportFrame, entry_key
 from ttnn_visualizer.utils import newest_ops_perf_file
 
@@ -156,100 +167,6 @@ def _stacked_report_plot_skipped():
         perf_report.HAS_MATPLOTLIB = has_matplotlib
 
 
-def _has_groupable_device_rows(df: pd.DataFrame) -> bool:
-    """Whether `merge_device_rows` must group some of `df`: a device op whose device
-    id is usable. Without one, every row passes through and the column never appears.
-
-    Usable is tt-perf-report's rule (`get_int`, 1.5.0): a whole, non-negative, finite
-    number. NaN and infinity give NaN from the modulo, so neither passes."""
-    if _OP_TYPE_COLUMN not in df.columns or _DEVICE_ID_COLUMN not in df.columns:
-        return False
-    device_ids = pd.to_numeric(df[_DEVICE_ID_COLUMN], errors="coerce")
-    usable = (device_ids % 1 == 0) & (device_ids >= 0)
-    return bool(((df[_OP_TYPE_COLUMN] == _DEVICE_OP_TYPE) & usable).any())
-
-
-def _read_merged_device_rows(merged: pd.DataFrame) -> Dict[int, Tuple[int, ...]]:
-    """Each merged row's id, mapped to the ids of the per-device rows it stands for."""
-    column = perf_report.MERGED_ROWS_COLUMN
-    if column not in merged.columns:
-        return {}
-    # Host ops, signposts and device ops without a usable device id are passed
-    # through unmerged and leave the column blank (NaN), so only tuples are groups.
-    return {
-        int(row_id): tuple(int(member) for member in members)
-        for row_id, members in zip(merged["ORIGINAL_ROW"], merged[column])
-        if isinstance(members, tuple)
-    }
-
-
-@contextmanager
-def _merged_device_rows_captured(
-    enabled: bool,
-) -> Iterator[Dict[int, Tuple[int, ...]]]:
-    """Record which per-device rows each merged row stands for (#2177).
-
-    `merge_device_rows` works this out for every merged row, in its
-    `MERGED_ROWS_COLUMN` (1.5.0), but tt-perf-report writes no such column to its
-    output, so this wraps the module's function for the duration of one build and
-    reads the column from what it returns. Reading the merge's own answer is what
-    lets the frontend link every device's row of an operation without reproducing
-    the merge.
-
-    TODO(#2178): read tt-perf-report's own merge-group column instead, once it
-    writes one, and drop this wrapper.
-
-    Enter it inside `_perf_report_output_bounded`, so the module global is only
-    swapped while the build lock is held. Entering it while no build holds the lock
-    raises, which catches the build's context managers being reordered; the lock has
-    no owner, so it cannot tell this build's hold from another's. A
-    failure to read the column must not fail the report: tt-perf-report's caller
-    turns any exception into a 422, so it is logged and the map left empty, and rows
-    then simply carry no members. The tests pin both names, and a merge that had
-    rows to group but wrote no column is logged, in case an upstream rename
-    silently drops the field.
-    """
-    members_by_row: Dict[int, Tuple[int, ...]] = {}
-    if not enabled:
-        yield members_by_row
-        return
-    if not _PERF_REPORT_OUTPUT_LOCK.locked():
-        # Swapped outside the lock, another build could call this one's wrapper and
-        # write its rows into this map.
-        raise RuntimeError(
-            "merge_device_rows is only swapped under _PERF_REPORT_OUTPUT_LOCK"
-        )
-
-    # Looked up on entry rather than at import, so whatever is installed now -- a
-    # test's patch included -- is what gets wrapped and put back.
-    merge_device_rows = perf_report.merge_device_rows
-
-    def merge_device_rows_capturing(df):
-        merged = merge_device_rows(df)
-        try:
-            if (
-                perf_report.MERGED_ROWS_COLUMN not in merged.columns
-                and _has_groupable_device_rows(df)
-            ):
-                # The frontend falls back to linking only the row the merge kept.
-                logger.warning(
-                    "tt-perf-report merged device rows but named none of their members"
-                )
-            members_by_row.update(_read_merged_device_rows(merged))
-        except Exception:
-            members_by_row.clear()
-            logger.warning(
-                "Could not read tt-perf-report's merged device rows", exc_info=True
-            )
-        return merged
-
-    perf_report.merge_device_rows = merge_device_rows_capturing
-    try:
-        yield members_by_row
-    finally:
-        perf_report.merge_device_rows = merge_device_rows
-
-
 _PERF_REPORT_DIR = os.path.dirname(os.path.abspath(perf_report.__file__))
 
 # Stdlib frames that sit between a library's call and the `SystemExit`: the `exit()`
@@ -308,6 +225,28 @@ _DEVICE_ID_COLUMN = "DEVICE ID"
 # The `OP TYPE` of a device op: the only rows `merge_device_rows` groups across devices.
 _DEVICE_OP_TYPE = "tt_dnn_device"
 
+# The --csv column naming the per-device rows a merged row stands for (1.6.0). Bound
+# from tt-perf-report, so a removal fails at import; a binding of its own, so a test
+# can rename what is read without renaming what tt-perf-report writes.
+_DEVICE_ROW_IDS_HEADER = perf_report.DEVICE_ROW_IDS_HEADER
+
+
+def _device_row_ids(cell: str) -> Optional[List[int]]:
+    """The per-device row ids a `Device Row IDs` cell names (#2177), or None when the
+    row stands only for itself or the cell cannot be read.
+
+    Never raises: the caller drops a whole row on `ValueError`, and an unreadable
+    cell should cost the row its links, not the row."""
+    try:
+        members = [int(member) for member in cell.split()]
+    except ValueError:
+        logger.warning("Could not read %s cell %r", _DEVICE_ROW_IDS_HEADER, cell)
+        return None
+    # A row that stands only for itself has no other device's row to link, so it's
+    # left off: most captures are single-device.
+    return members if len(members) > 1 else None
+
+
 # A row's program and whether the program cache held it. Older captures lack both.
 PROGRAM_HASH_COLUMN = "PROGRAM HASH"
 PROGRAM_CACHE_HIT_COLUMN = "PROGRAM CACHE HIT"
@@ -361,6 +300,15 @@ MAX_KEPT_ZONE_INTERVALS = 4_000_000
 
 # Whether each CSV ran with sum profiling, one bool per file the counters route reads.
 MAX_CACHED_SUM_PROFILING_FACTS = 64
+
+# Signposts a report range is checked against before building, one read per CSV and
+# tracing mode, so a refusal or a hit costs no read. Each is bounded as every record
+# is: one past `MAX_CHECKED_SIGNPOST_NAMES` keeps none, and its build checks the range.
+MAX_CACHED_SIGNPOST_READS = 64
+
+# How a report with no signposts keys and builds any range: tt-perf-report ignores the
+# names, so one stands for all. Still a range, so the report says it was ignored. #2620
+IGNORED_SIGNPOST_RANGE: Tuple[str, None] = ("(ignored)", None)
 
 # Ceiling on distinct `DEVICE ID`s in a performance CSV. Two tt-perf-report passes
 # cost rows x devices: `merge_device_rows` walks every device for each op it
@@ -2060,7 +2008,9 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open(OpsPerformanceQueries.get_local_ops_perf_file_path(instance)) as f:
+        with open_perf_csv(
+            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
+        ) as f:
             return f.read()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -2454,9 +2404,11 @@ class OpsPerformanceReportQueries:
         A degraded report is served with no key and never stored, and a build that
         raises stores nothing. The frame is not decoded here, so a damaged entry
         surfaces in `decoded_report`. #2333
+
+        A signpost range is checked first; see `_range_checked_options`.
         """
         source = cls.report_source(instance)
-        options = cls._report_options(**kwargs)
+        options = cls._range_checked_options(source, **kwargs)
         return report_frame(
             source,
             options,
@@ -2468,8 +2420,10 @@ class OpsPerformanceReportQueries:
     @classmethod
     def report_entry_key(cls, instance, **kwargs) -> str:
         """The key a healthy report of `instance` built with `kwargs` is stored
-        under, without building it: what a client's cached copy is validated by."""
-        return entry_key(cls.report_source(instance), cls._report_options(**kwargs))
+        under, without building it: what a client's cached copy is validated by.
+        Raises as `generate_report_frame` would for a range the report can't honour."""
+        source = cls.report_source(instance)
+        return entry_key(source, cls._range_checked_options(source, **kwargs))
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2505,6 +2459,25 @@ class OpsPerformanceReportQueries:
             detail_columns=kwargs.get("detail_columns", cls.DEFAULT_DETAIL_COLUMNS),
             device_row_ids=kwargs.get("device_row_ids", cls.DEFAULT_DEVICE_ROW_IDS),
         )
+
+    @classmethod
+    def _range_checked_options(
+        cls, source: FileSource, **kwargs
+    ) -> _PerformanceReportOptions:
+        """`_report_options`, with a signpost range checked against `source` first.
+
+        A range the report can't honour is refused before anything is built or
+        looked up, and a report with no signposts keys any range as
+        `IGNORED_SIGNPOST_RANGE`. A range on a CSV whose signposts this worker
+        doesn't hold is left to its build's child, which checks it the same way. #2620
+        """
+        options = cls._report_options(**kwargs)
+        if not (options.start_signpost or options.end_signpost):
+            return options
+        record = _held_signposts(source, options.tracing_mode)
+        if record is None:
+            return options
+        return range_checked_against(record, options)
 
     @classmethod
     def _generate_report_uncached(
@@ -2567,16 +2540,13 @@ class OpsPerformanceReportQueries:
             else:
                 ignore_signposts = cls.DEFAULT_IGNORE_SIGNPOSTS
 
-            # Only a merged build calls `merge_device_rows` with more than one device.
-            capture_device_rows = options.device_row_ids and merge_devices
+            # Only a merged build's `--csv` names any row's device rows.
+            read_device_rows = options.device_row_ids and merge_devices
             open_figures = set(plt.get_fignums())
             try:
                 with (
                     _stacked_report_plot_skipped(),
                     _perf_report_output_bounded(),
-                    _merged_device_rows_captured(
-                        capture_device_rows
-                    ) as device_rows_by_id,
                 ):
                     perf_report.generate_perf_report(
                         [csv_file],
@@ -2622,9 +2592,10 @@ class OpsPerformanceReportQueries:
             finally:
                 _close_figures_opened_since(open_figures)
 
-            # Each kept row's cells from tt-perf-report, and the raw record it came
-            # from: the raw CSV is read once these are known, for those records only.
-            parsed_rows: List[Tuple[Dict, int, int]] = []
+            # Each kept row's cells from tt-perf-report, the raw record it came from,
+            # and the per-device rows it stands for: the raw CSV is read once these
+            # are known, for those records only.
+            parsed_rows: List[Tuple[Dict, int, Optional[List[int]]]] = []
             output_failed = False
 
             try:
@@ -2643,6 +2614,24 @@ class OpsPerformanceReportQueries:
                                 column_indexes = cls._resolve_report_column_indexes(
                                     header
                                 )
+                                # Read by itself rather than through
+                                # REPORT_COLUMN_HEADERS, which would put the raw cell on
+                                # every row, asked for or not.
+                                device_row_ids_index = (
+                                    header.index(_DEVICE_ROW_IDS_HEADER)
+                                    if read_device_rows
+                                    and _DEVICE_ROW_IDS_HEADER in header
+                                    else None
+                                )
+                                if read_device_rows and device_row_ids_index is None:
+                                    # tt-perf-report writes the column whatever the
+                                    # input, so its absence is a version mismatch. The
+                                    # frontend falls back to linking only the row the
+                                    # merge kept.
+                                    logger.warning(
+                                        "tt-perf-report wrote no %s column",
+                                        _DEVICE_ROW_IDS_HEADER,
+                                    )
                                 id_index = column_indexes.get("id")
                                 for row in reader:
                                     try:
@@ -2654,6 +2643,12 @@ class OpsPerformanceReportQueries:
                                         op_id = int(row[id_index])
                                         processed_row = cls._parse_report_row(
                                             column_indexes, row
+                                        )
+                                        device_row_ids = (
+                                            _device_row_ids(row[device_row_ids_index])
+                                            if device_row_ids_index is not None
+                                            and device_row_ids_index < len(row)
+                                            else None
                                         )
 
                                         if (
@@ -2670,7 +2665,7 @@ class OpsPerformanceReportQueries:
                                             (
                                                 processed_row,
                                                 op_id - REPORT_ROW_ID_OFFSET,
-                                                op_id,
+                                                device_row_ids,
                                             )
                                         )
                                     except (ValueError, IndexError) as e:
@@ -2739,7 +2734,7 @@ class OpsPerformanceReportQueries:
 
             if not output_failed:
                 try:
-                    for processed_row, idx, op_id in parsed_rows:
+                    for processed_row, idx, device_row_ids in parsed_rows:
                         try:
                             for key, column in passthrough_columns.items():
                                 processed_row[key] = raw_cells.get(idx, column)
@@ -2754,13 +2749,10 @@ class OpsPerformanceReportQueries:
                             # not returned from tt-perf-report
                             cls.set_op_type_from_results(processed_row, idx, raw_cells)
                             cls.set_hash_from_results(processed_row, idx, raw_cells)
-
-                            # A row that stands only for itself has no other device's
-                            # row to link, so it's left off: most captures are
-                            # single-device.
-                            device_row_ids = device_rows_by_id.get(op_id)
-                            if device_row_ids and len(device_row_ids) > 1:
-                                processed_row["device_row_ids"] = list(device_row_ids)
+                            # Attached last, after every other key, so the field adds
+                            # to the serialised row without reordering it.
+                            if device_row_ids:
+                                processed_row["device_row_ids"] = device_row_ids
 
                             report.append(processed_row)
                         except (ValueError, IndexError) as e:
@@ -2896,9 +2888,10 @@ def resolve_signposts(
     `low_memory` parses in chunks, as tt-perf-report does not: on every local
     capture it resolves the same positions, and peaks at a fraction of the memory.
     A chunk can type a column apart from the rest, though -- one non-numeric host
-    time leaves ints and strings that cannot be sorted together -- so a host time
-    or device id read that way is read again as text, still in chunks: the text a
-    whole-file parse keeps for a column it cannot type.
+    time leaves ints and strings that cannot be sorted together, and a chunk of
+    numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
+    read that way is read again as text, in one more chunked pass for all of them:
+    the text a whole-file parse keeps for a column it cannot type.
     """
     wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
 
@@ -2916,12 +2909,20 @@ def resolve_signposts(
 
     rows = read(wanted)
     if low_memory:
-        # The two the answer depends on: the sort, and the distinct-device count.
-        for column in (_HOST_START_COLUMN, _DEVICE_ID_COLUMN):
-            if column in rows.columns and pd.api.types.infer_dtype(
-                rows[column], skipna=True
-            ).startswith("mixed"):
-                rows[column] = read({column}, as_text=True)[column]
+        # The three the answer depends on: the sort, the names and the device count.
+        mixed = {
+            column
+            for column in (_HOST_START_COLUMN, _OP_CODE_COLUMN, _DEVICE_ID_COLUMN)
+            if column in rows.columns
+            and pd.api.types.infer_dtype(rows[column], skipna=True).startswith("mixed")
+        }
+        if mixed:
+            # One pass for all, as each parses the whole file again; the chunk-typed
+            # columns go first, so they are never held beside their text.
+            rows = rows.drop(columns=list(mixed))
+            as_text = read(mixed, as_text=True)
+            for column in mixed:
+                rows[column] = as_text[column]
     csv_file.seek(0)
 
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
@@ -3080,9 +3081,9 @@ def _generate_performance_report(
     source: FileSource, options: _PerformanceReportOptions
 ) -> Dict:
     csv_path = Path(source.path)
-    # Opened as `read_text` read it, with the locale's encoding and universal
-    # newlines, so every cell reads as it did when the whole text was held. #2333
-    with csv_path.open() as csv_file:
+    # With universal newlines, as `read_text` read it, so a cell's line breaks read as
+    # they did when the whole text was held. #2333
+    with open_perf_csv(csv_path, newline=None) as csv_file:
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3136,14 +3137,120 @@ def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
         raise PerformanceSourceChanged(subject=Path(source.path).name)
 
 
-def clear_sum_profiling_cache() -> None:
+def clear_csv_read_caches() -> None:
+    """Forget what this process has read of CSVs: whether each ran with sum
+    profiling, and the signposts a report range is checked against."""
     _sum_profiled.cache_clear()
+    _read_signposts_once.cache_clear()
+    clear_child_signposts()
+
+
+def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
+    """`source`'s signposts as a report range is checked against them: each name's
+    first two positions, nothing if there are too many names to keep, or why they
+    can't be read.
+
+    Opened as the build opens it, so names read alike, and read in chunks.
+    """
+    with open_perf_csv(source.path, newline=None) as csv_file:
+        _require_unchanged(source, csv_file)
+        try:
+            signposts = read_signposts(csv_file, tracing_mode, low_memory=True)
+        except DataFormatError as error:
+            record: SignpostsRecord = {"error": str(error)}
+        else:
+            record = _checkable(signposts)
+        # As the build checks: a rewrite in place during the read mixes two captures.
+        _require_unchanged(source, csv_file)
+    return record
+
+
+def _checkable(signposts: ResolvedSignposts) -> SignpostsRecord:
+    positions_by_name = signposts.positions_by_name
+    if (
+        len(positions_by_name) > MAX_CHECKED_SIGNPOST_NAMES
+        or sum(map(len, positions_by_name)) > MAX_CHECKED_SIGNPOST_NAME_CHARS
+    ):
+        return {}
+    # A range needs no occurrence past a name's second: the end, when it names both.
+    return {
+        "positions_by_name": {
+            name: positions[:KEPT_POSITIONS_PER_NAME]
+            for name, positions in positions_by_name.items()
+        },
+        "sorted_by_host_time": signposts.sorted_by_host_time,
+    }
+
+
+def range_checked_against(
+    record: SignpostsRecord, options: _PerformanceReportOptions
+) -> _PerformanceReportOptions:
+    """`options` as a report of the CSV whose signposts `record` holds is keyed and
+    built: a range it can't honour refused, and any range on a report with no
+    signposts made `IGNORED_SIGNPOST_RANGE`. One of too many names checks nothing.
+
+    The worker checks with it before building, and a build's child with the record
+    it hands on, so the two answer a range alike. #2620
+    """
+    start, end = options.start_signpost, options.end_signpost
+    if not (start or end):
+        return options
+    if "error" in record:
+        raise DataFormatError(record["error"])
+    if "positions_by_name" not in record:
+        return options
+    signposts = ResolvedSignposts(
+        record["positions_by_name"], record["sorted_by_host_time"]
+    )
+    check_signpost_range(signposts, start, end)
+    if not signpost_range_ignored(signposts, start, end):
+        return options
+    return _range_ignored(options)
+
+
+def ignored_range_key(
+    source: FileSource, options: _PerformanceReportOptions
+) -> Optional[str]:
+    """The key a ranged report of `source` is stored under once its CSV proves to
+    have no signposts, or None for a report asked for whole: besides the key it was
+    asked for, the only one a build child may store a report under. #2620"""
+    if not (options.start_signpost or options.end_signpost):
+        return None
+    return entry_key(source, _range_ignored(options))
+
+
+def _range_ignored(options: _PerformanceReportOptions) -> _PerformanceReportOptions:
+    ignored_start, ignored_end = IGNORED_SIGNPOST_RANGE
+    return replace(options, start_signpost=ignored_start, end_signpost=ignored_end)
+
+
+def _held_signposts(
+    source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
+    """What a range on `source` is checked against before building, or None to leave
+    it to the build.
+
+    Read here only for a CSV this worker would build itself: a larger one is parsed
+    only in a build's child, so its signposts are those such a child handed on.
+    """
+    if builds_inline(source):
+        return _read_signposts_once(source, tracing_mode)
+    # None until a child of this worker has read the CSV, so a first range goes to
+    # one: #2695 tracks refusing it before any build.
+    return child_signposts(source, tracing_mode)
+
+
+# A CSV that can't be parsed is cached too, as a record; one that changed is raised
+# and read again.
+@lru_cache(maxsize=MAX_CACHED_SIGNPOST_READS)
+def _read_signposts_once(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
+    return signposts_record(source, tracing_mode)
 
 
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)
 def _sum_profiled(source: FileSource) -> bool:
     try:
-        with open(source.path, newline="") as csv_file:
+        with open_perf_csv(source.path) as csv_file:
             return pipeline_stalls.capture_has_cb_waits(csv_file)
     except DataFormatError as error:
         logger.warning("Read %s as without sum profiling: %s", source.path, error)
