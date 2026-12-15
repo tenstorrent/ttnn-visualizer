@@ -332,6 +332,57 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
     )
 
 
+def test_the_l1_peak_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/l1-peak` serves what `useL1PeakDecomposition` and `L1PeakComposition`
+    computed from `/api/operations` before #2460: every operation kept every resident
+    there, and the table read each top operation's first. The figures are built as the
+    agent's tool builds them; the client maps the names to camelCase."""
+    operations = _fetch_operations(client, instance_id)
+    devices = _fetch_devices(client, instance_id)
+    names = {operation["id"]: operation["name"] for operation in operations}
+    lifetimes = l1_peak.resolve_address_lifetimes(_lifetime_tensors(operations), names)
+    result = l1_peak.build_l1_peak(
+        _graph_readers(operations),
+        _snapshot(client, instance_id),
+        lifetimes.last_use_by_address,
+        bank_count=devices[0]["l1_num_banks"],
+        capacity_bytes=devices[0]["worker_l1_size"],
+        keep_contributors=True,
+    )
+    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
+
+    served = _get(client, instance_id, "/api/l1-peak")
+
+    assert served["operations"] == [failures.l1_peak_totals(entry) for entry in entries]
+    assert served["top"] == [
+        {
+            **failures.l1_peak_totals(entry),
+            "operation_name": names[entry.operation_id],
+            "also_at": also_at,
+            "largest_contributor": (
+                failures.l1_peak_resident(entry.contributors[0])
+                if entry.contributors
+                else None
+            ),
+        }
+        for entry, also_at in l1_peak.top_compositions(entries, 10)
+    ]
+    assert result.peak is not None
+    assert served["peak"] == failures.l1_peak_totals(result.peak)
+    assert served["capacity_bytes"] == result.capacity_bytes
+    assert served["exceeds_capacity"] == result.exceeds_capacity
+    assert served["reconciled_away_count"] == result.reconciled_away_count
+    assert (
+        served["unattributable_stale_address_count"]
+        == lifetimes.unattributable_stale_address_count
+    )
+    assert served["device_count"] == len(devices)
+    # Else the largest-resident selection would agree vacuously.
+    assert sum(row["largest_contributor"] is not None for row in served["top"]) > 1
+
+
 def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
     client, report, instance_id
 ):
