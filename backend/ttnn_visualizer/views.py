@@ -870,7 +870,8 @@ def l1_peak_decomposition(instance: Instance):
     one with a captured graph that is not a JSON list, which the app's replay threw on
     and the tool reads as empty. Since the replay runs inside the request, so is one in
     which ties within rounding, between fractional sizes or whole sizes past 2^53,
-    would make the work superlinear, or one that runs past about 10 s.
+    would make the work superlinear, or one still replaying its graphs after about
+    10 s. A replay that finishes past then is answered: its work is already done.
 
     The answer, or the refusal, is kept per database file state and rank
     (`cached_l1_peak_answer`), so the replay runs once however often it is asked.

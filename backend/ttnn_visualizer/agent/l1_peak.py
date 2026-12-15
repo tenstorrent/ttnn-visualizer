@@ -604,7 +604,9 @@ _MEASURED_RESIDENT_COST = 5
 # `_REPLAY_DEADLINE_SECONDS`. It is checked before each graph is read and every
 # `_DEADLINE_CHECK_NODES` nodes, so one graph's parse, up to about 11 s at
 # `MAX_CAPTURED_GRAPH_CHARS`, can run past it; the request still ends well inside a
-# worker's 60 s timeout. `GET /api/l1-peak` keeps its answer per report
+# worker's 60 s timeout. Nothing is checked once the last graph is replayed: the
+# deadline stops work still to do, and refusing a finished replay would save none.
+# `GET /api/l1-peak` keeps its answer per report
 # (`cached_l1_peak_answer`), so it pays for a replay once.
 _FRESH_WORK_RATIO = 64
 _FRESH_WORK_FLOOR = 5_000_000
@@ -747,7 +749,8 @@ def build_l1_peak(
     only when it comes within rounding of the tightest, so the figures match the app's
     insertion-order sums bit for bit. `bound_work` raises `ReplayTooCostlyError` when
     such ties would make the replay superlinear, or when the replay, main pass
-    included, runs past `_REPLAY_DEADLINE_SECONDS`, as only a request needs.
+    included, still has graphs to replay past `_REPLAY_DEADLINE_SECONDS`, as only a
+    request needs.
     """
     banks = bank_count if bank_count is not None else DEFAULT_BANK_COUNT
     operation_ids = [operation_id for operation_id, _ in operations]
