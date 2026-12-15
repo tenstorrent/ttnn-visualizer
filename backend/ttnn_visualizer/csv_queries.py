@@ -50,6 +50,7 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -1988,7 +1989,9 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open(OpsPerformanceQueries.get_local_ops_perf_file_path(instance)) as f:
+        with open_perf_csv(
+            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
+        ) as f:
             return f.read()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -3027,9 +3030,9 @@ def _generate_performance_report(
     source: FileSource, options: _PerformanceReportOptions
 ) -> Dict:
     csv_path = Path(source.path)
-    # Opened as `read_text` read it, with the locale's encoding and universal
-    # newlines, so every cell reads as it did when the whole text was held. #2333
-    with csv_path.open() as csv_file:
+    # With universal newlines, as `read_text` read it, so a cell's line breaks read as
+    # they did when the whole text was held. #2333
+    with open_perf_csv(csv_path, newline=None) as csv_file:
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3090,7 +3093,7 @@ def clear_sum_profiling_cache() -> None:
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)
 def _sum_profiled(source: FileSource) -> bool:
     try:
-        with open(source.path, newline="") as csv_file:
+        with open_perf_csv(source.path) as csv_file:
             return pipeline_stalls.capture_has_cb_waits(csv_file)
     except DataFormatError as error:
         logger.warning("Read %s as without sum profiling: %s", source.path, error)
