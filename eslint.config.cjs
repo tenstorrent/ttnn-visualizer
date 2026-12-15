@@ -325,6 +325,5 @@ module.exports = defineConfig([
         // Agent worktrees are full checkouts of other branches.
         '.claude/worktrees',
         'eslint.config.cjs',
-        'src/libs/blueprintjs/sassSvgInliner.js',
     ]),
 ]);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 // Blueprint's Sass calls a custom `svg-icon()` function to inline a few icons, recoloured, as data URIs. Blueprint
 // registers it from its own build scripts, which we don't use, so sassOptions.js registers this one instead.
@@ -23,7 +23,7 @@ import serialize from 'dom-serializer';
 import { parseDocument } from 'htmlparser2';
 import svgToDataUri from 'mini-svg-data-uri';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import * as sass from 'sass';
 
 const LOG_PREFIX = '[sassSvgInliner]';
@@ -39,9 +39,8 @@ export function sassSvgInlinerFactory(base) {
     return function (args) {
         const path = /** @type {sass.SassString} */ (args[0]);
         const selectors = args[1];
-        const resolvedPath = resolve(base, path.text);
         try {
-            let svgContents = readFileSync(resolvedPath, { encoding: 'utf8' });
+            let svgContents = readFileSync(resolveIconPath(base, path.text), { encoding: 'utf8' });
 
             if (selectors instanceof sass.SassMap) {
                 svgContents = changeStyle(svgContents, selectors);
@@ -56,7 +55,25 @@ export function sassSvgInlinerFactory(base) {
 }
 
 /**
- * Change the style attributes of an SVG string.
+ * The icon file at `path` under `base`, refusing any path that leads outside it.
+ *
+ * @param {string} base
+ * @param {string} path
+ * @returns {string}
+ */
+function resolveIconPath(base, path) {
+    const resolvedPath = resolve(base, path);
+    const pathFromBase = relative(base, resolvedPath);
+
+    if (pathFromBase.startsWith('..') || isAbsolute(pathFromBase)) {
+        throw new Error(`Icon path is outside ${base}: ${path}`);
+    }
+
+    return resolvedPath;
+}
+
+/**
+ * Set attributes on the elements of an SVG string that each selector matches.
  *
  * @param {string} source
  * @param {sass.SassMap} selectorsMap
@@ -66,22 +83,26 @@ function changeStyle(source, selectorsMap) {
     const document = parseDocument(source, {
         xmlMode: true,
     });
-    const svg = document ? selectOne('svg', document.childNodes) : null;
-
-    const selectors = mapToObj(selectorsMap);
+    const svg = selectOne('svg', document.childNodes);
 
     if (!svg) {
-        throw Error(`${LOG_PREFIX} Invalid svg file`);
+        throw new Error('Invalid svg file');
     }
 
-    Object.keys(selectors).forEach(function (selector) {
-        const elements = selectAll(selector, svg);
-        const newAttributes = selectors[selector];
+    const attributesBySelector = mapToObj(selectorsMap);
 
-        elements.forEach(function (element) {
-            // @ts-ignore -- attribs property does exist
-            Object.assign(element.attribs, newAttributes);
+    Object.entries(attributesBySelector).forEach(([selector, attributes]) => {
+        selectAll(selector, svg).forEach((element) => {
+            Object.assign(element.attribs, attributes);
         });
+    });
+
+    // htmlparser2 reads `<?xml ... ?>` as a directive without its closing `?`, and dom-serializer writes a directive
+    // back as `<data>`, so without this the declaration loses its `?>`. Browsers then refuse the whole image.
+    document.children.forEach((node) => {
+        if (node.type === 'directive' && node.name.startsWith('?') && !node.data.endsWith('?')) {
+            node.data = `${node.data}?`;
+        }
     });
 
     return serialize(document, { xmlMode: true });
@@ -91,15 +112,15 @@ function changeStyle(source, selectorsMap) {
  * Recursively transforms a Sass map into a JS object.
  *
  * @param {sass.SassMap} sassMap
- * @returns {Record<any, any>}
+ * @returns {Record<string, any>}
  */
 function mapToObj(sassMap) {
-    const obj = Object.create(null);
-    const map = sassMap.contents.toJS();
+    const valueByKey = Object.create(null);
+    const entriesByKey = sassMap.contents.toJS();
 
-    for (const [key, value] of /** @type {[string, sass.Value][]} */ (Object.entries(map))) {
-        obj[key] = value instanceof sass.SassMap ? mapToObj(value) : value.toString();
+    for (const [key, value] of /** @type {[string, sass.Value][]} */ (Object.entries(entriesByKey))) {
+        valueByKey[key] = value instanceof sass.SassMap ? mapToObj(value) : value.toString();
     }
 
-    return obj;
+    return valueByKey;
 }
