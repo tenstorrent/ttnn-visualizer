@@ -199,6 +199,11 @@ def _refusals(caplog, peers):
     ]
 
 
+def _unreadable_peer():
+    """What ``getpeername`` raises once the client has gone."""
+    return OSError(errno.ENOTCONN, "not connected")
+
+
 def _limiter_with_clock(warnings_per_window, window_seconds=60.0, lock=None):
     """A ``_RefusalLimiter`` on a fake clock, and the one-item list that sets it."""
     now = [0.0]
@@ -240,15 +245,14 @@ def test_the_refusal_body_is_the_shared_error_payload(local_app, client):
 
 def test_every_refusal_sends_the_same_json_bytes(local_app, client):
     # The body is built once per guard; every refusal, a repeat too, sends all of it.
-    expected = (
-        f'{{"error": "{OTHER_MACHINE_REFUSAL}", "detail": "{OTHER_MACHINE_REMEDY}"}}'
-    ).encode()
-
+    bodies = []
     for peer in ["192.0.2.10", "192.0.2.11", "192.0.2.10"]:
         response = _get_from(client, peer, "/api/up")
-        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert _is_refused(response)
         assert response.content_type == "application/json"
-        assert response.get_data() == expected
+        bodies.append(response.get_data())
+
+    assert bodies == [bodies[0]] * len(bodies)
 
 
 def test_a_newline_in_the_path_cannot_forge_a_log_line(local_app, client, caplog):
@@ -506,56 +510,47 @@ def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
     assert refusal.startswith(f"Refused 'GET' '/api/up' from {next_peer!r}:")
 
 
-def test_a_fractional_window_is_logged_as_given(caplog):
-    limiter, _ = _limiter_with_clock(warnings_per_window=1, window_seconds=0.5)
-
-    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
-        for peer in ["a", "b"]:
-            limiter.note_refusal(peer)
-
-    assert _notices(caplog, REFUSAL_CAP_NOTICE) == [
+@pytest.mark.parametrize(
+    "window_seconds, next_window_at, template, expected",
+    [
         (
-            logging.WARNING,
+            0.5,
+            0.5,
+            REFUSAL_CAP_NOTICE,
             "Refused 1 new peers within 0.5 s; further refusals log at debug level "
             "until that window ends",
-        )
-    ]
-
-
-def test_a_fractional_window_is_logged_as_given_when_held_back(caplog):
-    limiter, now = _limiter_with_clock(warnings_per_window=1, window_seconds=0.5)
-
-    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
-        for peer in ["a", "b"]:
-            limiter.note_refusal(peer)
-        now[0] = 0.5
-        limiter.note_refusal("c")
-
-    assert _notices(caplog, REFUSALS_HELD_BACK_NOTICE) == [
+        ),
         (
-            logging.WARNING,
+            0.5,
+            0.5,
+            REFUSALS_HELD_BACK_NOTICE,
             "Refused 1 more new peers in a 0.5 s window that ended 0.0 s ago; those "
             "refusals logged at debug level",
-        )
-    ]
-
-
-def test_a_gap_under_a_second_is_logged_to_a_tenth(caplog):
-    limiter, now = _limiter_with_clock(warnings_per_window=1)
+        ),
+        (
+            60.0,
+            60.3,
+            REFUSALS_HELD_BACK_NOTICE,
+            "Refused 1 more new peers in a 60 s window that ended 0.3 s ago; those "
+            "refusals logged at debug level",
+        ),
+    ],
+    ids=["fractional-window-cap", "fractional-window-held-back", "gap-to-a-tenth"],
+)
+def test_the_window_notices_log_their_times_as_given(
+    caplog, window_seconds, next_window_at, template, expected
+):
+    limiter, now = _limiter_with_clock(
+        warnings_per_window=1, window_seconds=window_seconds
+    )
 
     with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
         for peer in ["a", "b"]:
             limiter.note_refusal(peer)
-        now[0] = 60.3
+        now[0] = next_window_at
         limiter.note_refusal("c")
 
-    assert _notices(caplog, REFUSALS_HELD_BACK_NOTICE) == [
-        (
-            logging.WARNING,
-            "Refused 1 more new peers in a 60 s window that ended 0.3 s ago; those "
-            "refusals logged at debug level",
-        )
-    ]
+    assert _notices(caplog, template) == [(logging.WARNING, expected)]
 
 
 def test_a_peer_first_refused_past_the_cap_is_not_warned_of_later():
@@ -678,7 +673,7 @@ def test_a_connection_from_this_machine_is_served_whatever_remote_addr_says(
 
 @pytest.mark.parametrize(
     "connection_peer",
-    [OSError(errno.ENOTCONN, "not connected"), "", b""],
+    [_unreadable_peer(), "", b""],
     ids=["unreadable", "unix-socket", "unix-socket-bytes"],
 )
 def test_a_connection_peer_that_is_not_an_address_is_refused(
@@ -694,7 +689,7 @@ def test_a_connection_peer_that_is_not_an_address_is_refused(
 
 @pytest.mark.parametrize(
     "second_peer",
-    [b"", OSError(errno.ENOTCONN, "not connected")],
+    [b"", _unreadable_peer()],
     ids=["unix-socket-bytes", "unreadable"],
 )
 def test_peers_that_are_not_addresses_share_one_warning(

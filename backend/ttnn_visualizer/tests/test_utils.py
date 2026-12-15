@@ -1354,7 +1354,7 @@ def test_is_loopback_peer_refuses_anything_else(address):
 def test_ipv4_mapped_loopback_counts_whatever_ipaddress_says(monkeypatch, check):
     # Older patch releases' ipaddress reads only ::1 as IPv6 loopback.
     monkeypatch.setattr(
-        ipaddress.IPv6Address, "is_loopback", property(lambda self: self._ip == 1)
+        ipaddress.IPv6Address, "is_loopback", property(lambda self: int(self) == 1)
     )
 
     assert check("::1") is True

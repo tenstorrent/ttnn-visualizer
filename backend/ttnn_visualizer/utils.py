@@ -984,13 +984,18 @@ def _is_loopback_ip(text: str) -> bool:
 
     Unwrapped by hand: only some Python releases count ``::ffff:127.0.0.1`` as loopback.
     """
-    try:
-        address = ipaddress.ip_address(text)
-    except ValueError:
-        return False
+    address = _ip_address(text)
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         return address.ipv4_mapped.is_loopback
-    return address.is_loopback
+    return address is not None and address.is_loopback
+
+
+def _ip_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """*text* as an IP address, or ``None`` when it is a name or not an address at all."""
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
 
 
 def gunicorn_bind_address(host: str, port: str) -> str:
@@ -999,11 +1004,9 @@ def gunicorn_bind_address(host: str, port: str) -> str:
     Gunicorn splits an unbracketed value at its colons, so ``0:0::1:8000`` binds ``0``,
     every IPv4 interface, on a random port.
     """
-    try:
-        is_ipv6 = ipaddress.ip_address(host).version == 6
-    except ValueError:
-        is_ipv6 = False
-    return f"[{host}]:{port}" if is_ipv6 else f"{host}:{port}"
+    if isinstance(_ip_address(host), ipaddress.IPv6Address):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
 
 
 def is_running_in_container():
