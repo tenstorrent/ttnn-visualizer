@@ -25,10 +25,11 @@ const CORE_RANGE_PATTERN = /\{\s*"start":\s*\{"x":(\d+),"y":(\d+)\},\s*"end":\s*
 // The older printer's forms: `ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={1600, 96},...)` and
 // `NdShardSpec(shard_shape=Shape([1600, 96]),grid={[...]},orientation=...[,shard_distribution_strategy=...])`.
 const OLDER_SHARD_SPEC_PATTERN =
-    /shard_spec=ShardSpec\((?:grid=\{(\[.*?\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
+    /shard_spec=ShardSpec\((?:grid=\{(\[[^{}]*\])\},?)?(?:shape=\{(\d+), (\d+)\},?)?(?:orientation=ShardOrientation::([A-Za-z_]+),?)?(?:halo=(\d+),?)?(?:mode=ShardMode::([A-Z_]+),?)?(?:physical_shard_shape=std::([A-Za-z_]+),?)?/;
 const OLDER_ND_SHARD_SPEC_MARKER = 'nd_shard_spec=NdShardSpec(';
 const OLDER_ND_SHARD_SHAPE_PATTERN = /shard_shape=Shape\(\[([\d,\s]+)\]\)/;
-const OLDER_GRID_PATTERN = /grid=\{(\[.*?\])\}/;
+// No older grid holds a brace, so `[^{}]*`, here and in OLDER_SHARD_SPEC_PATTERN, keeps each search linear.
+const OLDER_GRID_PATTERN = /grid=\{(\[[^{}]*\])\}/;
 const SHARD_DISTRIBUTION_STRATEGY_PATTERN = /shard_distribution_strategy=ShardDistributionStrategy::(\w+)/;
 // One core range of the older printer's grid, e.g. `[(x=0,y=0) - (x=7,y=7)]`.
 const OLDER_CORE_RANGE_PATTERN = /\(x=(\d+),y=(\d+)\)\s*-\s*\(x=(\d+),y=(\d+)\)/g;
