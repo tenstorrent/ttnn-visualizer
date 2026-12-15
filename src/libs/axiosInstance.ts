@@ -29,6 +29,9 @@ const HOSTED_INSTANCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const isUsableInstanceId = (instanceId: string | null): instanceId is string =>
     !!instanceId && (!serverConfig?.SERVER_MODE || HOSTED_INSTANCE_ID_PATTERN.test(instanceId));
 
+// 0 in base 36 is "0", which has no fraction digits to take, so it would add nothing to the ID.
+const randomIdPart = () => Math.random().toString(36).substring(2, 15) || '0';
+
 const resolveInstanceId = () => {
     const urlInstanceId = new URLSearchParams(window.location.search).get('instanceId');
     let instanceId = sessionStorage.getItem('instanceId');
@@ -41,11 +44,7 @@ const resolveInstanceId = () => {
     }
 
     if (!instanceId) {
-        instanceId =
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15) +
-            Math.random().toString(36).substring(2, 15);
+        instanceId = randomIdPart() + randomIdPart() + randomIdPart() + randomIdPart();
         sessionStorage.setItem('displayInitialMessage', 'true');
         sessionStorage.setItem('instanceId', instanceId);
     }
