@@ -539,17 +539,26 @@ def _rebuild(
 
 
 class ReplayTooCostlyError(ValueError):
-    """The replay would sum residents afresh far more often than its input is long.
+    """The replay would sum residents afresh far more often than its input is long, or
+    for longer than a request may take.
 
     Only a request bounds it (`bound_work`): fractional or non-finite sizes can leave
     instants within rounding of each other, and each such tie is summed afresh. #2460
     """
 
 
-# Summing afresh is allowed this many residents per resident and node replayed, and
-# at least `_FRESH_WORK_FLOOR`, so the bounded replay stays linear in its input.
+# Work is counted in units of one resident summed afresh, about 0.1 µs. Pinning an
+# instant down replays a prefix of its operation's nodes and measures what that leaves,
+# which cost about this many units per node and per resident.
+_REBUILT_NODE_COST = 20
+_MEASURED_RESIDENT_COST = 5
+# Summing afresh is allowed this many units per carried-in resident and per node that
+# changed occupancy, and at least `_FRESH_WORK_FLOOR`, so the bounded replay stays
+# linear in its input; and never more than `_FRESH_WORK_LIMIT`, about 4 s, so one
+# request cannot hold its worker for long whatever its input.
 _FRESH_WORK_RATIO = 64
 _FRESH_WORK_FLOOR = 5_000_000
+_FRESH_WORK_LIMIT = 40_000_000
 
 
 class _WorkBudget:
@@ -558,14 +567,23 @@ class _WorkBudget:
         self._linear = 0
         self._fresh = 0
 
-    def replayed(self, residents: int) -> None:
-        self._linear += residents
+    def replayed(self, count: int) -> None:
+        """Count carried-in residents, or nodes that changed occupancy: a node that
+        changes nothing costs next to nothing, so it earns no allowance."""
+        self._linear += count
 
-    def charge(self, residents: int, operation_id: int) -> None:
-        self._fresh += residents
+    def charge(self, units: int, operation_id: int) -> None:
+        self._fresh += units
+        if not self._bounded:
+            return
+        if self._fresh > _FRESH_WORK_LIMIT:
+            raise ReplayTooCostlyError(
+                f"replaying L1 up to operation {operation_id} would sum residents "
+                "afresh for longer than a request may take: fractional or non-finite "
+                "sizes leave too many instants within rounding of each other"
+            )
         if (
-            self._bounded
-            and self._fresh > _FRESH_WORK_FLOOR
+            self._fresh > _FRESH_WORK_FLOOR
             and self._fresh > _FRESH_WORK_RATIO * self._linear
         ):
             raise ReplayTooCostlyError(
@@ -611,7 +629,8 @@ def build_l1_peak(
     Each instant is compared on running totals (`_Totals.estimate`), and summed afresh
     only when it comes within rounding of the tightest, so the figures match the app's
     insertion-order sums bit for bit. `bound_work` raises `ReplayTooCostlyError` when
-    such ties would make the replay superlinear, as only a request needs.
+    such ties would make the replay superlinear or take longer than a request may, as
+    only a request needs.
     """
     banks = bank_count if bank_count is not None else DEFAULT_BANK_COUNT
     operation_ids = [operation_id for operation_id, _ in operations]
@@ -635,7 +654,7 @@ def build_l1_peak(
         )
         state.allocations_seen.clear()
         carried_in = (dict(state.tensors), dict(state.circular_buffers))
-        budget.replayed(state.resident_count + len(nodes))
+        budget.replayed(state.resident_count)
         rebuild = partial(
             _rebuild,
             carried_in,
@@ -653,12 +672,15 @@ def build_l1_peak(
         for index, node in enumerate(nodes):
             if not _apply(node, state, operation_id, banks, intermediates):
                 continue
+            budget.replayed(1)
             candidate = totals.estimate()
             rises = _rises(candidate, tightest_estimate)
             if rises is None and pending is not None and pending.total_bytes is None:
                 # Too close to call on an interval: pin the tightest down first.
                 budget.charge(
-                    len(carried_in[0]) + len(carried_in[1]) + index, operation_id
+                    _REBUILT_NODE_COST * (pending.node_index + 1)
+                    + _MEASURED_RESIDENT_COST * pending.resident_count,
+                    operation_id,
                 )
                 pending.built = rebuild(nodes[: pending.node_index + 1])
                 pending.total_bytes = pending.built.total_bytes

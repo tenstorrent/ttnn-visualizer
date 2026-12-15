@@ -775,7 +775,8 @@ def report_l1_peak(
 
     `bound_replay_work` is `build_l1_peak`'s `bound_work`, for `GET /api/l1-peak`,
     which replays inside the request: it raises `ReplayTooCostlyError` rather than let
-    ties between fractional sizes make the replay superlinear."""
+    ties between fractional sizes make the replay superlinear or hold the worker for
+    more than a few seconds."""
     devices = scoped_devices(queries, scope)
     if not devices:
         raise NoDevicesError(

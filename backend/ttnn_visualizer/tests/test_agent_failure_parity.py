@@ -1535,11 +1535,13 @@ def _circular_buffer(address: int, size: object) -> Dict:
     return {"node_type": "circular_buffer_allocate", "params": params}
 
 
-def _replay(graphs: List[List], **kwargs) -> l1_peak.L1PeakResult:
+def _replay(
+    graphs: List[List], last_use: Optional[Dict[float, int]] = None, **kwargs
+) -> l1_peak.L1PeakResult:
     return l1_peak.build_l1_peak(
         [(index + 1, partial(list, nodes)) for index, nodes in enumerate(graphs)],
         {},
-        {},
+        last_use or {},
         **kwargs,
     )
 
@@ -1595,6 +1597,49 @@ def test_each_running_total_branch_gives_the_apps_figure(graphs, peak_bytes, kee
         assert result.peak.contributors[0].address == 1
 
 
+# Each case breaks if the running totals attribute a resident to the wrong kind. The
+# first operation holds the peak, so the second is not rebuilt: the MCP tool reports
+# its figures by kind from the running totals.
+_RUNNING_KIND_CASES = {
+    # 100 B persistent replaced in place by 50 B intermediate is taken off as
+    # persistent: not persistent 300 B and intermediate -50 B.
+    "tensor-replaced-in-place": (
+        [
+            [_allocate(9, 1000), _free(9)],
+            [_allocate(1, 100), _allocate(1, 50), _allocate(2, 200), _free(1)],
+        ],
+        {},
+        (0.0, 50.0, 200.0, 0.0),
+    ),
+    # A tensor carried in after its last use is stale: not persistent 150 B.
+    "carried-in-stale": (
+        [[_allocate(9, 1000), _free(9), _allocate(1, 100)], [_allocate(2, 50)]],
+        {1: 1},
+        (0.0, 0.0, 50.0, 100.0),
+    ),
+}
+
+
+@_KEEP_OPTIONS
+@pytest.mark.parametrize(
+    "graphs, last_use, figures", _RUNNING_KIND_CASES.values(), ids=_RUNNING_KIND_CASES
+)
+def test_each_running_total_counts_a_resident_as_its_kind(
+    graphs, last_use, figures, keep
+):
+    result = _replay(graphs, last_use, **keep)
+    entry = result.by_operation_id[2]
+
+    assert result.peak is result.by_operation_id[1]
+
+    assert (
+        entry.circular_buffer_bytes,
+        entry.intermediate_tensor_bytes,
+        entry.persistent_tensor_bytes,
+        entry.stale_tensor_bytes,
+    ) == figures
+
+
 def _random_graph(rng: random.Random) -> List:
     sizes: List[object] = rng.choice(
         [
@@ -1622,19 +1667,31 @@ def _random_graph(rng: random.Random) -> List:
     return nodes
 
 
+def _random_case(rng: random.Random) -> Tuple[List[List], Dict[float, int]]:
+    graphs = [_random_graph(rng) for _ in range(rng.randint(1, 4))]
+    # Last uses before, at and after each operation, so carried-in tensors are stale.
+    last_use: Dict[float, int] = {
+        address: rng.randint(0, len(graphs) + 1)
+        for address in rng.sample([100, 200, 300, 400, 500], rng.randint(0, 5))
+    }
+    return graphs, last_use
+
+
 @_KEEP_OPTIONS
 def test_the_running_totals_match_summing_every_instant_afresh(monkeypatch, keep):
-    """Summing every resident afresh at each node is what the app does; with no
-    estimate, the replay does just that. #2460"""
-    cases = [
-        [_random_graph(rng) for _ in range(rng.randint(1, 4))]
-        for rng in map(random.Random, range(400))
-    ]
-    replayed = [_fingerprint(_replay(graphs, **keep)) for graphs in cases]
+    """Summing every resident afresh at each node is what the app does. The reference
+    has no estimate and no running figures, so it sums each instant afresh and
+    rebuilds every operation's tightest one from its nodes. #2460"""
+    cases = [_random_case(rng) for rng in map(random.Random, range(600))]
+    replayed = [_fingerprint(_replay(*case, **keep)) for case in cases]
 
     monkeypatch.setattr(l1_peak._Totals, "estimate", lambda _self: None)
+    monkeypatch.setattr(l1_peak._Totals, "exact", property(lambda _self: False))
+    monkeypatch.setattr(
+        l1_peak._Totals, "figures", lambda _self: pytest.fail("read running figures")
+    )
 
-    assert [_fingerprint(_replay(graphs, **keep)) for graphs in cases] == replayed
+    assert [_fingerprint(_replay(*case, **keep)) for case in cases] == replayed
 
 
 def _ties(live: int, cycles: int) -> List:
@@ -1670,6 +1727,153 @@ def test_a_bounded_replay_of_fractional_sizes_without_ties_is_not_refused(monkey
 
     assert result.peak is not None
     assert len(result.peak.contributors) == 500
+
+
+# The work limit's thresholds, in units of one resident summed afresh: each test
+# names them as numbers, so changing one fails a test.
+def test_a_bounded_replay_may_sum_five_million_residents_afresh_whatever_its_input():
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    budget.charge(5_000_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        budget.charge(1, 1)
+
+
+def test_a_bounded_replay_may_sum_64_residents_afresh_per_unit_of_input():
+    budget = l1_peak._WorkBudget(bounded=True)
+    budget.replayed(100_000)
+
+    budget.charge(6_400_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        budget.charge(1, 1)
+
+
+def test_a_bounded_replay_sums_no_more_than_forty_million_residents_afresh():
+    """About 4 s: past it a request is refused however long its input. #2460"""
+    budget = l1_peak._WorkBudget(bounded=True)
+    budget.replayed(10**9)
+
+    budget.charge(40_000_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="longer than a request"):
+        budget.charge(1, 1)
+
+
+def test_an_unbounded_replay_is_never_refused():
+    l1_peak._WorkBudget(bounded=False).charge(10**12, 1)
+
+
+class _RecordedBudget(l1_peak._WorkBudget):
+    budgets: List["_RecordedBudget"] = []
+
+    def __init__(self, bounded: bool) -> None:
+        super().__init__(bounded)
+        self.budgets.append(self)
+
+
+@pytest.fixture
+def recorded_budgets(monkeypatch):
+    _RecordedBudget.budgets = []
+    monkeypatch.setattr(l1_peak, "_WorkBudget", _RecordedBudget)
+    return _RecordedBudget.budgets
+
+
+def test_the_work_limit_counts_carried_residents_and_nodes_that_change_occupancy(
+    recorded_budgets,
+):
+    """A node that changes no L1 occupancy costs next to nothing, so it earns no
+    allowance: a report padded with them cannot buy minutes of ties. #2460"""
+    skipped = {"node_type": "function_start", "params": {}}
+
+    _replay(
+        [
+            [_allocate(1, 64), skipped, _allocate(2, 64), skipped],
+            # Two carried in, one freed, and a free of nothing.
+            [skipped] * 50 + [_free(1), _free(9)],
+        ],
+        bound_work=True,
+    )
+
+    assert recorded_budgets[0]._linear == 2 + 2 + 1
+
+
+def test_a_pin_down_is_charged_the_prefix_it_replays_and_the_residents_it_measures(
+    recorded_budgets,
+):
+    """Two fractional residents, then one allocated, freed and reallocated: the
+    reallocation ties the instant found on an interval, which is rebuilt from its
+    operation's first three nodes and then measured with three residents. #2460"""
+    result = _replay(
+        [[_allocate(1, 163840 / 27), _allocate(2, 163840 / 27)] + _pin_down_once(3)],
+        bound_work=True,
+    )
+
+    assert result.peak is not None
+    # Rebuilt through the third node, with three residents, then the tie summed
+    # afresh with three residents.
+    assert recorded_budgets[0]._fresh == 20 * 3 + 5 * 3 + 3
+
+
+def _pin_down_once(address: int) -> List:
+    return [
+        _allocate(address, 163840 / 27),
+        _free(address),
+        _allocate(address, 163840 / 27),
+    ]
+
+
+def _pin_downs(count: int) -> List:
+    """Two fractional residents, then `count` tensors each allocated, freed and
+    reallocated: every reallocation ties an instant known only by its interval, so
+    the replay pins that instant down by replaying the operation up to it."""
+    nodes = [_allocate(1, 163840 / 27), _allocate(2, 163840 / 27)]
+    for index in range(count):
+        nodes += _pin_down_once(10_000 + index)
+    return nodes
+
+
+def test_a_tie_heavy_replay_under_the_floor_is_served():
+    """500 fractional residents and 500 ties sum 262,500 afresh, past 64 per unit of
+    input but under the floor, in about 0.03 s. #2460"""
+    result = _replay([_ties(500, 500)], bound_work=True)
+
+    assert result.peak is not None
+
+
+def test_a_long_report_the_ratio_keeps_under_the_limit_is_served():
+    """2,000 operations carrying 100 fractional residents, each with 30 ties: about
+    6 million summed afresh, past the floor but within 64 per unit of input. #2460"""
+    graphs = [[_allocate(address, 163840 / 27) for address in range(100)]] + [
+        [node for _ in range(30) for node in (_free(0), _allocate(0, 163840 / 27))]
+        for _ in range(1_999)
+    ]
+
+    result = _replay(graphs, bound_work=True)
+
+    assert result.peak is not None
+
+
+@pytest.mark.parametrize(
+    "padding",
+    [0, 200_000],
+    ids=["alone", "after-operations-that-change-no-L1"],
+)
+def test_an_operation_whose_ties_each_force_a_pin_down_is_refused(monkeypatch, padding):
+    """Unbounded, 2,667 pin-downs replay the operation's prefix each time, for about
+    15 s. Bounded, the replay is refused after a few hundred, however many nodes
+    that change no L1 came before. #2460"""
+    rebuilds = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilds.append(1) or rebuild(*args, **kwargs),
+    )
+    skipped = {"node_type": "function_start", "params": {}}
+    graphs = [[skipped] * 1_000 for _ in range(padding // 1_000)] + [_pin_downs(2_667)]
+
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        _replay(graphs, bound_work=True)
+    assert len(rebuilds) < 400
 
 
 @pytest.mark.parametrize("nodes", [{"node_type": "function_start"}, "Matmul", None, 7])

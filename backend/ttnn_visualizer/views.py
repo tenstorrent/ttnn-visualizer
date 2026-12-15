@@ -899,7 +899,8 @@ def l1_peak_decomposition(instance: Instance):
     has no bank count or L1 size to replay against, and is refused with a 422, as is
     one with a captured graph that is not a JSON list, which the app's replay threw on
     and the tool reads as empty. A replay that ties between fractional sizes would make
-    superlinear is refused with a 422 too, since it runs inside the request.
+    superlinear, or longer than a few seconds, is refused with a 422 too, since it runs
+    inside the request.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
