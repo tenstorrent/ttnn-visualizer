@@ -20,7 +20,13 @@ from pathlib import Path
 from typing import Callable, Dict, List, Sequence, Tuple, TypeVar
 
 import pytest
-from ttnn_visualizer.agent import allocation_failures, dram_fallbacks, failures, l1_peak
+from ttnn_visualizer.agent import (
+    allocation_failures,
+    circular_buffers,
+    dram_fallbacks,
+    failures,
+    l1_peak,
+)
 from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
 from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
@@ -451,3 +457,25 @@ def test_the_failures_route_answers_as_the_app_did_from_the_full_list(
 
     assert served == expected
     assert served
+
+
+def test_the_circular_buffer_allocations_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/circular-buffer-allocations` serves what `getCircularBufferAllocations`
+    counted from each operation's graph in `/api/operations` before #2460, in the
+    list's order. The port is held to that function by its own golden."""
+    operations = _fetch_operations(client, instance_id)
+    expected = [
+        {"operation_id": operation["id"], "address": address, "size": size}
+        for operation in operations
+        for address, size in circular_buffers.circular_buffer_allocations(
+            operation["device_operations"]
+        )
+    ]
+
+    served = _get(client, instance_id, "/api/circular-buffer-allocations")
+
+    assert served == expected
+    # Else the comparison would agree vacuously.
+    assert len(served) > 1

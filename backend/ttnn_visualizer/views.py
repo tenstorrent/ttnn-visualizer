@@ -32,6 +32,7 @@ from ttnn_visualizer.agent.failures import (
     l1_peak_resident,
     l1_peak_totals,
     report_allocation_failures,
+    report_circular_buffer_allocations,
     report_dram_fallbacks,
     report_l1_peak,
 )
@@ -798,6 +799,31 @@ def allocation_failures_list(instance: Instance):
         except GraphTooLargeError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(failures), mimetype="application/json")
+
+
+@api.route("/circular-buffer-allocations", methods=["GET"])
+@with_instance
+@timer
+def circular_buffer_allocations_list(instance: Instance):
+    """Every circular buffer the Buffers view's allocation-size histogram counts, as
+    `{operation_id, address, size}` in operation id order. #2460
+
+    The answer is `report_circular_buffer_allocations`, the agent's port of the app's
+    `getCircularBufferAllocations`. It lets the Allocation sizes tab count circular
+    buffers without downloading every operation's captured graph from `GET /operations`.
+    A captured graph that is not a JSON list, which the app threw on, is refused with a
+    422 rather than counted as none.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        try:
+            allocations = report_circular_buffer_allocations(db, scope)
+        except (GraphTooLargeError, UnreadableCapturedGraphError) as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(allocations), mimetype="application/json")
 
 
 @api.route("/dram-fallbacks", methods=["GET"])

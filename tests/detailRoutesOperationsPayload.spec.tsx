@@ -9,10 +9,14 @@
  *
  * The Buffers Peak composition tab reads the server's replay of every graph, `GET /api/l1-peak`.
  *
- * GraphTree and the Buffers Allocation sizes tab still draw from every graph, and still read the whole list.
+ * The Buffers Allocation sizes tab reads the records, and the server's count of every graph's circular buffers,
+ * `GET /api/circular-buffer-allocations`.
+ *
+ * GraphTree still draws from every graph, and still reads the whole list.
  */
 
 import '@testing-library/jest-dom/vitest';
+import { AxiosError, AxiosHeaders, AxiosResponse } from 'axios';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { Route, Routes } from 'react-router';
@@ -197,6 +201,43 @@ describe('routes that draw no graph', () => {
         await waitFor(() => expect(requestedUrls()).toContain(Endpoints.L1_PEAK));
         expect(await view.findByText(/records no L1 activity/i)).toBeInTheDocument();
         expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+
+    it('the Buffers Allocation sizes tab reads the records and the circular buffers, never the whole operations list', async () => {
+        const view = renderRoute(ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary />, TAB_IDS.ALLOCATION_SIZES);
+
+        await waitFor(() => {
+            expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS);
+            expect(requestedUrls()).toContain(Endpoints.CIRCULAR_BUFFER_ALLOCATIONS);
+        });
+        expect(await view.findByText(/records no allocations/i)).toBeInTheDocument();
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+
+    it('the Buffers Allocation sizes tab shows why the circular buffers could not be counted', async () => {
+        const reason =
+            "operation 2's captured graph is unreadable (not a list), so what it allocated cannot be counted";
+        const serve = vi.mocked(axiosInstance.get).getMockImplementation()!;
+        vi.mocked(axiosInstance.get).mockImplementation((url: string, config) => {
+            if (url !== Endpoints.CIRCULAR_BUFFER_ALLOCATIONS) {
+                return serve(url, config);
+            }
+
+            const response: AxiosResponse<{ error: string }> = {
+                status: 422,
+                statusText: 'Unprocessable Entity',
+                data: { error: reason },
+                headers: { [ACTIVE_MEMORY_REPORT_HEADER]: MEMORY_REPORT.path },
+                config: { headers: new AxiosHeaders() },
+            };
+
+            return Promise.reject(new AxiosError('Request failed', 'ERR_BAD_REQUEST', undefined, undefined, response));
+        });
+
+        const view = renderRoute(ROUTES.BUFFERS, ROUTES.BUFFERS, <BufferSummary />, TAB_IDS.ALLOCATION_SIZES);
+
+        expect(await view.findByText(reason, { exact: false })).toBeInTheDocument();
+        expect(view.queryByText(/records no allocations/i)).not.toBeInTheDocument();
     });
 
     it('Tensors reads the records once, for its list and its producer labels alike', async () => {

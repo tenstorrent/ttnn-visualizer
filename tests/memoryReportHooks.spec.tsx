@@ -21,6 +21,7 @@ import {
     useAllocationFailureDetails,
     useBufferChunks,
     useBuffers,
+    useCircularBufferAllocations,
     useDevices,
     useDramFallbackMap,
     useGetClusterDescription,
@@ -39,6 +40,7 @@ import {
 } from '../src/hooks/useAPI';
 import {
     ALLOCATION_FAILURES_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
     L1_PEAK_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
@@ -139,6 +141,11 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ],
     ['useDramFallbackMap', () => useDramFallbackMap(true), [DRAM_FALLBACKS_QUERY_KEY, REMOTE_REPORT.path]],
     ['useL1Peak', () => useL1Peak(), [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path]],
+    [
+        'useCircularBufferAllocations',
+        () => useCircularBufferAllocations(),
+        [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, REMOTE_REPORT.path],
+    ],
     ['useReportMetadata', () => useReportMetadata(), [REPORT_METADATA_QUERY_KEY, REMOTE_REPORT.path]],
     ['useReportSourceFiles', () => useReportSourceFiles(), ['get-report-source-files', REMOTE_REPORT.path]],
     [

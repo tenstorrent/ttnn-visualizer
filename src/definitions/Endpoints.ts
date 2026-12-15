@@ -25,6 +25,7 @@ enum Endpoints {
     ALLOCATION_FAILURES = '/api/allocation-failures',
     DRAM_FALLBACKS = '/api/dram-fallbacks',
     L1_PEAK = '/api/l1-peak',
+    CIRCULAR_BUFFER_ALLOCATIONS = '/api/circular-buffer-allocations',
     PERFORMANCE = '/api/performance',
     PERFORMANCE_COMPARISON_CANDIDATES = '/api/performance/comparison-candidates',
     PERFORMANCE_COUNTERS = '/api/performance/counters',
