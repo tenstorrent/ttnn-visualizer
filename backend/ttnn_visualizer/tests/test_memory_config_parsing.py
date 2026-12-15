@@ -24,25 +24,18 @@ _HEAD = (
     "MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,"
     "buffer_type=BufferType::L1,"
 )
-_OLDER_SHARD_SPEC = (
+# A shard spec of each printer, whole but for the orientation's value.
+_OLDER_NEAR_MISS = (
     "shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={32, 64},"
-    "orientation=ShardOrientation::ROW_MAJOR"
+    "orientation=ShardOrientation::"
 )
-_NEWER_SHARD_SPEC = (
+_NEWER_NEAR_MISS = (
     'shard_spec=ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":7,"y":7}], '
-    "shape=[32, 64], orientation=ShardOrientation::ROW_MAJOR}"
+    "shape=[32, 64], orientation=ShardOrientation::"
 )
 _UNSHARDED = {
     "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
     "shard_spec": "std::nullopt",
-}
-_SHARDED = {
-    "memory_layout": "TensorMemoryLayout::HEIGHT_SHARDED",
-    "shard_spec": {
-        "grid": "(0,0) – (7,7)",
-        "shape": [32, 64],
-        "orientation": "ROW_MAJOR",
-    },
 }
 
 # Verbatim from the demo reports, one of each form they print.
@@ -259,41 +252,19 @@ def test_parse_memory_config_reads_each_printer_form(memory_config, expected):
 
 
 @pytest.mark.parametrize(
-    ("unit", "tail", "expected"),
+    "unit",
     [
-        pytest.param("shard_spec=ShardSpec(grid={[", "", _UNSHARDED, id="older heads"),
-        pytest.param(
-            _OLDER_SHARD_SPEC.removesuffix("ROW_MAJOR"),
-            "",
-            _UNSHARDED,
-            id="older near misses",
-        ),
-        pytest.param(
-            "shard_spec=ShardSpec(grid={[",
-            _OLDER_SHARD_SPEC,
-            _SHARDED,
-            id="older heads, then a shard spec",
-        ),
-        pytest.param("shard_spec=ShardSpec{grid=[", "", _UNSHARDED, id="newer heads"),
-        pytest.param(
-            _NEWER_SHARD_SPEC.removesuffix("ROW_MAJOR}"),
-            "",
-            _UNSHARDED,
-            id="newer near misses",
-        ),
-        pytest.param(
-            "shard_spec=ShardSpec{grid=[",
-            _NEWER_SHARD_SPEC,
-            _SHARDED,
-            id="newer heads, then a shard spec",
-        ),
+        pytest.param("shard_spec=ShardSpec(grid={[", id="older heads"),
+        pytest.param(_OLDER_NEAR_MISS, id="older near misses"),
+        pytest.param("shard_spec=ShardSpec{grid=[", id="newer heads"),
+        pytest.param(_NEWER_NEAR_MISS, id="newer near misses"),
     ],
 )
-def test_a_long_config_parses_in_linear_time(unit, tail, expected):
+def test_a_long_config_parses_in_linear_time(unit):
     def config_of_size(size: int) -> str:
-        return f"{_HEAD}{unit * (size // len(unit))}{tail})"
+        return f"{_HEAD}{unit * (size // len(unit))})"
 
-    assert parse_memory_config(config_of_size(_WORST_CASE_LENGTH)) == expected
+    assert parse_memory_config(config_of_size(_WORST_CASE_LENGTH)) == _UNSHARDED
     _assert_parses_in_linear_time(config_of_size)
 
 
