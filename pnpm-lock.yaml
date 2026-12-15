@@ -147,9 +147,15 @@ importers:
       classnames:
         specifier: ^2.5.1
         version: 2.5.1
+      css-select:
+        specifier: ^5.2.2
+        version: 5.2.2
       d3-format:
         specifier: ^1.4.5
         version: 1.4.5
+      dom-serializer:
+        specifier: ^2.0.0
+        version: 2.0.0
       eslint:
         specifier: ^10.17.0
         version: 10.17.0(supports-color@10.2.2)
