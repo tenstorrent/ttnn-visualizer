@@ -11,11 +11,9 @@ import pytest
 from ttnn_visualizer.app import (
     _build_spa_client_config,
     _serialize_spa_js_config,
-    create_app,
 )
 from ttnn_visualizer.event_logging import RECORDING_DISABLED_ENV_VAR
 from ttnn_visualizer.settings import DefaultConfig, _parse_env_bool
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.frontend_parity import typescript_interface_keys
 from ttnn_visualizer.utils import parse_tcp_port
 
@@ -44,23 +42,11 @@ def _shell_settings(**overrides) -> dict:
     } | overrides
 
 
-def _page_shell_app(monkeypatch, tmp_path, **overrides):
-    """A production app, which serves the shell from ``catch_all``, with TT_METAL_HOME set.
-
-    The stand-in ``index.html`` holds only the placeholder ``catch_all`` replaces, so
-    anything else in a page came from the published config.
-    """
-    monkeypatch.setenv("FLASK_ENV", "production")
-    page_app = create_app(
-        settings_override=base_test_settings(
-            str(tmp_path),
-            TT_METAL_HOME=str(tmp_path / _TT_METAL_HOME_NAME),
-            **overrides,
-        )
+def _page_shell_app(make_page_shell_app, tmp_path, **overrides):
+    """The shared page-shell app with TT_METAL_HOME set."""
+    return make_page_shell_app(
+        TT_METAL_HOME=str(tmp_path / _TT_METAL_HOME_NAME), **overrides
     )
-    (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
-    page_app.static_folder = str(tmp_path)
-    return page_app
 
 
 def _published_config(page: str) -> dict:
@@ -202,10 +188,12 @@ def test_tt_metal_home_reaches_the_browser_only_as_whether_it_is_set(
 
 
 @pytest.mark.parametrize("path", ["/", "/operations/12"])
-def test_a_hosted_page_shell_never_contains_tt_metal_home(path, monkeypatch, tmp_path):
+def test_a_hosted_page_shell_never_contains_tt_metal_home(
+    path, make_page_shell_app, tmp_path
+):
     # The shell reaches every hosted visitor, and the data directories default to paths
     # under TT_METAL_HOME (#2624). A client-side route takes catch_all's other rule.
-    page_app = _page_shell_app(monkeypatch, tmp_path, SERVER_MODE=True)
+    page_app = _page_shell_app(make_page_shell_app, tmp_path, SERVER_MODE=True)
 
     response = page_app.test_client().get(path)
     page = response.get_data(as_text=True)
@@ -216,13 +204,13 @@ def test_a_hosted_page_shell_never_contains_tt_metal_home(path, monkeypatch, tmp
 
 
 def test_a_hosted_page_shell_never_contains_data_directories_under_tt_metal_home(
-    monkeypatch, tmp_path
+    make_page_shell_app, tmp_path
 ):
     # Their defaults once TT_METAL_HOME is set: publishing one would publish it too.
     generated = tmp_path / _TT_METAL_HOME_NAME / "generated"
     reports = generated / "reports"
     page_app = _page_shell_app(
-        monkeypatch,
+        make_page_shell_app,
         tmp_path,
         SERVER_MODE=True,
         APP_DATA_DIRECTORY=str(generated / "ttnn-visualizer"),
@@ -239,9 +227,11 @@ def test_a_hosted_page_shell_never_contains_data_directories_under_tt_metal_home
     assert _published_config(page)["TT_METAL_HOME_SET"] is True
 
 
-def test_a_local_page_shell_still_says_tt_metal_home_is_set(monkeypatch, tmp_path):
+def test_a_local_page_shell_still_says_tt_metal_home_is_set(
+    make_page_shell_app, tmp_path
+):
     # Direct-report mode keys off it: reading a TT-Metal tree hides upload, sync and delete.
-    page_app = _page_shell_app(monkeypatch, tmp_path, SERVER_MODE=False)
+    page_app = _page_shell_app(make_page_shell_app, tmp_path, SERVER_MODE=False)
 
     page = page_app.test_client().get("/").get_data(as_text=True)
 
