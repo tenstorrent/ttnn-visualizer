@@ -24,6 +24,7 @@ from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.views.test_operation_summaries import (
     _FULLY_RANKED_SCHEMA,
+    _RANKED_SCHEMA,
 )
 
 _ROUTE = "/api/circular-buffer-allocations"
@@ -159,6 +160,68 @@ def test_each_rank_reads_its_own_graph(client, make_report, rank, expected_size)
 
     assert response.status_code == HTTPStatus.OK
     assert [entry["size"] for entry in response.get_json()] == [expected_size]
+
+
+def test_a_rank_whose_graphs_are_unranked_reads_rank_0s(client, make_report):
+    # `captured_graph` has no rank column here, so every rank shares its one graph.
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
+        f"INSERT INTO captured_graph VALUES (1, '{_graph([_cb(1000, 4096)])}');",
+        schema_sql=_RANKED_SCHEMA,
+    )
+
+    response = _get(client, instance_id, rank="1")
+
+    assert response.status_code == HTTPStatus.OK
+    assert [entry["size"] for entry in response.get_json()] == [4096]
+
+
+def test_the_last_row_for_an_operation_is_its_graph(client, make_report):
+    # As the full list keeps the last of rows repeating a key.
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{_graph([_cb(1000, 4096)])}');"
+        f"INSERT INTO captured_graph VALUES (1, '{_graph([_cb(1000, 512)])}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    assert [entry["size"] for entry in _get(client, instance_id).get_json()] == [512]
+
+
+@pytest.mark.parametrize("graph", ["null", " null "])
+def test_a_null_graph_counts_nothing(client, make_report, graph):
+    # The app read `device_operations: null` through `nodes?.forEach`.
+    instance_id = make_report(
+        _REPORT
+        + "INSERT INTO operations VALUES (4, 'ttnn.exp', 1.0);"
+        + f"INSERT INTO captured_graph VALUES (4, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == HTTPStatus.OK
+    assert [entry["operation_id"] for entry in response.get_json()] == [1, 2]
+
+
+def test_a_graph_nested_past_the_stack_is_unprocessable(client, make_report):
+    # orjson reads 1,024 levels; building the identity recursed once per level.
+    graph = _graph([_cb(1000, 4096, core_range_set="NESTED")]).replace(
+        '"NESTED"', "[" * 1000 + "]" * 1000
+    )
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0);"
+        f"INSERT INTO captured_graph VALUES (1, '{graph}');",
+        schema_sql=SCHEMA_V2_1,
+    )
+
+    response = _get(client, instance_id)
+
+    assert response.status_code == 422
+    assert "operation 1's captured graph is unreadable (nested too deeply" in (
+        response.get_json()["error"]
+    )
 
 
 def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatch):

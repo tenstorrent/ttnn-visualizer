@@ -112,6 +112,18 @@ _CURATED: List[List[Any]] = [
     [_start(None), _counted(), _start(), _counted()],
     [_start("1"), _counted(), _start(1), _counted()],
     [{"node_type": "function_start"}, _counted(), _start(), _counted()],
+    # Only a copy on another device depends on the scope: a same-device repeat counts
+    # twice whatever the identity, while a copy elsewhere folds only within one scope.
+    [_start(10), _counted(device_id=0), _start(20), _counted(device_id=1)],
+    [_start(10), _counted(device_id=0), _start(10), _counted(device_id=1)],
+    [_counted(device_id=0), _start(20), _counted(device_id=1)],
+    [_counted(device_id=0), _start(None), _counted(device_id=1)],
+    [
+        {"node_type": "function_start"},
+        _counted(device_id=0),
+        _start(20),
+        _counted(device_id=1),
+    ],
     [_start(), _counted(core_range_set="{[(x=0,y=0) - (x=1,y=1)]}"), _counted()],
     [_start(), _counted(core_range_set=None), _counted()],
     [_start(), _counted(size="4096"), _counted(size=4096), _counted(size="4096.0")],

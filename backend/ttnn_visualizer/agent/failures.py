@@ -24,6 +24,7 @@ from typing import (
     Tuple,
     TypedDict,
     Union,
+    cast,
 )
 
 from ttnn_visualizer.agent import allocation_failures, circular_buffers
@@ -543,6 +544,28 @@ def report_allocation_failures(
     return entries
 
 
+class _UnreadableGraph(NamedTuple):
+    """Why a graph could not be read, kept in place of the error: its traceback would
+    hold the graph's text and nodes until the whole read ends."""
+
+    reason: str
+
+
+def _graph_circular_buffers(raw: Optional[str]) -> object:
+    """One streamed graph reduced to its counted buffers, or why it cannot be."""
+    # SQL NULL, an empty string and JSON `null` are no graph: the app read `null`
+    # through `nodes?.forEach` and counted nothing.
+    if not raw or raw.strip() == "null":
+        return []
+    try:
+        return circular_buffers.circular_buffer_allocations(parse_graph(raw))
+    except UnreadableGraphError as error:
+        return _UnreadableGraph(str(error))
+    except RecursionError:
+        # A value nested past the interpreter's stack, as `core_range_set` can be.
+        return _UnreadableGraph("nested too deeply to read")
+
+
 def report_circular_buffer_allocations(
     queries: DatabaseQueries, scope: RankScope
 ) -> List[Dict[str, object]]:
@@ -557,29 +580,18 @@ def report_circular_buffer_allocations(
     """
     filters = scoped(queries, "captured_graph", scope)
     ensure_graph_readable(queries, filters, "circular buffer allocations")
-    reduced: Dict[
-        Tuple[int, int], Union[List[Tuple[float, float]], UnreadableGraphError]
-    ] = {}
-    for graph in queries.iter_device_operations(filters):
-        key = (graph.operation_id, graph.rank)
-        try:
-            reduced[key] = (
-                circular_buffers.circular_buffer_allocations(
-                    parse_graph(graph.captured_graph)
-                )
-                if graph.captured_graph
-                else []
-            )
-        except UnreadableGraphError as error:
-            reduced[key] = error
+    reduced: Dict[Tuple[int, int], object] = {
+        (graph.operation_id, graph.rank): _graph_circular_buffers(graph.captured_graph)
+        for graph in queries.iter_device_operations(filters)
+    }
 
     entries: List[Dict[str, object]] = []
     for operation in _operations(queries, scope):
         allocations = rank_or_zero(reduced, operation.operation_id, operation.rank)
-        if isinstance(allocations, UnreadableGraphError):
+        if isinstance(allocations, _UnreadableGraph):
             raise UnreadableCapturedGraphError(
                 f"operation {operation.operation_id}'s captured graph is unreadable "
-                f"({allocations}), so what it allocated cannot be counted"
+                f"({allocations.reason}), so what it allocated cannot be counted"
             )
         entries.extend(
             {
@@ -587,7 +599,7 @@ def report_circular_buffer_allocations(
                 "address": _whole(address),
                 "size": _whole(size),
             }
-            for address, size in allocations or ()
+            for address, size in cast(List[Tuple[float, float]], allocations or [])
         )
     return entries
 

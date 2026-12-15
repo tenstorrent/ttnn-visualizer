@@ -120,13 +120,6 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
     return allocations;
 };
 
-/**
- * A mesh records one node per device for a CB; fold them as Operation details does, keeping same-device repeats. #1844
- *
- * Mirrored as `circular_buffer_allocations` in `backend/ttnn_visualizer/agent/circular_buffers.py`, which
- * `GET /api/circular-buffer-allocations` serves. No view calls this since #2460; it stays as the reference the
- * `circularBufferAllocationsParity` golden holds the port to.
- */
 /** A circular buffer lives for the one operation that allocated it. */
 export const toCircularBufferAllocation = (operationId: number, address: number, size: number): Allocation => ({
     kind: AllocationKind.CIRCULAR_BUFFER,
@@ -137,6 +130,13 @@ export const toCircularBufferAllocation = (operationId: number, address: number,
     tensorId: null,
 });
 
+/**
+ * A mesh records one node per device for a CB; fold them as Operation details does, keeping same-device repeats. #1844
+ *
+ * Mirrored as `circular_buffer_allocations` in `backend/ttnn_visualizer/agent/circular_buffers.py`, which
+ * `GET /api/circular-buffer-allocations` serves. No view calls this since #2460; it stays as the reference the
+ * `circularBufferAllocationsParity` golden holds the port to.
+ */
 export const getCircularBufferAllocations = (
     operations: readonly Pick<Operation, 'id' | 'device_operations'>[],
 ): Allocation[] => {
