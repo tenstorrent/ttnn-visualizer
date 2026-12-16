@@ -11,7 +11,7 @@ import parseMemoryConfig, {
 import { BufferType, StringBufferType } from '../src/model/BufferType';
 import { ShardSpec } from '../src/model/MemoryConfig';
 import { makeMemoryConfigArgument, makeTensorRepr } from './helpers/operationDescription';
-import { HEIGHT_SHARDED_L1 } from './helpers/deviceOperationArguments';
+import { HEIGHT_SHARDED_L1, OLDER_GRID_HOLDING_A_BRACE } from './helpers/deviceOperationArguments';
 
 // The older form, without the nd_shard_spec fields.
 const SHARDED_L1 =
@@ -116,6 +116,15 @@ describe('withParsedMemoryConfig', () => {
         ['input_tensor', TENSOR_REPR],
     ])('gives a %s argument that is not a whole memory config a null parsedValue', (name, value) => {
         expect(withParsedMemoryConfig({ name, value })).toEqual({ name, value, parsedValue: null });
+    });
+
+    it('reads an older grid holding a brace as no shard spec, as the backend does', () => {
+        expect(
+            withParsedMemoryConfig({ name: 'memory_config', value: OLDER_GRID_HOLDING_A_BRACE }).parsedValue,
+        ).toEqual({
+            memory_layout: 'TensorMemoryLayout::HEIGHT_SHARDED',
+            shard_spec: 'std::nullopt',
+        });
     });
 });
 

@@ -70,6 +70,8 @@ export interface OperationSummary {
     call_site: { file: string; line: number; function: string } | null;
     stack_trace_source_file_id: number | null;
     device_operation_names: string[];
+    /** How many device operations the operation graph draws for it, as `countDeviceOperations` counts. */
+    graph_device_operation_count: number;
     linkable_device_operations: {
         starts: LinkableDeviceOperationSummary[];
         ends: LinkableDeviceOperationSummary[];

@@ -13,8 +13,8 @@ import { StackTraceLanguage } from '../../definitions/StackTrace';
 import { toReadableShape, toReadableType } from '../../functions/formatting';
 import { formatMemorySize, formatSize } from '../../functions/math';
 import { getBlockBoundaryTensors } from './opGraphBlockBoundary';
-import { extractOperationSourceData } from '../../functions/stackTraceSource';
-import type { OperationDescription, Tensor } from '../../model/APIData';
+import { summarySourceData } from '../../functions/stackTraceSource';
+import type { OperationRecord, OperationSummary, Tensor } from '../../model/APIData';
 import { BufferTypeLabel } from '../../model/BufferType';
 import type { ShardSpec } from '../../model/MemoryConfig';
 import MemoryConfigRow from '../MemoryConfigRow';
@@ -200,7 +200,7 @@ const ConnectedOpGroupList = ({ groups, keyPrefix, onLocate }: ConnectedOpGroupL
 
 interface OpGraphBlockPanelProps {
     block: OpGraphBlockSummary;
-    operationById: Map<number, OperationDescription>;
+    operationById: ReadonlyMap<number, OperationRecord>;
     operationNamesById: Map<number, string>;
     onLocateOperation: (operationId: number) => void;
     isPerfOverlayActive: boolean;
@@ -220,7 +220,7 @@ const OpGraphBlockPanel = ({
         () =>
             block.operationIds
                 .map((id) => operationById.get(id))
-                .filter((operation): operation is OperationDescription => operation !== undefined),
+                .filter((operation): operation is OperationRecord => operation !== undefined),
         [block.operationIds, operationById],
     );
     const inputGroups = useMemo(
@@ -356,7 +356,9 @@ const OpGraphBlockPanel = ({
 
 interface OpGraphInfoPanelProps {
     operationId: number;
-    operationById: Map<number, OperationDescription>;
+    operationById: ReadonlyMap<number, OperationRecord>;
+    /** Device operation names come from here, so the panel needs no operation's graph. */
+    summaryById: ReadonlyMap<number, OperationSummary>;
     operationNamesById: Map<number, string>;
     onLocateOperation: (operationId: number) => void;
     isPerfOverlayActive: boolean;
@@ -373,6 +375,7 @@ const OpGraphOperationPanel = memo(
     ({
         operationId,
         operationById,
+        summaryById,
         operationNamesById,
         onLocateOperation,
         isPerfOverlayActive,
@@ -381,7 +384,7 @@ const OpGraphOperationPanel = memo(
     }: OpGraphOperationPanelProps) => {
         const navigate = useNavigate();
         const operation = operationById.get(operationId);
-        const operationSourceData = operation ? extractOperationSourceData(operation) : null;
+        const operationSourceData = operation ? summarySourceData(operation) : null;
 
         const inputGroups = useMemo(
             () => getConnectedOpGroups(operation?.inputs, NodeRelation.Input, operationNamesById),
@@ -392,7 +395,7 @@ const OpGraphOperationPanel = memo(
             [operation, operationNamesById],
         );
 
-        const deviceOperationNames = operation?.deviceOperationNameList ?? [];
+        const deviceOperationNames = summaryById.get(operationId)?.device_operation_names ?? [];
 
         return (
             <aside
