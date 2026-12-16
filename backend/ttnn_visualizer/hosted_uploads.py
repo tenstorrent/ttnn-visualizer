@@ -124,10 +124,11 @@ SCANNER_COPY_PREFIX = "scan-"
 SPOOL_SWEEP_INTERVAL_SECONDS = 60
 _last_spool_sweep = -float("inf")
 
-# A worker holds at most this share of its open-file limit in spool files. An upload that
-# spools holds one beside its connection and a database connection, so at the budget
-# those uploads hold three quarters of the limit and leave the rest for everything else.
-# An upload past it is refused like one the volume has no room for.
+# A worker holds at most this share of its open-file limit in spool files. An upload holds
+# one from when it is admitted until its request ends, beside its connection and a
+# database connection, so at the budget its uploads hold three quarters of the limit and
+# leave the rest for everything else. An upload past it is refused before its body is
+# read, like one the volume has no room for.
 SPOOL_FILE_BUDGET_DIVISOR = 4
 
 # The spool files this worker holds open. Reentrant: a spool dropped unclosed gives its
@@ -577,6 +578,10 @@ def _warn_spool_budget(budget: Optional[int]) -> None:
 def _close_spool(file: IO[bytes]) -> None:
     try:
         file.close()
+    except OSError:
+        # Its request is over, so a file that fails to close must not replace its
+        # response.
+        logger.warning("Could not close a hosted upload spool file", exc_info=True)
     finally:
         _give_back_spool_slot()
 
@@ -709,7 +714,8 @@ class _SpooledPart(io.RawIOBase):
     Werkzeug writes each part to its end before it starts the next, so a part is one
     stretch, and grows only while it is the newest. Each write grows the upload's
     reservation first. It lends out no descriptor: the spool's would read every part.
-    Read it in blocks, as `save` does: as a raw stream, it reads lines a byte at a time.
+    Read it from its request's thread, in blocks as `save` does: the parts share one file
+    position, and as a raw stream it reads lines a byte at a time.
     """
 
     def __init__(self, spool: _UploadSpool, lease: Optional[_UploadLease]) -> None:
@@ -792,7 +798,8 @@ class HostedUploadRequest(flask.Request):
 
     Under `SERVER_MODE` every file part spools to the upload volume, however small, and
     grows its upload's reservation as it arrives. All of a request's parts share one
-    spool file, closed with the request. No text field may hold more than
+    spool file: opened when its upload is admitted, or at the first part of a parse no
+    upload route admitted, and closed with the request. No text field may hold more than
     `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts is always bounded. Elsewhere
     this is Werkzeug's own behaviour. Decided per request, like every other hosted rule.
     """
@@ -837,11 +844,16 @@ class HostedUploadRequest(flask.Request):
         lease = g.get(_LEASE_ATTRIBUTE)
         if lease is not None:
             lease.part_started()
+        return cast(IO[bytes], _SpooledPart(self.open_upload_spool(), lease))
+
+    def open_upload_spool(self) -> _UploadSpool:
+        """This request's spool, opened on first use, which takes one of its worker's
+        spool slots."""
         if self._upload_spool is None:
             self._upload_spool = _UploadSpool(
                 upload_spool_directory(current_app.config)
             )
-        return cast(IO[bytes], _SpooledPart(self._upload_spool, lease))
+        return self._upload_spool
 
     def close(self) -> None:
         try:
@@ -852,11 +864,12 @@ class HostedUploadRequest(flask.Request):
 
 
 def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Refuse a hosted upload the upload volume has no room for, and reserve its room as
-    its body arrives.
+    """Refuse a hosted upload the upload volume has no room for, or its worker no spool
+    file, and reserve its room as its body arrives.
 
     For every route that stores a hosted upload. The room it reserves is given back by
-    `release_upload_reservation` when the request ends, however it ends.
+    `release_upload_reservation` when the request ends, however it ends, and its spool
+    file is closed with the request.
     """
 
     @functools.wraps(func)
@@ -898,6 +911,13 @@ def _reserve_for_this_upload() -> Optional[Any]:
         )
         return upload_storage_full_response()
     _sweep_spool(spool)
+    # Before the reservation, which takes a lock every worker shares: a worker at its
+    # budget refuses without it. From here the upload holds its slot until its request
+    # ends, even while none of its body has arrived.
+    try:
+        cast(HostedUploadRequest, request).open_upload_spool()
+    except UploadStorageFull:
+        return upload_storage_full_response()
 
     lease = _UploadLease(
         path=reservations_path(config),

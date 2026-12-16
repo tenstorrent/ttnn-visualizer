@@ -316,7 +316,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
     def _never(*args, **kwargs):
         raise AssertionError("the refused upload's body was read")
 
-    monkeypatch.setattr(hosted_uploads, "_UploadSpool", _never)
+    monkeypatch.setattr(hosted_uploads, "_SpooledPart", _never)
     monkeypatch.setattr(views, "save_uploaded_files", _never)
 
     response = _post(hosted_app.test_client(), kind, body)
@@ -324,6 +324,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
     assert _refused(response), response.get_data(as_text=True)
     assert _saved(hosted_app, kind) == []
     assert _reservations(hosted_app) == {}
+    assert hosted_uploads._open_spool_files == 0
 
 
 @pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
@@ -1329,8 +1330,11 @@ def test_a_report_of_many_files_is_saved_byte_for_byte(hosted_app, volume, scann
     sizes = [0, 1, 65_535, 65_536, 65_537, 200_000]
     sizes += [97 * index for index in range(1, 295)]
     sent = {
-        "perf/profile_log_device.csv": os.urandom(1000),
+        # Past a reservation step, as a real device log is: its writes grow the
+        # reservation partway through the part.
+        "perf/profile_log_device.csv": os.urandom(UPLOAD_RESERVATION_STEP_BYTES + 1),
         "perf/ops_perf_results_2026.csv": os.urandom(5000),
+        "perf/npe_viz/manifest.json": b'{"traces": []}',
     }
     for index, size in enumerate(sizes):
         sent[f"perf/npe_viz/_ID{index}.npeviz.zst"] = os.urandom(size)
@@ -1422,14 +1426,15 @@ def test_an_upload_past_the_workers_spool_budget_is_refused_until_one_closes(
     held = [hosted_uploads._UploadSpool(spool) for _ in range(2)]
     client = hosted_app.test_client()
     body = _multipart(_UPLOADS["performance"])
+    asked = _record_reservations(monkeypatch)
     try:
         with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
             refused = [_post(client, "performance", body) for _ in range(2)]
 
         assert all(_refused(response) for response in refused), refused
+        # Refused before the reservations every worker shares were touched.
+        assert asked == []
         assert _saved(hosted_app, "performance") == []
-        assert _reservations(hosted_app) == {}
-        assert hosted_uploads._own_tokens == set()
         assert hosted_uploads._open_spool_files == 2
         warnings = [r for r in caplog.records if "spool files open" in r.message]
         assert len(warnings) == 1
@@ -1443,6 +1448,95 @@ def test_an_upload_past_the_workers_spool_budget_is_refused_until_one_closes(
         for spooled in held:
             spooled.close()
     assert hosted_uploads._open_spool_files == 0
+
+
+def test_an_upload_holds_its_spool_slot_before_any_of_its_body_arrives(
+    hosted_app, volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_uploads, "spool_file_budget", lambda: 1)
+    server = make_server("127.0.0.1", 0, hosted_app, threaded=True)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_port)) as waiting:
+            waiting.sendall(
+                (
+                    "POST /api/local/upload/profiler?instanceId=waiting HTTP/1.1\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    f"Content-Type: multipart/form-data; boundary={_BOUNDARY}\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode()
+            )
+            assert (
+                _wait_for(
+                    lambda: hosted_uploads._open_spool_files, until=lambda n: n == 1
+                )
+                == 1
+            )
+
+            assert _refused(_post(client, "profiler", body))
+        assert (
+            _wait_for(lambda: hosted_uploads._open_spool_files, until=lambda n: n == 0)
+            == 0
+        )
+        assert _ok(_post(client, "profiler", body))
+    finally:
+        server.shutdown()
+        serving.join()
+        server.server_close()
+
+
+@pytest.mark.parametrize("kind", ["profiler", "performance"])
+def test_a_body_cut_short_closes_its_spool_and_gives_its_room_back(
+    hosted_app, volume, kind
+):
+    # How a hang-up reaches the app under gunicorn: a body that ends early, which
+    # Werkzeug parses as no parts at all.
+    body = _multipart(_UPLOADS[kind])
+    cut_short = body[: body.rindex(f"--{_BOUNDARY}--".encode())]
+
+    response = _post(hosted_app.test_client(), kind, cut_short)
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert response.get_json()["status"] == ConnectionTestStates.FAILED.value
+    assert _saved(hosted_app, kind) == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+    assert hosted_uploads._open_spool_files == 0
+
+
+class _FileThatFailsToClose:
+    def __init__(self, file):
+        self._file = file
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+    def close(self):
+        self._file.close()
+        raise OSError(errno.EIO, "Input/output error")
+
+
+def test_a_spool_file_that_fails_to_close_leaves_the_response_alone(
+    hosted_app, volume, monkeypatch, caplog
+):
+    real_spool_file = hosted_uploads._spool_file
+    monkeypatch.setattr(
+        hosted_uploads,
+        "_spool_file",
+        lambda directory: _FileThatFailsToClose(real_spool_file(directory)),
+    )
+    body = _multipart([("report/notes.txt", b"not a report")])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert response.get_json()["status"] == ConnectionTestStates.FAILED.value
+    assert hosted_uploads._open_spool_files == 0
+    assert any("Could not close" in record.message for record in caplog.records)
 
 
 def _open_file_limits(soft_limit):
