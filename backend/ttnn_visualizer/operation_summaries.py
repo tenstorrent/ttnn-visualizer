@@ -43,8 +43,9 @@ EMPTY_GRAPH_SUMMARY: GraphSummary = {
 }
 
 # The most graph text (characters, or bytes for a BLOB) the route parses for one
-# operation. Hosted reports are uploaded, and parsing turns text into objects several
-# times its size; the largest graph seen in a real report is about 250 KB.
+# operation, and the most bytes the hosted app reads in any one graph (`views.py`).
+# Parsing turns text into objects several times its size; the largest graph in a real
+# report is about 420 KB.
 MAX_GRAPH_LENGTH = 16 * 1024 * 1024
 
 # `LINE_BREAK_REGEX` and `TRACE_FRAME_REGEX` in `src/functions/stackTraceSource.ts`,

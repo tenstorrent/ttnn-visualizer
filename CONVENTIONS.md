@@ -1562,11 +1562,13 @@ Don't `raise Exception("...")` — there's an existing class for almost every ca
 
 Parsing a captured graph takes many times its text in memory, and a route that reads every graph at a rank takes time in step with their total. So under `SERVER_MODE` each route that reads `captured_graph` first calls `_hosted_graph_refusal` (`views.py`) with the filters its read uses, or wider ones (the allocation failures measure the rank they read part of):
 
-- It measures the graphs' bytes in one SQL pass, since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph.
+- It measures the graphs' bytes in one SQL pass (`query_captured_graph_extent`), since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph. Where SQLite has `octet_length` (3.43 and later) the measure loads no graph; before that it loads each once.
+- The measure is kept per filters for the connection's life, so the agent's own `MAX_CAPTURED_GRAPH_BYTES` bound, which `ensure_graph_readable` checks with the same filters, adds no second pass.
 - A `captured_graph` column `PRAGMA table_info` doesn't list, such as a generated one, is never measured: reads take it as empty, and its expression could cost more than any read.
-- The memory report upload measures the saved database the same way, read-only and across every rank, and discards a report past either bound.
+- The memory report upload measures the saved database the same way, opened read-only and immutable (`read_only_connection`), so nothing is written beside it, and discards a report whose largest rank is past either bound: a read holds one rank.
+- `test_no_other_hosted_route_reads_a_captured_graph` walks the URL map under `SERVER_MODE` and fails on a GET route that reads graphs through `DatabaseQueries` without the guard.
 
-Local installs keep the agent's `MAX_CAPTURED_GRAPH_CHARS` where a read had it. A new route that reads graphs calls the same guard before its read.
+Local installs keep the agent's bound where a read had it. A new route that reads graphs calls the same guard before its read.
 
 ---
 

@@ -14,6 +14,7 @@ import threading
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from functools import partial
+from http import HTTPStatus
 from types import MappingProxyType
 from typing import (
     Callable,
@@ -232,7 +233,7 @@ def _graphs(
 ) -> Dict[Tuple[int, int], str]:
     """Raw captured graphs, as `serialize_operations` keys them; a later row wins.
 
-    Refused past `MAX_CAPTURED_GRAPH_CHARS`, measured with the filters the read uses.
+    Refused past `MAX_CAPTURED_GRAPH_BYTES`, measured with the filters the read uses.
     """
     filters = (
         scoped(queries, "captured_graph", scope)
@@ -899,11 +900,13 @@ class L1PeakAnswer(NamedTuple):
     """`GET /api/l1-peak`'s body, or the reason it refused, as kept between requests.
 
     `keep` is False for an answer that depends on more than the report, such as a
-    refusal at the replay's deadline: the next request replays again."""
+    refusal at the replay's deadline: the next request replays again. `status` is the
+    refusal's, a 422 unless the hosted app found the graphs past what it reads."""
 
     body: Optional[bytes]
     refusal: Optional[str]
     keep: bool = True
+    status: HTTPStatus = HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 # `GET /api/l1-peak` replays every captured graph inside the request, so its answer is

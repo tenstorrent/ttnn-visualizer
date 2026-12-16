@@ -608,7 +608,7 @@ _MEASURED_RESIDENT_COST = 5
 # 80 ns a character of graph, so the whole bounded replay also stops at
 # `_REPLAY_DEADLINE_SECONDS`. It is checked before each graph is read and every
 # `_DEADLINE_CHECK_NODES` nodes, so one graph's parse, up to about 11 s at
-# `MAX_CAPTURED_GRAPH_CHARS`, can run past it; the request still ends well inside a
+# `MAX_CAPTURED_GRAPH_BYTES`, can run past it; the request still ends well inside a
 # worker's 60 s timeout. Nothing is checked once the last graph is replayed: the
 # deadline stops work still to do, and refusing a finished replay would save none.
 # `GET /api/l1-peak` keeps its answer per report

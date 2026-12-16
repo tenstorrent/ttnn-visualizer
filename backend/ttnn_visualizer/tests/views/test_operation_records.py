@@ -171,7 +171,6 @@ def test_no_captured_graph_is_read(client, make_report, monkeypatch):
 
     monkeypatch.setattr(DatabaseQueries, "query_device_operations", _refuse)
     monkeypatch.setattr(DatabaseQueries, "iter_device_operations", _refuse)
-    monkeypatch.setattr(DatabaseQueries, "query_captured_graph_size", _refuse)
     monkeypatch.setattr(DatabaseQueries, "query_captured_graph_extent", _refuse)
 
     assert _records(client, instance_id)["total_count"] == 3

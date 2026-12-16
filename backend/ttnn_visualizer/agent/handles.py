@@ -418,13 +418,17 @@ _CRITICAL_PATH_TABLES = TOOL_TABLES["subgraph_between"] | {"captured_graph"}
 _SOURCE_LINES_TABLES = frozenset({"operations", "captured_graph", "stack_traces"})
 
 
-def read_only_connection(db_file: Path) -> sqlite3.Connection:
+def read_only_connection(db_file: Path, immutable: bool = False) -> sqlite3.Connection:
     """Open a SQLite file read-only.
 
     Percent-encoded: a `#` or `?` in a folder name otherwise ends the path early, and
     SQLite opens a different file, read-write, creating it when it is missing.
+
+    `immutable` also skips locking and change detection, so SQLite writes nothing beside
+    the file, not even a WAL database's index. Only for a file nothing else writes.
     """
-    return sqlite3.connect(f"{db_file.absolute().as_uri()}?mode=ro", uri=True)
+    query = "mode=ro&immutable=1" if immutable else "mode=ro"
+    return sqlite3.connect(f"{db_file.absolute().as_uri()}?{query}", uri=True)
 
 
 def _read_profiler_db(
