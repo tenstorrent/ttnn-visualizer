@@ -124,18 +124,12 @@ def captured_report_kwargs(monkeypatch):
 @pytest.fixture(autouse=True)
 def csv_read_caches_cleared():
     """What a CSV holds is cached per process, so it would outlive its test: whether
-    it ran with sum profiling, and the signposts a report range is checked against."""
+    it ran with sum profiling, the signposts a report range is checked against, and
+    what report builds that failed or degraded came to, by keys tests reuse."""
     clear_csv_read_caches()
-    yield
-    clear_csv_read_caches()
-
-
-@pytest.fixture(autouse=True)
-def kept_report_outcomes_cleared():
-    """A worker keeps a failed or degraded report build's outcome by key for a while,
-    and tests reuse keys."""
     clear_kept_outcomes()
     yield
+    clear_csv_read_caches()
     clear_kept_outcomes()
 
 
