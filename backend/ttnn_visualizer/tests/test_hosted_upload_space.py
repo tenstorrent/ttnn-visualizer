@@ -852,6 +852,57 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
     assert hosted_uploads._own_tokens == set()
 
 
+@pytest.fixture
+def no_fcntl(monkeypatch):
+    """A system without `fcntl`, which shares no reservations between workers."""
+    monkeypatch.setattr(hosted_uploads, "fcntl", None)
+
+
+def _no_reservations_file(app) -> bool:
+    path = reservations_path(app.config)
+    return not path.exists() and not path.with_name(path.name + ".lock").exists()
+
+
+@pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
+def test_without_fcntl_an_upload_is_checked_against_the_volume_alone(
+    hosted_app, volume, no_fcntl, room, accepted
+):
+    body = _multipart(_UPLOADS["profiler"])
+    volume(_FLOOR + _room_for(len(body)) + room)
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    answered_as_expected = _ok if accepted else _refused
+    assert answered_as_expected(response), response.get_data(as_text=True)
+    assert bool(_saved(hosted_app, "profiler")) is accepted
+    assert _no_reservations_file(hosted_app)
+    assert hosted_uploads._own_tokens == set()
+
+
+@pytest.mark.parametrize("room_runs_out", [False, True], ids=["room", "no room"])
+def test_without_fcntl_an_upload_grows_against_the_volume_alone(
+    hosted_app, volume, no_fcntl, monkeypatch, room_runs_out
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    grown = _record_growth(monkeypatch)
+    if room_runs_out:
+        volume(_PLENTY)
+        volume.then(_FLOOR)
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    if room_runs_out:
+        assert _refused(response), response.get_data(as_text=True)
+        assert grown[-1][1] is False
+    else:
+        assert _ok(response), response.get_data(as_text=True)
+        assert len(grown) >= 2 and all(granted for _, granted in grown)
+    assert _no_reservations_file(hosted_app)
+    assert hosted_uploads._own_tokens == set()
+
+
 _RESERVING_WORKER = textwrap.dedent("""
     import sys
     import time
