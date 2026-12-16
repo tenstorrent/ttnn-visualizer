@@ -47,6 +47,7 @@ from typing import (
 import orjson
 import zstd
 from ttnn_visualizer.file_source import FileSource
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 
 try:
     import fcntl
@@ -664,11 +665,6 @@ def read_trace_json(npe_path: Path, max_bytes: Optional[int] = None) -> bytes:
     return data
 
 
-def _read_only(db_path: Path) -> sqlite3.Connection:
-    # Never creates the file, so a probe cannot leave an empty index beside a trace.
-    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
-
-
 def _source_identity(found: os.stat_result) -> str:
     """What an index stores of the trace it was built from: its mtime, ctime, inode and
     size, as `FileSource` pins a file. The mtime alone misses a trace replaced by one
@@ -681,7 +677,7 @@ def _is_index_fresh(db_path: Path, source_identity: str) -> bool:
     if not db_path.exists():
         return False
     try:
-        conn = _read_only(db_path)
+        conn = read_only_connection(db_path)
         try:
             version = conn.execute(
                 "SELECT value FROM meta WHERE key = 'index_version'"
@@ -947,7 +943,7 @@ def indexed_link_demand(npe_path: Path) -> Iterator[Optional[LinkDemand]]:
     if db_path is None:
         yield None
         return
-    conn = _read_only(db_path)
+    conn = read_only_connection(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         common_info = orjson.loads(meta["common_info"])
@@ -1281,7 +1277,7 @@ def _mark_used(db_path: Path) -> None:
 
 def read_summary(db_path: Path) -> dict:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = _read_only(db_path)
+    conn = read_only_connection(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         # _SUMMARY_COLUMNS are hardcoded constants, not user input — safe to inline.
@@ -1313,7 +1309,7 @@ def read_summary(db_path: Path) -> dict:
 
 def read_window(db_path: Path, t: int) -> Optional[dict]:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = _read_only(db_path)
+    conn = read_only_connection(db_path)
     try:
         row = conn.execute(
             "SELECT avg_link_demand, avg_link_util, max_link_demand, "

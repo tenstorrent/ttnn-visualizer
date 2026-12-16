@@ -1324,7 +1324,7 @@ def test_a_detour_out_of_the_report_folder_touches_nothing_outside_it(
     assert not report_root.exists()
 
 
-# ---- SQLite rollback journals are refused ---------------------------------
+# ---- SQLite rollback journals and WAL indexes are refused -----------------
 
 
 @pytest.mark.parametrize(
@@ -1334,10 +1334,25 @@ def test_a_detour_out_of_the_report_folder_touches_nothing_outside_it(
         # A case-insensitive filesystem finds this one for `db.sqlite` too.
         "report/db.sqlite-JOURNAL",
         "report/rank1/db.sqlite-journal",
+        # Nothing needs the uploader's WAL index: SQLite builds its own.
+        "report/db.sqlite-shm",
+        "report/db.sqlite-SHM",
     ],
 )
-def test_construct_dest_path_refuses_a_sqlite_journal(app, tmp_path, name):
+def test_construct_dest_path_refuses_a_sqlite_journal_or_wal_index(app, tmp_path, name):
     with app.app_context(), pytest.raises(DataFormatError):
+        construct_dest_path(_faux_file(name), tmp_path, folder_name="report")
+
+
+@pytest.mark.parametrize(
+    ("name", "what_to_do"),
+    [
+        ("report/db.sqlite-journal", "Copy the report again"),
+        ("report/db.sqlite-shm", "Upload the report without it"),
+    ],
+)
+def test_a_refused_sqlite_side_file_says_what_to_do(app, tmp_path, name, what_to_do):
+    with app.app_context(), pytest.raises(DataFormatError, match=what_to_do):
         construct_dest_path(_faux_file(name), tmp_path, folder_name="report")
 
 
@@ -1359,3 +1374,19 @@ def test_profiler_upload_with_a_sqlite_journal_writes_nothing(upload_app, make_r
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert not (_profiler_upload_root(upload_app) / "report").exists()
+
+
+def test_profiler_upload_keeps_a_wal_beside_its_database(upload_app, make_report):
+    """A report copied mid-run in WAL mode has rows in its `-wal` and nowhere else."""
+    response = _upload_folder(
+        upload_app.test_client(),
+        make_report(),
+        [
+            ("report/db.sqlite", b"sqlite"),
+            ("report/db.sqlite-wal", b"wal"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    report = _profiler_upload_root(upload_app) / "report"
+    assert (report / "db.sqlite-wal").read_bytes() == b"wal"

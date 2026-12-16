@@ -245,6 +245,26 @@ class DatabaseFileNotFoundException(Exception):
     pass
 
 
+class ReportDatabaseNeedsRecovery(Exception):
+    """A report's database that could only be read by writing to it first.
+
+    Reports are opened read-only (``read_only_connection``), so SQLite refuses to
+    roll back a ``-journal`` file left beside one. That is the state a crafted upload
+    relies on, and also the state of a report copied while the run was still writing
+    it, so the answer says what to do rather than only that it failed. Carries no
+    path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = (
+        "The memory report's database cannot be read as it is: it was left part-way "
+        "through a write, or its folder is read-only. Copy or sync the report again "
+        "once the run that produced it has finished."
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
 class ReportNotLoadedException(Exception):
     """Instance exists but the requested report kind is not loaded.
 
