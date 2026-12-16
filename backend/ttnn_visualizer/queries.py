@@ -100,6 +100,12 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
     return _fallback_sql_literal_for_annotation(field.type)
 
 
+def open_report_database(path: Union[str, Path]) -> sqlite3.Connection:
+    """A memory report's database, opened as every read opens it: read-write, so a hot
+    journal is rolled back and a WAL is read, and the WAL's files go once it closes."""
+    return sqlite3.connect(path, isolation_level=None, timeout=30)
+
+
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
 
@@ -114,9 +120,7 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = sqlite3.connect(
-                instance.profiler_path, isolation_level=None, timeout=30
-            )
+            self.connection = open_report_database(instance.profiler_path)
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """
@@ -552,7 +556,7 @@ class DatabaseQueries:
         summed over ranks the read never holds would refuse a multi-host report whose
         one rank fits.
         """
-        if not self._check_table_exists("captured_graph"):
+        if not self._reads_captured_graph():
             return 0
         rows = self._query_table(
             "captured_graph",
@@ -560,6 +564,36 @@ class DatabaseQueries:
             select_clause="COALESCE(SUM(LENGTH(captured_graph)), 0)",
         )
         return int(rows[0][0]) if rows else 0
+
+    def query_captured_graph_extent(
+        self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
+    ) -> Tuple[int, int]:
+        """Bytes of captured graph the same `filters` would read, and the most any one
+        of those graphs holds, measured in one pass without reading any: a read's
+        memory follows its largest graph, once parsed, and its time the total.
+
+        Bytes, not `query_captured_graph_size`'s characters: SQLite counts a text's
+        characters only up to its first NUL, where a read takes the whole of it.
+        """
+        if not self._reads_captured_graph():
+            return 0, 0
+        [(total, largest)] = self._query_table(
+            "captured_graph",
+            filters,
+            select_clause=(
+                "COALESCE(SUM(LENGTH(CAST(captured_graph AS BLOB))), 0), "
+                "COALESCE(MAX(LENGTH(CAST(captured_graph AS BLOB))), 0)"
+            ),
+        )
+        return int(total), int(largest)
+
+    def _reads_captured_graph(self) -> bool:
+        """Whether a read takes graphs from `captured_graph`'s own column. One that
+        `PRAGMA table_info` does not list, such as a generated column, a read takes as
+        empty (`_dataclass_select_clause`), so a measure must not evaluate it either."""
+        return self._check_table_exists("captured_graph") and (
+            "captured_graph" in self._get_table_columns("captured_graph")
+        )
 
     def _operation_arguments_query(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]]

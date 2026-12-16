@@ -1558,6 +1558,16 @@ When raising or catching application errors, use the dedicated classes:
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.
 
+### Hosted reads of captured graphs are measured first
+
+Parsing a captured graph takes many times its text in memory, and a route that reads every graph at a rank takes time in step with their total. So under `SERVER_MODE` each route that reads `captured_graph` first calls `_hosted_graph_refusal` (`views.py`) with the filters its read uses, or wider ones (the allocation failures measure the rank they read part of):
+
+- It measures the graphs' bytes in one SQL pass, since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph.
+- A `captured_graph` column `PRAGMA table_info` doesn't list, such as a generated one, is never measured: reads take it as empty, and its expression could cost more than any read.
+- The memory report upload opens the database as the reads do (`open_report_database`), measures it across every rank and discards a report past either bound, so a read of a report it accepted is never refused.
+
+Local installs keep the agent's `MAX_CAPTURED_GRAPH_CHARS` where a read had it. A new route that reads graphs calls the same guard before its read.
+
 ---
 
 ## Startup requirements
