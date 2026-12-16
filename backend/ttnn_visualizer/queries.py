@@ -100,6 +100,26 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
     return _fallback_sql_literal_for_annotation(field.type)
 
 
+def read_only_report_connection(db_file: Path) -> sqlite3.Connection:
+    """Open a memory report's database read-only.
+
+    A report is untrusted input: an upload, a synced folder, or one a colleague sent.
+    Opened read-write, SQLite rolls back a ``db.sqlite-journal`` left beside the
+    database on the first read, then deletes whatever file that journal names as its
+    super-journal, so a crafted journal removes any file this process can. ``mode=ro``
+    refuses the rollback instead, and the read fails.
+
+    Percent-encoded by ``as_uri()``: a ``#`` or ``?`` in a folder name would otherwise
+    end the path early and open a different file.
+    """
+    return sqlite3.connect(
+        f"{db_file.absolute().as_uri()}?mode=ro",
+        uri=True,
+        isolation_level=None,
+        timeout=30,
+    )
+
+
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
 
@@ -114,9 +134,7 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = sqlite3.connect(
-                instance.profiler_path, isolation_level=None, timeout=30
-            )
+            self.connection = read_only_report_connection(Path(db_path))
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """

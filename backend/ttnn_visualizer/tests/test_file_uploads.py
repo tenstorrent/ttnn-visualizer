@@ -1322,3 +1322,40 @@ def test_a_detour_out_of_the_report_folder_touches_nothing_outside_it(
     assert victim.is_dir()
     assert list(victim.iterdir()) == []
     assert not report_root.exists()
+
+
+# ---- SQLite rollback journals are refused ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "report/db.sqlite-journal",
+        # A case-insensitive filesystem finds this one for `db.sqlite` too.
+        "report/db.sqlite-JOURNAL",
+        "report/rank1/db.sqlite-journal",
+    ],
+)
+def test_construct_dest_path_refuses_a_sqlite_journal(app, tmp_path, name):
+    with app.app_context(), pytest.raises(DataFormatError):
+        construct_dest_path(_faux_file(name), tmp_path, folder_name="report")
+
+
+def test_construct_dest_path_refuses_a_single_file_sqlite_journal(app, tmp_path):
+    with app.app_context(), pytest.raises(DataFormatError):
+        construct_dest_path(_faux_file("x.sqlite-journal"), tmp_path, folder_name=None)
+
+
+def test_profiler_upload_with_a_sqlite_journal_writes_nothing(upload_app, make_report):
+    """A journal beside `db.sqlite` is what makes SQLite delete the file it names."""
+    response = _upload_folder(
+        upload_app.test_client(),
+        make_report(),
+        [
+            ("report/db.sqlite", b"sqlite"),
+            ("report/db.sqlite-journal", b"journal"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert not (_profiler_upload_root(upload_app) / "report").exists()

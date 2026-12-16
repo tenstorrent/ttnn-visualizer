@@ -28,6 +28,12 @@ MAX_UPLOAD_NAME_BYTES = 255
 # scanner would otherwise hold a gunicorn worker for as long as it hangs.
 MALWARE_SCAN_TIMEOUT_SECONDS = 300
 
+# What SQLite names the rollback journal it keeps beside a database. One that names a
+# super-journal makes a read-write open delete that file, wherever it is. Reports are
+# opened read-only (`read_only_report_connection`), which refuses the rollback, so
+# this is the second layer; a report holding one could not be read anyway.
+_SQLITE_JOURNAL_SUFFIX = "-journal"
+
 _UPLOAD_NAME_SUFFIX = re.compile(
     "(" + "|".join(re.escape(suffix) for suffix in NPE_UPLOAD_NAME_SUFFIXES) + ")$"
 )
@@ -377,9 +383,21 @@ def _refuse_an_over_long_name(relative_path):
             )
 
 
+def _refuse_a_sqlite_journal(file):
+    """Refuse a part SQLite would take for a database's rollback journal.
+
+    Lower-cased because a case-insensitive filesystem finds `db.sqlite-JOURNAL` too.
+    """
+    if Path(str(file.filename)).name.lower().endswith(_SQLITE_JOURNAL_SUFFIX):
+        logger.warning("Refusing upload of a SQLite journal: %r", str(file.filename))
+        raise DataFormatError(f"Unsafe upload filename {file.filename!r}")
+
+
 def construct_dest_path(file, target_directory, folder_name, prefix=None):
     if prefix is None:
         prefix = _upload_prefix()
+
+    _refuse_a_sqlite_journal(file)
 
     if folder_name:
         if not _is_safe_folder_name(folder_name):
