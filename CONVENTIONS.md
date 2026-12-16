@@ -1399,7 +1399,7 @@ Under `SERVER_MODE` an upload can only take space on one volume, the one it is s
 
 So:
 - A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`. Without it, a hosted file part raises rather than spool unreserved, and a test walks `app.url_map` to hold every route that reads `request.files`, `form` or `values` to it, `@local_only` ones aside.
-- Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing and gives them back through `hosted_uploads.release` once they are written: bytes already written show up in what the volume reports free, and bytes about to be written don't. No code does yet; the rule is for the first that does.
+- Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing and gives them back through `hosted_uploads.release` once they are written: bytes already written show up in what the volume reports free, and bytes about to be written don't. No code does yet; the rule is for the first that does. SQLite's own side files are the one accepted exception: a read-only open of a WAL-mode upload creates a `-shm` beside it after the upload's reservation is released, which is small and bounded by the upload.
 
 `tests/test_hosted_upload_space.py` pins each part.
 
