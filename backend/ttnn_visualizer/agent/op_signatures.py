@@ -9,15 +9,13 @@ Read apart from the generated report, which carries none of these columns, and o
 a tool that matches on them: `diff_reports` with `match: signature` (#2155).
 """
 
-import csv
 import re
 import sys
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import Dict, List, Optional, Sequence, TextIO, Tuple
 
-from ttnn_visualizer.csv_rows import pandas_rows
-from ttnn_visualizer.exceptions import DataFormatError
+from ttnn_visualizer.csv_rows import pandas_rows, readable_csv
 
 # `INPUT_0_W` in older captures, `INPUT_0_W_PAD[LOGICAL]` in newer ones.
 _TENSOR_COLUMN = re.compile(
@@ -125,7 +123,7 @@ def read_signatures(source: TextIO) -> Optional[Signatures]:
     numbers a report row's id.
     """
     reader = pandas_rows(source)
-    try:
+    with readable_csv():
         header = next(reader, [])
         slots = _slots(header)
         if not slots:
@@ -145,10 +143,6 @@ def read_signatures(source: TextIO) -> Optional[Signatures]:
                 signature_by_cells[cells] = _signature(row, slots)
             signatures.append(signature_by_cells[cells])
         return Signatures(signatures, any(_LOGICAL_SIZE in name for name in header))
-    except (csv.Error, UnicodeDecodeError) as error:
-        raise DataFormatError(
-            f"the performance CSV could not be read: {error}"
-        ) from error
 
 
 __all__ = ["Signatures", "read_signatures"]

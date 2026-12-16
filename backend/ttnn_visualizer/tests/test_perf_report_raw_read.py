@@ -11,6 +11,7 @@ end to end; these name the rule each one keeps.
 
 import csv
 import io
+import sys
 import tracemalloc
 from pathlib import Path
 from typing import List
@@ -152,6 +153,23 @@ def test_a_cell_past_the_bound_is_unreadable_wherever_it_is():
         OpsPerformanceReportQueries.read_raw_cells(
             io.StringIO(f"a,b\n1,2\n{long_cell},4\n"), {0}, _all_columns
         )
+
+
+def test_a_nul_in_a_cell_is_read_where_the_csv_module_reads_one():
+    """Python 3.11's `csv` reads a NUL; 3.10's refuses its line, which the report then
+    refuses as every other read of the CSV does."""
+    text = "a,b\nx\x00y,2\n"
+
+    if sys.version_info >= (3, 11):
+        cells = OpsPerformanceReportQueries.read_raw_cells(
+            io.StringIO(text), {0}, _all_columns
+        )
+        assert cells.get(0, "a") == "x\x00y"
+    else:
+        with pytest.raises(DataFormatError, match="line contains NUL"):
+            OpsPerformanceReportQueries.read_raw_cells(
+                io.StringIO(text), {0}, _all_columns
+            )
 
 
 def _repeated_smoke_capture(path: Path) -> Path:

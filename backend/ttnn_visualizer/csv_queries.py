@@ -50,7 +50,9 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
-from ttnn_visualizer.csv_rows import open_perf_csv
+
+# Importing `csv_rows` also sets the `csv` field limit every read here relies on.
+from ttnn_visualizer.csv_rows import open_perf_csv, readable_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -2273,7 +2275,7 @@ class OpsPerformanceReportQueries:
         is a `DataFormatError`, as in every other read of the CSV. #2524
         """
         csv_file.seek(0)
-        with hardware_counters.readable_csv():
+        with readable_csv():
             reader = csv.reader(csv_file)
             header = next(reader, None)
             if header is None:
@@ -2524,6 +2526,8 @@ class OpsPerformanceReportQueries:
         # A swallowed failure still returns a report, but one that may only be
         # missing rows by chance (EMFILE, a full temp dir), so it is never stored; a
         # worker serves one again only if the build before it failed or degraded too.
+        # A fault in the rows' own data is refused instead (`DataFormatError`); only
+        # the optional stacked report degrades for one.
         degraded = False
 
         try:
@@ -2677,10 +2681,23 @@ class OpsPerformanceReportQueries:
                                             )
                                         )
                                     except (ValueError, IndexError) as e:
-                                        logger.error(f"Error processing row {row}: {e}")
+                                        # Its start only: a cell can hold
+                                        # MAX_PERF_CSV_FIELD_CHARS characters.
+                                        logger.error(
+                                            "Skipping report row %.40r: %s; "
+                                            "it starts %.200r",
+                                            (
+                                                row[id_index]
+                                                if id_index is not None
+                                                and id_index < len(row)
+                                                else None
+                                            ),
+                                            e,
+                                            row,
+                                        )
                                         continue
                     except csv.Error as e:
-                        logger.error(f"CSV parsing error: {e}")
+                        logger.exception("Could not read tt-perf-report's output")
                         raise DataFormatError(
                             f"the report tt-perf-report wrote could not be read: {e}"
                         ) from e
@@ -2792,43 +2809,40 @@ class OpsPerformanceReportQueries:
                 try:
                     logger.info(f"Processing stacked report file: {summary_csv_path}")
                     if os.path.exists(summary_csv_path):
-                        try:
-                            with open(summary_csv_path, newline="") as csvfile:
-                                reader = csv.reader(csvfile, delimiter=",")
-                                next(reader, None)
+                        with open(summary_csv_path, newline="") as csvfile:
+                            reader = csv.reader(csvfile, delimiter=",")
+                            next(reader, None)
 
-                                # Use the appropriate column list based on merge_devices flag
-                                stacked_columns = (
-                                    cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
-                                    if not merge_devices
-                                    else cls.STACKED_REPORT_COLUMNS
-                                )
+                            # Use the appropriate column list based on merge_devices flag
+                            stacked_columns = (
+                                cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
+                                if not merge_devices
+                                else cls.STACKED_REPORT_COLUMNS
+                            )
 
-                                for row in reader:
-                                    processed_row = {
-                                        column: row[index]
-                                        for index, column in enumerate(stacked_columns)
-                                        if index < len(row)
-                                    }
+                            for row in reader:
+                                processed_row = {
+                                    column: row[index]
+                                    for index, column in enumerate(stacked_columns)
+                                    if index < len(row)
+                                }
 
-                                    # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
-                                    if "OP Code Joined" in processed_row:
-                                        processed_row["op_code"] = processed_row[
-                                            "OP Code Joined"
-                                        ]
-                                        del processed_row["OP Code Joined"]
+                                # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
+                                if "OP Code Joined" in processed_row:
+                                    processed_row["op_code"] = processed_row[
+                                        "OP Code Joined"
+                                    ]
+                                    del processed_row["OP Code Joined"]
 
-                                    stacked_report.append(processed_row)
-                        except csv.Error as e:
-                            logger.error(f"CSV parsing error in stacked report: {e}")
-                            raise DataFormatError() from e
+                                stacked_report.append(processed_row)
                     else:
                         logger.warning(
                             f"Stacked report file not created: {summary_csv_path}"
                         )
-                except Exception as e:
-                    logger.error(f"Error processing stacked report: {e}")
-                    # Don't raise, just log - stacked report is optional
+                except Exception:
+                    # Optional, unlike the rows: one it can't read, a cell past the
+                    # bound or a parse error included, leaves the rest served, degraded.
+                    logger.exception("Error processing stacked report")
                     degraded = True
             else:
                 logger.info("Skipping stacked report processing as per configuration")
