@@ -18,6 +18,7 @@ trace, is the reference the tests hold the streamed read to.
 """
 
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -33,6 +34,7 @@ from pathlib import Path
 from typing import (
     Any,
     BinaryIO,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -208,6 +210,14 @@ def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
 _TEMPORARY_SUFFIX = ".tmp"
 _LOCK_SUFFIX = ".lock"
 
+# A build's temporary file as `_build_index`'s `mkstemp` names it: the index's name, a
+# random part without dots, the suffix. The index is the longest name that fits, so
+# another index whose name starts with this one's keeps its own temporary files, as
+# with uploads `a.json` and `a.json.npeidx.sqlite.b.json` side by side.
+_TEMPORARY_NAME = re.compile(
+    rf"(?P<index>.*{re.escape(INDEX_SUFFIX)})\.[^.]+{re.escape(_TEMPORARY_SUFFIX)}"
+)
+
 # An index used this recently is never evicted: it may have just been built, for a
 # request about to take its read lock. Also how stale its mtime may grow before a read
 # refreshes it, so a burst of seeks doesn't write its inode on each one.
@@ -225,18 +235,24 @@ def _index_name_of(name: str) -> Optional[str]:
         return name
     if name.endswith(f"{INDEX_SUFFIX}{_LOCK_SUFFIX}"):
         return name[: -len(_LOCK_SUFFIX)]
-    if name.endswith(_TEMPORARY_SUFFIX) and f"{INDEX_SUFFIX}." in name:
-        return name[: name.index(INDEX_SUFFIX) + len(INDEX_SUFFIX)]
-    return None
+    return _temporary_index_name(name)
+
+
+def _temporary_index_name(name: str) -> Optional[str]:
+    """The name of the index whose build's temporary file this is, None for any
+    other file."""
+    found = _TEMPORARY_NAME.fullmatch(name)
+    return found["index"] if found else None
 
 
 class _IndexFiles(NamedTuple):
-    """An index's files in a scan: when it was last used, their bytes, and whether
-    the index itself is among them."""
+    """An index's files in a scan: when it was last used, their bytes, whether the
+    index itself is among them, and its builds' temporary files."""
 
     used: float
     size: int
     built: bool
+    temporary: Tuple[Path, ...] = ()
 
 
 def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
@@ -263,6 +279,10 @@ def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
                 files = files_by_index_name.get(name, _IndexFiles(0.0, 0, False))
                 if entry.name == name:
                     files = files._replace(used=stat.st_mtime, built=True)
+                elif entry.name.endswith(_TEMPORARY_SUFFIX):
+                    files = files._replace(
+                        temporary=(*files.temporary, directory / entry.name)
+                    )
                 files_by_index_name[name] = files._replace(
                     size=files.size + stat.st_size
                 )
@@ -300,11 +320,14 @@ def _remove_index(
     may have rebuilt or read it between the scan and this lock.
     """
     evicting = unless_changed is not None
+    # An eviction removes the temporary files its scan found, so a pass over the folder
+    # lists it once; another removal looks for them.
+    temporary = unless_changed.temporary if unless_changed is not None else None
     if fcntl is None:
         # Windows refuses to remove a file that is open, so one in use stays.
         if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
             return False
-        return _unlink_index_files(db_path, holding_lock=True)
+        return _unlink_index_files(db_path, holding_lock=True, temporary=temporary)
     try:
         fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
     except OSError:
@@ -314,7 +337,9 @@ def _remove_index(
     try:
         if evicting and _changed_since(db_path, cast(_IndexFiles, unless_changed)):
             return False
-        return _unlink_index_files(db_path, holding_lock=fd is not None)
+        return _unlink_index_files(
+            db_path, holding_lock=fd is not None, temporary=temporary
+        )
     finally:
         if fd is not None:
             os.close(fd)
@@ -331,17 +356,19 @@ def _changed_since(db_path: Path, scanned: _IndexFiles) -> bool:
     return not scanned.built or used > scanned.used
 
 
-def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
+def _unlink_index_files(
+    db_path: Path, *, holding_lock: bool, temporary: Optional[Iterable[Path]] = None
+) -> bool:
     """Unlink an index, its temporary files and, if `holding_lock`, its lock.
 
+    The temporary files are `temporary` where given, else looked for in the folder.
     Only the lock's holder unlinks it: a lock taken on an unlinked file is retaken at
     the path (see `_take_lock`), which holds only while nobody else can be holding the
     one unlinked. The lock goes last, so whoever opens it meanwhile waits on this hold.
     """
-    paths = [
-        db_path,
-        *db_path.parent.glob(f"{db_path.name}.*{_TEMPORARY_SUFFIX}"),
-    ]
+    if temporary is None:
+        temporary = _temporary_files(db_path)
+    paths = [db_path, *temporary]
     if holding_lock:
         paths.append(_lock_path(db_path))
     try:
@@ -352,6 +379,31 @@ def _unlink_index_files(db_path: Path, *, holding_lock: bool) -> bool:
         return False
     logger.info(f"Removed cached NPE index {db_path}")
     return True
+
+
+def _temporary_files(db_path: Path) -> List[Path]:
+    """The temporary files of the index's builds, as `_build_index` names them."""
+    return [
+        path
+        for path in db_path.parent.glob(
+            f"{glob.escape(db_path.name)}.*{_TEMPORARY_SUFFIX}"
+        )
+        if _temporary_index_name(path.name) == db_path.name
+    ]
+
+
+def _remove_temporary_files(db_path: Path) -> None:
+    """Remove what earlier builds of the index left. Run under its build guard, so no
+    other build of it is running: only a killed one can have left them, and they would
+    otherwise stay beside the index, counted against the cache's cap, until it goes."""
+    for path in _temporary_files(db_path):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            # Windows refuses while another process holds it open; swept by a later build.
+            logger.warning(f"Could not remove NPE index temporary file {path}")
+        else:
+            logger.info(f"Removed NPE index temporary file {path} of a killed build")
 
 
 # Polled rather than blocking: under the default gevent worker a blocking `flock`
@@ -412,23 +464,49 @@ def _is_at(fd: int, path: Path) -> bool:
 
 
 @contextlib.contextmanager
-def _build_guard(db_path: Path) -> Iterator[None]:
-    # gunicorn runs multiple worker processes, so a threading lock alone can't
-    # serialise cold-cache builds — two workers would each parse the whole report
-    # (~5 GB transient RSS apiece) and race on the output file. Layer an advisory
-    # file lock (POSIX flock) on top of the in-process lock. Exclusive, so no read
-    # (`held_index`) or eviction of the index runs beside the build. On platforms
-    # without fcntl (Windows local installs, single-user) the threading lock is enough.
-    with _BUILD_LOCK:
-        if fcntl is None:
-            yield
+def _build_guard(db_path: Path, is_fresh: Callable[[], bool]) -> Iterator[bool]:
+    """Hold `db_path` for a build, yielding whether it still needs one: false once
+    `is_fresh`, whether found so under the guard or while waiting for it.
+
+    gunicorn runs multiple worker processes, so a threading lock alone can't serialise
+    cold-cache builds — two workers would each parse the whole report (~5 GB transient
+    RSS apiece) and race on the output file. An advisory file lock (POSIX flock) is
+    layered on the in-process lock. Exclusive, so no read (`held_index`) or eviction of
+    the index runs beside the build. On platforms without fcntl (Windows local installs,
+    single-user) the threading lock is enough.
+
+    Without fcntl the threading lock is waited on, not polled: no other worker's lock
+    can starve the waiter, and a waiter checking freshness would hold the old index
+    open, which Windows refuses to let the build's swap replace.
+
+    With it, both locks are polled, and neither is held between polls: an exclusive
+    lock never gets in while readers' shared holds overlap, and holding the in-process
+    lock meanwhile would stall every other build of the worker. A waiter stops once
+    another worker has built the index: the readers it waits behind are reading it.
+    """
+    if fcntl is None:
+        with _BUILD_LOCK:
+            yield not is_fresh()
+        return
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    delay = _LOCK_POLL_SECONDS
+    while True:
+        if _BUILD_LOCK.acquire(blocking=False):
+            try:
+                fd = _take_lock(db_path, fcntl.LOCK_EX, wait=False)
+                if fd is not None:
+                    try:
+                        yield not is_fresh()
+                    finally:
+                        os.close(fd)
+                    return
+            finally:
+                _BUILD_LOCK.release()
+        if is_fresh():
+            yield False
             return
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = _take_lock(db_path, fcntl.LOCK_EX, wait=True)
-        try:
-            yield
-        finally:
-            os.close(cast(int, fd))
+        time.sleep(delay)
+        delay = min(delay * 2, _MAX_LOCK_POLL_SECONDS)
 
 
 @contextlib.contextmanager
@@ -1235,9 +1313,13 @@ def ensure_index(
     # Single-flight the expensive build. NpeWindowedView fires summary + window(0)
     # on mount, so two workers hit a cold cache concurrently; without this guard
     # both parse the whole report and race on the output file.
-    with _build_guard(db_path):
-        # Re-check under the guard — another worker may have built it while we waited.
-        if not _is_index_fresh(db_path, source_identity):
+    # Re-checked under the guard, and while waiting for it: another worker may have
+    # built it meanwhile.
+    with _build_guard(
+        db_path, lambda: _is_index_fresh(db_path, source_identity)
+    ) as needs_build:
+        if needs_build:
+            _remove_temporary_files(db_path)
             _build_index(source, db_path, source_identity)
             if max_cache_bytes is not None:
                 _evict_cached_indexes(db_path.parent, max_cache_bytes, keep=db_path)
