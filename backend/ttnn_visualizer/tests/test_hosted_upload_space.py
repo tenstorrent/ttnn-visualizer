@@ -1264,8 +1264,15 @@ def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_
         with pytest.raises(RuntimeError):
             first.write(b"more")
         first.close()
-        with pytest.raises(ValueError):
-            first.read()
+        closed_calls = (
+            first.read,
+            lambda: first.write(b"x"),
+            lambda: first.seek(0),
+            first.tell,
+        )
+        for after_close in closed_calls:
+            with pytest.raises(ValueError):
+                after_close()
     finally:
         spool.close()
 
