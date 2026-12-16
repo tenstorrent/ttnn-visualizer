@@ -1124,6 +1124,21 @@ def test_a_hosted_upload_has_a_bounded_number_of_parts_whatever_the_config(
         assert fits.inodes == UPLOAD_COPIES * 1000 + MAX_HOSTED_UPLOAD_FOLDERS
 
 
+@pytest.mark.parametrize(
+    "configured, parts", [(None, 1000), (10, 10), (0, 0)], ids=["unset", "10", "0"]
+)
+def test_an_upload_reserves_for_as_many_parts_as_the_request_allows(
+    hosted_app, volume, monkeypatch, configured, parts
+):
+    hosted_app.config["MAX_FORM_PARTS"] = configured
+    asked = _record_reservations(monkeypatch)
+
+    _post(hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"]))
+
+    ((_, fits, _),) = asked
+    assert fits.inodes == UPLOAD_COPIES * parts + MAX_HOSTED_UPLOAD_FOLDERS
+
+
 def _folders_upload(count, depth=1):
     """A memory report whose parts make `count` new folders below the report's own, each
     `depth` levels deep."""

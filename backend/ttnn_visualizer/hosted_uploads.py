@@ -734,6 +734,10 @@ def _reserve_for_this_upload() -> Optional[Any]:
         # reservation could at most grow to.
         request.max_content_length = body_limit
 
+    parts_limit = request.max_form_parts
+    # `HostedUploadRequest.max_form_parts` is never None under SERVER_MODE.
+    assert parts_limit is not None
+
     spool = upload_spool_directory(config)
     try:
         spool.mkdir(parents=True, exist_ok=True)
@@ -749,7 +753,7 @@ def _reserve_for_this_upload() -> Optional[Any]:
         spool=spool,
         configured_min_free_bytes=config["MIN_HOSTED_FREE_BYTES"],
         body_limit=body_limit,
-        parts_limit=request.max_form_parts or HOSTED_MAX_FORM_PARTS,
+        parts_limit=parts_limit,
     )
     lease.token = reserve(
         lease.path,
