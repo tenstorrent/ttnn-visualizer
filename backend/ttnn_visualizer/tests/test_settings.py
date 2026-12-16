@@ -686,9 +686,8 @@ def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
 def test_an_unusable_byte_cap_keeps_the_declared_one(
     name, default, env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace, evict every index but the one
-    # just built, or remove the hosted floor. An empty one is reported here too, unlike at
-    # import, so an operator expecting it to lift the cap is told it didn't.
+    # Zero or a negative cap would refuse every trace, evict all but the newest index or
+    # remove the hosted floor. An empty one is reported here too, unlike at import.
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
