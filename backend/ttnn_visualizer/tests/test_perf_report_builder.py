@@ -2249,14 +2249,17 @@ class TestKeptOutcomes:
     def test_a_failure_in_a_build_started_in_time_is_in_a_row_however_long_it_ran(
         self, tmp_path, clock
     ):
-        """A hung build fails minutes after it starts, and is the costliest to repeat."""
+        """A hung build fails minutes after it starts, and is the costliest to
+        repeat."""
         calls = []
 
         def _hung():
             calls.append(len(calls))
             if len(calls) == 2:
-                # It runs past the first failure's time before failing too.
+                # It runs past the first failure's time, while another request drops
+                # whatever is past its time, before failing too.
                 clock.offset += perf_report_builder.KEPT_OUTCOME_SECONDS + 1
+                perf_report_builder._kept_outcome("another key")
             raise PerformanceReportBuildFailed("took longer than 300 s")
 
         answers = self._requests(tmp_path, _hung, 3)
@@ -2268,12 +2271,12 @@ class TestKeptOutcomes:
 
     def test_a_build_started_past_the_last_failures_time_is_none_of_a_row(self):
         failure = perf_report_builder._failure_kind(_failed())
-        perf_report_builder._keep_outcome("key", time.monotonic(), failure=failure)
+        perf_report_builder._keep_outcome("key", False, failure=failure)
+        assert perf_report_builder._failed_lately("key")
+
         _age_outcome("key", perf_report_builder.KEPT_OUTCOME_SECONDS)
 
-        perf_report_builder._keep_outcome("key", time.monotonic(), failure=failure)
-
-        assert perf_report_builder._kept_outcomes["key"].failure is None
+        assert not perf_report_builder._failed_lately("key")
 
     def test_a_healthy_build_between_two_failures_leaves_them_apart(self, tmp_path):
         """Each of them a failure of the moment, as far as the next build can tell."""
@@ -2373,26 +2376,30 @@ class TestKeptOutcomes:
     def test_a_degraded_report_past_the_bytes_kept_is_served_but_not_kept(
         self, tmp_path, monkeypatch
     ):
+        """Nor does it push out what is kept for other keys."""
         frame_bytes = len(perf_report_cache.compress_report(DEGRADED[0]))
         monkeypatch.setattr(
             perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", frame_bytes - 1
         )
+        build, _ = _builds(_failed(), _failed())
+        self._requests(tmp_path, build, 2, key="other")
         build, reached = _builds(DEGRADED, DEGRADED, DEGRADED)
 
         answers = self._requests(tmp_path, build, 3)
 
         assert {zstd.uncompress(answer.frame) for answer in answers} == {DEGRADED[0]}
         assert len(reached) == 3
+        assert perf_report_builder._kept_outcomes["other"].failure is not None
 
-    def test_outcomes_past_their_time_are_dropped_as_another_is_kept(self, tmp_path):
-        """Not held until asked for again, which may be never."""
+    def test_outcomes_past_their_time_go_at_a_request_for_any_key(self, tmp_path):
+        """Not held until their own key is asked for again, which may be never."""
         build, _ = _builds(DEGRADED, DEGRADED)
         self._requests(tmp_path, build, 2, key="old")
         _age_outcome("old", perf_report_builder.KEPT_OUTCOME_SECONDS)
-        build, _ = _builds(DEGRADED)
-        self._requests(tmp_path, build, 1, key="new")
 
-        assert list(perf_report_builder._kept_outcomes) == ["new"]
+        self._requests(tmp_path, lambda: HEALTHY, 1, key="new")
+
+        assert "old" not in perf_report_builder._kept_outcomes
 
     def test_the_bounds_are_a_minute_and_64_outcomes_or_64_mib(self):
         """What a worker holds for reports it couldn't store, and how long a failure is

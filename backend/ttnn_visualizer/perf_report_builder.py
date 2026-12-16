@@ -421,7 +421,8 @@ def _lead_flight(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
-    started = time.monotonic()
+    # Decided now, as the build may run past the last outcome's time.
+    in_a_row = _failed_lately(key)
     try:
         flight.report = _build_once_across_workers(
             source, options, directory, key, build_inline
@@ -429,11 +430,11 @@ def _lead_flight(
         if flight.report.key is not None:
             _forget_outcome(key)
         elif not flight.background:
-            _keep_outcome(key, started, report=flight.report)
+            _keep_outcome(key, in_a_row, report=flight.report)
         return flight.report
     except BaseException as error:
         if isinstance(error, _SHARED_FAILURES) and not flight.background:
-            _keep_outcome(key, started, failure=_failure_kind(error))
+            _keep_outcome(key, in_a_row, failure=_failure_kind(error))
         flight.error = error
         raise
     finally:
@@ -447,12 +448,10 @@ def _kept_outcome(key: str) -> Optional[ReportFrame]:
     the last `KEPT_OUTCOME_SECONDS`: its degraded report, or its error, raised; else
     None. #2524"""
     with _kept_outcomes_lock:
+        _drop_outcomes_past_their_time()
         kept = _kept_outcomes.get(key)
-        if kept is None:
-            return None
-        if time.monotonic() - kept.kept_at >= KEPT_OUTCOME_SECONDS:
-            del _kept_outcomes[key]
-            return None
+    if kept is None:
+        return None
     if kept.failure is not None:
         # Made afresh, as one instance raised again gains a traceback each time.
         error = _failure_from_record(*kept.failure)
@@ -462,43 +461,53 @@ def _kept_outcome(key: str) -> Optional[ReportFrame]:
     return kept.report
 
 
+def _failed_lately(key: str) -> bool:
+    """Whether a request build of `key` failed or degraded in the last
+    `KEPT_OUTCOME_SECONDS`, so that one starting now is the next in a row."""
+    with _kept_outcomes_lock:
+        _drop_outcomes_past_their_time()
+        return key in _kept_outcomes
+
+
 def _keep_outcome(
     key: str,
-    started: float,
+    in_a_row: bool,
     report: Optional[ReportFrame] = None,
     failure: Optional[Tuple[str, str]] = None,
 ) -> None:
-    """Date what a request's build of `key`, started at `started`, came to, and keep it
-    to answer with if it fits and the build before it failed or degraded too, at most
-    `KEPT_OUTCOME_SECONDS` before this one started: a build may take minutes. The oldest
-    kept go first, along with any past their time."""
+    """Date what a request's build of `key` came to, and keep it to answer with if it
+    is `in_a_row` and fits. Past either bound, the oldest kept go first."""
+    fits = report is None or len(report.frame) <= MAX_KEPT_DEGRADED_BYTES
     with _kept_outcomes_lock:
-        now = time.monotonic()
-        previous = _kept_outcomes.pop(key, None)
-        repeated = (
-            previous is not None and started - previous.kept_at < KEPT_OUTCOME_SECONDS
-        )
-        fits = report is None or len(report.frame) <= MAX_KEPT_DEGRADED_BYTES
+        _kept_outcomes.pop(key, None)
         _kept_outcomes[key] = (
-            _KeptOutcome(now, report, failure)
-            if repeated and fits
-            else _KeptOutcome(now)
+            _KeptOutcome(time.monotonic(), report, failure)
+            if in_a_row and fits
+            else _KeptOutcome(time.monotonic())
         )
         degraded_bytes = sum(
             len(kept.report.frame)
             for kept in _kept_outcomes.values()
             if kept.report is not None
         )
-        for oldest_key, oldest in list(_kept_outcomes.items())[:-1]:
-            if (
-                len(_kept_outcomes) <= MAX_KEPT_OUTCOMES
-                and degraded_bytes <= MAX_KEPT_DEGRADED_BYTES
-                and now - oldest.kept_at < KEPT_OUTCOME_SECONDS
-            ):
-                break
-            del _kept_outcomes[oldest_key]
+        while (
+            len(_kept_outcomes) > MAX_KEPT_OUTCOMES
+            or degraded_bytes > MAX_KEPT_DEGRADED_BYTES
+        ):
+            _, oldest = _kept_outcomes.popitem(last=False)
             if oldest.report is not None:
                 degraded_bytes -= len(oldest.report.frame)
+
+
+def _drop_outcomes_past_their_time() -> None:
+    """Called holding the lock, at every lookup whatever its key, so an outcome isn't
+    held past its time for want of its own key being asked for again."""
+    oldest_kept_at = time.monotonic() - KEPT_OUTCOME_SECONDS
+    while _kept_outcomes:
+        oldest_key, oldest = next(iter(_kept_outcomes.items()))
+        if oldest.kept_at > oldest_kept_at:
+            return
+        del _kept_outcomes[oldest_key]
 
 
 def _forget_outcome(key: str) -> None:
@@ -740,9 +749,10 @@ def _raise_shared_failure(directory: Path, key: str, waiting_since_ns: int) -> N
     Workers waiting on that build would each build it again, each waiting through
     the others' retries: with N workers a hung report took N times its deadline to
     fail, and a large CSV that can't be read was read N times. They fail with a
-    child build's error at once instead; an inline build records none. A request that arrives after the failure builds afresh, so a
-    transient one isn't repeated, unless its own worker keeps the failure, as it does
-    a second in a row (`_kept_outcome`).
+    child build's error at once instead; an inline build records none. A request
+    that arrives after the failure builds afresh, so a transient one isn't repeated,
+    unless its own worker keeps the failure, as it does a second in a row
+    (`_kept_outcome`).
     """
     record = read_failure(directory, key)
     if record is None:
