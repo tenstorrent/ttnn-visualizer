@@ -398,7 +398,7 @@ def _read_profiler_side(
     Each graph is reduced to its device operation names, so only the names outlive
     this call: a captured graph is the largest column in the report, and the match
     needs none of the rest. The read is not streamed -- `query_device_operations`
-    returns every matching graph at once -- which is what `MAX_CAPTURED_GRAPH_CHARS`
+    returns every matching graph at once -- which is what `MAX_CAPTURED_GRAPH_BYTES`
     bounds.
     """
     with operations.profiler_db(instance) as queries:

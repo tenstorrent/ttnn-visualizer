@@ -26,6 +26,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
@@ -123,10 +124,13 @@ def captured_report_kwargs(monkeypatch):
 @pytest.fixture(autouse=True)
 def csv_read_caches_cleared():
     """What a CSV holds is cached per process, so it would outlive its test: whether
-    it ran with sum profiling, and the signposts a report range is checked against."""
+    it ran with sum profiling, the signposts a report range is checked against, and
+    what report builds that failed or degraded came to, by keys tests reuse."""
     clear_csv_read_caches()
+    clear_kept_outcomes()
     yield
     clear_csv_read_caches()
+    clear_kept_outcomes()
 
 
 @pytest.fixture

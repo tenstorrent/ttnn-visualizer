@@ -53,6 +53,21 @@ from ttnn_visualizer.read_only_sqlite import read_only_connection
 logger = logging.getLogger(__name__)
 
 
+def _captured_graph_bytes(sqlite_version: Tuple[int, int, int]) -> str:
+    """A captured graph's bytes, in SQL. `octet_length` takes them from the row without
+    loading the graph, but SQLite has it only from 3.43; before that the graph is
+    loaded to be cast."""
+    if sqlite_version >= (3, 43, 0):
+        return "octet_length(captured_graph)"
+    return "LENGTH(CAST(captured_graph AS BLOB))"
+
+
+_CAPTURED_GRAPH_BYTES = _captured_graph_bytes(sqlite3.sqlite_version_info)
+# Every read and measure of `captured_graph` scans the table itself, so a measure
+# counts exactly the rows the read behind it returns.
+_CAPTURED_GRAPH_TABLE = "captured_graph NOT INDEXED"
+
+
 def _python_scalar_to_sql_literal(value: Any) -> str:
     """Serialize a Python default suitable for SQLite SELECT clause literals."""
     if value is None:
@@ -196,12 +211,17 @@ class DatabaseQueries:
                 )
             self.query_runner = LocalQueryRunner(instance=instance)
 
-        # A report DB is read-only for the lifetime of this context manager, so its
-        # schema cannot change under us. Worth caching because these two run on
-        # nearly every read: `merge_rank_filter` alone probes per table per call,
-        # a dozen-plus times on `/operations` and `/tensors`.
+        # A report DB is read-only for the lifetime of this context manager, so neither
+        # its schema nor its data can change under us. The schema probes are worth
+        # caching because they run on nearly every read: `merge_rank_filter` alone
+        # probes per table per call, a dozen-plus times on `/operations` and
+        # `/tensors`. The graph measure is kept so that a guard and the agent's bound
+        # behind it, asking with the same filters, measure once.
         self._table_exists_cache: Dict[str, bool] = {}
         self._table_columns_cache: Dict[str, List[str]] = {}
+        self._graph_extent_cache: Dict[Tuple[str, Tuple[Any, ...]], Tuple[int, int]] = (
+            {}
+        )
 
     def _check_table_exists(self, table_name: str) -> bool:
         """
@@ -546,7 +566,9 @@ class DatabaseQueries:
         if not self._check_table_exists("captured_graph"):
             return []
         select_clause = self._dataclass_select_clause("captured_graph", DeviceOperation)
-        rows = self._query_table("captured_graph", filters, select_clause=select_clause)
+        rows = self._query_table(
+            _CAPTURED_GRAPH_TABLE, filters, select_clause=select_clause
+        )
         return [DeviceOperation(*row) for row in rows]
 
     def iter_device_operations(
@@ -558,29 +580,76 @@ class DatabaseQueries:
             return
         select_clause = self._dataclass_select_clause("captured_graph", DeviceOperation)
         for row in self.query_runner.iter_query(
-            *self._table_query("captured_graph", filters, select_clause=select_clause)
+            *self._table_query(
+                _CAPTURED_GRAPH_TABLE, filters, select_clause=select_clause
+            )
         ):
             yield DeviceOperation(*row)
 
-    def query_captured_graph_size(
+    def query_captured_graph_extent(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
-    ) -> int:
-        """Characters of captured graph the same `filters` would read, without reading any.
+    ) -> Tuple[int, int]:
+        """Bytes of captured graph the same `filters` would read, and the most any one
+        of those graphs holds, measured in one pass without reading any.
 
         `query_device_operations` loads every graph it matches at once, so a caller
-        that must bound memory asks this first -- with the filters it will read with.
-        They are applied in SQL, so a rank filter narrows what is loaded, and a bound
-        summed over ranks the read never holds would refuse a multi-host report whose
-        one rank fits.
+        that must bound memory asks this first, with the filters it will read with.
+        They are applied in SQL, so a rank filter narrows what is measured. Bytes,
+        since SQLite counts a text's characters only up to its first NUL, where a read
+        takes the whole of it. Kept per query for this connection's life.
         """
-        if not self._check_table_exists("captured_graph"):
-            return 0
-        rows = self._query_table(
-            "captured_graph",
+        if not self._reads_captured_graph():
+            return 0, 0
+        query, params = self._table_query(
+            _CAPTURED_GRAPH_TABLE,
             filters,
-            select_clause="COALESCE(SUM(LENGTH(captured_graph)), 0)",
+            select_clause=(
+                f"COALESCE(SUM({_CAPTURED_GRAPH_BYTES}), 0), "
+                f"COALESCE(MAX({_CAPTURED_GRAPH_BYTES}), 0)"
+            ),
         )
-        return int(rows[0][0]) if rows else 0
+        key = (query, tuple(params))
+        cached = self._graph_extent_cache.get(key)
+        if cached is not None:
+            return cached
+        [(total, largest)] = self.query_runner.execute_query(query, params)
+        extent = (int(total), int(largest))
+        self._graph_extent_cache[key] = extent
+        return extent
+
+    def query_largest_rank_graph_extent(self) -> Tuple[int, int]:
+        """`query_captured_graph_extent` of the rank holding the most captured graph,
+        and the largest graph of any rank: the most one read could hold, since a read
+        holds one rank. Where reads are not scoped to one rank the table is measured
+        whole: one without `rank`, which every read takes, or a report whose
+        `operations` has none, of which the agent's reads take every rank.
+
+        Folded row by row, since grouping in SQL sorts every row, graph and all."""
+        if not self._reads_captured_graph():
+            return 0, 0
+        if (
+            "rank" not in self._get_table_columns("captured_graph")
+            or not self.report_has_rank_column()
+        ):
+            return self.query_captured_graph_extent()
+        total_by_rank: Dict[Any, int] = {}
+        largest = 0
+        for rank, size in self.query_runner.iter_query(
+            f"SELECT rank, {_CAPTURED_GRAPH_BYTES} FROM {_CAPTURED_GRAPH_TABLE}"
+        ):
+            if size is None:
+                continue
+            total_by_rank[rank] = total_by_rank.get(rank, 0) + size
+            largest = max(largest, size)
+        return max(total_by_rank.values(), default=0), largest
+
+    def _reads_captured_graph(self) -> bool:
+        """Whether a read takes graphs from `captured_graph`'s own column. One that
+        `PRAGMA table_info` does not list, such as a generated column, a read takes as
+        empty (`_dataclass_select_clause`), so a measure must not evaluate it either."""
+        return self._check_table_exists("captured_graph") and (
+            "captured_graph" in self._get_table_columns("captured_graph")
+        )
 
     def _operation_arguments_query(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]]

@@ -1624,6 +1624,19 @@ When raising or catching application errors, use the dedicated classes:
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.
 
+### Hosted reads of captured graphs are measured first
+
+Parsing a captured graph takes many times its text in memory, and a route that reads every graph at a rank takes time in step with their total. So under `SERVER_MODE` each route that reads `captured_graph` first calls `_hosted_graph_refusal` (`views.py`) with the filters its read uses, or wider ones (the allocation failures measure the rank they read part of). A route that keeps its refusals with its answers, as `/api/l1-peak` does, calls `_hosted_graph_refusal_message` on a miss instead and keeps the 413.
+
+- It measures the graphs' bytes in one SQL pass (`query_captured_graph_extent`), since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph. Where SQLite has `octet_length` (3.43 and later) the measure loads no graph; before that it loads each once.
+- The measure and every graph read scan the table itself (`captured_graph NOT INDEXED`), so the measure counts exactly the rows the read returns.
+- The measure is kept per query for the connection's life, so where the agent's own `MAX_CAPTURED_GRAPH_BYTES` bound (`ensure_graph_readable`) asks with the same filters, as for circular buffers and the L1 peak, it adds no second pass. The allocation failures measure again per batch of operations they read.
+- A `captured_graph` column `PRAGMA table_info` doesn't list, such as a generated one, is never measured: reads take it as empty, and its expression could cost more than any read.
+- The memory report upload measures the saved database by its largest rank, since a read holds one rank, or whole where reads are not scoped to one, and discards a report past either bound. It opens the database read-only and immutable (`read_only_connection`), so nothing is written beside it, unless a `-wal` came with it: then the WAL's rows are read as the reads will read them, and the index SQLite makes beside it is removed.
+- `test_no_other_hosted_route_reads_a_captured_graph` walks the URL map under `SERVER_MODE` and fails on a GET route that reads graphs through `DatabaseQueries` without the guard. A new route that reads graphs calls the guard before its read and joins `_ROUTES` in that test module.
+
+Local installs keep the agent's bound where a read had it.
+
 ---
 
 ## Startup requirements

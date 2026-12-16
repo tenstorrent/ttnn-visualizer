@@ -51,7 +51,9 @@ def remove_stale_side_files(
             logger.info("Removed %s, left by an earlier copy", side_file)
 
 
-def read_only_connection(db_file: Path, **connect_kwargs: Any) -> sqlite3.Connection:
+def read_only_connection(
+    db_file: Path, immutable: bool = False, **connect_kwargs: Any
+) -> sqlite3.Connection:
     """Open a SQLite file read-only; never ``sqlite3.connect(path)`` on a report.
 
     Opened read-write, SQLite rolls back a ``-journal`` file left beside the database
@@ -68,9 +70,14 @@ def read_only_connection(db_file: Path, **connect_kwargs: Any) -> sqlite3.Connec
     ``mode=ro`` never creates the database itself, so probing a path cannot leave an
     empty file behind.
 
+    ``immutable`` also skips locking and change detection, so SQLite reads the database
+    file alone and writes nothing beside it, not even a WAL database's index. Only for
+    a file nothing else writes, such as an upload being checked.
+
     Percent-encoded by ``as_uri()``: a ``#`` or ``?`` in a folder name would otherwise
     end the path early, and SQLite would open a different file, read-write.
     """
+    query = "mode=ro&immutable=1" if immutable else "mode=ro"
     return sqlite3.connect(
-        f"{db_file.absolute().as_uri()}?mode=ro", uri=True, **connect_kwargs
+        f"{db_file.absolute().as_uri()}?{query}", uri=True, **connect_kwargs
     )

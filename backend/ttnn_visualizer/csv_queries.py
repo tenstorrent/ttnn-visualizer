@@ -50,7 +50,9 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
-from ttnn_visualizer.csv_rows import open_perf_csv
+
+# Importing `csv_rows` also sets the `csv` field limit every read here relies on.
+from ttnn_visualizer.csv_rows import open_perf_csv, readable_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
@@ -2268,31 +2270,35 @@ class OpsPerformanceReportQueries:
         row would hold: the header is the first record even when it is blank, blank
         records are skipped and not counted, a short record has `None` past its end,
         and a column named twice is read from the later one.
+
+        A record it can't read, such as one with a cell past `MAX_PERF_CSV_FIELD_CHARS`,
+        is a `DataFormatError`, as in every other read of the CSV. #2524
         """
         csv_file.seek(0)
-        reader = csv.reader(csv_file)
-        header = next(reader, None)
-        if header is None:
-            return _RawCells(header=[], has_records=False)
+        with readable_csv():
+            reader = csv.reader(csv_file)
+            header = next(reader, None)
+            if header is None:
+                return _RawCells(header=[], has_records=False)
 
-        position_by_name = {name: position for position, name in enumerate(header)}
-        wanted = [
-            name
-            for name in dict.fromkeys(columns_for(header))
-            if name in position_by_name
-        ]
-        positions = [position_by_name[name] for name in wanted]
-        cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
-        index = -1
-        for record in reader:
-            if not record:
-                continue
-            index += 1
-            if index in kept_indexes:
-                cells_by_index[index] = tuple(
-                    record[position] if position < len(record) else None
-                    for position in positions
-                )
+            position_by_name = {name: position for position, name in enumerate(header)}
+            wanted = [
+                name
+                for name in dict.fromkeys(columns_for(header))
+                if name in position_by_name
+            ]
+            positions = [position_by_name[name] for name in wanted]
+            cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
+            index = -1
+            for record in reader:
+                if not record:
+                    continue
+                index += 1
+                if index in kept_indexes:
+                    cells_by_index[index] = tuple(
+                        record[position] if position < len(record) else None
+                        for position in positions
+                    )
         return _RawCells(
             header=header,
             has_records=index >= 0,
@@ -2402,8 +2408,11 @@ class OpsPerformanceReportQueries:
 
         A large CSV builds in a child process, once however many requests want it.
         A degraded report is served with no key and never stored, and a build that
-        raises stores nothing. The frame is not decoded here, so a damaged entry
-        surfaces in `decoded_report`. #2333
+        raises stores nothing, though a worker whose builds of it fail or degrade
+        twice in a row answers as the second did for a while, if it failed with an
+        error the route answers (`perf_report_builder.report_frame`). The frame is
+        not decoded here, so a damaged entry surfaces in `decoded_report`.
+        #2333
 
         A signpost range is checked first; see `_range_checked_options`.
         """
@@ -2515,7 +2524,10 @@ class OpsPerformanceReportQueries:
             no_stacked_report = True
 
         # A swallowed failure still returns a report, but one that may only be
-        # missing rows by chance (EMFILE, a full temp dir), so it must not be cached.
+        # missing rows by chance (EMFILE, a full temp dir), so it is never stored; a
+        # worker serves one again only if the build before it failed or degraded too.
+        # A fault in the rows' own data is refused instead (`DataFormatError`); only
+        # the optional stacked report degrades for one.
         degraded = False
 
         try:
@@ -2669,15 +2681,36 @@ class OpsPerformanceReportQueries:
                                             )
                                         )
                                     except (ValueError, IndexError) as e:
-                                        logger.error(f"Error processing row {row}: {e}")
+                                        # Its start only: a cell can hold
+                                        # MAX_PERF_CSV_FIELD_CHARS characters.
+                                        logger.error(
+                                            "Skipping report row %.40r: %s; "
+                                            "it starts %.200r",
+                                            (
+                                                row[id_index]
+                                                if id_index is not None
+                                                and id_index < len(row)
+                                                else None
+                                            ),
+                                            e,
+                                            row,
+                                        )
                                         continue
                     except csv.Error as e:
-                        logger.error(f"CSV parsing error: {e}")
-                        raise DataFormatError() from e
+                        logger.exception("Could not read tt-perf-report's output")
+                        raise DataFormatError(
+                            f"the report tt-perf-report wrote could not be read: {e}"
+                        ) from e
                 else:
                     logger.warning(
                         f"CSV output file not created: {csv_output_file.name}"
                     )
+            except DataFormatError:
+                # tt-perf-report can write a cell longer than any reader takes from a
+                # CSV whose own cells are shorter: a halo op's code is four slices of
+                # its attributes. Refused, as the raw read refuses, rather than served
+                # as a report with no rows. #2524
+                raise
             except Exception as e:
                 logger.error(f"Error processing CSV output file: {e}")
                 parsed_rows = []
@@ -2715,6 +2748,11 @@ class OpsPerformanceReportQueries:
                 # Signpost names are not unique, but tt-perf-report resolves a name
                 # to one of its rows, so the list holds one entry per name at that row.
                 signposts = resolved_signposts.listing()
+            except DataFormatError:
+                # The CSV's own data, which every build would fail on alike: refused,
+                # as the counters route refuses it, rather than served without the
+                # columns only this read finds. #2524
+                raise
             except Exception:
                 logger.exception("Error reading the raw CSV's cells")
                 raw_cells = _RawCells(header=[], has_records=False)
@@ -2771,43 +2809,40 @@ class OpsPerformanceReportQueries:
                 try:
                     logger.info(f"Processing stacked report file: {summary_csv_path}")
                     if os.path.exists(summary_csv_path):
-                        try:
-                            with open(summary_csv_path, newline="") as csvfile:
-                                reader = csv.reader(csvfile, delimiter=",")
-                                next(reader, None)
+                        with open(summary_csv_path, newline="") as csvfile:
+                            reader = csv.reader(csvfile, delimiter=",")
+                            next(reader, None)
 
-                                # Use the appropriate column list based on merge_devices flag
-                                stacked_columns = (
-                                    cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
-                                    if not merge_devices
-                                    else cls.STACKED_REPORT_COLUMNS
-                                )
+                            # Use the appropriate column list based on merge_devices flag
+                            stacked_columns = (
+                                cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
+                                if not merge_devices
+                                else cls.STACKED_REPORT_COLUMNS
+                            )
 
-                                for row in reader:
-                                    processed_row = {
-                                        column: row[index]
-                                        for index, column in enumerate(stacked_columns)
-                                        if index < len(row)
-                                    }
+                            for row in reader:
+                                processed_row = {
+                                    column: row[index]
+                                    for index, column in enumerate(stacked_columns)
+                                    if index < len(row)
+                                }
 
-                                    # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
-                                    if "OP Code Joined" in processed_row:
-                                        processed_row["op_code"] = processed_row[
-                                            "OP Code Joined"
-                                        ]
-                                        del processed_row["OP Code Joined"]
+                                # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
+                                if "OP Code Joined" in processed_row:
+                                    processed_row["op_code"] = processed_row[
+                                        "OP Code Joined"
+                                    ]
+                                    del processed_row["OP Code Joined"]
 
-                                    stacked_report.append(processed_row)
-                        except csv.Error as e:
-                            logger.error(f"CSV parsing error in stacked report: {e}")
-                            raise DataFormatError() from e
+                                stacked_report.append(processed_row)
                     else:
                         logger.warning(
                             f"Stacked report file not created: {summary_csv_path}"
                         )
-                except Exception as e:
-                    logger.error(f"Error processing stacked report: {e}")
-                    # Don't raise, just log - stacked report is optional
+                except Exception:
+                    # Optional, unlike the rows: one it can't read, a cell past the
+                    # bound or a parse error included, leaves the rest served, degraded.
+                    logger.exception("Error processing stacked report")
                     degraded = True
             else:
                 logger.info("Skipping stacked report processing as per configuration")
@@ -3065,7 +3100,7 @@ def check_signpost_range(
 
 
 class DegradedPerformanceReport(Exception):
-    """A report generated with swallowed errors, raised so no cache keeps it.
+    """A report generated with swallowed errors, raised so the cache never stores it.
 
     The partial report rides on the exception, so a caller that stores reports
     stores only those returned; the agent's registry likewise keeps it per handle,
@@ -3093,11 +3128,18 @@ def _generate_performance_report(
                 csv_file, options
             )
         except PerfReportExit as e:
+            # tt-perf-report exits on a capture rewritten in place mid-read too.
+            _require_unchanged(source, csv_file)
             # Named here, not in the cached generator, so its signature stays
             # (csv_file, options). The basename only: hosted error bodies reach users.
             raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
         except DegradedPerformanceReport:
             # A partial report is still served, so it must not mix captures either.
+            _require_unchanged(source, csv_file)
+            raise
+        except DataFormatError:
+            # A capture rewritten in place mid-read can fail to parse for that alone,
+            # which `PerformanceSourceChanged` says.
             _require_unchanged(source, csv_file)
             raise
         _require_unchanged(source, csv_file)

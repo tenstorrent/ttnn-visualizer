@@ -585,7 +585,7 @@ class ReplayTooCostlyError(ValueError):
     Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
     can leave instants within rounding of each other, and each such tie is summed
     afresh. A non-finite total is compared exactly, so never ties. The main pass is
-    linear, but over graphs that may run to 2^30 characters together, so it is bounded
+    linear, but over graphs that may run to 2^30 bytes together, so it is bounded
     by time alone (`ReplayDeadlineError`). #2460
     """
 
@@ -608,7 +608,7 @@ _MEASURED_RESIDENT_COST = 5
 # 80 ns a character of graph, so the whole bounded replay also stops at
 # `_REPLAY_DEADLINE_SECONDS`. It is checked before each graph is read and every
 # `_DEADLINE_CHECK_NODES` nodes, so one graph's parse, up to about 11 s at
-# `MAX_CAPTURED_GRAPH_CHARS`, can run past it; the request still ends well inside a
+# `MAX_CAPTURED_GRAPH_BYTES`, can run past it; the request still ends well inside a
 # worker's 60 s timeout. Nothing is checked once the last graph is replayed: the
 # deadline stops work still to do, and refusing a finished replay would save none.
 # `GET /api/l1-peak` keeps its answer per report
