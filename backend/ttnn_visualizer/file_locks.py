@@ -40,5 +40,9 @@ def replace_file(path: Path, contents: bytes) -> None:
     The temporary name is fixed, so writers must hold a lock of their own around this.
     """
     temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_bytes(contents)
+    with temporary.open("wb") as file:
+        file.write(contents)
+        file.flush()
+        # On disk before the rename, so a host crash can't leave the name on an empty file.
+        os.fsync(file.fileno())
     os.replace(temporary, path)

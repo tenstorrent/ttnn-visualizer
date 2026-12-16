@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import flask
 import orjson
 import pytest
-from ttnn_visualizer import hosted_uploads, views
+from ttnn_visualizer import file_locks, hosted_uploads, views
 from ttnn_visualizer.decorators import is_local_only
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import DataFormatError
@@ -698,6 +698,31 @@ def test_the_reservations_file_is_replaced_whole(hosted_app, volume, other_worke
     assert _ok(response), response.get_data(as_text=True)
     assert path.stat().st_ino != before
     assert path.with_name(path.name + ".lock").exists()
+
+
+def test_the_reservations_file_is_on_disk_before_it_replaces_the_last(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "upload-reservations.json"
+    path.write_bytes(b"{}")
+    steps = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def _fsync(descriptor):
+        steps.append(("fsync", os.fstat(descriptor).st_size))
+        real_fsync(descriptor)
+
+    def _replace(source, destination):
+        steps.append(("replace", Path(destination)))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(file_locks.os, "fsync", _fsync)
+    monkeypatch.setattr(file_locks.os, "replace", _replace)
+
+    file_locks.replace_file(path, b'{"a":[1,0,1,0]}')
+
+    assert steps == [("fsync", len(b'{"a":[1,0,1,0]}')), ("replace", path)]
+    assert path.read_bytes() == b'{"a":[1,0,1,0]}'
 
 
 def test_a_rewrite_cut_short_leaves_the_last_full_file_and_refuses(
