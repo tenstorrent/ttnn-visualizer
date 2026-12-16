@@ -33,6 +33,9 @@ _KEYWORD_SEPARATOR_PATTERN = re.compile(r"([^\s=]+)\s*=?\s*(.*)")
 # An argument containing none of these splits the same way with or without a lexer.
 _QUOTING_CHARACTERS = ('"', "'", "\\")
 
+# What a non-UTF-8 byte decodes to under errors="replace".
+_REPLACEMENT_CHARACTER = "\ufffd"
+
 
 class SshConfigHost(SerializeableModel):
     """One concrete Host alias from an SSH config file.
@@ -115,8 +118,9 @@ def _parse_ssh_config_file(
 
     visited.add(resolved)
 
-    # OpenSSH reads bytes, so a Latin-1 comment is valid to it. Replacing keeps every
-    # ASCII keyword intact; a strict decode would 500 the whole picker over one comment.
+    # OpenSSH reads bytes, so non-UTF-8 bytes, typically in a comment, are valid to it.
+    # Replacing keeps every ASCII keyword intact; a strict decode would 500 the whole
+    # picker over one comment. A replaced byte inside an alias or value is dropped below.
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -178,6 +182,7 @@ def _parse_ssh_config_file(
                 alias
                 for alias in _tokenise_host_patterns(argument)
                 if not _is_non_literal_host_pattern(alias)
+                and _REPLACEMENT_CHARACTER not in alias
             ]
             current_values = {}
             continue
@@ -186,13 +191,24 @@ def _parse_ssh_config_file(
             continue
 
         if keyword_lower == "hostname":
-            current_values["hostName"] = _unquote_argument(argument)
+            _set_unless_replaced(current_values, "hostName", argument)
         elif keyword_lower == "user":
-            current_values["user"] = _unquote_argument(argument)
+            _set_unless_replaced(current_values, "user", argument)
         elif keyword_lower == "port":
             current_values["port"] = _unquote_argument(argument)
 
     flush_host_block()
+
+
+def _set_unless_replaced(values: Dict[str, str], key: str, argument: str) -> None:
+    """Record a value, unless a bad byte was replaced in it.
+
+    The replacement no longer names what ``ssh`` reads, so prefilling it would connect
+    as, or to, something else. Leaving the field unset makes the user type it.
+    """
+    value = _unquote_argument(argument)
+    if _REPLACEMENT_CHARACTER not in value:
+        values[key] = value
 
 
 def _store_host_block(
