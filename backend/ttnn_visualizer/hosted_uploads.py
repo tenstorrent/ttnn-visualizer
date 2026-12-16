@@ -16,8 +16,9 @@ that stalls holds little more than it has written. A malware scanner's copy of a
 waits in the spool and then becomes the saved copy by rename, so it adds none.
 
 A step that would take the volume below its floor, less every upload in flight, ends
-the upload; so does any step whose room can't be checked. Every worker shares the
-reservations through one small file, replaced whole under a lock file's `flock`.
+the upload; so does any step whose room can't be checked, and any part that can't be
+spooled. Every worker shares the reservations through one small file, replaced whole
+under a lock file's `flock`.
 """
 
 import contextlib
@@ -508,8 +509,21 @@ def _sweep_spool(directory: Path) -> None:
 def _spool_file(directory: Path) -> IO[bytes]:
     """A file for one spooled part. Unnamed, so the space goes back when it closes,
     even if its worker dies first."""
-    directory.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryFile(dir=directory)
+    with _spool_failure_refuses():
+        directory.mkdir(parents=True, exist_ok=True)
+        return tempfile.TemporaryFile(dir=directory)
+
+
+@contextlib.contextmanager
+def _spool_failure_refuses() -> Iterator[None]:
+    """End the upload with the 507 when one of its parts can't be spooled."""
+    try:
+        yield
+    except OSError as error:
+        logger.warning(
+            "Refusing a hosted upload: a part can't be spooled", exc_info=True
+        )
+        raise UploadStorageFull() from error
 
 
 class _UploadLease:
@@ -582,7 +596,8 @@ class _UploadLease:
 
 
 class _ReservingFile:
-    """A spooled part that grows its upload's reservation before each write."""
+    """A spooled part that grows its upload's reservation before each write, and ends
+    the upload with the 507 when it can't be written."""
 
     def __init__(self, file: IO[bytes], lease: _UploadLease) -> None:
         self._file = file
@@ -590,7 +605,13 @@ class _ReservingFile:
 
     def write(self, data: bytes) -> int:
         self._lease.received(len(data))
-        return self._file.write(data)
+        with _spool_failure_refuses():
+            return self._file.write(data)
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        # Flushes the write buffer, so a part smaller than it fails to spool here.
+        with _spool_failure_refuses():
+            return self._file.seek(offset, whence)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._file, name)

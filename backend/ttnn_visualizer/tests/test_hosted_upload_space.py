@@ -9,7 +9,10 @@ much room there is. Bodies are built by hand to know their `Content-Length`, whi
 what decides whether an upload can fit before anything reads it.
 """
 
+import contextlib
+import errno
 import inspect
+import io
 import os
 import shlex
 import socket
@@ -709,6 +712,52 @@ def test_an_upload_is_refused_when_its_spool_cannot_be_made(hosted_app, volume):
 
     assert _refused(response), response.get_data(as_text=True)
     assert _saved(hosted_app, "profiler") == []
+
+
+class _FullDisk(io.FileIO):
+    """A file on a volume with no room left: every write the OS sees fails."""
+
+    def write(self, data):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+@pytest.mark.parametrize(
+    "part_bytes",
+    [
+        None,
+        # Past the file's write buffer, so the write itself reaches the OS.
+        100 * 1024,
+        # Within it, so nothing reaches the OS until Werkzeug rewinds the part.
+        100,
+    ],
+    ids=["creating", "writing", "flushing"],
+)
+@pytest.mark.parametrize("kind", sorted(_UPLOADS))
+def test_a_part_that_cannot_be_spooled_refuses_the_upload(
+    hosted_app, volume, monkeypatch, tmp_path, kind, part_bytes
+):
+    opened = []
+
+    def _temporary_file(dir):
+        if part_bytes is None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        opened.append(io.BufferedRandom(_FullDisk(tmp_path / "spooled", "w+")))
+        return opened[-1]
+
+    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
+    filename = _UPLOADS[kind][0][0]
+    body = _multipart([(filename, b"x" * (part_bytes or 1))])
+
+    response = _post(hosted_app.test_client(), kind, body)
+
+    for spooled in opened:
+        # Closing flushes what is left, which fails again.
+        with contextlib.suppress(OSError):
+            spooled.close()
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, kind) == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
 
 
 _RESERVING_WORKER = textwrap.dedent("""
