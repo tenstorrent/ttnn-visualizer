@@ -11,9 +11,11 @@ size-aware listings, plus its fallback path when the remote ``find`` lacks
 need network access or a real SSH server.
 """
 
+import logging
 import os
 import shlex
 import subprocess
+import sys
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import patch
@@ -948,6 +950,75 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         assert terminal.status == FileStatus.FINISHED
 
 
+def _prints(raw: bytes) -> list[str]:
+    """An argv that writes `raw` to stdout, standing in for ssh running `find`."""
+    return [
+        sys.executable,
+        "-c",
+        f"import sys; sys.stdout.buffer.write(bytes.fromhex({raw.hex()!r}))",
+    ]
+
+
+class TestRemoteListingsAreReadAsUtf8:
+    """Names are checked as characters, so a backslash byte must decode as a backslash.
+
+    0x83 0x5C is one harmless-looking character in Shift-JIS, and in UTF-8 an invalid
+    byte followed by a backslash.
+    """
+
+    _SHIFT_JIS_SO = b"\x83\x5c"
+
+    def test_the_file_listing_keeps_a_backslash_byte_and_survives_a_bad_name(
+        self, connection
+    ):
+        raw = (
+            b"5\t/remote/reports/" + self._SHIFT_JIS_SO + b"'x\x00"
+            b"7\t/remote/reports/db.sqlite\x00"
+        )
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_prints(raw)
+        ):
+            entries = get_remote_file_list(connection, "/remote/reports")
+
+        assert entries == [
+            ("/remote/reports/\udc83\\'x", 5),
+            ("/remote/reports/db.sqlite", 7),
+        ]
+
+    def test_the_directory_listing_keeps_a_backslash_byte(self, connection):
+        raw = b"/remote/reports\n/remote/reports/" + self._SHIFT_JIS_SO + b"\n"
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_prints(raw)
+        ):
+            directories = get_remote_directory_list(connection, "/remote/reports")
+
+        assert directories == ["/remote/reports", "/remote/reports/\udc83\\"]
+
+    @pytest.mark.parametrize(
+        "list_remote",
+        [
+            get_remote_file_list,
+            _get_remote_file_list_without_sizes,
+            get_remote_directory_list,
+        ],
+    )
+    def test_no_listing_is_decoded_in_the_locale_encoding(
+        self, connection, list_remote
+    ):
+        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch(
+            "ttnn_visualizer.sftp_operations.subprocess.run", return_value=completed
+        ) as run:
+            list_remote(connection, "/remote/reports", [])
+
+        assert run.call_args.kwargs["encoding"] == "utf-8"
+        assert run.call_args.kwargs["errors"] == "surrogateescape"
+
+
+# Under the 255 bytes one name may be, and far over an sftp batch line once quoted.
+_APOSTROPHES = "'" * 250
+
+
 class TestSyncRefusesUnsafeListedPaths:
     """The listing is the remote host's word; whoever can write there picks the names."""
 
@@ -965,9 +1036,12 @@ class TestSyncRefusesUnsafeListedPaths:
             patch(
                 "ttnn_visualizer.sftp_operations.download_single_file_sftp"
             ) as download,
-            patch("ttnn_visualizer.sftp_operations.update_last_synced"),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
             patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
         ):
+            # Kept for a test whose sync raises, and so returns nothing.
+            self.last_synced = last_synced
+            self.emit_status = emit_status
             sync_files_and_directories(
                 connection, "/remote/reports", destination, exclude_patterns=[]
             )
@@ -984,6 +1058,12 @@ class TestSyncRefusesUnsafeListedPaths:
             # sftp reads the backslash as escaping the quote; a shell does not.
             "/remote/reports/x\\'\" !touch pwned",
             "/remote/reports/back\\slash",
+            # Quoted, each apostrophe is five bytes: a line sftp would read in pieces.
+            f"/remote/reports/{_APOSTROPHES}",
+            # Stays inside the folder, so only the `..` rule refuses it.
+            "/remote/reports/a/../b",
+            # Not UTF-8 on the remote host: the listing decodes the byte to a surrogate.
+            "/remote/reports/\udc83x",
         ],
     )
     def test_an_unsafe_listed_file_is_skipped_and_the_rest_still_sync(
@@ -1009,7 +1089,21 @@ class TestSyncRefusesUnsafeListedPaths:
         assert terminal.number_of_files == 1
         assert terminal.bytes_total == 20
 
-    def test_an_unsafe_listed_directory_is_not_created(self, app, tmp_path, connection):
+    @pytest.mark.parametrize(
+        "unsafe_directory",
+        [
+            "/remote/reports/../../outside",
+            "/remote/elsewhere",
+            "/remote/reports/x\n!touch pwned",
+            "/remote/reports/back\\slash",
+            f"/remote/reports/{_APOSTROPHES}",
+            "/remote/reports/a/../b",
+            "/remote/reports/\udc83x",
+        ],
+    )
+    def test_an_unsafe_listed_directory_is_not_created(
+        self, app, tmp_path, connection, unsafe_directory
+    ):
         destination = tmp_path / "destination"
 
         self._sync(
@@ -1017,17 +1111,109 @@ class TestSyncRefusesUnsafeListedPaths:
             destination,
             connection,
             [],
-            [
-                "/remote/reports",
-                "/remote/reports/kept",
-                "/remote/reports/../../outside",
-                "/remote/elsewhere",
-            ],
+            ["/remote/reports", "/remote/reports/kept", unsafe_directory],
         )
 
         assert (destination / "kept").is_dir()
         assert sorted(path.name for path in tmp_path.iterdir()) == ["destination"]
         assert sorted(path.name for path in destination.iterdir()) == ["kept"]
+
+    def test_a_listed_directory_under_a_local_symlink_is_not_created(
+        self, app, tmp_path, connection
+    ):
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (destination / "link").symlink_to(outside)
+
+        self._sync(
+            app,
+            destination,
+            connection,
+            [],
+            ["/remote/reports", "/remote/reports/link/planted"],
+        )
+
+        assert list(outside.iterdir()) == []
+
+    def test_a_folder_this_machine_cannot_create_does_not_end_the_sync(
+        self, app, tmp_path, connection, caplog
+    ):
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        (destination / "taken").write_text("a file where the folder would go")
+        safe_file = "/remote/reports/sub/db.sqlite"
+
+        with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.sftp_operations"):
+            download, _ = self._sync(
+                app,
+                destination,
+                connection,
+                [(safe_file, 20)],
+                ["/remote/reports", "/remote/reports/taken", "/remote/reports/sub"],
+            )
+
+        download.assert_called_once_with(
+            connection, safe_file, destination / "sub" / "db.sqlite"
+        )
+        assert "Could not create" in caplog.text
+
+    def test_a_sync_whose_every_file_is_refused_fails_and_is_not_stamped_as_synced(
+        self, app, tmp_path, connection
+    ):
+        """A backslash in the folder the user chose refuses everything under it."""
+        with pytest.raises(RemoteConnectionException) as raised:
+            self._sync(
+                app,
+                tmp_path / "destination",
+                connection,
+                [("/remote/reports/x\n!touch pwned", 10), ("/remote/elsewhere/y", 20)],
+                ["/remote/reports"],
+            )
+
+        assert raised.value.http_status == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "none of the 2 file(s)" in raised.value.message
+        self.last_synced.assert_not_called()
+        statuses = [call[0][0].status for call in self.emit_status.call_args_list]
+        assert statuses == [FileStatus.FAILED]
+
+    def test_a_folder_with_no_files_at_all_still_syncs(self, app, tmp_path, connection):
+        """Empty is not refused: only files that were listed and all turned away fail."""
+        download, _ = self._sync(
+            app, tmp_path / "destination", connection, [], ["/remote/reports"]
+        )
+
+        download.assert_not_called()
+        self.last_synced.assert_called_once()
+
+    def test_a_skip_is_logged_once_with_its_reason_and_the_name_escaped(
+        self, app, tmp_path, connection, caplog
+    ):
+        with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.sftp_operations"):
+            self._sync(
+                app,
+                tmp_path / "destination",
+                connection,
+                [
+                    ("/remote/reports/x\n!touch pwned", 10),
+                    ("/remote/reports/db.sqlite", 20),
+                ],
+                ["/remote/reports", "/remote/reports/back\\slash"],
+            )
+
+        skips = [
+            record.getMessage()
+            for record in caplog.records
+            if record.getMessage().startswith("Skipping unsafe")
+        ]
+        assert len(skips) == 2
+        directory_skip, file_skip = skips
+        assert "backslash in a remote sftp path" in directory_skip
+        assert "control character" in file_skip
+        # A raw newline in a log line would let a remote name forge a log entry.
+        assert "\n" not in file_skip
+        assert "\\n" in file_skip
 
     def test_a_listed_file_under_a_local_symlink_out_of_the_destination_is_skipped(
         self, app, tmp_path, connection
@@ -1042,11 +1228,14 @@ class TestSyncRefusesUnsafeListedPaths:
             app,
             destination,
             connection,
-            [("/remote/reports/link/planted", 10)],
+            [("/remote/reports/link/planted", 10), ("/remote/reports/db.sqlite", 20)],
             ["/remote/reports"],
         )
 
-        download.assert_not_called()
+        download.assert_called_once_with(
+            connection, "/remote/reports/db.sqlite", destination / "db.sqlite"
+        )
+        assert list(outside.iterdir()) == []
 
 
 class TestSyncFilesAndDirectoriesSyncMethod:

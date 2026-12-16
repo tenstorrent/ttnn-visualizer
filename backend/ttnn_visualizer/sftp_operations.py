@@ -38,11 +38,12 @@ from ttnn_visualizer.models import (
     remote_folder_newest_first_key,
 )
 from ttnn_visualizer.remote_command import (
+    SFTP_BATCH_ENCODING,
     RemoteCommand,
     remote_arg,
     remote_glob_arg,
     remote_scp_target,
-    sftp_batch_arg,
+    sftp_get_batch,
 )
 from ttnn_visualizer.sockets import FileProgress, FileStatus, emit_file_status
 from ttnn_visualizer.ssh_client import SSHClient, raise_for_ssh_subprocess_error
@@ -324,6 +325,16 @@ def _is_unsupported_printf_error(stderr: str) -> bool:
     )
 
 
+# A listing is the remote host's bytes, and the names in it are checked as characters
+# before they reach sftp (`sftp_get_batch`). Decoded in this machine's locale, a
+# Shift-JIS, Big5 or GBK one would turn a byte pair ending in a backslash into a single
+# harmless-looking character. As UTF-8 a backslash byte is always a backslash. A name
+# that is not UTF-8 comes through holding surrogates, to be refused on its own rather
+# than failing the whole listing.
+_LISTING_ENCODING = "utf-8"
+_LISTING_ERRORS = "surrogateescape"
+
+
 def _local_destination(
     remote_path: str, remote_folder: str, destination_dir: Path
 ) -> Path:
@@ -334,21 +345,17 @@ def _local_destination(
     file or reaches a transfer command. Raises ``ValueError`` for a path that is not
     under ``remote_folder``, that climbs with ``..`` (``relative_to`` is lexical, so
     ``/base/../../x`` counts as under ``/base``), that resolves outside
-    ``destination_dir``, or that an sftp batch cannot carry (``sftp_batch_arg``).
-
-    A backslash anywhere is refused too: sftp's ``get`` globs the remote path and reads
-    a backslash as an escape, so it would fetch a different file under this name.
+    ``destination_dir``, or that an sftp batch cannot fetch (``sftp_get_batch``).
     """
-    if "\\" in remote_path:
-        raise ValueError(f"backslash in a listed remote path: {remote_path!r}")
     relative_path = PurePosixPath(remote_path).relative_to(remote_folder)
     if ".." in relative_path.parts:
         raise ValueError(f"'..' in a listed remote path: {remote_path!r}")
     local_path = destination_dir.joinpath(*relative_path.parts)
+    # Called for its refusal: the download builds the same batch again from these.
+    # Before the path is resolved, so an over-long one is refused, not looked up.
+    sftp_get_batch(remote_path, local_path)
     if not local_path.resolve().is_relative_to(destination_dir.resolve()):
         raise ValueError(f"listed remote path leaves the destination: {remote_path!r}")
-    sftp_batch_arg(remote_path)
-    sftp_batch_arg(local_path)
     return local_path
 
 
@@ -426,11 +433,16 @@ def sync_files_and_directories(
             local_dir = _local_destination(
                 remote_dir, remote_profiler_folder, destination_dir
             )
-        except ValueError:
+        except ValueError as error:
             # %r: the name is the remote host's, and may hold a newline.
-            logger.warning("Skipping unsafe remote directory: %r", remote_dir)
+            logger.warning("Skipping unsafe remote directory %r: %s", remote_dir, error)
             continue
-        local_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            local_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            # One folder this machine cannot make must not end the whole sync; the
+            # files under it fail on their own and are counted.
+            logger.warning("Could not create %s: %s", local_dir, error)
 
     # Refused before the totals are taken, so a name this sync will not fetch is not
     # counted as a file it failed to.
@@ -440,10 +452,36 @@ def sync_files_and_directories(
             local_file = _local_destination(
                 remote_file, remote_profiler_folder, destination_dir
             )
-        except ValueError:
-            logger.warning("Skipping unsafe remote file: %r", remote_file)
+        except ValueError as error:
+            logger.warning("Skipping unsafe remote file %r: %s", remote_file, error)
             continue
         files_to_download.append((remote_file, remote_file_size, local_file))
+
+    # Files were listed and not one can be fetched: a backslash or an over-long path in
+    # the folder the user chose refuses everything under it. Finishing here would stamp
+    # an empty folder as synced, and the report would then fail to open with no reason.
+    if all_files and not files_to_download:
+        if current_app.config["USE_WEBSOCKETS"]:
+            emit_file_status(
+                FileProgress(
+                    current_file_name="",
+                    number_of_files=0,
+                    percent_of_current=0,
+                    finished_files=0,
+                    status=FileStatus.FAILED,
+                ),
+                sid,
+            )
+        raise RemoteConnectionException(
+            message=(
+                f"Nothing was synced: none of the {len(all_files)} file(s) in "
+                f"{remote_profiler_folder!r} has a path this sync can carry safely. "
+                "A path may not hold a backslash or a control character, and may not "
+                "be very long. The server log names each file and the reason."
+            ),
+            status=ConnectionTestStates.FAILED,
+            http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+        )
 
     # Download files with progress reporting.
     #
@@ -645,6 +683,8 @@ def get_remote_file_list(
             ssh_cmd,
             capture_output=True,
             text=True,
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         )
@@ -710,6 +750,8 @@ def _get_remote_file_list_without_sizes(
             ssh_cmd,
             capture_output=True,
             text=True,
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         )
@@ -747,6 +789,8 @@ def get_remote_directory_list(
             ssh_cmd,
             capture_output=True,
             text=True,
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         )
@@ -818,13 +862,11 @@ def download_single_file_sftp(
     if transfer_key in _sftp_subsystem_unavailable:
         return download_single_file_scp(remote_connection, remote_file, local_file)
 
-    local_file.parent.mkdir(parents=True, exist_ok=True)
     sftp_cmd = _sftp_cmd_prefix(remote_connection)
-    # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
-    # A name the batch cannot carry raises ValueError here, before anything runs.
-    sftp_commands = (
-        f"get {sftp_batch_arg(remote_file)} {sftp_batch_arg(local_file)}\nquit\n"
-    )
+    # A batch that cannot be written safely raises ValueError here, before anything is
+    # run or created.
+    sftp_commands = sftp_get_batch(remote_file, local_file)
+    local_file.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         subprocess.run(
@@ -832,6 +874,10 @@ def download_single_file_sftp(
             input=sftp_commands,
             capture_output=True,
             text=True,
+            # Not the locale's: sftp must read the bytes the batch rules checked.
+            encoding=SFTP_BATCH_ENCODING,
+            # For sftp's stderr, which may quote a name in any encoding.
+            errors="replace",
             check=True,
             timeout=300,  # 5 minute timeout per file
         )

@@ -125,15 +125,23 @@ def test_active_sync_method_reflects_fallback_state(connection, tmp_path):
 # of its paths through it, and that a refusal comes before anything is run.
 @pytest.mark.parametrize(
     "remote_file",
-    ["/remote/x\n!touch pwned", "/remote/x\\'\" !touch pwned"],
+    [
+        "/remote/x\n!touch pwned",
+        "/remote/x\\'\" !touch pwned",
+        "/remote/back\\slash",
+        # Over an sftp batch line once quoted, which sftp would read in pieces.
+        "/remote/" + "'" * 450,
+    ],
+    ids=["newline", "backslash-quote", "backslash", "over-long"],
 )
 def test_sftp_download_refuses_a_name_its_batch_cannot_carry(
     connection, tmp_path, remote_file
 ):
     with patch("subprocess.run") as run, pytest.raises(ValueError):
-        download_single_file_sftp(connection, remote_file, tmp_path / "x")
+        download_single_file_sftp(connection, remote_file, tmp_path / "new" / "x")
 
     run.assert_not_called()
+    assert not (tmp_path / "new").exists()
 
 
 def test_sftp_download_quotes_both_paths_in_its_batch(connection, tmp_path):
@@ -146,3 +154,14 @@ def test_sftp_download_quotes_both_paths_in_its_batch(connection, tmp_path):
     get_line, quit_line = run.call_args.kwargs["input"].splitlines()
     assert shlex.split(get_line) == ["get", remote_file, str(local_file)]
     assert quit_line == "quit"
+
+
+def test_sftp_download_sends_its_batch_as_utf8_and_not_in_the_locale_encoding(
+    connection, tmp_path
+):
+    """The batch rules check characters and sftp parses bytes; only UTF-8 keeps them one."""
+    with patch("subprocess.run", return_value=_scp_success()) as run:
+        download_single_file_sftp(connection, "/remote/\u30bd'x", tmp_path / "x")
+
+    assert run.call_args.kwargs["encoding"] == "utf-8"
+    assert b"\\" not in run.call_args.kwargs["input"].encode("utf-8")

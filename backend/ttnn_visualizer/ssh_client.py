@@ -29,7 +29,6 @@ from ttnn_visualizer.remote_command import (
     RemoteCommand,
     remote_arg,
     remote_scp_target,
-    sftp_batch_arg,
 )
 
 logger = logging.getLogger(__name__)
@@ -403,58 +402,6 @@ class SSHClient:
                 http_status_code=HTTPStatus.BAD_GATEWAY,
                 detail=str(e),
             )
-
-    def download_file(
-        self,
-        remote_path: Union[str, Path],
-        local_path: Union[str, Path],
-        timeout: int = 300,
-    ):
-        """
-        Download a file using SFTP.
-
-        :param remote_path: Remote file path
-        :param local_path: Local destination path
-        :param timeout: Timeout in seconds
-        :raises: AuthenticationException, NoValidConnectionsError, SSHException
-        """
-        remote_path = Path(remote_path)
-        local_path = Path(local_path)
-
-        # Ensure local directory exists
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # SFTP commands to execute
-        # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
-        sftp_commands = (
-            f"get {sftp_batch_arg(remote_path)} {sftp_batch_arg(local_path)}\n" "quit\n"
-        )
-
-        logger.debug(f"Downloading: {remote_path} -> {local_path}")
-
-        try:
-            result = subprocess.run(
-                self._base_sftp_cmd,
-                input=sftp_commands,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=timeout,
-            )
-            logger.debug(f"Downloaded successfully: {remote_path} -> {local_path}")
-        except subprocess.CalledProcessError as e:
-            if e.returncode == 255:  # SSH protocol errors
-                self._handle_subprocess_error(e)
-            else:
-                logger.error(
-                    f"SFTP error for {self.connection.username}@{self.connection.host} downloading {remote_path}: {e.stderr}"
-                )
-                raise SSHException(f"Failed to download {remote_path}")
-        except subprocess.TimeoutExpired:
-            logger.error(
-                f"SFTP timeout for {self.connection.username}@{self.connection.host} downloading file: {remote_path}"
-            )
-            raise SSHException(f"Timeout downloading {remote_path}")
 
     def upload_file(
         self,
