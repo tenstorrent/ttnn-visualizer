@@ -17,7 +17,8 @@ One build runs per key at a time: concurrent requests for it, in this worker or
 another sharing the cache directory, wait for its entry instead of building again.
 A child build that fails fails them all with its error, through a record beside
 the entry; an inline one fails fast enough that another worker's waiter builds it
-again.
+again. A key whose request builds fail, or degrade and so are never stored, twice in
+a row is answered alike by its worker for a while after, without building again.
 """
 
 import argparse
@@ -143,6 +144,18 @@ MAX_CHECKED_SIGNPOST_NAMES = 1_000
 MAX_CHECKED_SIGNPOST_NAME_CHARS = 64 * 1024
 KEPT_POSITIONS_PER_NAME = 2
 
+# A request build that fails or degrades, started within this long of the last one of
+# its key doing so, is kept to answer that key with for this long, without building: a
+# request repeated in a loop costs two builds, then none for this long, rather than one
+# each. Not the first, so a failure of the moment (a full disk, a killed child) that
+# the next build gets past is never repeated. #2524
+KEPT_OUTCOME_SECONDS = 60
+
+# Outcomes a worker keeps at once, and the bytes of the degraded reports among them;
+# a degraded report larger than that is served but not kept.
+MAX_KEPT_OUTCOMES = 64
+MAX_KEPT_DEGRADED_BYTES = 64 << 20
+
 _RESULT_FILE_NAME = "result.json"
 _FRAME_FILE_NAME = "report.json.zst"
 _STDERR_FILE_NAME = "stderr.log"
@@ -181,7 +194,8 @@ class _SharedFailure:
 
     Shared only with workers already waiting on that build, whether or not another
     build would fail alike: a `DataFormatError` may wrap a passing `MemoryError` or
-    full disk. A request that arrives later builds again.
+    full disk. A request that arrives later builds again, unless its own worker keeps
+    the failure, as it does a second in a row (`_kept_outcome`).
     """
 
     BUILD_FAILED = "build_failed"
@@ -231,6 +245,17 @@ class SignpostsRecord(TypedDict, total=False):
     error: str
 
 
+@dataclasses.dataclass(frozen=True)
+class _KeptOutcome:
+    """A request's build of a key that the cache never stores, and when it ended: the
+    degraded report it returned, or how it failed, as `_failure_kind` gives it. Neither
+    for the first in a row, which only dates it."""
+
+    kept_at: float
+    report: Optional[ReportFrame] = None
+    failure: Optional[Tuple[str, str]] = None
+
+
 _flights_by_key: Dict[str, _Flight] = {}
 _flights_lock = threading.Lock()
 
@@ -238,6 +263,10 @@ _child_signposts: "OrderedDict[Tuple[FileSource, bool], SignpostsRecord]" = (
     OrderedDict()
 )
 _child_signposts_lock = threading.Lock()
+
+# Oldest first, as every outcome is kept for as long.
+_kept_outcomes: "OrderedDict[str, _KeptOutcome]" = OrderedDict()
+_kept_outcomes_lock = threading.Lock()
 
 
 def builds_inline(source: FileSource) -> bool:
@@ -337,13 +366,17 @@ def report_frame(
     `options` is the report's options dataclass. `build_inline` builds it in this
     process, for a CSV too small to be worth a child. A degraded report is returned
     with no key and never stored; a failed build raises the same exception to every
-    request waiting on it. `background` is for a prebuild, which never waits on
-    another build and gives way to requests (`_PrebuildYielded`).
+    request waiting on it. The second of either in a row is then kept, unless only a
+    prebuild wanted it (`_kept_outcome`). `background` is for a prebuild, which never
+    waits on another build and gives way to requests (`_PrebuildYielded`).
     """
     while True:
         frame = read_entry(directory, key)
         if frame is not None:
             return ReportFrame(frame, key)
+        kept = _kept_outcome(key)
+        if kept is not None:
+            return kept
         flight, is_leader = _join_flight(key, background)
         if is_leader:
             return _lead_flight(flight, source, options, directory, key, build_inline)
@@ -388,18 +421,95 @@ def _lead_flight(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
+    started = time.monotonic()
     try:
         flight.report = _build_once_across_workers(
             source, options, directory, key, build_inline
         )
+        if flight.report.key is not None:
+            _forget_outcome(key)
+        elif not flight.background:
+            _keep_outcome(key, started, report=flight.report)
         return flight.report
     except BaseException as error:
+        if isinstance(error, _SHARED_FAILURES) and not flight.background:
+            _keep_outcome(key, started, failure=_failure_kind(error))
         flight.error = error
         raise
     finally:
         with _flights_lock:
             del _flights_by_key[key]
         flight.done.set()
+
+
+def _kept_outcome(key: str) -> Optional[ReportFrame]:
+    """What the second of two request builds of `key` in a row came to, if it ended in
+    the last `KEPT_OUTCOME_SECONDS`: its degraded report, or its error, raised; else
+    None. #2524"""
+    with _kept_outcomes_lock:
+        kept = _kept_outcomes.get(key)
+        if kept is None:
+            return None
+        if time.monotonic() - kept.kept_at >= KEPT_OUTCOME_SECONDS:
+            del _kept_outcomes[key]
+            return None
+    if kept.failure is not None:
+        # Made afresh, as one instance raised again gains a traceback each time.
+        error = _failure_from_record(*kept.failure)
+        if error is not None:
+            logger.info("Not building %s again: it failed twice lately", key)
+            raise error
+    return kept.report
+
+
+def _keep_outcome(
+    key: str,
+    started: float,
+    report: Optional[ReportFrame] = None,
+    failure: Optional[Tuple[str, str]] = None,
+) -> None:
+    """Date what a request's build of `key`, started at `started`, came to, and keep it
+    to answer with if it fits and the build before it failed or degraded too, at most
+    `KEPT_OUTCOME_SECONDS` before this one started: a build may take minutes. The oldest
+    kept go first, along with any past their time."""
+    with _kept_outcomes_lock:
+        now = time.monotonic()
+        previous = _kept_outcomes.pop(key, None)
+        repeated = (
+            previous is not None and started - previous.kept_at < KEPT_OUTCOME_SECONDS
+        )
+        fits = report is None or len(report.frame) <= MAX_KEPT_DEGRADED_BYTES
+        _kept_outcomes[key] = (
+            _KeptOutcome(now, report, failure)
+            if repeated and fits
+            else _KeptOutcome(now)
+        )
+        degraded_bytes = sum(
+            len(kept.report.frame)
+            for kept in _kept_outcomes.values()
+            if kept.report is not None
+        )
+        for oldest_key, oldest in list(_kept_outcomes.items())[:-1]:
+            if (
+                len(_kept_outcomes) <= MAX_KEPT_OUTCOMES
+                and degraded_bytes <= MAX_KEPT_DEGRADED_BYTES
+                and now - oldest.kept_at < KEPT_OUTCOME_SECONDS
+            ):
+                break
+            del _kept_outcomes[oldest_key]
+            if oldest.report is not None:
+                degraded_bytes -= len(oldest.report.frame)
+
+
+def _forget_outcome(key: str) -> None:
+    """Forget what builds of `key` came to: one since has come out healthy."""
+    with _kept_outcomes_lock:
+        _kept_outcomes.pop(key, None)
+
+
+def clear_kept_outcomes() -> None:
+    with _kept_outcomes_lock:
+        _kept_outcomes.clear()
 
 
 def start_prebuild(
@@ -631,7 +741,8 @@ def _raise_shared_failure(directory: Path, key: str, waiting_since_ns: int) -> N
     the others' retries: with N workers a hung report took N times its deadline to
     fail, and a large CSV that can't be read was read N times. They fail with a
     child build's error at once instead; an inline build records none. A request that arrives after the failure builds afresh, so a
-    transient one isn't repeated.
+    transient one isn't repeated, unless its own worker keeps the failure, as it does
+    a second in a row (`_kept_outcome`).
     """
     record = read_failure(directory, key)
     if record is None:

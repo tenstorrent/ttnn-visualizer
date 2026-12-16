@@ -26,6 +26,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
@@ -127,6 +128,15 @@ def csv_read_caches_cleared():
     clear_csv_read_caches()
     yield
     clear_csv_read_caches()
+
+
+@pytest.fixture(autouse=True)
+def kept_report_outcomes_cleared():
+    """A worker keeps a failed or degraded report build's outcome by key for a while,
+    and tests reuse keys."""
+    clear_kept_outcomes()
+    yield
+    clear_kept_outcomes()
 
 
 @pytest.fixture
