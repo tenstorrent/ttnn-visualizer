@@ -10,6 +10,7 @@ busy timesteps, and the single-flight build lock under concurrency. Also the
 readers `noc_congestion` uses, which must never write beside the trace (#2156).
 """
 
+import functools
 import json
 import logging
 import os
@@ -792,6 +793,11 @@ def test_eviction_of_a_missing_folder_does_nothing(tmp_path):
         ("ab.npeidx.sqlite", "ab.npeidx.sqlite"),
         ("ab.npeidx.sqlite.lock", "ab.npeidx.sqlite"),
         ("ab.npeidx.sqlite.k3j2.tmp", "ab.npeidx.sqlite"),
+        (
+            "ab.npeidx.sqlite.cd.npeidx.sqlite.k3j2.tmp",
+            "ab.npeidx.sqlite.cd.npeidx.sqlite",
+        ),
+        ("ab.npeidx.sqlite.k3.j2.tmp", None),
         ("ab.tmp", None),
         ("ab.lock", None),
         ("notes.txt", None),
@@ -886,6 +892,172 @@ def test_a_rebuild_waits_for_a_reader(tmp_path):
 
     assert not builder.is_alive()
     assert read_summary(cached)["n_timesteps"] == 7
+
+
+def _read_by_another_worker(db_path: Path) -> int:
+    """A shared hold on the index's lock, as a reader in another worker takes it."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return _held_fd(npe_index._take_lock(db_path, npe_index.fcntl.LOCK_SH, False))
+
+
+@_needs_flock
+def test_a_build_waiter_returns_once_another_worker_has_built_the_index(tmp_path):
+    """Readers' shared holds can overlap without end, so the waiter's exclusive lock
+    never gets in; it looks for the index another worker built instead."""
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object(n_timesteps=3)))
+    cached = tmp_path / "cache" / f"trace{npe_index.INDEX_SUFFIX}"
+    reader = _read_by_another_worker(cached)
+    waiter = threading.Thread(target=ensure_index, args=(str(npe_path), cached))
+    try:
+        waiter.start()
+        time.sleep(0.1)
+        assert waiter.is_alive()
+        npe_index._build_index(
+            npe_path, cached, npe_index._source_identity(npe_path.stat())
+        )
+        waiter.join(timeout=5)
+        assert not waiter.is_alive()
+    finally:
+        os.close(reader)
+        waiter.join(timeout=5)
+
+
+@_needs_flock
+def test_a_build_waiting_on_one_index_does_not_hold_up_another(tmp_path):
+    folder = tmp_path / "npe_viz"
+    folder.mkdir()
+    waited_on = Path(_write_npe(folder, _make_npe_object(), "a.json"))
+    other = Path(_write_npe(folder, _make_npe_object(n_timesteps=5), "b.json"))
+    waited_on_index = tmp_path / "cache" / f"a{npe_index.INDEX_SUFFIX}"
+    other_index = tmp_path / "cache" / f"b{npe_index.INDEX_SUFFIX}"
+    reader = _read_by_another_worker(waited_on_index)
+    waiter = threading.Thread(
+        target=ensure_index, args=(str(waited_on), waited_on_index)
+    )
+    builder = threading.Thread(target=ensure_index, args=(str(other), other_index))
+    try:
+        waiter.start()
+        time.sleep(0.1)
+        assert waiter.is_alive()
+        builder.start()
+        builder.join(timeout=5)
+        assert not builder.is_alive()
+        assert read_summary(other_index)["n_timesteps"] == 5
+    finally:
+        os.close(reader)
+        waiter.join(timeout=5)
+        builder.join(timeout=5)
+    assert not waiter.is_alive()
+
+
+def test_an_eviction_pass_lists_the_folder_once(tmp_path, monkeypatch):
+    """Each index's temporary files come from the scan, not a search per removal."""
+    cache, indexes = _cached_traces(tmp_path, ["a", "b", "c"])
+    for index in indexes:
+        (cache / f"{index.name}.k3j2.tmp").write_bytes(b"half a rebuild")
+    searched: List[str] = []
+    path_glob = Path.glob
+
+    def counted_glob(path, pattern, *args, **kwargs):
+        searched.append(pattern)
+        return path_glob(path, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", counted_glob)
+
+    built = _build_another(tmp_path, cache, max_bytes=1)
+
+    assert _cache_names(cache) == _files_of(built)
+    # Only the build's own look for what killed builds of its index left.
+    assert searched == [f"{built.name}.*.tmp"]
+
+
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "without-flock"])
+def test_a_rebuild_removes_what_a_killed_build_of_its_index_left(
+    tmp_path, monkeypatch, flock
+):
+    _flock_or_not(monkeypatch, flock)
+    cache, (index,) = _cached_traces(tmp_path, ["a"])
+    killed = cache / f"{index.name}.k3j2.tmp"
+    killed.write_bytes(b"half a rebuild")
+    another_indexes = cache / f"{'0' * 16}{npe_index.INDEX_SUFFIX}.x1y2.tmp"
+    another_indexes.write_bytes(b"half an index")
+    trace = tmp_path / "npe_viz" / "a"
+    trace.write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+
+    # No cap, so no eviction runs to sweep it.
+    ensure_index(str(trace), index)
+
+    assert read_summary(index)["n_timesteps"] == 7
+    assert not killed.exists()
+    assert another_indexes.exists()
+
+
+def test_a_rebuild_beside_a_trace_named_with_glob_characters_keeps_its_neighbours(
+    tmp_path,
+):
+    """An index beside an upload takes the trace's own name, which may hold `[`."""
+    npe_path = Path(
+        _write_npe(tmp_path, _make_npe_object(n_timesteps=3), "run[1].json")
+    )
+    ensure_index(str(npe_path))
+    killed = tmp_path / f"run[1].json{npe_index.INDEX_SUFFIX}.k3j2.tmp"
+    killed.write_bytes(b"half a rebuild")
+    # Matched by the unescaped pattern `run[1].json…`, whose `[1]` is a character class.
+    neighbours = tmp_path / f"run1.json{npe_index.INDEX_SUFFIX}.x1y2.tmp"
+    neighbours.write_bytes(b"half an index")
+    npe_path.write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+
+    assert read_summary(ensure_index(str(npe_path)))["n_timesteps"] == 7
+    assert not killed.exists()
+    assert neighbours.exists()
+
+
+def test_a_rebuild_keeps_the_temporary_file_of_an_index_named_after_its_own(tmp_path):
+    """An upload may be named after another's index, so its index's name starts with
+    that index's: `a.json.npeidx.sqlite.b.json` beside `a.json`."""
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object(n_timesteps=3), "a.json"))
+    ensure_index(str(npe_path))
+    longer = f"a.json{npe_index.INDEX_SUFFIX}.b.json{npe_index.INDEX_SUFFIX}"
+    building = tmp_path / f"{longer}.k3j2.tmp"
+    building.write_bytes(b"half an index")
+    npe_path.write_bytes(orjson.dumps(_make_npe_object(n_timesteps=7)))
+
+    assert read_summary(ensure_index(str(npe_path)))["n_timesteps"] == 7
+    assert building.exists()
+
+
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "without-flock"])
+def test_a_build_waiter_keeps_the_temporary_file_of_the_build_it_waits_on(
+    tmp_path, monkeypatch, flock
+):
+    """Leftovers are removed only under the guard, never while another build of the
+    index is writing its temporary file."""
+    _flock_or_not(monkeypatch, flock)
+    npe_path = Path(_write_npe(tmp_path, _make_npe_object(n_timesteps=3)))
+    cached = tmp_path / "cache" / f"trace{npe_index.INDEX_SUFFIX}"
+    cached.parent.mkdir()
+    building = cached.parent / f"{cached.name}.k3j2.tmp"
+    building.write_bytes(b"half an index")
+    if flock:
+        fd = _held_fd(npe_index._take_lock(cached, npe_index.fcntl.LOCK_EX, False))
+        release: Callable[[], None] = functools.partial(os.close, fd)
+    else:
+        npe_index._BUILD_LOCK.acquire()
+        release = npe_index._BUILD_LOCK.release
+    waiter = threading.Thread(target=ensure_index, args=(str(npe_path), cached))
+    try:
+        waiter.start()
+        time.sleep(0.2)
+        assert waiter.is_alive()
+        assert building.exists()
+    finally:
+        release()
+        waiter.join(timeout=5)
+
+    assert not waiter.is_alive()
+    # The build it waited on never finished, so it built the index and swept the file.
+    assert read_summary(cached)["n_timesteps"] == 3
+    assert not building.exists()
 
 
 def test_held_index_builds_a_missing_index_and_holds_it(tmp_path):
@@ -1006,17 +1178,48 @@ def test_index_rebuilds_on_version_bump(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_concurrent_ensure_index_builds_once(tmp_path, monkeypatch):
+def _flock_or_not(monkeypatch, flock: bool) -> None:
+    """Run as with flock, or as a Windows install without it."""
+    if flock and npe_index.fcntl is None:
+        pytest.skip("needs flock")
+    if not flock:
+        monkeypatch.setattr(npe_index, "fcntl", None)
+
+
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "without-flock"])
+def test_concurrent_ensure_index_builds_once(tmp_path, monkeypatch, flock):
+    _flock_or_not(monkeypatch, flock)
     npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=6))
 
     calls = []
+    building = threading.Event()
     real_build = npe_index._build_index
 
     def counting_build(*args, **kwargs):
         calls.append(1)
-        return real_build(*args, **kwargs)
+        building.set()
+        try:
+            # Long enough for the waiters to look again while it runs.
+            time.sleep(0.1)
+            return real_build(*args, **kwargs)
+        finally:
+            building.clear()
 
     monkeypatch.setattr(npe_index, "_build_index", counting_build)
+    # The guard's freshness checks made while the build runs: without flock a waiter's
+    # would hold the old index open, which Windows refuses to let the build's swap
+    # replace.
+    checked_while_building: List[bool] = []
+    build_guard = npe_index._build_guard
+
+    def recorded_guard(db_path, is_fresh):
+        def recorded_is_fresh():
+            checked_while_building.append(building.is_set())
+            return is_fresh()
+
+        return build_guard(db_path, recorded_is_fresh)
+
+    monkeypatch.setattr(npe_index, "_build_guard", recorded_guard)
 
     n_threads = 8
     barrier = threading.Barrier(n_threads)
@@ -1037,6 +1240,32 @@ def test_concurrent_ensure_index_builds_once(tmp_path, monkeypatch):
     # Every worker got a usable, non-corrupt index.
     summary = read_summary(results[0])
     assert summary["n_timesteps"] == 6
+    assert len(results) == n_threads
+    if not flock:
+        assert not any(checked_while_building)
+
+
+@pytest.mark.parametrize("flock", [True, False], ids=["flock", "without-flock"])
+def test_a_failed_build_releases_the_guard(tmp_path, monkeypatch, flock):
+    _flock_or_not(monkeypatch, flock)
+    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=3))
+    cached = tmp_path / "cache" / f"trace{npe_index.INDEX_SUFFIX}"
+    real_build = npe_index._build_index
+
+    def failing_build(*args, **kwargs):
+        raise RuntimeError("build failed")
+
+    monkeypatch.setattr(npe_index, "_build_index", failing_build)
+    with pytest.raises(RuntimeError):
+        ensure_index(npe_path, cached)
+
+    assert not npe_index._BUILD_LOCK.locked()
+    if flock:
+        fd = npe_index._take_lock(cached, npe_index.fcntl.LOCK_EX, wait=False)
+        assert fd is not None
+        os.close(fd)
+    monkeypatch.setattr(npe_index, "_build_index", real_build)
+    assert read_summary(ensure_index(npe_path, cached))["n_timesteps"] == 3
 
 
 def _row_count(db_path: Path, table: str) -> int:
