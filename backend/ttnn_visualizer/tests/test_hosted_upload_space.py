@@ -608,6 +608,71 @@ def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
     assert _ok(_post(client, "profiler", body))
 
 
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"",
+        b"[]",
+        b'{"a":1}',
+        b'{"a":null}',
+        b'{"a":[1]}',
+        b'{"a":[1,0,1,0,0]}',
+        b'{"a":{"0":1}}',
+        b'{"a":[1.5e300,1,1,1]}',
+        b'{"a":[-1.5e300,1,1,1]}',
+        b'{"a":[-1,0,1,0]}',
+        b'{"a":[1,-1,1,0]}',
+        b'{"a":[9223372036854775808,0,1,0]}',
+        b'{"a":[1.0,0,1,0]}',
+        b'{"a":[true,0,1,0]}',
+        b'{"a":[1,0,2147483648,0]}',
+        b'{"a":[1,0,-2147483649,0]}',
+        b'{"a":[1,0,1,"0"]}',
+    ],
+)
+def test_a_damaged_reservations_file_refuses_uploads_and_is_left_alone(
+    hosted_app, volume, contents
+):
+    path = reservations_path(hosted_app.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(contents)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert path.read_bytes() == contents
+    assert hosted_uploads._own_tokens == set()
+
+
+@pytest.mark.parametrize(
+    "pid", [-(2**31), 2**31 - 1], ids=["lowest pid_t", "highest pid_t"]
+)
+def test_a_reservation_at_the_edge_of_its_ranges_is_read(hosted_app, volume, pid):
+    _hold(hosted_app, Reservation(2**63 - 1, 2**63 - 1, pid, 0))
+
+    assert hosted_uploads._read_reservations(reservations_path(hosted_app.config))
+
+
+def test_a_reservation_whose_write_fails_leaves_no_token(tmp_path, monkeypatch):
+    def _unserialisable(path, reservations):
+        raise TypeError("Integer exceeds 64-bit range")
+
+    monkeypatch.setattr(hosted_uploads, "_write_reservations", _unserialisable)
+    room = Volume(_VOLUME_BYTES, _PLENTY, 0, 0, _BLOCK)
+
+    with pytest.raises(TypeError):
+        reserve(
+            tmp_path / "upload-reservations.json",
+            Reservation(1, 0, os.getpid(), time.time()),
+            lambda: room,
+            1,
+        )
+
+    assert hosted_uploads._own_tokens == set()
+
+
 def test_a_reservations_file_that_cannot_be_read_refuses_uploads(hosted_app, volume):
     reservations_path(hosted_app.config).mkdir(parents=True)
 

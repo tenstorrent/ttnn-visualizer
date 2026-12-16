@@ -130,6 +130,11 @@ _LEASE_ATTRIBUTE = "hosted_upload_lease"
 # function's `__dict__`, so it survives the decorators stacked above, as `local_only`'s does.
 HOSTED_UPLOAD_SPACE_MARKER = "hosted_upload_space_required"
 
+# The ranges a reservation read back must fall in: a signed 64-bit count, and a pid_t,
+# which `os.kill` takes. Anything else in the file was damaged from outside.
+_MAX_COUNT = 2**63 - 1
+_MIN_PID, _MAX_PID = -(2**31), 2**31 - 1
+
 # This worker's reservations whose requests are still running. One of its own that isn't
 # here was never given back, so it stops counting.
 _own_tokens: Set[str] = set()
@@ -248,11 +253,12 @@ def reserve(
                     # Rewritten even on a refusal, which drops the stale ones it found.
                     _write_reservations(path, reservations)
                 return None
-            if need.pid == os.getpid():
-                _own_tokens.add(token)
             reservations[token] = need
             if shared:
                 _write_reservations(path, reservations)
+            # Only once written, so a write that fails leaves no token behind.
+            if need.pid == os.getpid():
+                _own_tokens.add(token)
             return token
     except (ReservationsUnavailable, OSError):
         _own_tokens.discard(token)
@@ -447,22 +453,35 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
         raise ReservationsUnavailable(f"can't read {path}") from error
     try:
         stored = orjson.loads(contents)
-        return {
-            str(token): Reservation(
-                bytes=int(held[0]),
-                inodes=int(held[1]),
-                pid=int(held[2]),
-                created=float(held[3]),
-            )
-            for token, held in stored.items()
-        }
-    except (orjson.JSONDecodeError, AttributeError, TypeError, ValueError, IndexError):
+        if not isinstance(stored, dict):
+            raise ValueError("not a JSON object")
+        return {token: _stored_reservation(held) for token, held in stored.items()}
+    except ValueError:
         logger.error(
             "Hosted upload reservations in %s can't be read; uploads are refused "
             "until the file is removed",
             path,
         )
         raise ReservationsUnavailable(f"{path} is unreadable")
+
+
+def _stored_reservation(held: Any) -> Reservation:
+    """One reservation as `_write_reservations` stores it; `ValueError` for anything
+    else, including a number out of the range it could have written."""
+    if not isinstance(held, list) or len(held) != len(Reservation._fields):
+        raise ValueError("not a reservation")
+    bytes_, inodes, pid, created = held
+    if not (
+        all(
+            type(count) is int and 0 <= count <= _MAX_COUNT
+            for count in (bytes_, inodes)
+        )
+        and type(pid) is int
+        and _MIN_PID <= pid <= _MAX_PID
+        and type(created) in (int, float)
+    ):
+        raise ValueError("a reservation out of range")
+    return Reservation(bytes=bytes_, inodes=inodes, pid=pid, created=float(created))
 
 
 def _write_reservations(path: Path, reservations: Dict[str, Reservation]) -> None:
