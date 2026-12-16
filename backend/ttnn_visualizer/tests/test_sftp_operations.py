@@ -1118,6 +1118,27 @@ class TestSyncRefusesUnsafeListedPaths:
         assert sorted(path.name for path in tmp_path.iterdir()) == ["destination"]
         assert sorted(path.name for path in destination.iterdir()) == ["kept"]
 
+    def test_a_listed_path_through_a_local_symlink_loop_is_skipped(
+        self, app, tmp_path, connection
+    ):
+        """Before Python 3.13 `resolve` raises RuntimeError on a loop, not ValueError."""
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        (destination / "loop").symlink_to(destination / "loop")
+        safe_file = "/remote/reports/db.sqlite"
+
+        download, _ = self._sync(
+            app,
+            destination,
+            connection,
+            [("/remote/reports/loop/planted", 10), (safe_file, 20)],
+            ["/remote/reports", "/remote/reports/loop/sub"],
+        )
+
+        download.assert_called_once_with(
+            connection, safe_file, destination / "db.sqlite"
+        )
+
     def test_a_listed_directory_under_a_local_symlink_is_not_created(
         self, app, tmp_path, connection
     ):

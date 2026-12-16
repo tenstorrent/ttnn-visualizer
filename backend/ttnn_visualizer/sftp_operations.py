@@ -345,7 +345,8 @@ def _local_destination(
     file or reaches a transfer command. Raises ``ValueError`` for a path that is not
     under ``remote_folder``, that climbs with ``..`` (``relative_to`` is lexical, so
     ``/base/../../x`` counts as under ``/base``), that resolves outside
-    ``destination_dir``, or that an sftp batch cannot fetch (``sftp_get_batch``).
+    ``destination_dir`` or cannot be resolved at all, or that an sftp batch cannot
+    fetch (``sftp_get_batch``).
     """
     relative_path = PurePosixPath(remote_path).relative_to(remote_folder)
     if ".." in relative_path.parts:
@@ -354,7 +355,15 @@ def _local_destination(
     # Called for its refusal: the download builds the same batch again from these.
     # Before the path is resolved, so an over-long one is refused, not looked up.
     sftp_get_batch(remote_path, local_path)
-    if not local_path.resolve().is_relative_to(destination_dir.resolve()):
+    try:
+        stays_inside = local_path.resolve().is_relative_to(destination_dir.resolve())
+    except (OSError, RuntimeError) as error:
+        # Before Python 3.13 a symlink loop already in the destination raises
+        # RuntimeError. Refused like any other path, so the rest still syncs.
+        raise ValueError(
+            f"listed remote path cannot be resolved locally: {remote_path!r}"
+        ) from error
+    if not stays_inside:
         raise ValueError(f"listed remote path leaves the destination: {remote_path!r}")
     return local_path
 
