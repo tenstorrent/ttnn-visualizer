@@ -51,6 +51,18 @@ from ttnn_visualizer.models import (
 logger = logging.getLogger(__name__)
 
 
+def _captured_graph_bytes(sqlite_version: Tuple[int, int, int]) -> str:
+    """A captured graph's bytes, in SQL. `octet_length` takes them from the row without
+    loading the graph, but SQLite has it only from 3.43; before that the graph is
+    loaded to be cast."""
+    if sqlite_version >= (3, 43, 0):
+        return "octet_length(captured_graph)"
+    return "LENGTH(CAST(captured_graph AS BLOB))"
+
+
+_CAPTURED_GRAPH_BYTES = _captured_graph_bytes(sqlite3.sqlite_version_info)
+
+
 def _python_scalar_to_sql_literal(value: Any) -> str:
     """Serialize a Python default suitable for SQLite SELECT clause literals."""
     if value is None:
@@ -577,8 +589,8 @@ class DatabaseQueries:
             "captured_graph",
             filters,
             select_clause=(
-                "COALESCE(SUM(LENGTH(CAST(captured_graph AS BLOB))), 0), "
-                "COALESCE(MAX(LENGTH(CAST(captured_graph AS BLOB))), 0)"
+                f"COALESCE(SUM({_CAPTURED_GRAPH_BYTES}), 0), "
+                f"COALESCE(MAX({_CAPTURED_GRAPH_BYTES}), 0)"
             ),
         )
         return int(total), int(largest)

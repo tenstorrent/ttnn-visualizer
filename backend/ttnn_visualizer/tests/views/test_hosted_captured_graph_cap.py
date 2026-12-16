@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 import pytest
-from ttnn_visualizer import views
+from ttnn_visualizer import queries, views
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
@@ -197,7 +197,9 @@ def test_a_local_read_is_answered_without_measuring(
     assert _get(client, route, instance_id).status_code == HTTPStatus.OK
 
 
-def test_a_graph_behind_a_nul_is_measured_whole(app, client, make_report, monkeypatch):
+def test_a_graph_behind_a_nul_is_measured_whole(
+    app, client, make_report, monkeypatch, graph_bytes
+):
     # SQLite counts a text's characters only up to its first NUL; the read takes it all.
     app.config["SERVER_MODE"] = True
     instance_id = make_report(
@@ -443,6 +445,37 @@ def test_a_local_upload_is_saved_without_measuring(
     assert response.status_code == HTTPStatus.OK
 
 
+_OCTET_LENGTH = "octet_length(captured_graph)"
+_CAST_LENGTH = "LENGTH(CAST(captured_graph AS BLOB))"
+_SQLITE_VERSIONS = {"from-3.43": (3, 43, 0), "before-3.43": (3, 42, 0)}
+
+
+@pytest.fixture(params=_SQLITE_VERSIONS.values(), ids=_SQLITE_VERSIONS.keys())
+def graph_bytes(request, monkeypatch):
+    """The measure as SQLite from 3.43 and before runs it, where this SQLite can."""
+    if request.param > sqlite3.sqlite_version_info:
+        pytest.skip("this SQLite has no octet_length")
+    monkeypatch.setattr(
+        queries, "_CAPTURED_GRAPH_BYTES", queries._captured_graph_bytes(request.param)
+    )
+
+
+@pytest.mark.parametrize(
+    "version, expression",
+    [((3, 43, 0), _OCTET_LENGTH), ((3, 42, 9), _CAST_LENGTH)],
+    ids=["from-3.43", "before-3.43"],
+)
+def test_graphs_are_measured_without_being_loaded_where_sqlite_can(version, expression):
+    # `octet_length` takes a graph's bytes from its row; the cast loads it whole.
+    assert queries._captured_graph_bytes(version) == expression
+
+
+def test_the_measure_suits_this_sqlite():
+    assert queries._CAPTURED_GRAPH_BYTES == queries._captured_graph_bytes(
+        sqlite3.sqlite_version_info
+    )
+
+
 def _measure(make_report, app, inserts: str, schema: str = SCHEMA_V2_1, **filters):
     instance_id = make_report(inserts, schema_sql=schema)
     connection = sqlite3.connect(_stored_instance(app, instance_id).profiler_path)
@@ -453,11 +486,11 @@ def _measure(make_report, app, inserts: str, schema: str = SCHEMA_V2_1, **filter
         )
 
 
-def test_the_extent_is_the_total_and_the_largest_graph(make_report, app):
+def test_the_extent_is_the_total_and_the_largest_graph(make_report, app, graph_bytes):
     assert _measure(make_report, app, _REPORT)[0] == (_TOTAL, len(_LARGE_GRAPH))
 
 
-def test_the_extent_follows_the_filters(make_report, app):
+def test_the_extent_follows_the_filters(make_report, app, graph_bytes):
     assert _measure(
         make_report, app, _RANKED_REPORT, schema=_FULLY_RANKED_SCHEMA, rank=0
     )[0] == (len(_SMALL_GRAPH), len(_SMALL_GRAPH))
@@ -468,7 +501,7 @@ def test_the_extent_follows_the_filters(make_report, app):
     ["", "INSERT INTO captured_graph VALUES (1, NULL);"],
     ids=["no-rows", "null-graph"],
 )
-def test_no_graph_measures_nothing(make_report, app, inserts):
+def test_no_graph_measures_nothing(make_report, app, graph_bytes, inserts):
     assert _measure(make_report, app, inserts) == ((0, 0), 0)
 
 
@@ -493,7 +526,7 @@ def test_a_generated_graph_column_measures_nothing(generated_graph_report, app):
         assert db.query_captured_graph_size() == 0
 
 
-def test_the_extent_counts_bytes_past_a_nul(make_report, app):
+def test_the_extent_counts_bytes_past_a_nul(make_report, app, graph_bytes):
     inserts = (
         "INSERT INTO captured_graph VALUES (1, 'ééé');"
         "INSERT INTO captured_graph VALUES (2, char(0) || 'xyz');"
