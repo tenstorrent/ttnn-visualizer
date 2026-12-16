@@ -33,7 +33,11 @@ import pytest
 from ttnn_visualizer import file_locks, hosted_uploads, views
 from ttnn_visualizer.decorators import is_local_only
 from ttnn_visualizer.enums import ConnectionTestStates
-from ttnn_visualizer.exceptions import DataFormatError, UploadStorageFull
+from ttnn_visualizer.exceptions import (
+    DataFormatError,
+    UploadHoldsUnfinishedWrite,
+    UploadStorageFull,
+)
 from ttnn_visualizer.hosted_uploads import (
     HOSTED_MAX_FORM_MEMORY_SIZE,
     HOSTED_MAX_FORM_PARTS,
@@ -1409,6 +1413,53 @@ def test_the_reserved_room_goes_back_however_the_upload_ends(
     assert len(asked) == 1 and asked[0][2] is not None
     assert _reservations(hosted_app) == {}
     assert hosted_uploads._own_tokens == set()
+
+
+_SCANNERS = {"unscanned": None, "scanned": "true"}
+
+
+@pytest.mark.parametrize("scanner", sorted(_SCANNERS))
+def test_a_hosted_upload_with_a_sqlite_journal_is_refused_and_leaves_nothing(
+    hosted_app, volume, scanner
+):
+    hosted_app.config["MALWARE_SCANNER"] = _SCANNERS[scanner]
+    body = _multipart(
+        [("report/db.sqlite", b"sqlite"), ("report/db.sqlite-journal", b"journal")]
+    )
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json() == {"error": UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE}
+    assert _saved(hosted_app, "profiler") == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+    assert list(upload_spool_directory(hosted_app.config).iterdir()) == []
+
+
+@pytest.mark.parametrize("scanner", sorted(_SCANNERS))
+def test_a_hosted_upload_keeps_its_wal_and_leaves_out_its_wal_index(
+    hosted_app, volume, scanner
+):
+    hosted_app.config["MALWARE_SCANNER"] = _SCANNERS[scanner]
+    body = _multipart(
+        [
+            ("report/db.sqlite", b"sqlite"),
+            ("report/db.sqlite-wal", b"wal"),
+            ("report/db.sqlite-shm", b"shm"),
+        ]
+    )
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert _ok(response), response.get_data(as_text=True)
+    (report,) = _saved(hosted_app, "profiler")
+    assert sorted(path.name for path in report.iterdir()) == [
+        "db.sqlite",
+        "db.sqlite-wal",
+    ]
+    assert _reservations(hosted_app) == {}
+    assert list(upload_spool_directory(hosted_app.config).iterdir()) == []
 
 
 def test_an_upload_refused_for_its_instance_reserves_nothing(
