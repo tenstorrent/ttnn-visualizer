@@ -66,10 +66,8 @@ UPLOAD_SPOOL_DIRECTORY_NAME = ".upload-spool"
 # workers sharing it must share one pid namespace too, since liveness is checked by pid.
 RESERVATIONS_FILE_NAME = "upload-reservations.json"
 
-# The longest a hosted text field may be, against Werkzeug's 500 KB: each is held in
-# memory, up to MAX_FORM_PARTS of them per request. Hosted routes read one, `folderName`,
-# whose segments are at most 255 bytes. Werkzeug holds its read buffer to the same limit
-# and reads 64 KiB at a time, so anything less than twice that refuses large files too.
+# The longest a hosted text field may be. Werkzeug holds its buffer plus each 64 KiB
+# read to the same limit, so a limit not above one read can refuse large files too.
 HOSTED_MAX_FORM_MEMORY_SIZE = 128 * 1024
 
 # The most parts a hosted upload may have when MAX_FORM_PARTS sets no limit: Flask's

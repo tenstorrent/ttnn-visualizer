@@ -1800,7 +1800,7 @@ def test_the_spool_is_swept_at_most_once_a_minute_in_each_worker(hosted_app, vol
 
 def test_a_hosted_text_field_is_held_to_128_kib():
     # A literal: hosted routes read one short text field, and Werkzeug holds each in
-    # memory. It also holds its 64 KiB reads to this, so it can't go lower.
+    # memory. It also holds its 64 KiB reads to this, so it stays well above one.
     assert HOSTED_MAX_FORM_MEMORY_SIZE == 131_072
 
 
