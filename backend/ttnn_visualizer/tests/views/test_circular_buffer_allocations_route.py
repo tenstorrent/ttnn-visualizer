@@ -226,7 +226,7 @@ def test_a_graph_nested_past_the_stack_is_unprocessable(client, make_report):
 
 def test_a_graph_past_the_guard_is_unprocessable(client, make_report, monkeypatch):
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    monkeypatch.setattr("ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_CHARS", 1)
+    monkeypatch.setattr("ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_BYTES", 1)
 
     response = _get(client, instance_id)
 

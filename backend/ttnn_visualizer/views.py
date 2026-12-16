@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 import urllib
@@ -16,7 +17,7 @@ import urllib.request
 from enum import Enum
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 
 import orjson
 import yaml
@@ -38,7 +39,7 @@ from ttnn_visualizer.agent.failures import (
     report_l1_peak,
 )
 from ttnn_visualizer.agent.l1_peak import ReplayDeadlineError, ReplayTooCostlyError
-from ttnn_visualizer.agent.operations import RankScope, rank_scope
+from ttnn_visualizer.agent.operations import RankScope, rank_scope, scoped
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
@@ -158,6 +159,7 @@ from ttnn_visualizer.npe_index import (
     remove_cached_indexes,
 )
 from ttnn_visualizer.operation_summaries import (
+    MAX_GRAPH_LENGTH,
     GraphSummary,
     call_site,
     summarise_graph,
@@ -173,6 +175,10 @@ from ttnn_visualizer.perf_report_response import (
     report_response,
 )
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import (
+    read_only_connection,
+    remove_stale_side_files,
+)
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
@@ -587,6 +593,94 @@ def get_system_capabilities():
     )
 
 
+# The most captured graph one hosted request reads, in bytes of text: more than twice
+# the 55.6 MB the largest real report holds. No one graph past the summaries'
+# `MAX_GRAPH_LENGTH` is read either, its bytes being at least its characters. A request
+# at the cap still takes several times the cap: the reads that hold every graph at once
+# hold Python strings, at up to 4 bytes a character past U+FFFF, and parsing takes about
+# 32 bytes a byte. Measured at 8 graphs of 16 MiB, a request peaked near 1 GiB, the L1
+# replay and the circular buffers the most. Local installs keep the bounds they had.
+MAX_HOSTED_CAPTURED_GRAPH_BYTES = 128 * 1024 * 1024
+_UNMEASURABLE_GRAPHS = (
+    "The memory report's captured graphs are too large for this server to measure. "
+    "Open it in a local install of TT-NN Visualizer instead."
+)
+
+
+def _captured_graph_refusal(total: int, largest: int) -> Optional[str]:
+    """Why `total` bytes of captured graph, `largest` in one graph, are past what a
+    hosted read takes; else None."""
+    if total > MAX_HOSTED_CAPTURED_GRAPH_BYTES:
+        refused = (
+            f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_BYTES:,} "
+            "bytes of captured graph"
+        )
+        to_open = "it"
+    elif largest > MAX_GRAPH_LENGTH:
+        refused = (
+            "One of the memory report's captured graphs holds more than "
+            f"{MAX_GRAPH_LENGTH:,} bytes"
+        )
+        to_open = "the memory report"
+    else:
+        return None
+    logger.warning(
+        "Refused %s bytes of captured graph, %s in the largest graph",
+        f"{total:,}",
+        f"{largest:,}",
+    )
+    return _too_large_to_open_here_message(refused, to_open)
+
+
+def _hosted_graph_refusal_message(
+    db: DatabaseQueries, filters: Dict[str, Any]
+) -> Optional[str]:
+    """Under `SERVER_MODE`, why a read of more captured graph than this server reads is
+    refused, measured with the `filters` the read uses before it reads any; else None.
+    """
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return _captured_graph_refusal(*db.query_captured_graph_extent(filters))
+
+
+def _hosted_graph_refusal(
+    db: DatabaseQueries, filters: Dict[str, Any]
+) -> Optional[Tuple[Response, HTTPStatus]]:
+    """`_hosted_graph_refusal_message`'s refusal, as the 413 that answers it."""
+    message = _hosted_graph_refusal_message(db, filters)
+    if message is None:
+        return None
+    return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
+
+
+def _uploaded_graph_refusal(
+    profiler_path: Path, uploaded: Collection[Path]
+) -> Optional[Tuple[Response, HTTPStatus]]:
+    """The refusal of an uploaded memory report whose largest rank a hosted read would
+    refuse. Opened read-only and immutable, so nothing is written beside the upload,
+    unless a WAL came with it: its rows are read then, as the reads will, and the index
+    SQLite makes beside it is removed. A database that cannot be opened or read is left
+    for the reads, as before; a graph too large to load for measuring, as SQLite before
+    3.43 must, is refused."""
+    with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
+    try:
+        connection = read_only_connection(profiler_path, immutable=not with_wal)
+        with DatabaseQueries(connection=connection) as db:
+            extent = db.query_largest_rank_graph_extent()
+    except MemoryError:
+        logger.warning("Refused captured graphs too large to measure")
+        return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _UNMEASURABLE_GRAPHS)
+    except sqlite3.Error:
+        return None
+    finally:
+        if with_wal:
+            remove_stale_side_files(profiler_path, uploaded)
+    message = _captured_graph_refusal(*extent)
+    if message is None:
+        return None
+    return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
+
+
 @api.route("/operations", methods=["GET"])
 @with_instance
 @timer
@@ -596,6 +690,10 @@ def operation_list(instance: Instance):
         rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
         if rejected is not None:
             return rejected
+        graph_filters = db.merge_rank_filter("captured_graph", None, rank)
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
         operations = list(
             db.query_operations(db.merge_rank_filter("operations", None, rank))
         )
@@ -605,11 +703,7 @@ def operation_list(instance: Instance):
                 db.merge_rank_filter("operation_arguments", None, rank)
             )
         )
-        device_operations = list(
-            db.query_device_operations(
-                db.merge_rank_filter("captured_graph", None, rank)
-            )
-        )
+        device_operations = list(db.query_device_operations(graph_filters))
         stack_traces = list(
             db.query_stack_traces(db.merge_rank_filter("stack_traces", None, rank))
         )
@@ -686,6 +780,10 @@ def operation_summaries(instance: Instance):
         rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
         if rejected is not None:
             return rejected
+        graph_filters = db.merge_rank_filter("captured_graph", None, rank)
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
         operations = list(
             db.query_operations(db.merge_rank_filter("operations", None, rank))
         )
@@ -694,9 +792,7 @@ def operation_summaries(instance: Instance):
         wanted_keys = _operation_row_keys(operations)
         graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
             key: summarise_graph(device_operation.captured_graph)
-            for device_operation in db.iter_device_operations(
-                db.merge_rank_filter("captured_graph", None, rank)
-            )
+            for device_operation in db.iter_device_operations(graph_filters)
             if (key := (device_operation.operation_id, device_operation.rank))
             in wanted_keys
         }
@@ -804,6 +900,9 @@ def allocation_failures_list(instance: Instance):
         scope, rejected = _agent_rank_scope(db, rank)
         if scope is None:
             return rejected
+        refused = _hosted_graph_refusal(db, scoped(db, "captured_graph", scope))
+        if refused is not None:
+            return refused
         try:
             failures = report_allocation_failures(db, scope)
         except GraphTooLargeError as error:
@@ -822,13 +921,17 @@ def circular_buffer_allocations_list(instance: Instance):
     `getCircularBufferAllocations`. It lets the Allocation sizes tab count circular
     buffers without downloading every operation's captured graph from `GET /operations`.
     A captured graph that is not a JSON list, which the app threw on, is refused with a
-    422 rather than counted as none.
+    422 rather than counted as none. Under `SERVER_MODE`, graphs past what the hosted
+    app reads are refused with a 413 before any is read.
     """
     rank = _rank_query_param()
     with DatabaseQueries(instance) as db:
         scope, rejected = _agent_rank_scope(db, rank)
         if scope is None:
             return rejected
+        refused = _hosted_graph_refusal(db, scoped(db, "captured_graph", scope))
+        if refused is not None:
+            return refused
         try:
             allocations = report_circular_buffer_allocations(db, scope)
         except (GraphTooLargeError, UnreadableCapturedGraphError) as error:
@@ -875,11 +978,14 @@ def l1_peak_decomposition(instance: Instance):
     which ties within rounding, between fractional sizes or whole sizes past 2^53,
     would make the work superlinear, or one still replaying its graphs after about
     10 s. A replay that finishes past then is answered: its work is already done.
+    Under `SERVER_MODE`, graphs past what the hosted app reads are refused with a 413
+    before any is read.
 
     The answer, or the refusal, is kept per database file (its path, mtime, ctime,
-    inode and size) and rank (`cached_l1_peak_answer`), so the replay runs once
-    however often it is asked, and again once the file is rewritten or replaced. A
-    refusal at the deadline is not kept: it depends on how busy the machine was.
+    inode and size) and rank (`cached_l1_peak_answer`), so the replay, and the hosted
+    measure before it, run once however often it is asked, and again once the file is
+    rewritten or replaced. A refusal at the deadline is not kept: it depends on how
+    busy the machine was.
     """
     rank = _rank_query_param()
     # Before the database opens: SQLite keeps reading the file it opened. A report
@@ -896,6 +1002,15 @@ def l1_peak_decomposition(instance: Instance):
             return rejected
 
         def replay() -> L1PeakAnswer:
+            refused = _hosted_graph_refusal_message(
+                db, scoped(db, "captured_graph", scope)
+            )
+            if refused is not None:
+                return L1PeakAnswer(
+                    body=None,
+                    refusal=refused,
+                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
             try:
                 report = report_l1_peak(
                     db,
@@ -923,7 +1038,7 @@ def l1_peak_decomposition(instance: Instance):
             else cached_l1_peak_answer(source, scope.rank, replay)
         )
     if answer.refusal is not None:
-        return response_unprocessable_entity(answer.refusal)
+        return error_response(answer.status, answer.refusal)
     return Response(answer.body, mimetype="application/json")
 
 
@@ -952,6 +1067,13 @@ def operation_detail(operation_id, instance: Instance):
             return response_not_found()
 
         operation = operations[0]
+
+        graph_filters = db.merge_rank_filter(
+            "captured_graph", {"operation_id": operation_id}, rank
+        )
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
 
         buffers = list(
             db.query_buffers(
@@ -1035,13 +1157,7 @@ def operation_detail(operation_id, instance: Instance):
                 )
             )
 
-        device_operations = db.query_device_operations(
-            db.merge_rank_filter(
-                "captured_graph",
-                {"operation_id": operation_id},
-                rank,
-            )
-        )
+        device_operations = db.query_device_operations(graph_filters)
 
         producers_consumers = list(
             filter(
@@ -2196,11 +2312,17 @@ def _hosted_npe_manifest_cap() -> Optional[int]:
     return MAX_HOSTED_NPE_MANIFEST_BYTES
 
 
+def _too_large_to_open_here_message(refused: str, to_open: str) -> str:
+    return (
+        f"{refused}, the most this server opens. Open {to_open} in a local install of "
+        "TT-NN Visualizer instead."
+    )
+
+
 def _too_large_to_open_here(refused: str, to_open: str) -> Tuple[Response, HTTPStatus]:
     return error_response(
         HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-        f"{refused}, the most this server opens. Open {to_open} in a local install of "
-        "TT-NN Visualizer instead.",
+        _too_large_to_open_here_message(refused, to_open),
     )
 
 
@@ -2361,6 +2483,12 @@ def create_profiler_files():
         return response_unprocessable_entity(
             "The memory report's db.sqlite must be at the top of its folder."
         )
+
+    if current_app.config["SERVER_MODE"]:
+        refused = _uploaded_graph_refusal(profiler_path, paths)
+        if refused is not None:
+            discard_uploaded_files(paths, report_dir)
+            return refused
 
     instance_id = request.args.get("instanceId")
 

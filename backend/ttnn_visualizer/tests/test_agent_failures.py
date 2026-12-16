@@ -1140,7 +1140,7 @@ class TestHowTheDatabaseIsRead:
             graphs=[(1, [_start("Conv2d")])],
         )
 
-        with patch.object(bounds, "MAX_CAPTURED_GRAPH_CHARS", 10):
+        with patch.object(bounds, "MAX_CAPTURED_GRAPH_BYTES", 10):
             with pytest.raises(
                 bounds.GraphTooLargeError, match="past the 10 the replay"
             ):
@@ -1169,7 +1169,7 @@ class TestHowTheDatabaseIsRead:
         )
 
         with patch.object(
-            bounds, "MAX_CAPTURED_GRAPH_CHARS", len(json.dumps(rank_zero))
+            bounds, "MAX_CAPTURED_GRAPH_BYTES", len(json.dumps(rank_zero))
         ):
             result = failures.errors(registry, handle, rank=0)
             peak = failures.l1_peak(registry, handle, rank=0)
@@ -1701,7 +1701,7 @@ class TestOperationDetail:
             graphs=[(1, [_start("Add"), _circular_buffer(100, 1024)])],
         )
 
-        with patch.object(bounds, "MAX_CAPTURED_GRAPH_CHARS", 10):
+        with patch.object(bounds, "MAX_CAPTURED_GRAPH_BYTES", 10):
             detail = linking.operation_detail(registry, handle, operation_id=1)
 
         assert detail["name"] == "ttnn.add"
