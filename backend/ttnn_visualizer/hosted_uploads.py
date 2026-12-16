@@ -6,7 +6,9 @@
 
 Under `SERVER_MODE` every uploaded file part spools to a folder on the volume uploads
 are saved to, never to the worker's memory or the system's temporary directory, so all
-the space an upload takes is on the one volume this module watches.
+the space an upload takes is on the one volume this module watches. All of a request's
+parts spool to one file, so an upload holds one open file however many parts it has,
+and a worker holds at most a share of its open-file limit in them.
 
 An upload is refused before its body is read if it couldn't fit even alone, at its full
 declared size. Otherwise it reserves room in steps as its body arrives: twice what it
@@ -22,15 +24,19 @@ reservations through one small file, replaced whole under a lock file's `flock`.
 
 import contextlib
 import functools
+import io
 import logging
 import os
 import secrets
 import shutil
 import tempfile
+import threading
 import time
+import weakref
 from pathlib import Path
 from typing import (
     IO,
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -39,6 +45,7 @@ from typing import (
     NamedTuple,
     Optional,
     Set,
+    cast,
 )
 
 import flask
@@ -51,8 +58,13 @@ from werkzeug.exceptions import HTTPException
 
 try:
     import fcntl
+    import resource
 except ImportError:  # Windows, which serves one local user and is never hosted.
     fcntl = None  # type: ignore[assignment]
+    resource = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from _typeshed import ReadableBuffer, WriteableBuffer
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +107,8 @@ UPLOAD_RESERVATION_STEP_BYTES = 4 << 20
 UPLOAD_RESERVATION_STEP_PARTS = 50
 
 # Uploads are refused while fewer than this share of the volume's inodes would stay free.
-# An upload counts two inodes per part, spooled and saved, plus its folders.
+# An upload counts an inode for each part it saves, one for its spool file, and its
+# folders.
 MIN_FREE_INODES_DIVISOR = 20
 
 # The reservations are held only to read and rewrite a few entries, so a wait past this is
@@ -111,6 +124,17 @@ SCANNER_COPY_PREFIX = "scan-"
 SPOOL_SWEEP_INTERVAL_SECONDS = 60
 _last_spool_sweep = -float("inf")
 
+# A worker holds at most this share of its open-file limit in spool files. Each upload in
+# flight holds one beside its connection and a database connection, so uploads alone
+# leave a quarter of the limit for everything else. An upload past it is refused like
+# one the volume has no room for.
+SPOOL_FILE_BUDGET_DIVISOR = 4
+
+# The spool files this worker holds open. Reentrant: a spool dropped unclosed gives its
+# slot back from a finalizer, which garbage collection may run while a slot is taken.
+_open_spool_files = 0
+_open_spool_files_lock = threading.RLock()
+
 # The `reason` of a refusal, for clients that branch on it.
 UPLOAD_STORAGE_FULL = "upload_storage_full"
 UPLOAD_STORAGE_FULL_MESSAGE = (
@@ -121,6 +145,7 @@ UPLOAD_STORAGE_FULL_MESSAGE = (
 # A refusal is logged at most this often per worker, so a run of them can't flood the log.
 REFUSAL_WARNING_INTERVAL_SECONDS = 60
 _last_refusal_warning = -float("inf")
+_last_spool_budget_warning = -float("inf")
 
 # Where the request's lease lives, for its spooled parts and `release_upload_reservation`.
 _LEASE_ATTRIBUTE = "hosted_upload_lease"
@@ -505,11 +530,87 @@ def _sweep_spool(directory: Path) -> None:
         logger.warning("Could not sweep the hosted upload spool", exc_info=True)
 
 
-def _spool_file(directory: Path) -> IO[bytes]:
-    """A file for one spooled part. Unnamed, so the space goes back when it closes,
-    even if its worker dies first."""
-    directory.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryFile(dir=directory)
+def spool_file_budget() -> Optional[int]:
+    """How many hosted uploads this worker may spool at once; None when nothing limits
+    the files it may open."""
+    if resource is None:
+        return None
+    soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft_limit == resource.RLIM_INFINITY:
+        return None
+    return max(1, soft_limit // SPOOL_FILE_BUDGET_DIVISOR)
+
+
+def _take_spool_slot() -> None:
+    """Count one more spool file open in this worker, or refuse the upload at its budget."""
+    global _open_spool_files
+    budget = spool_file_budget()
+    with _open_spool_files_lock:
+        full = budget is not None and _open_spool_files >= budget
+        if not full:
+            _open_spool_files += 1
+    if full:
+        _warn_spool_budget(_open_spool_files)
+        raise UploadStorageFull()
+
+
+def _give_back_spool_slot() -> None:
+    global _open_spool_files
+    with _open_spool_files_lock:
+        _open_spool_files -= 1
+
+
+def _warn_spool_budget(open_files: int) -> None:
+    global _last_spool_budget_warning
+    now = time.monotonic()
+    if now - _last_spool_budget_warning < REFUSAL_WARNING_INTERVAL_SECONDS:
+        return
+    _last_spool_budget_warning = now
+    logger.warning(
+        "Refusing hosted uploads: this worker has %d upload spool files open, the "
+        "most its open-file limit allows them",
+        open_files,
+    )
+
+
+def _close_spool(file: IO[bytes]) -> None:
+    try:
+        file.close()
+    finally:
+        _give_back_spool_slot()
+
+
+def _open_spool_file(directory: Path) -> IO[bytes]:
+    """An unnamed file in `directory`, whose space goes back when it closes, even if its
+    worker dies first."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        return tempfile.TemporaryFile(dir=directory)
+    except OSError as error:
+        logger.warning(
+            "Refusing a hosted upload: its spool file can't be made", exc_info=True
+        )
+        raise UploadStorageFull() from error
+
+
+class _UploadSpool:
+    """The one file all of a hosted request's parts spool to, each after the last.
+
+    It holds one of the worker's spool slots until it is closed, or dropped unclosed.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        _take_spool_slot()
+        try:
+            self.file = _open_spool_file(directory)
+        except BaseException:
+            _give_back_spool_slot()
+            raise
+        self.size = 0
+        self._finalizer = weakref.finalize(self, _close_spool, self.file)
+
+    def close(self) -> None:
+        self._finalizer()
 
 
 class _UploadLease:
@@ -538,7 +639,9 @@ class _UploadLease:
     def reservation(self, covered_bytes: int, covered_parts: int) -> Reservation:
         return Reservation(
             bytes=UPLOAD_COPIES * covered_bytes,
-            inodes=UPLOAD_COPIES * covered_parts + MAX_HOSTED_UPLOAD_FOLDERS,
+            # The file each part is saved to, the one spool file they all share, and
+            # the folders the upload may make.
+            inodes=covered_parts + 1 + MAX_HOSTED_UPLOAD_FOLDERS,
             pid=os.getpid(),
             created=self.created,
         )
@@ -581,29 +684,104 @@ class _UploadLease:
         self.covered_bytes, self.covered_parts = covered_bytes, covered_parts
 
 
-class _ReservingFile:
-    """A spooled part that grows its upload's reservation before each write."""
+class _SpooledPart(io.RawIOBase):
+    """One part of a hosted upload: its stretch of the request's spool file, read back
+    as a file of its own.
 
-    def __init__(self, file: IO[bytes], lease: _UploadLease) -> None:
-        self._file = file
+    Werkzeug writes each part to its end before it starts the next, so a part is one
+    stretch, and grows only while it is the newest. Each write grows the upload's
+    reservation first. It lends out no descriptor: the spool's would read every part.
+    """
+
+    def __init__(self, spool: _UploadSpool, lease: Optional[_UploadLease]) -> None:
+        super().__init__()
+        self._spool = spool
         self._lease = lease
+        self._start = spool.size
+        self._length = 0
+        self._position = 0
 
-    def write(self, data: bytes) -> int:
-        self._lease.received(len(data))
-        return self._file.write(data)
+    def readable(self) -> bool:
+        return True
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._file, name)
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def write(self, data: "ReadableBuffer") -> int:
+        self._check_open()
+        if (
+            self._position != self._length
+            or self._start + self._length != self._spool.size
+        ):
+            raise RuntimeError(
+                "A spooled part only grows at its end, before the next part starts"
+            )
+        size = memoryview(data).nbytes
+        if self._lease is not None:
+            self._lease.received(size)
+        self._spool.file.seek(self._spool.size)
+        self._spool.file.write(data)
+        self._spool.size += size
+        self._length += size
+        self._position += size
+        return size
+
+    def read(self, size: Optional[int] = -1) -> bytes:
+        self._check_open()
+        remaining = max(0, self._length - self._position)
+        if size is None or size < 0 or size > remaining:
+            size = remaining
+        if size == 0:
+            return b""
+        self._spool.file.seek(self._start + self._position)
+        data = self._spool.file.read(size)
+        self._position += len(data)
+        return data
+
+    def readinto(self, buffer: "WriteableBuffer") -> int:
+        with memoryview(buffer) as view, view.cast("B") as target:
+            data = self.read(target.nbytes)
+            target[: len(data)] = data
+        return len(data)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        self._check_open()
+        if whence == io.SEEK_SET:
+            position = offset
+        elif whence == io.SEEK_CUR:
+            position = self._position + offset
+        elif whence == io.SEEK_END:
+            position = self._length + offset
+        else:
+            raise ValueError(f"invalid whence ({whence!r})")
+        if position < 0:
+            raise ValueError(f"negative seek position {position!r}")
+        self._position = position
+        return position
+
+    def tell(self) -> int:
+        self._check_open()
+        return self._position
+
+    def _check_open(self) -> None:
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
 
 
 class HostedUploadRequest(flask.Request):
     """Flask's request, keeping hosted upload parts out of the worker's memory.
 
     Under `SERVER_MODE` every file part spools to the upload volume, however small, and
-    grows its upload's reservation as it arrives. No text field may hold more than
+    grows its upload's reservation as it arrives. All of a request's parts share one
+    spool file, closed with the request. No text field may hold more than
     `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts is always bounded. Elsewhere
     this is Werkzeug's own behaviour. Decided per request, like every other hosted rule.
     """
+
+    _upload_spool: Optional[_UploadSpool] = None
 
     @property
     def max_form_memory_size(self) -> Optional[int]:
@@ -643,10 +821,18 @@ class HostedUploadRequest(flask.Request):
         lease = g.get(_LEASE_ATTRIBUTE)
         if lease is not None:
             lease.part_started()
-        spooled = _spool_file(upload_spool_directory(current_app.config))
-        if lease is None:
-            return spooled
-        return _ReservingFile(spooled, lease)  # type: ignore[return-value]
+        if self._upload_spool is None:
+            self._upload_spool = _UploadSpool(
+                upload_spool_directory(current_app.config)
+            )
+        return cast(IO[bytes], _SpooledPart(self._upload_spool, lease))
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            if self._upload_spool is not None:
+                self._upload_spool.close()
 
 
 def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]:

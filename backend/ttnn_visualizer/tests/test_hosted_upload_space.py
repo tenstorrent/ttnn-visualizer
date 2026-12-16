@@ -9,7 +9,10 @@ much room there is. Bodies are built by hand to know their `Content-Length`, whi
 what decides whether an upload can fit before anything reads it.
 """
 
+import errno
+import gc
 import inspect
+import io
 import os
 import shlex
 import socket
@@ -19,12 +22,14 @@ import tempfile
 import textwrap
 import threading
 import time
+import tracemalloc
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 
 import orjson
 import pytest
+from flask import request
 from ttnn_visualizer import hosted_uploads, views
 from ttnn_visualizer.decorators import is_local_only
 from ttnn_visualizer.enums import ConnectionTestStates
@@ -90,8 +95,10 @@ def _fresh_worker_state(monkeypatch):
     """Each test starts with no request of this process in flight, and nothing swept
     or logged lately."""
     monkeypatch.setattr(hosted_uploads, "_own_tokens", set())
+    monkeypatch.setattr(hosted_uploads, "_open_spool_files", 0)
     monkeypatch.setattr(hosted_uploads, "_last_spool_sweep", -float("inf"))
     monkeypatch.setattr(hosted_uploads, "_last_refusal_warning", -float("inf"))
+    monkeypatch.setattr(hosted_uploads, "_last_spool_budget_warning", -float("inf"))
     real_is_running = hosted_uploads._is_running
     monkeypatch.setattr(
         hosted_uploads,
@@ -156,12 +163,17 @@ def other_worker():
         process.wait()
 
 
+def _entries(parts) -> int:
+    """The files and folders an upload of `parts` parts may make: a saved file per part,
+    the one spool file they share, and its folders."""
+    return parts + 1 + MAX_HOSTED_UPLOAD_FOLDERS
+
+
 def _room_for(upload_bytes, block_bytes=_BLOCK) -> int:
     """The room a hosted upload of `upload_bytes` must find before it is read, at the
     default 1,000 parts: two copies, and a block for every file and folder it may make.
     """
-    entries = UPLOAD_COPIES * HOSTED_MAX_FORM_PARTS + MAX_HOSTED_UPLOAD_FOLDERS
-    return UPLOAD_COPIES * upload_bytes + entries * block_bytes
+    return UPLOAD_COPIES * upload_bytes + _entries(HOSTED_MAX_FORM_PARTS) * block_bytes
 
 
 def _multipart(parts, fields=None):
@@ -304,7 +316,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
     def _never(*args, **kwargs):
         raise AssertionError("the refused upload's body was read")
 
-    monkeypatch.setattr(hosted_uploads, "_spool_file", _never)
+    monkeypatch.setattr(hosted_uploads, "_UploadSpool", _never)
     monkeypatch.setattr(views, "save_uploaded_files", _never)
 
     response = _post(hosted_app.test_client(), kind, body)
@@ -392,14 +404,14 @@ def test_a_scanned_upload_needs_room_for_two_copies_too(
 
 @pytest.mark.parametrize(
     "free_inodes, accepted",
-    [(52_128, True), (52_127, False)],
+    [(51_129, True), (51_128, False)],
     ids=["floor left", "below the floor"],
 )
 def test_an_upload_leaves_a_twentieth_of_the_inodes_free(
     hosted_app, volume, free_inodes, accepted
 ):
-    # A twentieth of a million is 50,000, and an upload may make two files per part
-    # and its folders: 2,128 at the default 1,000 parts.
+    # A twentieth of a million is 50,000, and an upload may make a file per part, the
+    # spool file they share and its folders: 1,129 at the default 1,000 parts.
     assert hosted_app.config["MAX_FORM_PARTS"] == 1000
     volume(_PLENTY, free_inodes=free_inodes, total_inodes=1_000_000)
 
@@ -415,7 +427,7 @@ def test_inodes_held_by_uploads_in_flight_count_too(
     hosted_app, volume, other_worker, room, accepted
 ):
     _hold(hosted_app, Reservation(0, 500, other_worker, time.time()))
-    volume(_PLENTY, free_inodes=50_000 + 2_128 + 500 + room, total_inodes=1_000_000)
+    volume(_PLENTY, free_inodes=50_000 + 1_129 + 500 + room, total_inodes=1_000_000)
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
@@ -799,7 +811,7 @@ def test_an_upload_admitted_with_exactly_its_room_grows_into_all_of_it(
     parts += [(f"report/part-{index}.txt", b"x") for index in range(6)]
     hosted_app.config["MAX_FORM_PARTS"] = len(parts)
     body = _multipart(parts)
-    entries = UPLOAD_COPIES * len(parts) + MAX_HOSTED_UPLOAD_FOLDERS
+    entries = _entries(len(parts))
     volume(
         _FLOOR + UPLOAD_COPIES * len(body) + entries * _BLOCK,
         free_inodes=50_000 + entries,
@@ -848,10 +860,7 @@ def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
 
     # Grown at the 51st part to cover 100, and at the 101st to cover 150.
     assert _ok(response), response.get_data(as_text=True)
-    assert [total.inodes for total, _ in grown] == [
-        UPLOAD_COPIES * 100 + MAX_HOSTED_UPLOAD_FOLDERS,
-        UPLOAD_COPIES * 150 + MAX_HOSTED_UPLOAD_FOLDERS,
-    ]
+    assert [total.inodes for total, _ in grown] == [_entries(100), _entries(150)]
 
 
 def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothing(
@@ -868,6 +877,7 @@ def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothin
     assert _saved(hosted_app, "profiler") == []
     assert _reservations(hosted_app) == {}
     assert hosted_uploads._own_tokens == set()
+    assert hosted_uploads._open_spool_files == 0
 
 
 def test_an_upload_whose_parts_outrun_its_room_is_refused(
@@ -1005,7 +1015,7 @@ def test_a_hosted_upload_has_a_bounded_number_of_parts_whatever_the_config(
     assert response.status_code == status, response.get_data(as_text=True)
     if server_mode:
         ((_, fits, _),) = asked
-        assert fits.inodes == UPLOAD_COPIES * 1000 + MAX_HOSTED_UPLOAD_FOLDERS
+        assert fits.inodes == _entries(1000)
 
 
 def _folders_upload(count, depth=1):
@@ -1105,6 +1115,7 @@ def test_the_reserved_room_goes_back_however_the_upload_ends(
     assert len(asked) == 1 and asked[0][2] is not None
     assert _reservations(hosted_app) == {}
     assert hosted_uploads._own_tokens == set()
+    assert hosted_uploads._open_spool_files == 0
 
 
 def test_an_upload_refused_for_its_instance_reserves_nothing(
@@ -1148,25 +1159,26 @@ def test_every_hosted_route_that_reads_uploaded_files_reserves_room_for_them(app
     assert all(reading.values()), reading
 
 
-def _record_spool_files(monkeypatch) -> list:
+def _record_spools(monkeypatch) -> list:
+    """Every (folder, spool) a hosted request opens to spool its parts to."""
     opened = []
-    real_spool_file = hosted_uploads._spool_file
+    real_spool = hosted_uploads._UploadSpool
 
-    def _recording_spool_file(directory):
-        spooled = real_spool_file(directory)
-        opened.append((directory, spooled))
-        return spooled
+    def _recording_spool(directory):
+        spool = real_spool(directory)
+        opened.append((directory, spool))
+        return spool
 
-    monkeypatch.setattr(hosted_uploads, "_spool_file", _recording_spool_file)
+    monkeypatch.setattr(hosted_uploads, "_UploadSpool", _recording_spool)
     return opened
 
 
-def test_every_hosted_upload_part_spools_to_the_upload_volume(
+def test_every_part_of_a_hosted_upload_spools_to_one_file_on_the_upload_volume(
     hosted_app, volume, monkeypatch, tmp_path
 ):
     # Anything spooled to the system's temporary directory now fails the upload.
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-system-temp"))
-    opened = _record_spool_files(monkeypatch)
+    opened = _record_spools(monkeypatch)
     parts = [
         ("report/db.sqlite", b"sqlite"),
         ("report/config.json", b"{}"),
@@ -1177,19 +1189,285 @@ def test_every_hosted_upload_part_spools_to_the_upload_volume(
 
     assert _ok(response), response.get_data(as_text=True)
     spool = upload_spool_directory(hosted_app.config)
-    assert [directory for directory, _ in opened] == [spool] * len(parts)
-    assert all(spooled.closed for _, spooled in opened)
+    ((directory, spooled),) = opened
+    assert directory == spool
+    assert spooled.size == sum(len(body) for _, body in parts)
+    assert spooled.file.closed
+    assert hosted_uploads._open_spool_files == 0
     assert list(spool.iterdir()) == []
 
 
-def test_a_spooled_part_remakes_a_spool_folder_removed_meanwhile(tmp_path):
+def test_a_spool_file_remakes_a_spool_folder_removed_meanwhile(tmp_path):
     spool = tmp_path / "removed" / ".upload-spool"
 
-    with hosted_uploads._spool_file(spool) as spooled:
-        spooled.write(b"part")
+    hosted_uploads._UploadSpool(spool).close()
 
     assert spool.is_dir()
     assert list(spool.iterdir()) == []
+    assert hosted_uploads._open_spool_files == 0
+
+
+def test_each_part_reads_back_only_its_own_stretch_of_the_spool(tmp_path):
+    spool = hosted_uploads._UploadSpool(tmp_path)
+    try:
+        first = hosted_uploads._SpooledPart(spool, None)
+        first.write(b"first part")
+        first.seek(0)
+        # Read before the next part is written, which must still land after this one.
+        assert first.read(5) == b"first"
+        second = hosted_uploads._SpooledPart(spool, None)
+        second.write(b"second")
+        second.seek(0)
+        into = bytearray(3)
+
+        # Read in turns, so each read starts where the other left the shared file.
+        assert second.readinto(into) == 3 and into == b"sec"
+        assert first.read() == b" part"
+        assert first.read() == b""
+        assert second.read() == b"ond"
+        assert second.seek(-4, io.SEEK_END) == 2 and second.tell() == 2
+        assert second.read(100) == b"cond"
+        assert first.seek(3) == 3 and first.seek(2, io.SEEK_CUR) == 5
+        assert first.read() == b" part"
+        with pytest.raises(ValueError):
+            first.seek(-1)
+    finally:
+        spool.close()
+    assert hosted_uploads._open_spool_files == 0
+
+
+def test_a_spool_file_gives_its_slot_back_once_however_it_ends(tmp_path):
+    closed = hosted_uploads._UploadSpool(tmp_path)
+    dropped = hosted_uploads._UploadSpool(tmp_path)
+    assert hosted_uploads._open_spool_files == 2
+
+    closed.close()
+    closed.close()
+    file = dropped.file
+    del dropped
+    gc.collect()
+
+    assert hosted_uploads._open_spool_files == 0
+    assert file.closed
+
+
+def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_path):
+    spool = hosted_uploads._UploadSpool(tmp_path)
+    try:
+        first = hosted_uploads._SpooledPart(spool, None)
+        first.write(b"one")
+        hosted_uploads._SpooledPart(spool, None).write(b"two")
+
+        # The spool's descriptor reads every part, so no part may hand it out.
+        with pytest.raises(io.UnsupportedOperation):
+            first.fileno()
+        with pytest.raises(RuntimeError):
+            first.write(b"more")
+        first.close()
+        with pytest.raises(ValueError):
+            first.read()
+    finally:
+        spool.close()
+
+
+@pytest.mark.parametrize("scanned", [False, True], ids=["unscanned", "scanned"])
+def test_a_report_of_many_files_is_saved_byte_for_byte(hosted_app, volume, scanned):
+    if scanned:
+        hosted_app.config["MALWARE_SCANNER"] = "true"
+    # Sizes either side of Werkzeug's 64 KiB reads, an empty part, and a few hundred
+    # small ones, as a performance report with an `npe_viz` folder has.
+    sizes = [0, 1, 65_535, 65_536, 65_537, 200_000]
+    sizes += [97 * index for index in range(1, 295)]
+    sent = {
+        "perf/profile_log_device.csv": os.urandom(1000),
+        "perf/ops_perf_results_2026.csv": os.urandom(5000),
+    }
+    for index, size in enumerate(sizes):
+        sent[f"perf/npe_viz/_ID{index}.npeviz.zst"] = os.urandom(size)
+
+    response = _post(
+        hosted_app.test_client(), "performance", _multipart(list(sent.items()))
+    )
+
+    assert _ok(response), response.get_data(as_text=True)
+    (report,) = _saved(hosted_app, "performance")
+    for name, contents in sent.items():
+        assert (report / name.split("/", 1)[1]).read_bytes() == contents, name
+    assert hosted_uploads._open_spool_files == 0
+
+
+def _open_descriptors() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+@pytest.mark.skipif(
+    not os.path.isdir("/dev/fd"), reason="counts descriptors in /dev/fd"
+)
+def test_uploads_of_many_small_parts_at_once_hold_one_spool_file_each(
+    hosted_app, volume
+):
+    uploads, parts = 3, 300
+    closing = f"--{_BOUNDARY}--\r\n".encode()
+    server = make_server("127.0.0.1", 0, hosted_app, threaded=True)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    before = _open_descriptors()
+    stalled = []
+    try:
+        for index in range(uploads):
+            body = _multipart(
+                [("perf/profile_log_device.csv", b"x" * 512)]
+                + [(f"perf/npe_viz/_ID{part}.zst", b"x" * 512) for part in range(parts)]
+            )
+            connection = socket.create_connection(("127.0.0.1", server.server_port))
+            # Every part but the closing boundary: the request stays mid-body, with
+            # each part it has read still held.
+            connection.sendall(
+                (
+                    f"POST /api/local/upload/performance?instanceId=many{index} "
+                    "HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    f"Content-Type: multipart/form-data; boundary={_BOUNDARY}\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n"
+                ).encode()
+                + body[: -len(closing)]
+            )
+            stalled.append(connection)
+
+        # Each has read past its 100th part once its reservation covers 150.
+        held = _wait_for(
+            lambda: _reservations(hosted_app),
+            until=lambda held: len(held) == uploads
+            and all(inodes >= _entries(150) for _, inodes, *_ in held.values()),
+        )
+        assert len(held) == uploads, held
+        assert all(inodes >= _entries(150) for _, inodes, *_ in held.values()), held
+        added = _open_descriptors() - before
+
+        assert hosted_uploads._open_spool_files == uploads
+        # Each holds a socket at either end, as client and server share this process,
+        # its thread's database connection and one spool file, and may hold the
+        # reservations' lock for a moment: never one file per part, 100 and more here.
+        assert added <= 5 * uploads, added
+    finally:
+        for connection in stalled:
+            connection.close()
+        assert (
+            _wait_for(lambda: hosted_uploads._open_spool_files, until=lambda n: n == 0)
+            == 0
+        )
+        server.shutdown()
+        serving.join()
+        server.server_close()
+    assert (
+        _wait_for(lambda: _reservations(hosted_app), until=lambda held: not held) == {}
+    )
+
+
+def test_an_upload_past_the_workers_spool_budget_is_refused_until_one_closes(
+    hosted_app, volume, monkeypatch, caplog
+):
+    monkeypatch.setattr(hosted_uploads, "spool_file_budget", lambda: 2)
+    spool = upload_spool_directory(hosted_app.config)
+    # Two uploads in flight in this worker, each holding its spool file.
+    held = [hosted_uploads._UploadSpool(spool) for _ in range(2)]
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["performance"])
+    try:
+        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+            refused = [_post(client, "performance", body) for _ in range(2)]
+
+        assert all(_refused(response) for response in refused), refused
+        assert _saved(hosted_app, "performance") == []
+        assert _reservations(hosted_app) == {}
+        assert hosted_uploads._own_tokens == set()
+        assert hosted_uploads._open_spool_files == 2
+        warnings = [r for r in caplog.records if "spool files open" in r.message]
+        assert len(warnings) == 1
+
+        held.pop().close()
+        response = _post(client, "performance", body)
+
+        assert _ok(response), response.get_data(as_text=True)
+        assert hosted_uploads._open_spool_files == 1
+    finally:
+        for spooled in held:
+            spooled.close()
+    assert hosted_uploads._open_spool_files == 0
+
+
+def _open_file_limits(soft_limit):
+    """A stand-in for `resource` whose open-file limit is `soft_limit`."""
+
+    def _getrlimit(which):
+        assert which == "nofile"
+        return soft_limit, 1 << 40
+
+    return SimpleNamespace(
+        RLIMIT_NOFILE="nofile", RLIM_INFINITY=-1, getrlimit=_getrlimit
+    )
+
+
+@pytest.mark.parametrize(
+    "soft_limit, budget",
+    [(1024, 256), (65_536, 16_384), (3, 1), (-1, None)],
+    ids=["1024", "65536", "tiny", "unlimited"],
+)
+def test_a_worker_spools_at_most_a_quarter_of_its_open_file_limit(
+    monkeypatch, soft_limit, budget
+):
+    # Literals: a quarter of the limit for uploads, the rest for everything else.
+    monkeypatch.setattr(hosted_uploads, "resource", _open_file_limits(soft_limit))
+
+    assert hosted_uploads.spool_file_budget() == budget
+
+
+def test_a_worker_without_open_file_limits_spools_without_a_budget(monkeypatch):
+    monkeypatch.setattr(hosted_uploads, "resource", None)
+
+    assert hosted_uploads.spool_file_budget() is None
+
+
+def test_an_upload_whose_spool_file_cannot_be_made_is_refused(
+    hosted_app, volume, monkeypatch
+):
+    def _no_room(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _no_room)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, "profiler") == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._open_spool_files == 0
+
+
+def test_an_upload_holds_far_less_memory_than_its_parts(hosted_app):
+    parts = [("report/db.sqlite", b"sqlite")]
+    parts += [(f"report/part-{index}.bin", b"x" * 32 * 1024) for index in range(200)]
+    body = _multipart(parts)
+
+    with hosted_app.test_request_context(
+        "/api/local/upload/profiler",
+        method="POST",
+        input_stream=io.BytesIO(body),
+        content_length=len(body),
+        content_type=f"multipart/form-data; boundary={_BOUNDARY}",
+    ):
+        tracemalloc.start()
+        try:
+            files = request.files.getlist("files")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(files) == len(parts)
+        assert files[-1].read() == parts[-1][1]
+
+    # Werkzeug's buffers and a record per part: nothing that grows with the bytes sent.
+    assert peak < len(body) // 8, (peak, len(body))
 
 
 def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(
@@ -1254,7 +1532,7 @@ def test_a_local_upload_reserves_nothing_and_spools_as_werkzeug_does(
 ):
     app.config["SERVER_MODE"] = False
     volume(0, free_inodes=0)
-    opened = _record_spool_files(monkeypatch)
+    opened = _record_spools(monkeypatch)
 
     response = _post(app.test_client(), "profiler", _multipart(_UPLOADS["profiler"]))
 
