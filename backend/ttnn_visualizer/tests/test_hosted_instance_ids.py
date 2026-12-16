@@ -9,6 +9,8 @@ never have made is refused before anything is stored. Local installs take any ID
 """
 
 import logging
+import random
+import re
 import uuid
 from http import HTTPStatus
 from io import BytesIO
@@ -120,19 +122,39 @@ def test_a_hosted_instance_id_may_be_up_to_64_characters():
 @pytest.mark.parametrize(
     "instance_id",
     [
-        # The SPA joins four `Math.random().toString(36).substring(2, 15)`: up to 52
-        # base-36 digits.
+        "f" * 48,
         "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef",
         "z" * 52,
         "k3j",
-        create_random_instance_id(),
-        str(uuid.uuid4()),
         "pytest_instance-1",
         "A" * 64,
     ],
 )
 def test_every_id_the_app_makes_is_accepted(instance_id):
     assert is_valid_hosted_instance_id(instance_id)
+
+
+def test_every_freshly_made_id_is_accepted():
+    assert is_valid_hosted_instance_id(create_random_instance_id())
+    assert is_valid_hosted_instance_id(str(uuid.uuid4()))
+
+
+def test_a_server_made_id_is_45_lowercase_letters_and_digits():
+    assert re.fullmatch(r"[a-z0-9]{45}", create_random_instance_id())
+
+
+def test_a_server_made_id_does_not_repeat_when_random_is_reseeded():
+    # Reseeding `random` alike repeats what it draws; `secrets` cannot be seeded.
+    state = random.getstate()
+    try:
+        random.seed(0)
+        first = create_random_instance_id()
+        random.seed(0)
+        second = create_random_instance_id()
+    finally:
+        random.setstate(state)
+
+    assert first != second
 
 
 @pytest.mark.parametrize("instance_id", ["", *_MALFORMED_IDS.values()])

@@ -38,7 +38,6 @@ from ttnn_visualizer.agent.failures import (
     report_dram_fallbacks,
     report_l1_peak,
 )
-from ttnn_visualizer.agent.handles import read_only_connection
 from ttnn_visualizer.agent.l1_peak import ReplayDeadlineError, ReplayTooCostlyError
 from ttnn_visualizer.agent.operations import RankScope, rank_scope, scoped
 from ttnn_visualizer.csv_queries import (
@@ -84,6 +83,7 @@ from ttnn_visualizer.exceptions import (
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
+    UploadHoldsUnfinishedWrite,
     error_response,
     response_bad_request,
     response_forbidden,
@@ -175,6 +175,7 @@ from ttnn_visualizer.perf_report_response import (
     report_response,
 )
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
@@ -1615,6 +1616,17 @@ _NPE_UPLOADS = _UploadKind(
 _UPLOAD_KINDS = (_PROFILER_UPLOADS, _PERFORMANCE_UPLOADS, _NPE_UPLOADS)
 
 
+def _refused_upload_response(error: DataFormatError):
+    """The 422 for an upload `save_uploaded_files` refused.
+
+    Most refusals quote a file name the client sent, so the body stays generic. A
+    message this app fixed is returned, as it tells the user what to do.
+    """
+    if isinstance(error, UploadHoldsUnfinishedWrite):
+        return response_unprocessable_entity(str(error))
+    return response_unprocessable_entity()
+
+
 def _upload_directory(uploads: _UploadKind) -> Path:
     """Where uploads of this kind are saved, and where their recorded names resolve.
 
@@ -2448,8 +2460,8 @@ def create_profiler_files():
 
     try:
         paths = save_uploaded_files(files, profiler_directory, parent_folder_name)
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
     report_dir = _created_report_root(paths, profiler_directory)
     # Only the database at the top of the report folder counts. With an explicit
@@ -2528,8 +2540,8 @@ def create_performance_files():
             target_directory,
             parent_folder_name,
         )
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
     # Take the report root from the destination we chose, not from anything in
     # the payload. Two things make a payload scan wrong here:
@@ -2590,8 +2602,8 @@ def create_npe_files():
 
     try:
         paths = save_uploaded_files(files, target_directory)
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
     max_trace_bytes = _hosted_npe_trace_cap()
     if max_trace_bytes is not None:

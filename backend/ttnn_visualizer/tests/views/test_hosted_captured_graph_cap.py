@@ -23,9 +23,9 @@ from typing import Dict, List, Tuple
 import pytest
 from ttnn_visualizer import queries, views
 from ttnn_visualizer.agent import bounds
-from ttnn_visualizer.agent.handles import read_only_connection
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.test_agent_failures import _OUT_OF_MEMORY
 from ttnn_visualizer.tests.views.test_operation_summaries import _FULLY_RANKED_SCHEMA

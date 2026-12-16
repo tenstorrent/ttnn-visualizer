@@ -178,7 +178,7 @@ def raise_for_ssh_subprocess_error(
 
 class SSHClient:
     """
-    Centralized SSH client that handles all SSH/SFTP operations with consistent
+    Centralized SSH client that handles SSH and scp operations with consistent
     error handling and logging.
     """
 
@@ -190,7 +190,6 @@ class SSHClient:
             identity,
         )
         self._base_ssh_cmd = self._build_base_ssh_cmd()
-        self._base_sftp_cmd = self._build_base_sftp_cmd()
 
     def _build_base_ssh_cmd(self) -> List[str]:
         """Build the base SSH command with common options. Never prompts for password."""
@@ -204,21 +203,6 @@ class SSHClient:
             cmd.extend(["-o", "IdentitiesOnly=yes", "-i", identity])
         if self.connection.port != 22:
             cmd.extend(["-p", str(self.connection.port)])
-        cmd.append(f"{self.connection.username}@{self.connection.host}")
-        return cmd
-
-    def _build_base_sftp_cmd(self) -> List[str]:
-        """Build the base SFTP command with common options. Never prompts for password."""
-        cmd = ["sftp"]
-        identity = (getattr(self.connection, "identityFile", None) or "").strip()
-        if identity:
-            cmd.extend(["-F", os.devnull])
-        cmd.extend(["-o", "BatchMode=yes", "-o", "PasswordAuthentication=no"])
-        if identity:
-            cmd.extend(["-o", "IdentitiesOnly=yes", "-i", identity])
-        if self.connection.port != 22:
-            cmd.extend(["-P", str(self.connection.port)])
-        cmd.extend(["-b", "-"])  # Read commands from stdin
         cmd.append(f"{self.connection.username}@{self.connection.host}")
         return cmd
 
@@ -402,58 +386,6 @@ class SSHClient:
                 http_status_code=HTTPStatus.BAD_GATEWAY,
                 detail=str(e),
             )
-
-    def download_file(
-        self,
-        remote_path: Union[str, Path],
-        local_path: Union[str, Path],
-        timeout: int = 300,
-    ):
-        """
-        Download a file using SFTP.
-
-        :param remote_path: Remote file path
-        :param local_path: Local destination path
-        :param timeout: Timeout in seconds
-        :raises: AuthenticationException, NoValidConnectionsError, SSHException
-        """
-        remote_path = Path(remote_path)
-        local_path = Path(local_path)
-
-        # Ensure local directory exists
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # SFTP commands to execute
-        # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
-        sftp_commands = (
-            f"get {remote_arg(remote_path)} {remote_arg(local_path)}\n" "quit\n"
-        )
-
-        logger.debug(f"Downloading: {remote_path} -> {local_path}")
-
-        try:
-            result = subprocess.run(
-                self._base_sftp_cmd,
-                input=sftp_commands,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=timeout,
-            )
-            logger.debug(f"Downloaded successfully: {remote_path} -> {local_path}")
-        except subprocess.CalledProcessError as e:
-            if e.returncode == 255:  # SSH protocol errors
-                self._handle_subprocess_error(e)
-            else:
-                logger.error(
-                    f"SFTP error for {self.connection.username}@{self.connection.host} downloading {remote_path}: {e.stderr}"
-                )
-                raise SSHException(f"Failed to download {remote_path}")
-        except subprocess.TimeoutExpired:
-            logger.error(
-                f"SFTP timeout for {self.connection.username}@{self.connection.host} downloading file: {remote_path}"
-            )
-            raise SSHException(f"Timeout downloading {remote_path}")
 
     def upload_file(
         self,
