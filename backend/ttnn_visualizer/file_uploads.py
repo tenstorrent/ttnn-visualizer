@@ -257,7 +257,7 @@ def save_uploaded_files(
                     saved_paths.append(dest_path)
             finally:
                 # Those already moved are gone; the rest would otherwise stay in the
-                # system temp directory for good.
+                # spool until this worker has gone, or locally in the temp dir for good.
                 for temp_path in temp_paths:
                     Path(temp_path).unlink(missing_ok=True)
         else:
