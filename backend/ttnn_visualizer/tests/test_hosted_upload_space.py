@@ -971,12 +971,17 @@ def test_workers_reserving_at_once_never_take_more_room_than_there_is(tmp_path):
         )
         for _ in range(4)
     ]
-    start.touch()
     granted = []
-    for worker in workers:
-        output, _ = worker.communicate(timeout=120)
-        assert worker.returncode == 0
-        granted.append(int(output))
+    try:
+        start.touch()
+        for worker in workers:
+            output, _ = worker.communicate(timeout=120)
+            assert worker.returncode == 0
+            granted.append(int(output))
+    finally:
+        for worker in workers:
+            worker.kill()
+            worker.wait()
 
     assert sum(granted) == 100
     assert len(orjson.loads(path.read_bytes())) == 100
@@ -1179,6 +1184,7 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
     finally:
         server.shutdown()
         serving.join()
+        server.server_close()
 
 
 def test_an_undeclared_size_reserves_the_request_cap():
@@ -1772,8 +1778,8 @@ def test_a_hosted_text_field_is_held_to_128_kib():
 @pytest.mark.parametrize(
     "parts",
     [
-        [("report/db.sqlite", os.urandom(5 << 20))],
-        [("report/db.sqlite", b"sqlite")]
+        lambda: [("report/db.sqlite", os.urandom(5 << 20))],
+        lambda: [("report/db.sqlite", b"sqlite")]
         + [(f"report/part-{index}.txt", b"x" * 100) for index in range(900)],
     ],
     ids=["one part of several reads", "many parts over several reads"],
@@ -1781,7 +1787,8 @@ def test_a_hosted_text_field_is_held_to_128_kib():
 def test_a_hosted_upload_over_several_of_werkzeugs_reads_is_saved(
     hosted_app, volume, parts
 ):
-    body = _multipart(parts)
+    # Built when the test runs, not when the module is collected.
+    body = _multipart(parts())
     assert len(body) > 2 * 64 * 1024
 
     response = _post(hosted_app.test_client(), "profiler", body)
