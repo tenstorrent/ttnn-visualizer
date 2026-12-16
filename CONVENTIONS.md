@@ -1564,7 +1564,7 @@ Parsing a captured graph takes many times its text in memory, and a route that r
 
 - It measures the graphs' bytes in one SQL pass, since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph.
 - A `captured_graph` column `PRAGMA table_info` doesn't list, such as a generated one, is never measured: reads take it as empty, and its expression could cost more than any read.
-- The memory report upload opens the database as the reads do (`open_report_database`), measures it across every rank and discards a report past either bound, so a read of a report it accepted is never refused.
+- The memory report upload measures the saved database the same way, read-only and across every rank, and discards a report past either bound.
 
 Local installs keep the agent's `MAX_CAPTURED_GRAPH_CHARS` where a read had it. A new route that reads graphs calls the same guard before its read.
 

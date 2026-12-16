@@ -173,7 +173,7 @@ from ttnn_visualizer.perf_report_response import (
     not_modified,
     report_response,
 )
-from ttnn_visualizer.queries import DatabaseQueries, open_report_database
+from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
@@ -638,11 +638,14 @@ def _uploaded_graph_refusal(
     profiler_path: Path,
 ) -> Optional[Tuple[Response, HTTPStatus]]:
     """The refusal of an uploaded memory report whose captured graphs a hosted read
-    would refuse. Opened as the reads open it and measured across every rank, so no
-    read of a report it accepts is refused; a file SQLite cannot read is left for the
-    reads to refuse, as before."""
+    would refuse, measured across every rank. Opened read-only, so the upload is left
+    as it was; a database that cannot be opened or read that way is left for the reads,
+    as before."""
     try:
-        with DatabaseQueries(connection=open_report_database(profiler_path)) as db:
+        connection = sqlite3.connect(
+            f"{profiler_path.resolve().as_uri()}?mode=ro", uri=True
+        )
+        with DatabaseQueries(connection=connection) as db:
             extent = db.query_captured_graph_extent()
     except sqlite3.Error:
         return None

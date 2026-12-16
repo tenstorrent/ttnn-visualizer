@@ -100,12 +100,6 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
     return _fallback_sql_literal_for_annotation(field.type)
 
 
-def open_report_database(path: Union[str, Path]) -> sqlite3.Connection:
-    """A memory report's database, opened as every read opens it: read-write, so a hot
-    journal is rolled back and a WAL is read, and the WAL's files go once it closes."""
-    return sqlite3.connect(path, isolation_level=None, timeout=30)
-
-
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
 
@@ -120,7 +114,9 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = open_report_database(instance.profiler_path)
+            self.connection = sqlite3.connect(
+                instance.profiler_path, isolation_level=None, timeout=30
+            )
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """

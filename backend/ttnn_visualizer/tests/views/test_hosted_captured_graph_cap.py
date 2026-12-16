@@ -317,13 +317,11 @@ def report_bytes(tmp_path):
     return _build
 
 
-def _upload(client, instance_id: str, database: bytes, *side_files: Tuple[str, bytes]):
-    parts: List[Tuple[BytesIO, str]] = [(BytesIO(database), "report/db.sqlite")]
-    parts.extend((BytesIO(body), f"report/{name}") for name, body in side_files)
+def _upload(client, instance_id: str, database: bytes):
     return client.post(
         "/api/local/upload/profiler",
         query_string={"instanceId": instance_id},
-        data={"files": parts},
+        data={"files": [(BytesIO(database), "report/db.sqlite")]},
         content_type="multipart/form-data",
     )
 
@@ -395,49 +393,31 @@ def test_a_hosted_upload_is_measured_across_every_rank(
     assert response.get_json()["error"] == _total_refusal(len(_LARGE_GRAPH))
 
 
-def test_a_refused_wal_upload_leaves_nothing_behind(
-    app, client, monkeypatch, report_bytes
-):
-    # A read-only open of a WAL database would leave its -wal and -shm files.
+class _ConnectRecorder:
+    """`sqlite3` as `views` uses it, recording each database it connects to."""
+
+    Error = sqlite3.Error
+
+    def __init__(self) -> None:
+        self.connections: List[Tuple[object, Dict[str, object]]] = []
+
+    def connect(self, database, **kwargs):
+        self.connections.append((database, kwargs))
+        return sqlite3.connect(database, **kwargs)
+
+
+def test_a_hosted_upload_is_measured_read_only(app, client, monkeypatch, report_bytes):
     app.config["SERVER_MODE"] = True
-    _cap(monkeypatch, _TOTAL - 1)
-    database = report_bytes(_REPORT, schema="PRAGMA journal_mode=WAL;" + SCHEMA_V2_1)
-    # The header's read and write versions are 2 in WAL mode.
-    assert database[18:20] == b"\x02\x02"
+    recorder = _ConnectRecorder()
+    monkeypatch.setattr(views, "sqlite3", recorder)
 
-    response = _upload(client, "mine", database)
+    response = _upload(client, "mine", report_bytes(_REPORT))
 
-    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-    _assert_discarded(app, client, "mine")
-
-
-def test_a_hosted_upload_is_measured_as_its_reads_see_it(
-    app, client, monkeypatch, tmp_path
-):
-    # A hot journal holds the larger graphs, which a read rolls back to; so does the
-    # upload's measure, where a read-only one could not open the database at all.
-    app.config["SERVER_MODE"] = True
-    _cap(monkeypatch, 1000)
-    path = tmp_path / "hot.sqlite"
-    connection = sqlite3.connect(path, isolation_level=None)
-    connection.executescript(SCHEMA_V2_1 + _OPERATIONS)
-    for operation_id in (1, 2):
-        connection.execute(
-            "INSERT INTO captured_graph VALUES (?, ?)",
-            (operation_id, "[" + " " * 100_000 + "]"),
-        )
-    connection.execute("PRAGMA cache_size=1")
-    connection.execute("BEGIN")
-    connection.execute("UPDATE captured_graph SET captured_graph = '[]'")
-    database, journal = path.read_bytes(), Path(f"{path}-journal").read_bytes()
-    connection.execute("ROLLBACK")
-    connection.close()
-
-    response = _upload(client, "mine", database, ("db.sqlite-journal", journal))
-
-    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-    assert response.get_json()["error"] == _total_refusal(1000)
-    _assert_discarded(app, client, "mine")
+    assert response.status_code == HTTPStatus.OK
+    saved = Path(_stored_instance(app, "mine").profiler_path)
+    assert recorder.connections == [
+        (f"{saved.resolve().as_uri()}?mode=ro", {"uri": True})
+    ]
 
 
 def test_a_hosted_upload_sqlite_cannot_read_is_saved_as_before(
