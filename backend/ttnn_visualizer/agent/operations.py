@@ -53,7 +53,6 @@ from ttnn_visualizer.agent.handles import (
     PROFILER_DB_FILE,
     CacheVariant,
     ReportRegistry,
-    read_only_connection,
 )
 from ttnn_visualizer.models import (
     Buffer,
@@ -65,6 +64,7 @@ from ttnn_visualizer.models import (
     tensor_buffer_type,
 )
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.utils import parse_memory_config
 
 # Every allocation figure derived from `buffers` is in these units, and the
@@ -101,7 +101,7 @@ def profiler_db(instance: Instance) -> Iterator[DatabaseQueries]:
     """Open the report's database read-only, by path rather than by field.
 
     `LocalQueryRunner` treats `Instance.profiler_path` as the SQLite *file*
-    (`queries.py:104`), while a handle holds the *directory* the caller named --
+    (`LocalQueryRunner.__init__`), while a handle holds the *directory* the caller named --
     the two layers mean different things by the same field. `DatabaseQueries`
     accepts a connection, so this opens one and each layer keeps its own meaning.
 

@@ -67,6 +67,36 @@ with a larger timeout value than the default. For example:
 python -m tracy -r -v -m pytest --timeout 900 /path/to/demo.py
 ```
 
+(report-left-mid-write)=
+## A report was left part-way through a write
+
+The visualizer opens a report's database read-only, so it cannot finish a write that
+the run producing the report left unfinished. When a `-journal` file sits beside the
+database, a memory report answers "The memory report's database cannot be read as it
+is" and an upload of the folder is refused.
+
+- If the run is still going, wait for it to finish, then copy, sync or upload the
+  report again.
+- If the run was interrupted, run it again.
+
+A report from an interrupted run can also be made readable where it is, up to its last
+completed write.
+
+**Only for a report from your own run, on the machine that ran it.** The command below
+opens the database read-write, and SQLite then acts on whatever journal sits beside
+it, which can delete other files. Never run it on a report someone sent you, a folder
+synced from a shared host, or one you cannot account for.
+
+In the report's folder on that machine:
+
+```shell
+python3 -c "import sqlite3; sqlite3.connect('file:db.sqlite?mode=rw', uri=True).execute('PRAGMA integrity_check')"
+```
+
+If the database beside the journal has another name, put that name in place of
+`db.sqlite`: the command stops with "unable to open database file" when it does not
+find the file. Then copy, sync or upload the report again.
+
 (cluster-descriptor-missing)=
 ## Missing cluster descriptor 
 

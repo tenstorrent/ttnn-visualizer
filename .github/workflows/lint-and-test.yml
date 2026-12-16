@@ -98,6 +98,15 @@ jobs:
 
       - wait-all:
 
+      - name: Install the sftp server the batch tests run against
+        # test_remote_command.py asks the real sftp, over a pipe to a local
+        # sftp-server, and fails rather than skips when CI has neither.
+        run: |
+          if ! command -v sftp > /dev/null || [ ! -x /usr/lib/openssh/sftp-server ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openssh-client openssh-sftp-server
+          fi
+
       - name: Run Backend Tests
         # No path argument: `testpaths` in pyproject.toml owns the suite list, so
         # a new test directory is picked up without editing CI.

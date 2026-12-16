@@ -67,39 +67,33 @@ def _mlir_connection(**overrides) -> MlirServerConnection:
     return MlirServerConnection(**fields)
 
 
-def test_base_commands_honour_ssh_config_without_an_identity_file():
-    client = SSHClient(_connection())
+def test_the_base_command_honours_ssh_config_without_an_identity_file():
+    cmd = SSHClient(_connection())._base_ssh_cmd
 
-    for cmd in (client._base_ssh_cmd, client._base_sftp_cmd):
-        assert "-F" not in cmd
-        assert os.devnull not in cmd
-        assert "IdentitiesOnly=yes" not in cmd
-        assert "-i" not in cmd
-        assert "BatchMode=yes" in cmd
-        assert "alice@work-gpu" in cmd
-
-
-def test_base_commands_isolate_the_run_when_an_identity_file_is_set():
-    client = SSHClient(_connection(identityFile="/tmp/id_ed25519"))
-
-    for cmd in (client._base_ssh_cmd, client._base_sftp_cmd):
-        assert cmd[cmd.index("-F") + 1] == os.devnull
-        assert "IdentitiesOnly=yes" in cmd
-        assert cmd[cmd.index("-i") + 1] == "/tmp/id_ed25519"
+    assert "-F" not in cmd
+    assert os.devnull not in cmd
+    assert "IdentitiesOnly=yes" not in cmd
+    assert "-i" not in cmd
+    assert "BatchMode=yes" in cmd
+    assert "alice@work-gpu" in cmd
 
 
-def test_base_commands_omit_the_port_flag_for_the_default_port():
-    client = SSHClient(_connection(port=22))
+def test_the_base_command_isolates_the_run_when_an_identity_file_is_set():
+    cmd = SSHClient(_connection(identityFile="/tmp/id_ed25519"))._base_ssh_cmd
 
-    assert "-p" not in client._base_ssh_cmd
-    assert "-P" not in client._base_sftp_cmd
+    assert cmd[cmd.index("-F") + 1] == os.devnull
+    assert "IdentitiesOnly=yes" in cmd
+    assert cmd[cmd.index("-i") + 1] == "/tmp/id_ed25519"
 
 
-def test_base_commands_pass_a_non_default_port():
-    client = SSHClient(_connection(port=2222))
+def test_the_base_command_omits_the_port_flag_for_the_default_port():
+    assert "-p" not in SSHClient(_connection(port=22))._base_ssh_cmd
 
-    assert client._base_ssh_cmd[client._base_ssh_cmd.index("-p") + 1] == "2222"
-    assert client._base_sftp_cmd[client._base_sftp_cmd.index("-P") + 1] == "2222"
+
+def test_the_base_command_passes_a_non_default_port():
+    cmd = SSHClient(_connection(port=2222))._base_ssh_cmd
+
+    assert cmd[cmd.index("-p") + 1] == "2222"
 
 
 # The target lands in option position in every one of these argvs, so a username or
