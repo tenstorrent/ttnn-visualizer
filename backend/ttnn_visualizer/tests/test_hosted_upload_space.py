@@ -67,6 +67,9 @@ _GONE_PID = 2**30 + 7
 
 _BOUNDARY = "hosted-upload-space-test"
 
+# As shipped: `_fresh_worker_state` makes every test's copy report `_GONE_PID` gone.
+_is_running = hosted_uploads._is_running
+
 _UPLOADS = {
     "profiler": [("report/db.sqlite", b"sqlite")],
     "performance": [
@@ -462,10 +465,17 @@ def test_uploads_in_flight_elsewhere_count_against_the_room(
         lambda: _GONE_PID,
         # Signalling pid 0 would reach this whole process group and find it running.
         lambda: 0,
+        # And -1 every process this one may signal.
+        lambda: -1,
         # This process holds no such request: it was never given back.
         os.getpid,
     ],
-    ids=["its worker has gone", "it names no worker", "its request has ended"],
+    ids=[
+        "its worker has gone",
+        "it names no worker",
+        "it names every process",
+        "its request has ended",
+    ],
 )
 def test_a_reservation_whose_request_has_ended_stops_counting(hosted_app, volume, pid):
     _hold(
@@ -479,6 +489,22 @@ def test_a_reservation_whose_request_has_ended_stops_counting(hosted_app, volume
 
     assert _ok(response), response.get_data(as_text=True)
     assert _reservations(hosted_app) == {}
+
+
+@pytest.mark.parametrize(
+    "error, running",
+    [(PermissionError, True), (ProcessLookupError, False)],
+    ids=["another user's process", "no such process"],
+)
+def test_a_worker_counts_as_running_unless_it_is_known_to_be_gone(
+    monkeypatch, error, running
+):
+    def _kill(pid, signal):
+        raise error()
+
+    monkeypatch.setattr(hosted_uploads.os, "kill", _kill)
+
+    assert _is_running(12_345) is running
 
 
 def test_a_refusal_drops_ended_reservations_and_keeps_running_ones(
@@ -1046,20 +1072,55 @@ def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
     ]
 
 
+@pytest.mark.parametrize("kind", sorted(_UPLOADS))
 def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothing(
-    hosted_app, volume, monkeypatch
+    hosted_app, volume, monkeypatch, kind
 ):
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
     volume(_PLENTY)
     volume.then(_FLOOR)
-    body = _multipart([("report/db.sqlite", b"x" * (300 * 1024))])
+    filename = _UPLOADS[kind][0][0]
+    body = _multipart([(filename, b"x" * (300 * 1024))])
+
+    response = _post(hosted_app.test_client(), kind, body)
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, kind) == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+
+
+def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_again(
+    hosted_app, volume, monkeypatch
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    real_grow, real_has_room = hosted_uploads.grow, hosted_uploads._has_room
+    totals, checked = [], []
+
+    def _grow_after_removal(path, token, total, measure, floor):
+        if not totals:
+            path.unlink()
+        totals.append(total)
+        return real_grow(path, token, total, measure, floor)
+
+    def _recording_has_room(measure, need, reservations, floor):
+        checked.append(need)
+        return real_has_room(measure, need, reservations, floor)
+
+    monkeypatch.setattr(hosted_uploads, "grow", _grow_after_removal)
+    monkeypatch.setattr(hosted_uploads, "_has_room", _recording_has_room)
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
-    assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
+    # The first check is before reading. The first step finds nothing held and charges
+    # its whole total; the next, with its own entry back, charges only what it adds.
+    assert _ok(response), response.get_data(as_text=True)
+    assert len(totals) >= 2
+    assert checked[1] == totals[0]
+    assert checked[2].bytes == totals[1].bytes - totals[0].bytes
     assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
 
 
 def test_an_upload_whose_parts_outrun_its_room_is_refused(
@@ -1490,6 +1551,36 @@ def test_refusals_are_logged_at_most_once_a_minute(hosted_app, volume, caplog):
     assert len(refusals) == 1
 
 
+def test_refusal_logs_and_sweeps_start_again_after_a_minute(
+    hosted_app, volume, monkeypatch, caplog
+):
+    clock = [1000.0]
+    monkeypatch.setattr(
+        hosted_uploads,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
+    )
+    volume(0)
+    spool = upload_spool_directory(hosted_app.config)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    def _upload_after(seconds):
+        clock[0] += seconds
+        abandoned = spool / f"scan-{_GONE_PID}-abandoned"
+        abandoned.parent.mkdir(parents=True, exist_ok=True)
+        abandoned.write_bytes(b"x")
+        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+            caplog.clear()
+            assert _refused(_post(client, "profiler", body))
+        logged = any("Refusing hosted uploads" in r.message for r in caplog.records)
+        return logged, not abandoned.exists()
+
+    assert _upload_after(0) == (True, True)
+    assert _upload_after(59) == (False, False)
+    assert _upload_after(2) == (True, True)
+
+
 def _damaged_reservations(app, volume, monkeypatch):
     path = reservations_path(app.config)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1629,7 +1720,7 @@ def test_a_scanned_part_is_saved_by_rename_so_it_adds_no_copy(
 
 
 def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
-    hosted_app, volume, other_worker
+    hosted_app, volume, other_worker, caplog
 ):
     spool = upload_spool_directory(hosted_app.config)
     spool.mkdir(parents=True)
@@ -1637,20 +1728,26 @@ def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
     running = spool / f"scan-{other_worker}-running"
     unknown = spool / "unknown"
     unnumbered = spool / "scan-x-unnumbered"
+    folder = spool / f"scan-{_GONE_PID}-folder"
+    folder.mkdir()
     hours_ago = time.time() - 2 * 60 * 60
     for path in (abandoned, running, unknown, unnumbered):
         path.write_bytes(b"x")
         os.utime(path, (hours_ago, hours_ago))
 
-    response = _post(
-        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
-    )
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        response = _post(
+            hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+        )
 
+    # The folder is passed over, not tried and failed on, which would end the sweep.
+    assert "Could not sweep" not in caplog.text
     assert _ok(response), response.get_data(as_text=True)
     assert not abandoned.exists()
     assert running.exists()
     assert unknown.exists()
     assert unnumbered.exists()
+    assert folder.is_dir()
 
 
 def test_the_spool_is_swept_at_most_once_a_minute_in_each_worker(hosted_app, volume):
