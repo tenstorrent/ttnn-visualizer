@@ -4,7 +4,14 @@
 
 import { isExtendedDeviceOperation } from '../../functions/filterOperations';
 import { toReadableShape } from '../../functions/formatting';
-import { type DeviceOperationNode, type Node, NodeType, type OperationDescription } from '../../model/APIData';
+import { processInputsOutputs } from '../../functions/processMemoryAllocations';
+import {
+    type DeviceOperationNode,
+    type Node,
+    NodeType,
+    type OperationDescription,
+    type OperationDetailsData,
+} from '../../model/APIData';
 import type { OpGraphDeviceSubgraph } from './opGraphTypes';
 
 // Namespaced because operation ids and device-frame ids are both bare numbers in
@@ -38,9 +45,15 @@ const formatFrameLabel = (frame: DeviceOperationNode): string => `${frame.params
  *
  * Both the badge count and the subgraph go through here: a count that disagrees
  * with what expanding produces is worse than either number alone. #1195
+ *
+ * A frame without a string name is not drawn: the capture writes one for every
+ * start, and `graph_device_operation_count`, which the graph's badges read, skips
+ * one alike. #2460
  */
-const isDisplayedFrame = (frame: DeviceOperationNode): boolean =>
-    frame.params.name !== '' && isExtendedDeviceOperation(frame.params.name);
+const isDisplayedFrame = (frame: DeviceOperationNode): boolean => {
+    const name: unknown = frame.params?.name;
+    return typeof name === 'string' && name !== '' && isExtendedDeviceOperation(name);
+};
 
 const tensorRecordOf = (node: Node): { tensorId: number; shape: string | undefined } | null => {
     if (node.node_type !== NodeType.tensor) {
@@ -67,12 +80,12 @@ const tensorIdsOf = (nodes: Node[] | undefined): number[] => {
 };
 
 /**
- * How many device operations the graph would draw for this operation. Cheap
- * enough to run for every operation on report load — it is a name test over the
- * frames `processedConnections` has already resolved — unlike the subgraph itself,
- * which waits for expansion.
+ * How many device operations the graph would draw for this operation: what the subgraph
+ * an expansion builds holds. The graph's badges read the server's count instead,
+ * `graph_device_operation_count` in the operation summaries, which mirrors this and is
+ * held to it by `operationSummariesParity`, so no graph is downloaded to draw them. #2460
  */
-export function countDeviceOperations(operation: OperationDescription): number {
+export function countDeviceOperations(operation: Pick<OperationDescription, 'processedConnections'>): number {
     if (!Array.isArray(operation.processedConnections)) {
         return 0;
     }
@@ -250,7 +263,9 @@ function withoutShortcutEdges(edges: CompressedEdge[]): CompressedEdge[] {
  * Returns `null` when nothing would be drawn, so the caller can leave the
  * operation collapsed rather than expanding it into an empty box.
  */
-export function buildDeviceOperationSubgraph(operation: OperationDescription): OpGraphDeviceSubgraph | null {
+export function buildDeviceOperationSubgraph(
+    operation: Pick<OperationDescription, 'id' | 'processedConnections'>,
+): OpGraphDeviceSubgraph | null {
     const frames = operation.processedConnections;
     if (!Array.isArray(frames) || frames.length === 0) {
         return null;
@@ -320,3 +335,16 @@ export function buildDeviceOperationSubgraph(operation: OperationDescription): O
         }),
     };
 }
+
+/**
+ * The subgraph an expanded operation draws once its detail arrives: the one step from a
+ * fetched `GET /api/operations/<id>` to frames, shared by the graph and the test fixtures
+ * that stand in for what it assembles. #2460
+ */
+export const buildDeviceOperationSubgraphFromDetail = (
+    detail: Pick<OperationDetailsData, 'id' | 'device_operations'>,
+): OpGraphDeviceSubgraph | null =>
+    buildDeviceOperationSubgraph({
+        id: detail.id,
+        processedConnections: processInputsOutputs(detail.device_operations),
+    });

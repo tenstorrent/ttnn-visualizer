@@ -3,7 +3,9 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
+import { countDeviceOperations } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import { getDeviceOperationNames, getLinkableDeviceOperations } from '../src/functions/linkableDeviceOperations';
+import { processInputsOutputs } from '../src/functions/processMemoryAllocations';
 import { getCallSiteFrame } from '../src/functions/stackTraceSource';
 import { Node } from '../src/model/APIData';
 import { indexedCases } from './helpers/parityGolden';
@@ -23,6 +25,7 @@ interface GraphCase {
     graph: unknown[];
     linkable_device_operations: { starts: LinkableAnswer[]; ends: LinkableAnswer[] };
     device_operation_names: string[];
+    graph_device_operation_count: number;
 }
 
 interface TraceCase {
@@ -48,6 +51,15 @@ describe('operation summaries', () => {
         'graph %i: the device operation names match the server',
         (_, { graph, device_operation_names: expected }) => {
             expect(getDeviceOperationNames(graph as Node[])).toEqual(expected);
+        },
+    );
+
+    it.each(indexedCases(golden.graphs as GraphCase[]))(
+        'graph %i: the drawn device operation count matches the server',
+        (_, { graph, graph_device_operation_count: expected }) => {
+            const processedConnections = processInputsOutputs(graph as Node[]);
+
+            expect(countDeviceOperations({ processedConnections })).toBe(expected);
         },
     );
 

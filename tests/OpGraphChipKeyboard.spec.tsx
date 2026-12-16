@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -19,9 +20,17 @@ import {
     OpGraphNodeType,
     type OpGraphSourceOperation,
 } from '../src/components/operation-graph/opGraphTypes';
-import type { OperationDescription } from '../src/model/APIData';
 import { ResizeObserverStub } from './helpers/clusterTopologyFixtures';
-import { operation, pressEnterOn, pressSpaceOn, renderedNode, withDeviceOperations } from './helpers/opGraphFixtures';
+import {
+    type GraphFixtureOperation,
+    operation,
+    pressEnterOn,
+    pressSpaceOn,
+    queryClientWithDetails,
+    renderedNode,
+    summariesFor,
+    withDeviceOperations,
+} from './helpers/opGraphFixtures';
 
 // Only the layout worker is stubbed: builds run synchronously when a test delivers them.
 const worker = vi.hoisted(() => ({
@@ -172,14 +181,17 @@ describe('graph chip keyboard, in the graph view', () => {
         });
     };
 
-    const renderView = (operations: OperationDescription[]) => {
+    const renderView = (operations: GraphFixtureOperation[]) => {
         render(
-            <MemoryRouter>
-                <OperationGraphReactFlow
-                    operationList={operations}
-                    isPerfReportLoaded={false}
-                />
-            </MemoryRouter>,
+            <QueryClientProvider client={queryClientWithDetails(operations)}>
+                <MemoryRouter>
+                    <OperationGraphReactFlow
+                        operationList={operations}
+                        summaryById={summariesFor(operations)}
+                        isPerfReportLoaded={false}
+                    />
+                </MemoryRouter>
+            </QueryClientProvider>,
         );
         deliverRequested();
     };
