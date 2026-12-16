@@ -2406,9 +2406,10 @@ class OpsPerformanceReportQueries:
 
         A large CSV builds in a child process, once however many requests want it.
         A degraded report is served with no key and never stored, and a build that
-        raises stores nothing, though a worker that meets either twice in a row
-        answers with it again for a while (`perf_report_builder.report_frame`). The
-        frame is not decoded here, so a damaged entry surfaces in `decoded_report`.
+        raises stores nothing, though a worker whose builds of it fail or degrade
+        twice in a row answers as the second did for a while, if it failed with an
+        error the route answers (`perf_report_builder.report_frame`). The frame is
+        not decoded here, so a damaged entry surfaces in `decoded_report`.
         #2333
 
         A signpost range is checked first; see `_range_checked_options`.
@@ -2522,7 +2523,7 @@ class OpsPerformanceReportQueries:
 
         # A swallowed failure still returns a report, but one that may only be
         # missing rows by chance (EMFILE, a full temp dir), so it is never stored; a
-        # worker serves one again only after two builds of it in a row degrade.
+        # worker serves one again only if the build before it failed or degraded too.
         degraded = False
 
         try:
@@ -3113,6 +3114,8 @@ def _generate_performance_report(
                 csv_file, options
             )
         except PerfReportExit as e:
+            # tt-perf-report exits on a capture rewritten in place mid-read too.
+            _require_unchanged(source, csv_file)
             # Named here, not in the cached generator, so its signature stays
             # (csv_file, options). The basename only: hosted error bodies reach users.
             raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__

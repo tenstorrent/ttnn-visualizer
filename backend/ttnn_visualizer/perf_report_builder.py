@@ -421,9 +421,9 @@ def _lead_flight(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
-    # Decided now, as the build may run past the last outcome's time.
-    in_a_row = _failed_lately(key)
     try:
+        # Decided now, as the build may run past the last outcome's time.
+        in_a_row = _failed_lately(key)
         flight.report = _build_once_across_workers(
             source, options, directory, key, build_inline
         )
