@@ -545,6 +545,12 @@ def _spool_failure_refuses() -> Iterator[None]:
         raise UploadStorageFull() from error
 
 
+def _step_ahead(received: int, step: int, limit: int) -> int:
+    """How much a reservation covers once `received` has arrived, in bytes or in parts
+    (counting the one just started): a step more, but never past what may arrive."""
+    return min(limit, received + step)
+
+
 class _UploadLease:
     """The room one hosted upload holds, grown as its parts and bytes arrive."""
 
@@ -563,10 +569,10 @@ class _UploadLease:
         self.parts_limit = parts_limit
         self.created = time.time()
         self.token: Optional[str] = None
-        self.covered_bytes = min(body_limit, UPLOAD_RESERVATION_STEP_BYTES)
-        self.covered_parts = min(parts_limit, UPLOAD_RESERVATION_STEP_PARTS)
         self.received_bytes = 0
         self.received_parts = 0
+        self.covered_bytes = _step_ahead(0, UPLOAD_RESERVATION_STEP_BYTES, body_limit)
+        self.covered_parts = _step_ahead(0, UPLOAD_RESERVATION_STEP_PARTS, parts_limit)
 
     def reservation(self, covered_bytes: int, covered_parts: int) -> Reservation:
         return Reservation(
@@ -584,9 +590,8 @@ class _UploadLease:
         if self.received_parts > self.covered_parts:
             self._grow(
                 self.covered_bytes,
-                min(
-                    self.parts_limit,
-                    self.received_parts + UPLOAD_RESERVATION_STEP_PARTS - 1,
+                _step_ahead(
+                    self.received_parts, UPLOAD_RESERVATION_STEP_PARTS, self.parts_limit
                 ),
             )
 
@@ -594,9 +599,8 @@ class _UploadLease:
         self.received_bytes += size
         if self.received_bytes > self.covered_bytes:
             self._grow(
-                min(
-                    self.body_limit,
-                    self.received_bytes + UPLOAD_RESERVATION_STEP_BYTES,
+                _step_ahead(
+                    self.received_bytes, UPLOAD_RESERVATION_STEP_BYTES, self.body_limit
                 ),
                 self.covered_parts,
             )

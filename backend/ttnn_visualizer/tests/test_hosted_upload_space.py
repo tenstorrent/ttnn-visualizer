@@ -962,11 +962,11 @@ def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
 
     response = _post(hosted_app.test_client(), "profiler", _multipart(parts))
 
-    # Grown at the 51st part to cover 100, and at the 101st to cover 150.
+    # Grown at the 51st part to cover 101, and at the 102nd to cover 152.
     assert _ok(response), response.get_data(as_text=True)
     assert [total.inodes for total, _ in grown] == [
-        UPLOAD_COPIES * 100 + MAX_HOSTED_UPLOAD_FOLDERS,
-        UPLOAD_COPIES * 150 + MAX_HOSTED_UPLOAD_FOLDERS,
+        UPLOAD_COPIES * 101 + MAX_HOSTED_UPLOAD_FOLDERS,
+        UPLOAD_COPIES * 152 + MAX_HOSTED_UPLOAD_FOLDERS,
     ]
 
 
