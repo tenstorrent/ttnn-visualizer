@@ -245,20 +245,33 @@ class DatabaseFileNotFoundException(Exception):
     pass
 
 
+# The step that clears a journal an interrupted run left for good: any read-write open
+# rolls it back, and copying the report again only copies the journal with it. Said
+# only of a report the reader produced, because on someone else's that open is the one
+# a crafted journal is waiting for.
+_FINISH_AN_INTERRUPTED_WRITE = (
+    "If that run was interrupted and the report is one you produced, finish the write "
+    "first, in the report's folder on the machine that made it: python3 -c "
+    "\"import sqlite3; sqlite3.connect('db.sqlite').execute('PRAGMA integrity_check')\""
+    " and then copy, sync or upload the report again."
+)
+
+
 class ReportDatabaseNeedsRecovery(Exception):
     """A report's database that could only be read by writing to it first.
 
     Reports are opened read-only (``read_only_connection``), so SQLite refuses to
     roll back a ``-journal`` file left beside one. That is the state a crafted upload
     relies on, and also the state of a report copied while the run was still writing
-    it, so the answer says what to do rather than only that it failed. Carries no
-    path: hosted error bodies reach untrusted callers.
+    it or after the run was killed, so the answer says what to do rather than only
+    that it failed. Carries no path: hosted error bodies reach untrusted callers.
     """
 
     DEFAULT_MESSAGE = (
-        "The memory report's database cannot be read as it is: it was left part-way "
-        "through a write, or its folder is read-only. Copy or sync the report again "
-        "once the run that produced it has finished."
+        "The memory report's database cannot be read as it is: a db.sqlite-journal "
+        "file beside it means it was left part-way through a write, or its folder is "
+        "read-only. If the run that produced it is still going, copy or sync the "
+        f"report again once it has finished. {_FINISH_AN_INTERRUPTED_WRITE}"
     )
 
     def __init__(self, message: Optional[str] = None) -> None:
@@ -295,6 +308,24 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
 
 class DataFormatError(Exception):
     pass
+
+
+class UploadHoldsUnfinishedWrite(DataFormatError):
+    """An upload that brought a SQLite rollback journal with its database.
+
+    Unlike other upload refusals, its message is fixed and quotes nothing the client
+    sent, so a route can return it.
+    """
+
+    DEFAULT_MESSAGE = (
+        "This report cannot be uploaded as it is: a -journal file beside its database "
+        "means it was left part-way through a write. If the run that produced it is "
+        "still going, upload the report again once it has finished. "
+        f"{_FINISH_AN_INTERRUPTED_WRITE}"
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
 
 
 class PerfReportExit(DataFormatError):

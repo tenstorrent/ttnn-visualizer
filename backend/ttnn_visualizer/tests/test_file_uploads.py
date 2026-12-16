@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 from ttnn_visualizer import file_uploads
 from ttnn_visualizer.enums import ConnectionTestStates
-from ttnn_visualizer.exceptions import DataFormatError
+from ttnn_visualizer.exceptions import DataFormatError, UploadHoldsUnfinishedWrite
 from ttnn_visualizer.file_uploads import (
     construct_dest_path,
     extract_uploaded_name,
@@ -1344,16 +1344,14 @@ def test_construct_dest_path_refuses_a_sqlite_journal_or_wal_index(app, tmp_path
         construct_dest_path(_faux_file(name), tmp_path, folder_name="report")
 
 
-@pytest.mark.parametrize(
-    ("name", "what_to_do"),
-    [
-        ("report/db.sqlite-journal", "Copy the report again"),
-        ("report/db.sqlite-shm", "Upload the report without it"),
-    ],
-)
-def test_a_refused_sqlite_side_file_says_what_to_do(app, tmp_path, name, what_to_do):
-    with app.app_context(), pytest.raises(DataFormatError, match=what_to_do):
-        construct_dest_path(_faux_file(name), tmp_path, folder_name="report")
+def test_a_refused_sqlite_journal_carries_a_message_a_route_can_return(app, tmp_path):
+    """Fixed text: unlike other refusals it quotes nothing the client sent."""
+    with app.app_context(), pytest.raises(UploadHoldsUnfinishedWrite) as refused:
+        construct_dest_path(
+            _faux_file("report/<script>-journal"), tmp_path, folder_name="report"
+        )
+
+    assert str(refused.value) == UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE
 
 
 def test_construct_dest_path_refuses_a_single_file_sqlite_journal(app, tmp_path):
@@ -1373,7 +1371,55 @@ def test_profiler_upload_with_a_sqlite_journal_writes_nothing(upload_app, make_r
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    # What to do about it, not the bare status phrase the other refusals get.
+    assert response.get_json() == {"error": UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE}
     assert not (_profiler_upload_root(upload_app) / "report").exists()
+
+
+def test_profiler_upload_leaves_out_a_wal_index_and_keeps_the_report(
+    upload_app, make_report
+):
+    """The browser sends every file in the folder, and nothing needs this one."""
+    response = _upload_folder(
+        upload_app.test_client(),
+        make_report(),
+        [
+            ("report/db.sqlite", b"sqlite"),
+            ("report/db.sqlite-wal", b"wal"),
+            ("report/db.sqlite-shm", b"shm"),
+            ("report/db.sqlite-SHM", b"shm"),
+        ],
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    report = _profiler_upload_root(upload_app) / "report"
+    assert sorted(path.name for path in report.iterdir()) == [
+        "db.sqlite",
+        "db.sqlite-wal",
+    ]
+
+
+def test_a_reupload_removes_the_side_files_the_earlier_copy_left(
+    upload_app, make_report
+):
+    """Read-only opens never clear them, so a stale `-wal` would be read as this copy's."""
+    client = upload_app.test_client()
+    instance_id = make_report()
+    report = _profiler_upload_root(upload_app) / "report"
+    _upload_folder(
+        client,
+        instance_id,
+        [("report/db.sqlite", b"mid-run"), ("report/db.sqlite-wal", b"wal")],
+    )
+    # What SQLite, or an earlier sync into this folder, may have left as well.
+    (report / "db.sqlite-shm").write_bytes(b"shm")
+    (report / "db.sqlite-journal").write_bytes(b"journal")
+
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"finished")])
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert [path.name for path in report.iterdir()] == ["db.sqlite"]
+    assert (report / "db.sqlite").read_bytes() == b"finished"
 
 
 def test_profiler_upload_keeps_a_wal_beside_its_database(upload_app, make_report):

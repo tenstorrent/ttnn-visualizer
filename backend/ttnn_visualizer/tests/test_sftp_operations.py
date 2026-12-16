@@ -1259,6 +1259,99 @@ class TestSyncRefusesUnsafeListedPaths:
         assert list(outside.iterdir()) == []
 
 
+class TestSyncReplacesAnEarlierCopysSideFiles:
+    """A re-sync overwrites what the remote lists and never removed the rest, so a
+    `-journal` or `-wal` from the first sync outlived the database it belonged to."""
+
+    def _sync(self, app, destination, connection, files):
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=files,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.download_single_file_sftp",
+                return_value=SyncMethod.SFTP,
+            ),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced"),
+            patch("ttnn_visualizer.sftp_operations.emit_file_status"),
+        ):
+            sync_files_and_directories(
+                connection, "/remote/reports", destination, exclude_patterns=[]
+            )
+
+    @pytest.fixture
+    def earlier_sync(self, tmp_path):
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        for name in (
+            "db.sqlite",
+            "db.sqlite-journal",
+            "db.sqlite-wal",
+            "db.sqlite-shm",
+        ):
+            (destination / name).write_bytes(b"from the first sync")
+        return destination
+
+    def test_side_files_the_remote_no_longer_lists_are_removed(
+        self, app, connection, earlier_sync
+    ):
+        self._sync(app, earlier_sync, connection, [("/remote/reports/db.sqlite", 10)])
+
+        assert [path.name for path in earlier_sync.iterdir()] == ["db.sqlite"]
+
+    def test_a_side_file_the_remote_still_lists_is_kept(
+        self, app, connection, earlier_sync
+    ):
+        self._sync(
+            app,
+            earlier_sync,
+            connection,
+            [
+                ("/remote/reports/db.sqlite", 10),
+                ("/remote/reports/db.sqlite-wal", 10),
+            ],
+        )
+
+        assert sorted(path.name for path in earlier_sync.iterdir()) == [
+            "db.sqlite",
+            "db.sqlite-wal",
+        ]
+
+    def test_nothing_is_removed_beside_a_file_that_failed_to_download(
+        self, app, connection, earlier_sync
+    ):
+        """The earlier copy is still the one on disk, and its side files are its own."""
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=[("/remote/reports/db.sqlite", 10)],
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.download_single_file_sftp",
+                side_effect=RuntimeError("connection dropped"),
+            ),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced"),
+            patch("ttnn_visualizer.sftp_operations.emit_file_status"),
+            pytest.raises(RemoteConnectionException),
+        ):
+            sync_files_and_directories(
+                connection, "/remote/reports", earlier_sync, exclude_patterns=[]
+            )
+
+        assert len(list(earlier_sync.iterdir())) == 4
+
+
 class TestSyncFilesAndDirectoriesSyncMethod:
     """The reported sync method must reflect *this* run's transport, not the
     process-global fallback cache (which is keyed by user@host:port and can hold

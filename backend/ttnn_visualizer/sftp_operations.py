@@ -37,6 +37,7 @@ from ttnn_visualizer.models import (
     rank_from_remote_path,
     remote_folder_newest_first_key,
 )
+from ttnn_visualizer.read_only_sqlite import remove_stale_side_files
 from ttnn_visualizer.remote_command import (
     SFTP_BATCH_ENCODING,
     RemoteCommand,
@@ -502,6 +503,7 @@ def sync_files_and_directories(
     # require Paramiko or rsync.
     total_files = len(files_to_download)
     total_bytes = sum(size for _, size, _ in files_to_download)
+    synced_this_run = {local_file for _, _, local_file in files_to_download}
     finished_files = 0
     failed_count = 0
     bytes_transferred = 0
@@ -556,6 +558,9 @@ def sync_files_and_directories(
             methods_used.add(
                 download_single_file_sftp(remote_connection, remote_file, local_file)
             )
+            # A `-wal` or `-journal` an earlier sync left beside this file would be
+            # read with the copy that has just replaced it.
+            remove_stale_side_files(local_file, synced_this_run)
 
             finished_files += 1
             bytes_transferred += remote_file_size

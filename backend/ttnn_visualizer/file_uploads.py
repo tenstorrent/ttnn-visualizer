@@ -15,7 +15,12 @@ import time
 from pathlib import Path
 
 from flask import current_app
-from ttnn_visualizer.exceptions import DataFormatError, InvalidRequestPayload
+from ttnn_visualizer.exceptions import (
+    DataFormatError,
+    InvalidRequestPayload,
+    UploadHoldsUnfinishedWrite,
+)
+from ttnn_visualizer.read_only_sqlite import remove_stale_side_files
 from ttnn_visualizer.utils import NPE_UPLOAD_NAME_SUFFIXES
 
 logger = logging.getLogger(__name__)
@@ -28,29 +33,24 @@ MAX_UPLOAD_NAME_BYTES = 255
 # scanner would otherwise hold a gunicorn worker for as long as it hangs.
 MALWARE_SCAN_TIMEOUT_SECONDS = 300
 
-# The files SQLite keeps beside a database that an upload may not bring with it, and
-# what to tell whoever sent one.
+# What an upload may bring beside a database, of the files SQLite keeps there.
 #
-# `-journal`, the rollback journal: one that names a super-journal makes a read-write
-# open delete that file, wherever it is. Reports are opened read-only
-# (`read_only_connection`), which refuses the rollback, so this is the second layer; a
-# report holding one could not be read anyway.
+# `-journal`, the rollback journal, refuses the whole upload: one that names a
+# super-journal makes a read-write open delete that file, wherever it is. Reports are
+# opened read-only (`read_only_connection`), which refuses the rollback, so this is the
+# second layer; a report holding one could not be read anyway, and the refusal says what
+# to do about it (`UploadHoldsUnfinishedWrite`).
 #
-# `-shm`, the index over a `-wal`: SQLite builds its own when there is none, so a report
-# never needs the uploader's, and refusing it means theirs is never mapped.
+# `-shm`, the index over a `-wal`, is dropped and the rest of the upload kept: a folder
+# copied while its run was writing in WAL mode has one, the browser sends every file in
+# the folder, and SQLite builds its own index when there is none.
 #
 # `-wal` is let through on purpose. A report copied while its run was writing in WAL
 # mode has rows there and nowhere else, and a `-wal` can only supply rows, which
-# whoever uploads the report chooses already. Under a read-only open the most SQLite
-# removes on its account is that `-wal` itself. A synced or local folder is not
-# filtered at all: the read-only open is what covers those.
-_REFUSED_SQLITE_SIDE_FILES = {
-    "-journal": (
-        "it means the database was left part-way through a write. Copy the report "
-        "again once the run that produced it has finished."
-    ),
-    "-shm": "SQLite rebuilds this file itself. Upload the report without it.",
-}
+# whoever uploads the report chooses already. A synced or local folder is not filtered
+# at all: the read-only open is what covers those.
+_SQLITE_JOURNAL_SUFFIX = "-journal"
+_SQLITE_WAL_INDEX_SUFFIX = "-shm"
 
 _UPLOAD_NAME_SUFFIX = re.compile(
     "(" + "|".join(re.escape(suffix) for suffix in NPE_UPLOAD_NAME_SUFFIXES) + ")$"
@@ -198,6 +198,15 @@ def save_uploaded_files(
     # ticks over (likely while the malware scanner works through the parts) would land
     # in a sibling folder, splitting the report.
     prefix = _upload_prefix()
+    # Dropped, where a journal is refused: nothing needs the uploader's WAL index.
+    wal_indexes = [
+        file for file in files if _upload_name_ends_with(file, _SQLITE_WAL_INDEX_SUFFIX)
+    ]
+    if wal_indexes:
+        logger.info(
+            "Leaving %s SQLite -shm part(s) out of the upload", len(wal_indexes)
+        )
+        files = [file for file in files if file not in wal_indexes]
     dest_paths = [
         construct_dest_path(file, base_directory, parent_folder_name, prefix=prefix)
         for file in files
@@ -244,6 +253,11 @@ def save_uploaded_files(
             saved_path.unlink(missing_ok=True)
         _remove_folders(created_folders)
         raise
+
+    # Once every part is in place: a local re-upload lands in the folder of the earlier
+    # one, and that one's `-wal` would be read with this one's database.
+    for saved_path in saved_paths:
+        remove_stale_side_files(saved_path, dest_paths)
 
     for saved_path in saved_paths:
         # Update the modified time of the parent directory (for sorting purposes)
@@ -401,20 +415,22 @@ def _refuse_an_over_long_name(relative_path):
             )
 
 
+def _upload_name_ends_with(file, suffix):
+    """Lower-cased: a case-insensitive filesystem finds `db.sqlite-JOURNAL` too."""
+    return Path(str(file.filename)).name.lower().endswith(suffix)
+
+
 def _refuse_a_sqlite_side_file(file):
     """Refuse a part SQLite would take for a database's rollback journal or WAL index.
 
-    Lower-cased because a case-insensitive filesystem finds `db.sqlite-JOURNAL` too.
+    `save_uploaded_files` drops a WAL index before it gets here; this is what keeps one
+    from being written by any other caller.
     """
-    name = Path(str(file.filename)).name.lower()
-    for suffix, what_to_do in _REFUSED_SQLITE_SIDE_FILES.items():
-        if name.endswith(suffix):
-            logger.warning(
-                "Refusing upload of a SQLite %s file: %r", suffix, str(file.filename)
-            )
-            raise DataFormatError(
-                f"Unsafe upload filename {file.filename!r}: {what_to_do}"
-            )
+    if _upload_name_ends_with(file, _SQLITE_JOURNAL_SUFFIX):
+        logger.warning("Refusing upload of a SQLite journal: %r", str(file.filename))
+        raise UploadHoldsUnfinishedWrite()
+    if _upload_name_ends_with(file, _SQLITE_WAL_INDEX_SUFFIX):
+        raise DataFormatError(f"Unsafe upload filename {file.filename!r}")
 
 
 def construct_dest_path(file, target_directory, folder_name, prefix=None):

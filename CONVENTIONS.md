@@ -1368,13 +1368,21 @@ Opened read-write, SQLite finds a `db.sqlite-journal` beside the database, rolls
 
 The two read-write opens left are of files the app wrote itself: its own instance database during a data-directory migration (`utils.py`) and the NPE index it builds in a temporary file (`npe_index.py`).
 
-**Uploads refuse `*-journal` and `*-shm` parts** (`_refuse_a_sqlite_side_file`, called from `construct_dest_path`, so every upload route gets it), case-insensitively because a case-insensitive filesystem finds `db.sqlite-JOURNAL` too. This is the second layer, not the fix. A `-shm` is refused because nothing needs the uploader's: SQLite builds its own index over a `-wal` when there is none. `-wal` is let through deliberately: a report copied while its run was writing in WAL mode has rows there and nowhere else, and a `-wal` only supplies rows, which whoever uploads the report chooses anyway.
+**Uploads refuse a `*-journal` part and leave out a `*-shm`**, case-insensitively because a case-insensitive filesystem finds `db.sqlite-JOURNAL` too. This is the second layer, not the fix.
+
+- A `-journal` refuses the whole upload (`_refuse_a_sqlite_side_file`, called from `construct_dest_path`, so every upload route gets it) with `UploadHoldsUnfinishedWrite`. Its message is fixed text that says what to do, so the routes return it (`_refused_upload_response`); every other refusal quotes a client-chosen file name and keeps the generic 422 body.
+- A `-shm` is dropped by `save_uploaded_files` and the rest of the report kept. The browser sends every file in the folder, a folder copied mid-run in WAL mode has one, and nothing needs the uploader's: SQLite builds its own index over a `-wal` when there is none.
+- A `-wal` is let through deliberately: a report copied while its run was writing in WAL mode has rows there and nowhere else, and a `-wal` only supplies rows, which whoever uploads the report chooses anyway.
+
+**A newer copy of a database replaces the earlier copy's side files** (`remove_stale_side_files`, called for each file a sync downloads and each part an upload saves). A sync or re-upload overwrites the files it carries and leaves the rest, and a read-only open never clears a `-journal` or `-wal` as a read-write one did. Left there, a `-wal` from the first copy is read over the new database, which then shows the old rows, and a `-journal` from it answers 409 for good. A side file that arrived with the new copy is kept.
+
+**The 409 names a step that works.** Copying a report again copies a journal its interrupted run left, so `ReportDatabaseNeedsRecovery` also gives the one-line read-write open that rolls it back, for a report the reader produced themselves. `test_the_step_the_message_names_makes_an_interrupted_report_readable` runs that line as written.
 
 Read-only is about the database file, not its folder. SQLite still creates `-wal` and `-shm` beside a WAL-mode database and may remove a `-wal` it finds beside an empty one; nothing outside the report's folder is touched. A read-only connection cannot checkpoint, so a report with a large `-wal` pays for its recovery on each request.
 
 `ReportDatabaseNeedsRecovery` comes from `LocalQueryRunner` only for a database the runner opened itself. The MCP tools hand it their own read-only connection and keep SQLite's own error.
 
-`test_reports_are_opened_only_through_the_read_only_helper` (`tests/test_report_database_is_read_only.py`) fails on a `sqlite3.connect` anywhere but `read_only_sqlite.py`, `utils.py` and `npe_index.py`.
+`test_reports_are_opened_only_through_the_read_only_helper` (`tests/test_report_database_is_read_only.py`) counts the `sqlite3.connect` calls in each backend file, under any import alias, and fails when one is added anywhere.
 
 ---
 

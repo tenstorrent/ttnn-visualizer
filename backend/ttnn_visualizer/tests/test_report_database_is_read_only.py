@@ -10,10 +10,14 @@ then deletes the file that journal names as its super-journal: an uploaded
 """
 
 import ast
+import logging
 import os
+import re
 import shutil
 import sqlite3
 import struct
+import subprocess
+import sys
 from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import Mock
@@ -23,7 +27,10 @@ from ttnn_visualizer.exceptions import ReportDatabaseNeedsRecovery
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries, LocalQueryRunner
-from ttnn_visualizer.read_only_sqlite import read_only_connection
+from ttnn_visualizer.read_only_sqlite import (
+    read_only_connection,
+    remove_stale_side_files,
+)
 
 _PAGE_SIZE = 4096
 _SECTOR_SIZE = 512
@@ -47,12 +54,23 @@ def _report_database(directory: Path) -> Path:
     return database
 
 
-def _write_hot_journal_naming(database: Path, super_journal: Path) -> Path:
-    """A journal with no page records whose trailer names `super_journal`."""
+def _hot_journal_header(database: Path) -> bytes:
     page_count = database.stat().st_size // _PAGE_SIZE
     header = _JOURNAL_MAGIC + struct.pack(
         ">IIIII", 0, 0x1234, page_count, _SECTOR_SIZE, _PAGE_SIZE
     )
+    return header.ljust(_SECTOR_SIZE, b"\0")
+
+
+def _write_hot_journal_of_an_interrupted_run(database: Path) -> Path:
+    """What a writer killed mid-transaction leaves: a journal naming no other file."""
+    journal = Path(f"{database}-journal")
+    journal.write_bytes(_hot_journal_header(database))
+    return journal
+
+
+def _write_hot_journal_naming(database: Path, super_journal: Path) -> Path:
+    """A journal with no page records whose trailer names `super_journal`."""
     name = str(super_journal.resolve()).encode()
     trailer = (
         struct.pack(">I", _PENDING_BYTE_PAGE)
@@ -61,7 +79,7 @@ def _write_hot_journal_naming(database: Path, super_journal: Path) -> Path:
         + _JOURNAL_MAGIC
     )
     journal = Path(f"{database}-journal")
-    journal.write_bytes(header.ljust(_SECTOR_SIZE, b"\0") + trailer)
+    journal.write_bytes(_hot_journal_header(database) + trailer)
     return journal
 
 
@@ -132,6 +150,28 @@ def test_a_route_answers_a_hot_journal_with_a_409_that_says_what_to_do(
     # The body reaches untrusted callers on a hosted server.
     assert str(tmp_path) not in response.get_data(as_text=True)
     assert victim.exists()
+
+
+def test_the_step_the_message_names_makes_an_interrupted_report_readable(tmp_path):
+    """Copying such a report again copies its journal too, so the message must not stop
+    there: it is run here as written, where the report is."""
+    database = _report_database(tmp_path / "report")
+    journal = _write_hot_journal_of_an_interrupted_run(database)
+    with DatabaseQueries(instance=_instance_for(database)) as queries:
+        with pytest.raises(ReportDatabaseNeedsRecovery):
+            queries.query_runner.execute_query("SELECT * FROM operations")
+
+    step = re.search(
+        r'python3 -c "([^"]+)"', ReportDatabaseNeedsRecovery.DEFAULT_MESSAGE
+    )
+    assert step, ReportDatabaseNeedsRecovery.DEFAULT_MESSAGE
+    subprocess.run(
+        [sys.executable, "-c", step.group(1)], cwd=database.parent, check=True
+    )
+
+    assert not journal.exists()
+    with DatabaseQueries(instance=_instance_for(database)) as queries:
+        assert queries.query_runner.execute_query("SELECT * FROM operations") == [(1,)]
 
 
 def test_a_report_database_cannot_be_written_through_its_connection(tmp_path):
@@ -230,36 +270,142 @@ def test_a_wal_report_in_a_folder_the_server_cannot_write_to_needs_recovery(tmp_
         database.parent.chmod(0o755)
 
 
-# The files this app writes itself, and so may open read-write.
-_MAY_CALL_SQLITE_CONNECT = {"read_only_sqlite.py", "utils.py", "npe_index.py"}
+# Every `sqlite3.connect` call outside the tests, by file: the read-only helper's own,
+# the instance database's path migration, and the NPE index the app builds (its
+# temporary file, and one in memory). A new call anywhere changes a count.
+_SQLITE_CONNECT_CALLS = {"read_only_sqlite.py": 1, "utils.py": 1, "npe_index.py": 2}
+
+
+def _sqlite_connect_calls(tree: ast.AST) -> int:
+    """Calls to `sqlite3.connect` in a module, under whatever name it was imported."""
+    modules, functions = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name == "sqlite3"
+            }
+        elif isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+            functions |= {
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name == "connect"
+            }
+
+    def is_connect(call: ast.Call) -> bool:
+        called = call.func
+        if isinstance(called, ast.Name):
+            return called.id in functions
+        return (
+            isinstance(called, ast.Attribute)
+            and called.attr == "connect"
+            and isinstance(called.value, ast.Name)
+            and called.value.id in modules
+        )
+
+    return sum(
+        isinstance(node, ast.Call) and is_connect(node) for node in ast.walk(tree)
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "calls"),
+    [
+        ("import sqlite3\nsqlite3.connect(p)", 1),
+        ("import sqlite3 as sq\nsq.connect(p)", 1),
+        ("from sqlite3 import connect\nconnect(p)", 1),
+        ("from sqlite3 import connect as open_db\nopen_db(p)", 1),
+        ("import sqlite3\nsocket.connect(p)\nconnect(p)", 0),
+    ],
+)
+def test_the_connect_scan_sees_through_an_import_alias(source, calls):
+    assert _sqlite_connect_calls(ast.parse(source)) == calls
 
 
 def test_reports_are_opened_only_through_the_read_only_helper():
     """A bare `sqlite3.connect` on a report is the bug; nothing else would catch one."""
     backend = Path(__file__).parent.parent
-    offenders = []
+    found = {}
 
     for path in sorted(backend.rglob("*.py")):
         relative = path.relative_to(backend)
-        if relative.parts[0] == "tests" or str(relative) in _MAY_CALL_SQLITE_CONNECT:
+        if relative.parts[0] == "tests":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            # `sqlite3.connect(…)`, or a bare `connect(…)` imported from sqlite3.
-            is_connect = isinstance(node, ast.Call) and (
-                (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "connect"
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "sqlite3"
-                )
-                or (isinstance(node.func, ast.Name) and node.func.id == "connect")
-            )
-            if is_connect:
-                offenders.append(f"{relative}:{node.lineno}")
+        if calls := _sqlite_connect_calls(tree):
+            found[str(relative)] = calls
 
-    assert (
-        offenders == []
-    ), "open a report with read_only_connection (read_only_sqlite.py): " + ", ".join(
-        offenders
+    assert found == _SQLITE_CONNECT_CALLS, (
+        "open a report with read_only_connection (read_only_sqlite.py), "
+        "not sqlite3.connect"
     )
+
+
+# ---- side files an earlier copy left -------------------------------------------------
+
+
+def test_a_wal_left_by_an_earlier_copy_is_not_read_with_the_new_database(tmp_path):
+    """A read-only open never clears a `-wal`, so a re-sync or re-upload has to."""
+    database = _wal_report_copied_mid_run(tmp_path, with_wal=True)
+    with DatabaseQueries(instance=_instance_for(database)) as queries:
+        assert queries.query_runner.execute_query("SELECT * FROM operations") == [
+            (1,),
+            (2,),
+        ]
+    assert Path(f"{database}-wal").exists()
+
+    # The run finished and the report was copied again: one file, with every row.
+    finished = _report_database(tmp_path / "finished")
+    writer = sqlite3.connect(finished)
+    writer.executemany("INSERT INTO operations VALUES (?)", [(2,), (3,), (4,)])
+    writer.commit()
+    writer.close()
+    shutil.copy(finished, database)
+
+    remove_stale_side_files(database, {database})
+
+    assert sorted(path.name for path in database.parent.iterdir()) == ["db.sqlite"]
+    with DatabaseQueries(instance=_instance_for(database)) as queries:
+        rows = queries.query_runner.execute_query("SELECT * FROM operations")
+    assert rows == [(1,), (2,), (3,), (4,)]
+
+
+def test_a_side_file_that_arrived_with_the_copy_is_kept(tmp_path):
+    database = tmp_path / "db.sqlite"
+    wal, journal = tmp_path / "db.sqlite-wal", tmp_path / "db.sqlite-journal"
+    for path in (database, wal, journal):
+        path.write_bytes(b"x")
+
+    remove_stale_side_files(database, {database, wal})
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "db.sqlite",
+        "db.sqlite-wal",
+    ]
+
+
+def test_a_stale_side_file_that_is_a_link_is_removed_and_not_followed(tmp_path):
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("not the report's")
+    report = tmp_path / "report"
+    report.mkdir()
+    database = report / "db.sqlite"
+    database.write_bytes(b"x")
+    (report / "db.sqlite-wal").symlink_to(elsewhere)
+
+    remove_stale_side_files(database, {database})
+
+    assert [path.name for path in report.iterdir()] == ["db.sqlite"]
+    assert elsewhere.read_text() == "not the report's"
+
+
+def test_a_stale_side_file_that_cannot_be_removed_is_logged_and_left(tmp_path, caplog):
+    database = tmp_path / "db.sqlite"
+    database.write_bytes(b"x")
+    (tmp_path / "db.sqlite-journal").mkdir()
+
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.read_only_sqlite"):
+        remove_stale_side_files(database, {database})
+
+    assert "Could not remove stale" in caplog.text

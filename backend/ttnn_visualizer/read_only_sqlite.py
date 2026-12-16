@@ -8,9 +8,47 @@ A report's database is untrusted input: an upload, a synced folder, or one a col
 sent. Everything that reads one opens it here, so the rule cannot drift between copies.
 """
 
+import logging
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
+
+logger = logging.getLogger(__name__)
+
+# What SQLite names the files it keeps beside a database: the rollback journal, the
+# write-ahead log and the index over that log.
+SQLITE_SIDE_FILE_SUFFIXES = ("-journal", "-wal", "-shm")
+
+
+def remove_stale_side_files(
+    fresh_copy: Path, arrived_with_it: Collection[Path]
+) -> None:
+    """Remove the side files an earlier copy of ``fresh_copy`` left beside it.
+
+    A sync or upload that brings a newer copy of a database overwrites the files it
+    carries and leaves the rest. Opened read-write, SQLite cleared those itself on the
+    first read; a read-only open cannot, so they would outlive the copy they belong to:
+
+    - a ``-wal`` from the earlier copy is read over the new database, which then shows
+      the old rows;
+    - a ``-journal`` from it makes every read fail (``ReportDatabaseNeedsRecovery``).
+
+    One that came with this copy (``arrived_with_it``) belongs to it and stays. Applied
+    to any file, as SQLite names side files after whatever the database is called.
+    """
+    for suffix in SQLITE_SIDE_FILE_SUFFIXES:
+        side_file = fresh_copy.with_name(f"{fresh_copy.name}{suffix}")
+        if side_file in arrived_with_it:
+            continue
+        try:
+            # A link is removed, never followed.
+            side_file.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            logger.warning("Could not remove stale %s: %s", side_file, error)
+        else:
+            logger.info("Removed %s, left by an earlier copy", side_file)
 
 
 def read_only_connection(db_file: Path, **connect_kwargs: Any) -> sqlite3.Connection:
