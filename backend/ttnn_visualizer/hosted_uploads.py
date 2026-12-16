@@ -171,7 +171,8 @@ class ReservationsUnavailable(Exception):
 
 
 class UploadStorageFull(HTTPException):
-    """An upload whose room ran out, or couldn't be checked, as its body arrived."""
+    """An upload whose room ran out, or couldn't be checked, as its body arrived, or
+    one of whose parts couldn't be spooled."""
 
     code = 507
     description = UPLOAD_STORAGE_FULL_MESSAGE
