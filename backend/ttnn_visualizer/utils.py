@@ -1175,10 +1175,11 @@ INSTANCES_SESSION_KEY = "instances"
 # trim shortens.
 SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, INSTANCES_SESSION_KEY)
 
-# The instance IDs SERVER_MODE accepts. The SPA makes its own from 48 hex digits (tabs
-# opened before that still send up to 52 base-36 digits) and the server from 45
-# (`create_random_instance_id`), so every ID the app makes fits, and each request that
-# names a new one stores a row of about its size.
+# The instance IDs SERVER_MODE accepts. The SPA makes its own from 48 hex digits and the
+# server from 45 lowercase letters and digits (`create_random_instance_id`). IDs from SPA
+# builds that used `Math.random` are up to 52 base-36 digits and are still accepted. So
+# every ID the app makes fits, and each request that names a new one stores a row of
+# about its size.
 MAX_HOSTED_INSTANCE_ID_LENGTH = 64
 _HOSTED_INSTANCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_HOSTED_INSTANCE_ID_LENGTH}}}")
 
