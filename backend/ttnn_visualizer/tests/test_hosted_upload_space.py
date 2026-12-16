@@ -23,7 +23,6 @@ import textwrap
 import threading
 import time
 import tracemalloc
-import weakref
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -1248,12 +1247,43 @@ def test_a_spool_file_gives_its_slot_back_once_however_it_ends(tmp_path):
 
     closed.close()
     closed.close()
-    finalized = weakref.ref(dropped)
+    assert hosted_uploads._open_spool_files == 1
+
+    file = dropped._file
     del dropped
     gc.collect()
 
-    assert finalized() is None
+    assert file.closed
     assert hosted_uploads._open_spool_files == 0
+
+
+class _FullVolumeFile:
+    """A spool file whose writes are buffered, then fail when flushed, as a full volume's
+    do."""
+
+    def __init__(self, file):
+        self._file = file
+
+    def seek(self, offset):
+        return self._file.seek(offset)
+
+    def write(self, data):
+        return self._file.write(data)
+
+    def flush(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_spooled_write_that_fails_does_so_for_its_own_part(tmp_path):
+    spool = hosted_uploads._UploadSpool(tmp_path)
+    try:
+        part = hosted_uploads._SpooledPart(spool, None)
+        spool._file = _FullVolumeFile(spool._file)
+
+        with pytest.raises(OSError):
+            part.write(b"part")
+    finally:
+        spool.close()
 
 
 def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_path):
