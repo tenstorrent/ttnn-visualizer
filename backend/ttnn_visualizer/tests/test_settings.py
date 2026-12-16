@@ -658,12 +658,14 @@ def test_the_npe_index_cache_cap_defaults_to_4_gib():
     assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
 
 
-# Byte caps parsed by `_parse_byte_cap` and `_require_positive_byte_count`.
+# Byte caps parsed by `_parse_byte_cap` and `_require_positive_byte_count`. The hosted
+# floor's default is None: it is derived from the volume's size when used.
 _BYTE_CAPS = pytest.mark.parametrize(
     "name, default",
     [
         ("MAX_NPE_TRACE_BYTES", _DEFAULT_MAX_NPE_TRACE_BYTES),
         ("NPE_INDEX_CACHE_MAX_BYTES", _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES),
+        ("MIN_HOSTED_FREE_BYTES", None),
     ],
 )
 
@@ -684,9 +686,9 @@ def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
 def test_an_unusable_byte_cap_keeps_the_declared_one(
     name, default, env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace, or evict every index but the one
-    # just built. An empty one is reported here too, unlike at import, so an operator
-    # expecting it to lift the cap is told it didn't.
+    # Zero or a negative cap would refuse every trace, evict every index but the one
+    # just built, or remove the hosted floor. An empty one is reported here too, unlike at
+    # import, so an operator expecting it to lift the cap is told it didn't.
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
@@ -706,7 +708,7 @@ def test_importing_settings_substitutes_the_default_byte_cap(name, default, env_
     )
 
     assert result.returncode == 0, result.stderr
-    assert int(result.stdout.strip()) == default
+    assert result.stdout.strip() == str(default)
 
 
 @_BYTE_CAPS
@@ -749,55 +751,6 @@ def test_the_hosted_free_space_floor_is_derived_unless_configured():
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "None"
-
-
-@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_env_override_sets_the_hosted_free_space_floor(env_value, monkeypatch):
-    monkeypatch.setenv("MIN_HOSTED_FREE_BYTES", env_value)
-
-    config = DefaultConfig()
-    config.override_with_env_variables()
-
-    assert config.MIN_HOSTED_FREE_BYTES == 1048576
-
-
-@pytest.mark.parametrize("env_value", ["0", "-1", "5GiB", "", "   "])
-def test_an_unusable_hosted_free_space_floor_keeps_the_declared_one(
-    env_value, monkeypatch, caplog
-):
-    # Zero would remove the floor; anything unreadable is reported, never obeyed.
-    monkeypatch.setenv("MIN_HOSTED_FREE_BYTES", env_value)
-
-    config = DefaultConfig()
-    with caplog.at_level(logging.WARNING):
-        config.override_with_env_variables()
-
-    assert config.MIN_HOSTED_FREE_BYTES == DefaultConfig.MIN_HOSTED_FREE_BYTES
-    assert "MIN_HOSTED_FREE_BYTES" in caplog.text
-
-
-@pytest.mark.parametrize("env_value", ["0", "-1", "5GiB", "", "   "])
-def test_importing_settings_derives_the_floor_for_an_unusable_value(env_value):
-    result = _import_settings_with(
-        "import ttnn_visualizer.settings as s;"
-        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
-        MIN_HOSTED_FREE_BYTES=env_value,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "None"
-
-
-@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_importing_settings_reads_the_hosted_free_space_floor(env_value):
-    result = _import_settings_with(
-        "import ttnn_visualizer.settings as s;"
-        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
-        MIN_HOSTED_FREE_BYTES=env_value,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert int(result.stdout.strip()) == 1048576
 
 
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
