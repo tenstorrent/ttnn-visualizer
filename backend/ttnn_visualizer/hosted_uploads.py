@@ -162,6 +162,7 @@ class Reservation(NamedTuple):
     bytes: int
     inodes: int
     pid: int
+    # Diagnostic, for an operator reading the file: nothing expires a reservation by age.
     created: float
 
 
@@ -693,6 +694,7 @@ class HostedUploadRequest(flask.Request):
             )
         lease.part_started()
         spooled = _spool_file(upload_spool_directory(current_app.config))
+        # Not an IO subclass, but Werkzeug writes and seeks it, and the rest is forwarded.
         return _ReservingFile(spooled, lease)  # type: ignore[return-value]
 
 
