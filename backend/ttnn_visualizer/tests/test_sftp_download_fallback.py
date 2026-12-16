@@ -119,3 +119,30 @@ def test_active_sync_method_reflects_fallback_state(connection, tmp_path):
     ):
         download_single_file_sftp(connection, "/remote/a.txt", tmp_path / "a.txt")
     assert get_active_sync_method(connection) == SyncMethod.SCP
+
+
+# The parser rule lives in test_remote_command.py; this checks the download routes both
+# of its paths through it, and that a refusal comes before anything is run.
+@pytest.mark.parametrize(
+    "remote_file",
+    ["/remote/x\n!touch pwned", "/remote/x\\'\" !touch pwned"],
+)
+def test_sftp_download_refuses_a_name_its_batch_cannot_carry(
+    connection, tmp_path, remote_file
+):
+    with patch("subprocess.run") as run, pytest.raises(ValueError):
+        download_single_file_sftp(connection, remote_file, tmp_path / "x")
+
+    run.assert_not_called()
+
+
+def test_sftp_download_quotes_both_paths_in_its_batch(connection, tmp_path):
+    remote_file = "/remote/o'brien/reports/config.json"
+    local_file = tmp_path / "o'brien" / "config.json"
+
+    with patch("subprocess.run", return_value=_scp_success()) as run:
+        download_single_file_sftp(connection, remote_file, local_file)
+
+    get_line, quit_line = run.call_args.kwargs["input"].splitlines()
+    assert shlex.split(get_line) == ["get", remote_file, str(local_file)]
+    assert quit_line == "quit"

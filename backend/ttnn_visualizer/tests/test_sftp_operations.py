@@ -948,6 +948,107 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         assert terminal.status == FileStatus.FINISHED
 
 
+class TestSyncRefusesUnsafeListedPaths:
+    """The listing is the remote host's word; whoever can write there picks the names."""
+
+    def _sync(self, app, destination, connection, files, directories):
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=files,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=directories,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.download_single_file_sftp"
+            ) as download,
+            patch("ttnn_visualizer.sftp_operations.update_last_synced"),
+            patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
+        ):
+            sync_files_and_directories(
+                connection, "/remote/reports", destination, exclude_patterns=[]
+            )
+        return download, emit_status
+
+    @pytest.mark.parametrize(
+        "unsafe_file",
+        [
+            # `relative_to` is lexical, so this one counts as under the base.
+            "/remote/reports/../../../outside/planted",
+            "/remote/elsewhere/planted",
+            # A second sftp batch line, run in a local shell.
+            "/remote/reports/x\n!touch pwned",
+            # sftp reads the backslash as escaping the quote; a shell does not.
+            "/remote/reports/x\\'\" !touch pwned",
+            "/remote/reports/back\\slash",
+        ],
+    )
+    def test_an_unsafe_listed_file_is_skipped_and_the_rest_still_sync(
+        self, app, tmp_path, connection, unsafe_file
+    ):
+        destination = tmp_path / "destination"
+        safe_file = "/remote/reports/sub/db.sqlite"
+
+        download, emit_status = self._sync(
+            app,
+            destination,
+            connection,
+            [(unsafe_file, 10), (safe_file, 20)],
+            ["/remote/reports"],
+        )
+
+        download.assert_called_once_with(
+            connection, safe_file, destination / "sub" / "db.sqlite"
+        )
+        # Not counted as a file the sync failed to fetch.
+        terminal = emit_status.call_args_list[-1][0][0]
+        assert terminal.status == FileStatus.FINISHED
+        assert terminal.number_of_files == 1
+        assert terminal.bytes_total == 20
+
+    def test_an_unsafe_listed_directory_is_not_created(self, app, tmp_path, connection):
+        destination = tmp_path / "destination"
+
+        self._sync(
+            app,
+            destination,
+            connection,
+            [],
+            [
+                "/remote/reports",
+                "/remote/reports/kept",
+                "/remote/reports/../../outside",
+                "/remote/elsewhere",
+            ],
+        )
+
+        assert (destination / "kept").is_dir()
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["destination"]
+        assert sorted(path.name for path in destination.iterdir()) == ["kept"]
+
+    def test_a_listed_file_under_a_local_symlink_out_of_the_destination_is_skipped(
+        self, app, tmp_path, connection
+    ):
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (destination / "link").symlink_to(outside)
+
+        download, _ = self._sync(
+            app,
+            destination,
+            connection,
+            [("/remote/reports/link/planted", 10)],
+            ["/remote/reports"],
+        )
+
+        download.assert_not_called()
+
+
 class TestSyncFilesAndDirectoriesSyncMethod:
     """The reported sync method must reflect *this* run's transport, not the
     process-global fallback cache (which is keyed by user@host:port and can hold

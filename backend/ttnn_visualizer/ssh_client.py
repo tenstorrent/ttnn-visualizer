@@ -29,6 +29,7 @@ from ttnn_visualizer.remote_command import (
     RemoteCommand,
     remote_arg,
     remote_scp_target,
+    sftp_batch_arg,
 )
 
 logger = logging.getLogger(__name__)
@@ -426,7 +427,7 @@ class SSHClient:
         # SFTP commands to execute
         # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
         sftp_commands = (
-            f"get {remote_arg(remote_path)} {remote_arg(local_path)}\n" "quit\n"
+            f"get {sftp_batch_arg(remote_path)} {sftp_batch_arg(local_path)}\n" "quit\n"
         )
 
         logger.debug(f"Downloading: {remote_path} -> {local_path}")

@@ -22,6 +22,7 @@ surfaces when every module is in the checked set.
 
 from __future__ import annotations
 
+import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,34 @@ def remote_arg(value: PathLike) -> str:
     root they echo keeps one.
     """
     return shlex.quote(str(value))
+
+
+# C0 controls and DEL.
+_CONTROL_CHARACTERS = re.compile("[\x00-\x1f\x7f]")
+
+
+def sftp_batch_arg(value: PathLike) -> str:
+    """Quote one path for a line of an sftp batch script, or refuse it.
+
+    sftp parses a batch itself, and not as a shell does, so ``remote_arg`` alone is
+    not enough for a name a remote host chose:
+
+    - it reads the batch a line at a time, so a newline in a name starts a new
+      command, and a line that starts with ``!`` runs in a shell on this machine;
+    - it reads a backslash before a quote as an escaped quote even inside single
+      quotes, so a name holding ``\\'`` closes its quoting somewhere else and the
+      rest of the name is parsed as further arguments.
+
+    Refusing both leaves names that ``shlex.quote`` and sftp read the same way.
+    Raises ``ValueError`` for a name the batch cannot carry.
+    """
+    text = str(value)
+    if _CONTROL_CHARACTERS.search(text):
+        raise ValueError(f"control character in an sftp batch path: {text!r}")
+    # A trailing backslash would escape the quote that closes the argument.
+    if "\\'" in text or text.endswith("\\"):
+        raise ValueError(f"backslash before a quote in an sftp batch path: {text!r}")
+    return shlex.quote(text)
 
 
 def remote_glob_arg(pattern: str) -> str:
