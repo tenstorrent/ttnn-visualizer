@@ -80,7 +80,6 @@ The following separate and independent dependencies are utilized by this project
 - @blueprintjs/colors - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/colors/LICENSE
 - @blueprintjs/core - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/core/LICENSE
 - @blueprintjs/icons - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/icons/LICENSE
-- @blueprintjs/node-build-scripts - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/node-build-scripts/LICENSE
 - @blueprintjs/select - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/select/LICENSE
 - @blueprintjs/table - Apache-2.0 - https://github.com/palantir/blueprint/blob/develop/packages/table/LICENSE
 - @dagrejs/dagre - MIT - https://github.com/dagrejs/dagre/blob/master/LICENSE
@@ -130,7 +129,6 @@ The following separate and independent dependencies are utilized by this project
 - highlight.js - BSD-3-Clause - https://github.com/highlightjs/highlight.js/blob/main/LICENSE
 - htmlparser2 - MIT - https://github.com/fb55/htmlparser2/blob/master/LICENSE
 - husky - MIT - https://github.com/typicode/husky/blob/main/LICENSE
-- immutable - MIT - https://github.com/immutable-js/immutable-js/blob/master/LICENSE
 - jotai - MIT - https://github.com/pmndrs/jotai/blob/main/LICENSE
 - jotai-family - MIT - https://github.com/jotaijs/jotai-family/blob/main/LICENSE
 - jsdom - MIT - https://github.com/jsdom/jsdom/blob/main/LICENSE.txt
@@ -153,7 +151,6 @@ The following separate and independent dependencies are utilized by this project
 - stylelint - MIT - https://github.com/stylelint/stylelint/blob/main/LICENSE
 - stylelint-config-standard-scss - MIT - https://github.com/stylelint-scss/stylelint-config-standard-scss/blob/main/LICENSE
 - stylelint-prettier - MIT - https://github.com/prettier/stylelint-prettier/blob/main/LICENSE.md
-- svgo - MIT - https://github.com/svg/svgo/blob/main/LICENSE
 - tinycolor2 - MIT - https://github.com/bgrins/TinyColor/blob/master/LICENSE
 - typescript - Apache-2.0 - https://github.com/microsoft/TypeScript/blob/main/LICENSE.txt
 - vis-data - Dual-license Apache‑2.0 or MIT - https://github.com/visjs/vis-data/blob/master/LICENSE-APACHE-2.0 and https://github.com/visjs/vis-data/blob/master/LICENSE-MIT
