@@ -30,12 +30,26 @@ CSV_MODULE_DEFAULT_FIELD_CHARS = 128 * 1024
 UNREADABLE_CELL = (
     "the performance CSV could not be read: field larger than field limit (2097152)"
 )
+UNREADABLE_OUTPUT_CELL = (
+    "the report tt-perf-report wrote could not be read: "
+    "field larger than field limit (2097152)"
+)
 
 
 def _with_long_attributes(rows, length):
     """`rows` with the first record's ATTRIBUTES cell `length` characters long: a
     column no report row reads, so only the raw read meets it."""
     return [{**rows[0], "ATTRIBUTES": "x" * length}, *rows[1:]]
+
+
+def _with_long_halo_attributes(rows):
+    """`rows` with the first record a halo op whose ATTRIBUTES, half the bound long,
+    tt-perf-report makes an op code about four times as long from."""
+    attributes = "padding=window_hw=stride_hw=dilation_hw=" + "z" * (
+        MAX_PERF_CSV_FIELD_CHARS // 2
+    )
+    halo = {**rows[0], "OP CODE": "HaloDeviceOperation", "ATTRIBUTES": attributes}
+    return [halo, *rows[1:]]
 
 
 @pytest.fixture
@@ -116,6 +130,24 @@ def test_a_cell_past_the_bound_is_refused_and_not_built_on_each_request(
         HTTPStatus.UNPROCESSABLE_ENTITY
     ] * 4
     assert {response.get_json()["error"] for response in responses} == {UNREADABLE_CELL}
+    assert build.call_count == 2
+
+
+def test_a_cell_tt_perf_report_writes_past_the_bound_is_refused(
+    client, mounted, inline
+):
+    """Every cell of the CSV is within the bound, but not of the report tt-perf-report
+    writes of it, which used to come back with no rows."""
+    instance_id = mounted(_with_long_halo_attributes(smoke_rows()), "pytest-long-halo")
+    with _counted_builds() as build:
+        responses = [_get(client, instance_id) for _ in range(3)]
+
+    assert [response.status_code for response in responses] == [
+        HTTPStatus.UNPROCESSABLE_ENTITY
+    ] * 3
+    assert {response.get_json()["error"] for response in responses} == {
+        UNREADABLE_OUTPUT_CELL
+    }
     assert build.call_count == 2
 
 

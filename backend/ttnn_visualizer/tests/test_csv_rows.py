@@ -171,7 +171,8 @@ def test_a_csv_of_blank_lines_has_no_rows():
 
 
 def test_a_cell_is_read_whole_up_to_the_bound_and_refused_past_it():
-    """Past the `csv` module's own default, 128 Ki characters, which pandas reads. #2524"""
+    """Past the `csv` module's own default, 128 Ki characters, which pandas reads.
+    #2524"""
     longest = "x" * MAX_PERF_CSV_FIELD_CHARS
 
     assert _rows(HEADER + f"1,{longest},10\n") == [

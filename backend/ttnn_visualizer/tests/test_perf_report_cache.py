@@ -19,7 +19,7 @@ from ttnn_visualizer.csv_queries import (
     DegradedPerformanceReport,
     OpsPerformanceReportQueries,
 )
-from ttnn_visualizer.exceptions import PerformanceSourceChanged
+from ttnn_visualizer.exceptions import DataFormatError, PerformanceSourceChanged
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance, InstanceTable
@@ -479,7 +479,12 @@ def _degraded():
     raise DegradedPerformanceReport(_healthy())
 
 
-@pytest.mark.parametrize("outcome", [_healthy, _degraded])
+def _unreadable():
+    """What a read meeting the rewrite part-way can make of it."""
+    raise DataFormatError("the performance CSV could not be read: line contains NUL")
+
+
+@pytest.mark.parametrize("outcome", [_healthy, _degraded, _unreadable])
 def test_a_csv_rewritten_during_the_build_is_refused(
     cache_directory, outcome, tmp_path, monkeypatch
 ):

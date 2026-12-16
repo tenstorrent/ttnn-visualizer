@@ -2406,8 +2406,10 @@ class OpsPerformanceReportQueries:
 
         A large CSV builds in a child process, once however many requests want it.
         A degraded report is served with no key and never stored, and a build that
-        raises stores nothing. The frame is not decoded here, so a damaged entry
-        surfaces in `decoded_report`. #2333
+        raises stores nothing, though a worker that meets either twice in a row
+        answers with it again for a while (`perf_report_builder.report_frame`). The
+        frame is not decoded here, so a damaged entry surfaces in `decoded_report`.
+        #2333
 
         A signpost range is checked first; see `_range_checked_options`.
         """
@@ -2519,7 +2521,8 @@ class OpsPerformanceReportQueries:
             no_stacked_report = True
 
         # A swallowed failure still returns a report, but one that may only be
-        # missing rows by chance (EMFILE, a full temp dir), so it must not be cached.
+        # missing rows by chance (EMFILE, a full temp dir), so it is never stored; a
+        # worker serves one again only after two builds of it in a row degrade.
         degraded = False
 
         try:
@@ -2677,11 +2680,19 @@ class OpsPerformanceReportQueries:
                                         continue
                     except csv.Error as e:
                         logger.error(f"CSV parsing error: {e}")
-                        raise DataFormatError() from e
+                        raise DataFormatError(
+                            f"the report tt-perf-report wrote could not be read: {e}"
+                        ) from e
                 else:
                     logger.warning(
                         f"CSV output file not created: {csv_output_file.name}"
                     )
+            except DataFormatError:
+                # tt-perf-report can write a cell longer than any reader takes from a
+                # CSV whose own cells are shorter: a halo op's code is four slices of
+                # its attributes. Refused, as the raw read refuses, rather than served
+                # as a report with no rows. #2524
+                raise
             except Exception as e:
                 logger.error(f"Error processing CSV output file: {e}")
                 parsed_rows = []
@@ -3074,7 +3085,7 @@ def check_signpost_range(
 
 
 class DegradedPerformanceReport(Exception):
-    """A report generated with swallowed errors, raised so no cache keeps it.
+    """A report generated with swallowed errors, raised so the cache never stores it.
 
     The partial report rides on the exception, so a caller that stores reports
     stores only those returned; the agent's registry likewise keeps it per handle,
@@ -3107,6 +3118,11 @@ def _generate_performance_report(
             raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
         except DegradedPerformanceReport:
             # A partial report is still served, so it must not mix captures either.
+            _require_unchanged(source, csv_file)
+            raise
+        except DataFormatError:
+            # A capture rewritten in place mid-read can fail to parse for that alone,
+            # which `PerformanceSourceChanged` says.
             _require_unchanged(source, csv_file)
             raise
         _require_unchanged(source, csv_file)
