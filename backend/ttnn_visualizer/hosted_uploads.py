@@ -116,6 +116,11 @@ MIN_FREE_INODES_DIVISOR = 20
 RESERVATIONS_POLL_SECONDS = 0.01
 MAX_RESERVATIONS_WAIT_SECONDS = 10
 
+# A worker's requests take turns at the reservations' lock file, so only one of them at
+# a time holds a descriptor on it. The rest wait here holding none, and an upload's
+# descriptors stay its connection, a database connection and its spool file.
+_reservations_turn = threading.Lock()
+
 # A malware scanner's copy is named after the worker that made it, so a sweep can tell
 # the copies of a worker that has gone from those of a scan still running.
 SCANNER_COPY_PREFIX = "scan-"
@@ -442,20 +447,28 @@ def _held_reservations(path: Path) -> Iterator[bool]:
     if fcntl is None:
         yield False
         return
-    lock_path = path.with_name(f"{path.name}.lock")
+    deadline = time.monotonic() + MAX_RESERVATIONS_WAIT_SECONDS
+    if not _reservations_turn.acquire(timeout=MAX_RESERVATIONS_WAIT_SECONDS):
+        raise ReservationsUnavailable("another request held them too long")
     try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-    except OSError as error:
-        raise ReservationsUnavailable(f"can't open {lock_path}") from error
-    try:
-        if not take_flock(
-            descriptor, MAX_RESERVATIONS_WAIT_SECONDS, RESERVATIONS_POLL_SECONDS
-        ):
-            raise ReservationsUnavailable("another worker held them too long")
-        yield True
+        lock_path = path.with_name(f"{path.name}.lock")
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError as error:
+            raise ReservationsUnavailable(f"can't open {lock_path}") from error
+        try:
+            if not take_flock(
+                descriptor,
+                max(0.0, deadline - time.monotonic()),
+                RESERVATIONS_POLL_SECONDS,
+            ):
+                raise ReservationsUnavailable("another worker held them too long")
+            yield True
+        finally:
+            os.close(descriptor)
     finally:
-        os.close(descriptor)
+        _reservations_turn.release()
 
 
 def _read_reservations(path: Path) -> Dict[str, Reservation]:

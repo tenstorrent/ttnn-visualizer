@@ -777,6 +777,67 @@ def test_workers_reserving_at_once_never_take_more_room_than_there_is(tmp_path):
     assert len(orjson.loads(path.read_bytes())) == 100
 
 
+class _LockDescriptors:
+    """`os` for `hosted_uploads`, counting the descriptors open on the reservations'
+    lock file at once."""
+
+    def __init__(self, lock_path):
+        self._lock_path = lock_path
+        self._open = set()
+        self._guard = threading.Lock()
+        self.most = 0
+
+    def open(self, path, flags, mode=0o777):
+        descriptor = os.open(path, flags, mode)
+        if Path(path) == self._lock_path:
+            with self._guard:
+                self._open.add(descriptor)
+                self.most = max(self.most, len(self._open))
+        return descriptor
+
+    def close(self, descriptor):
+        with self._guard:
+            self._open.discard(descriptor)
+        os.close(descriptor)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "upload-reservations.json"
+    lock_path = path.with_name(f"{path.name}.lock")
+    counting = _LockDescriptors(lock_path)
+    monkeypatch.setattr(hosted_uploads, "os", counting)
+    volume = Volume(10**12, 10**11, 0, 0, 4096)
+    granted = []
+
+    def _reserve():
+        need = Reservation(bytes=1, inodes=0, pid=os.getpid(), created=time.time())
+        granted.append(reserve(path, need, lambda: volume, 1))
+
+    # Another worker holds the reservations while 20 uploads in this one wait for them.
+    holder = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    hosted_uploads.fcntl.flock(holder, hosted_uploads.fcntl.LOCK_EX)
+    waiting = [threading.Thread(target=_reserve) for _ in range(20)]
+    try:
+        for thread in waiting:
+            thread.start()
+        time.sleep(0.3)
+        assert counting.most == 1
+    finally:
+        hosted_uploads.fcntl.flock(holder, hosted_uploads.fcntl.LOCK_UN)
+        os.close(holder)
+        for thread in waiting:
+            thread.join()
+
+    assert len(granted) == 20 and None not in granted
+    assert counting.most == 1
+
+
 def test_an_upload_grows_its_reservation_with_what_it_has_received(
     hosted_app, volume, monkeypatch
 ):
