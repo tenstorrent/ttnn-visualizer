@@ -73,6 +73,7 @@ const summary = (id: number, deviceOperation: string, startNodeId: number | null
     call_site: null,
     stack_trace_source_file_id: null,
     device_operation_names: [deviceOperation],
+    graph_device_operation_count: 0,
     linkable_device_operations: {
         starts: [{ name: deviceOperation, start_node_id: startNodeId }],
         ends: [{ name: deviceOperation, start_node_id: startNodeId }],

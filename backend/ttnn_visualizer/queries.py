@@ -26,6 +26,7 @@ from typing import (
 from ttnn_visualizer.exceptions import (
     DatabaseFileNotFoundException,
     ProfilerReportNotLoadedException,
+    ReportDatabaseNeedsRecovery,
 )
 from ttnn_visualizer.models import (
     Buffer,
@@ -47,6 +48,7 @@ from ttnn_visualizer.models import (
     TensorComparisonRecord,
     TensorLifetime,
 )
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +102,17 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
     return _fallback_sql_literal_for_annotation(field.type)
 
 
+# What SQLite says when a read-only connection would have to write: here, to roll
+# back a journal left beside the database. The text is fixed, and the error code
+# that would say the same is not on the exception before Python 3.11.
+_READ_ONLY_REFUSAL = "attempt to write a readonly database"
+
+
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
+        # Only a database this runner opened itself is known to be a report opened
+        # read-only; a caller's own connection keeps its own errors.
+        self._opened_report_read_only = connection is None
 
         if connection:
             self.connection = connection
@@ -114,8 +125,8 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = sqlite3.connect(
-                instance.profiler_path, isolation_level=None, timeout=30
+            self.connection = read_only_connection(
+                Path(db_path), isolation_level=None, timeout=30
             )
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
@@ -124,7 +135,7 @@ class LocalQueryRunner:
         """
         cursor = self.connection.cursor()
         try:
-            cursor.execute(query, params or [])
+            self._execute(cursor, query, params)
             return cursor.fetchall()
         finally:
             cursor.close()
@@ -139,10 +150,20 @@ class LocalQueryRunner:
         """
         cursor = self.connection.cursor()
         try:
-            cursor.execute(query, params or [])
+            self._execute(cursor, query, params)
             yield from cursor
         finally:
             cursor.close()
+
+    def _execute(
+        self, cursor: sqlite3.Cursor, query: str, params: Optional[List]
+    ) -> None:
+        try:
+            cursor.execute(query, params or [])
+        except sqlite3.OperationalError as error:
+            if self._opened_report_read_only and _READ_ONLY_REFUSAL in str(error):
+                raise ReportDatabaseNeedsRecovery() from error
+            raise
 
     def close(self):
         if self.connection:

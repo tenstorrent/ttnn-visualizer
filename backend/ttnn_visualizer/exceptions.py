@@ -255,6 +255,38 @@ class DatabaseFileNotFoundException(Exception):
     pass
 
 
+# What to do about a journal an interrupted run left. It names no command: the one that
+# clears a journal is a read-write open, which is what a crafted journal waits for, and
+# neither the app nor always the reader knows where a report's folder came from. The
+# command is in docs/src/troubleshooting.md, behind the condition that makes it safe.
+_AFTER_AN_INTERRUPTED_RUN = (
+    "If that run was interrupted, run it again, or finish the write on the machine "
+    "that made the report (see 'A report was left part-way through a write' on the "
+    "documentation's troubleshooting page)."
+)
+
+
+class ReportDatabaseNeedsRecovery(Exception):
+    """A report's database that could only be read by writing to it first.
+
+    Reports are opened read-only (``read_only_connection``), so SQLite refuses to
+    roll back a ``-journal`` file left beside one. That is the state a crafted upload
+    relies on, and also the state of a report copied while the run was still writing
+    it or after the run was killed, so the answer says what to do rather than only
+    that it failed. Carries no path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = (
+        "The memory report's database cannot be read as it is: a -journal file beside "
+        "it means it was left part-way through a write, or its folder is read-only. "
+        "If the run that produced it is still going, copy or sync the report again "
+        f"once it has finished. {_AFTER_AN_INTERRUPTED_RUN}"
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
 class ReportNotLoadedException(Exception):
     """Instance exists but the requested report kind is not loaded.
 
@@ -285,6 +317,24 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
 
 class DataFormatError(Exception):
     pass
+
+
+class UploadHoldsUnfinishedWrite(DataFormatError):
+    """An upload that brought a SQLite rollback journal with its database.
+
+    Unlike other upload refusals, its message is fixed and quotes nothing the client
+    sent, so a route can return it.
+    """
+
+    DEFAULT_MESSAGE = (
+        "This report cannot be uploaded as it is: a -journal file beside its database "
+        "means it was left part-way through a write. If the run that produced it is "
+        "still going, upload the report again once it has finished. "
+        f"{_AFTER_AN_INTERRUPTED_RUN}"
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
 
 
 class PerfReportExit(DataFormatError):

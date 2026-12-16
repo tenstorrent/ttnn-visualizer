@@ -158,6 +158,12 @@ and performance reports that were found at the provided report paths will appear
 dropdowns. Choose which report you would like to sync, and press the sync button beside the
 dropdown to perform the sync.
 
+A file or folder whose name the sync cannot carry safely is skipped, and the rest of the report
+still syncs: a name holding a control character or a backslash, a path that leads outside the
+report folder, or one too long for a single sftp command (about 2,000 bytes together with its
+local path), or a name that is not UTF-8. Each skip is logged as a warning in the server log, with
+the reason. If every file in the folder is skipped, the sync fails and says so.
+
 ### Troubleshooting
 
 See our [troubleshooting](./troubleshooting.md) section for some known issues and solutions.

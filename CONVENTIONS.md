@@ -446,6 +446,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
 | `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
+| `db.sqlite` can only be read by writing to it first: a `db.sqlite-journal` sits beside it, or it is in WAL mode with no `-wal` or `-shm` in a folder the server cannot write to | **409** | `The memory report's database cannot be read as it is: …` (`ReportDatabaseNeedsRecovery`). Not 422, which the frontend reads from `/api/report-metadata` as a legacy report that still opens. See [A report's database is opened read-only](#a-reports-database-is-opened-read-only) |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
 
@@ -1289,6 +1290,26 @@ Clicks in a framed local app are the app's own same-origin requests, so `_refuse
 
 **Testing.** The origin check is a pure function and should be unit-tested as one (`backend/ttnn_visualizer/tests/test_settings.py`), but also assert the **wiring**: `socketio.test_client` never reaches engine.io's origin gate, so a regression to `"*"` passes a suite that only tests the builder. Check `socketio.server.eio.cors_allowed_origins` is the callable and that it rejects a foreign origin — engine.io owns the gate, so `socketio.Server` has no such attribute of its own. Cover the HTTP half too: `flask_cors` withholds the header rather than refusing the request, so assert an unlisted `Origin` gets no `Access-Control-Allow-Origin` back and a listed one does. Writes go through the request (`tests/test_cross_site_writes.py`): pin the refused side as well as the allowed one — another port on `localhost`, `127.0.0.1` and `[::1]`, and an address `Origin` that differs from `Host` — since a check that ignored the port or trusted any address would still let the app's own requests through.
 
+### A remote host's file names are untrusted
+
+A remote sync lists the folder with `find` and fetches each file it names. Those names belong to whoever can write to that folder, on a shared lab machine as much as on a hostile host, and they reach two places on this machine: the local filesystem and an sftp batch script. `sync_files_and_directories` (`sftp_operations.py`) passes every listed file and directory through `_local_destination` before either, and skips one it refuses with a warning, so the rest of the folder still syncs. If every listed file is refused the sync fails with a 422 instead: a backslash in the folder the user chose refuses everything under it, and finishing would stamp an empty folder as synced.
+
+**The local path is checked after it is resolved.** `PurePosixPath.relative_to` is lexical: `/base/../../x` counts as under `/base`. `_local_destination` refuses a `..` segment, then requires the resolved local path to sit inside the resolved destination, which also covers a symlink already in the destination.
+
+**An sftp batch is not a shell script, so `remote_arg` is not enough for it.** `sftp_get_batch` (`remote_command.py`) writes the only batch this app sends and refuses what `shlex.quote` cannot make safe for sftp's own parser:
+
+| What sftp does | What a name could do with it | Rule |
+|---|---|---|
+| Reads the batch a line at a time, and runs a line starting `!` in a local shell | A newline in a name starts a new command | No control characters |
+| Reads `\'` as an escaped quote even inside single quotes | The argument ends somewhere else and the rest parses as more arguments | No backslash before a quote, and none at the end |
+| Globs the remote path of `get`, with backslash as its escape | Fetches a different file under this name | No backslash in the remote path |
+| Reads a line through a 2048-byte buffer and runs the remainder as a new command | A long path, or one that quoting makes long (each `'` becomes five bytes), is cut mid-argument | The whole line is at most `SFTP_BATCH_LINE_MAX_BYTES` |
+| Parses bytes, where these rules check characters | In Shift-JIS, Big5 or GBK one character can end in the byte for a backslash, so a batch written in the locale's encoding carries a `\'` no rule saw | The listing is read and the batch sent as UTF-8 (`SFTP_BATCH_ENCODING`), never the locale's encoding; a name that is not UTF-8 is refused |
+
+Don't build a batch line at a call site, and don't route a new sftp command around the helper. `sftp user@host:path local` is not an argv alternative: sftp builds the same command string from it internally. The scp fallback passes the local path as argv and quotes the remote half for the remote shell, which is what `remote_arg` is for.
+
+**Testing.** `test_sftp_itself_fetches_exactly_the_file_an_accepted_name_names` (`tests/test_remote_command.py`) runs the real `sftp` against a local `sftp-server` over a pipe, because the rules are only as good as their reading of sftp's parser. It fails rather than skips under `CI`, and the backend job installs the server for it.
+
 ---
 
 ## Upload security
@@ -1338,6 +1359,30 @@ Without the guard, downstream `files[0]` indexing or empty-collection iteration 
 > The per-report folder is itself client-controlled (the `folderName` form field, or the leading segment of the first filename), so containment within it proves nothing on its own. `validate_files` refuses any folder name that is not a single plain segment, and `construct_dest_path` also requires the resolved report folder to sit directly under the server-chosen upload directory. Before both checks existed, `folderName=../..` let an unauthenticated upload overwrite the app database (ITSEC-561). A new folder-upload handler must go through `validate_files` and `construct_dest_path`, not compose its own path from the folder name.
 
 **The hosted session cookie holds upload names, never server paths:** it is signed but not encrypted, so any visitor can read it. Record an upload with `_record_hosted_upload`, never by adding `str(path)` to a session list (#2623).
+
+### A report's database is opened read-only
+
+A memory report's `db.sqlite` is untrusted input however it arrived: an upload, a synced folder, or a local folder a colleague sent. Open one only with `read_only_connection` (`backend/ttnn_visualizer/read_only_sqlite.py`), never `sqlite3.connect(path)`.
+
+Opened read-write, SQLite finds a `db.sqlite-journal` beside the database, rolls it back on the first read, and then deletes the file the journal names as its super-journal. An unauthenticated upload of a crafted journal therefore deleted any file the server could, the app database included. `mode=ro` refuses the rollback; the read fails instead, and `LocalQueryRunner` raises `ReportDatabaseNeedsRecovery`, a 409 whose message tells the user to copy the report again once its run has finished. A report copied while TTNN was still writing it reaches the same state honestly, which is why the answer is a message and not a bare 500.
+
+The two read-write opens left are of files the app wrote itself: its own instance database during a data-directory migration (`utils.py`) and the NPE index it builds in a temporary file (`npe_index.py`).
+
+**Uploads refuse a `*-journal` part and leave out a `*-shm`**, case-insensitively because a case-insensitive filesystem finds `db.sqlite-JOURNAL` too. This is the second layer, not the fix.
+
+- A `-journal` refuses the whole upload (`_refuse_a_sqlite_side_file`, called from `construct_dest_path`, so every upload route gets it) with `UploadHoldsUnfinishedWrite`. Its message is fixed text that says what to do, so the routes return it (`_refused_upload_response`); every other refusal quotes a client-chosen file name and keeps the generic 422 body.
+- A `-shm` is dropped by `save_uploaded_files` and the rest of the report kept. The browser sends every file in the folder, a folder copied mid-run in WAL mode has one, and nothing needs the uploader's: SQLite builds its own index over a `-wal` when there is none.
+- A `-wal` is let through deliberately: a report copied while its run was writing in WAL mode has rows there and nowhere else, and a `-wal` only supplies rows, which whoever uploads the report chooses anyway.
+
+**A newer copy of a database replaces the earlier copy's side files** (`remove_stale_side_files`, called for each file a sync downloads and each part an upload saves). A sync or re-upload overwrites the files it carries and leaves the rest, and a read-only open never clears a `-journal` or `-wal` as a read-write one did. Left there, a `-wal` from the first copy is read over the new database, which then shows the old rows, and a `-journal` from it answers 409 for good. A side file that arrived with the new copy is kept.
+
+**No message the app returns carries the command that clears a journal.** Copying a report again copies a journal its interrupted run left, and the open that rolls it back is the read-write one a crafted journal waits for. The app cannot tell where a folder came from, so `ReportDatabaseNeedsRecovery` and `UploadHoldsUnfinishedWrite` say to re-run the report and point at the documentation. The command lives in [`docs/src/troubleshooting.md`](./docs/src/troubleshooting.md), under a warning that it is only for a report from the reader's own run on the machine that ran it. `test_the_documented_step_makes_an_interrupted_report_readable` runs it as written.
+
+Read-only is about the database file, not its folder. SQLite still creates `-wal` and `-shm` beside a WAL-mode database and may remove a `-wal` it finds beside an empty one; nothing outside the report's folder is touched. A read-only connection cannot checkpoint, so a report with a large `-wal` pays for its recovery on each request.
+
+`ReportDatabaseNeedsRecovery` comes from `LocalQueryRunner` only for a database the runner opened itself. The MCP tools hand it their own read-only connection and keep SQLite's own error.
+
+`test_reports_are_opened_only_through_the_read_only_helper` (`tests/test_report_database_is_read_only.py`) counts the `sqlite3.connect` calls in each backend file, under any import alias, and fails when one is added anywhere.
 
 ### Hosted uploads reserve room as their body arrives
 
@@ -1575,6 +1620,7 @@ When raising or catching application errors, use the dedicated classes:
 - `RemoteConnectionException` and `AuthenticationFailedException` for SSH-flavoured failures (they carry HTTP status as a property).
 - `DataFormatError`, `InvalidReportPath`, `InvalidProfilerPath` for content/structure problems.
 - `DatabaseFileNotFoundException`, `RemoteFileReadException` for specific not-found cases.
+- `ReportDatabaseNeedsRecovery` for a report database left part-way through a write (409).
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.
 
