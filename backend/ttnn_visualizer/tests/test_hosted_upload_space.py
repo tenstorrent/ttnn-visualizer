@@ -33,7 +33,7 @@ import pytest
 from ttnn_visualizer import file_locks, hosted_uploads, views
 from ttnn_visualizer.decorators import is_local_only
 from ttnn_visualizer.enums import ConnectionTestStates
-from ttnn_visualizer.exceptions import DataFormatError
+from ttnn_visualizer.exceptions import DataFormatError, UploadStorageFull
 from ttnn_visualizer.hosted_uploads import (
     HOSTED_MAX_FORM_MEMORY_SIZE,
     HOSTED_MAX_FORM_PARTS,
@@ -44,7 +44,6 @@ from ttnn_visualizer.hosted_uploads import (
     UPLOAD_RESERVATION_STEP_BYTES,
     UPLOAD_RESERVATION_STEP_PARTS,
     UPLOAD_STORAGE_FULL,
-    UPLOAD_STORAGE_FULL_MESSAGE,
     Reservation,
     Volume,
     expected_upload_bytes,
@@ -249,7 +248,7 @@ def _ok(response) -> bool:
 def _refused(response) -> bool:
     return response.status_code == HTTPStatus.INSUFFICIENT_STORAGE and (
         response.get_json()
-        == {"error": UPLOAD_STORAGE_FULL_MESSAGE, "reason": UPLOAD_STORAGE_FULL}
+        == {"error": UploadStorageFull.DEFAULT_MESSAGE, "reason": UPLOAD_STORAGE_FULL}
     )
 
 
@@ -337,13 +336,15 @@ def test_the_shipped_default_floor_is_a_tenth_of_the_volume(
 
 def test_the_refusal_names_no_sizes_or_paths():
     # A literal: the message is what every hosted visitor sees at the floor.
-    assert UPLOAD_STORAGE_FULL_MESSAGE == (
+    assert UploadStorageFull.DEFAULT_MESSAGE == (
         "The hosted visualizer has no room for new uploads right now. Try again "
         "later, or open the report in a local install of TT-NN Visualizer."
     )
     assert UPLOAD_STORAGE_FULL == "upload_storage_full"
-    assert not any(character.isdigit() for character in UPLOAD_STORAGE_FULL_MESSAGE)
-    assert "/" not in UPLOAD_STORAGE_FULL_MESSAGE
+    assert not any(
+        character.isdigit() for character in UploadStorageFull.DEFAULT_MESSAGE
+    )
+    assert "/" not in UploadStorageFull.DEFAULT_MESSAGE
 
 
 def test_the_floor_is_measured_on_the_upload_volume(hosted_app, volume):

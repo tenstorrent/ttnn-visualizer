@@ -11,6 +11,7 @@ from ttnn_visualizer.enums import (
     HostKeyIssue,
     RemoteConnectionFailureReason,
 )
+from werkzeug.exceptions import HTTPException
 
 if TYPE_CHECKING:
     # Only for the annotation: importing models at runtime would make every module
@@ -335,6 +336,18 @@ class UploadHoldsUnfinishedWrite(DataFormatError):
 
     def __init__(self, message: Optional[str] = None) -> None:
         super().__init__(message or self.DEFAULT_MESSAGE)
+
+
+class UploadStorageFull(HTTPException):
+    """A hosted upload whose room ran out, or couldn't be checked, as its body arrived,
+    or one of whose parts couldn't be spooled."""
+
+    DEFAULT_MESSAGE = (
+        "The hosted visualizer has no room for new uploads right now. Try again later, "
+        "or open the report in a local install of TT-NN Visualizer."
+    )
+    code = 507
+    description = DEFAULT_MESSAGE
 
 
 class PerfReportExit(DataFormatError):

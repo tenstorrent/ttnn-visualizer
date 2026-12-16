@@ -46,10 +46,9 @@ from typing import (
 import flask
 import orjson
 from flask import current_app, g, request
-from ttnn_visualizer.exceptions import response_insufficient_storage
+from ttnn_visualizer.exceptions import UploadStorageFull, response_insufficient_storage
 from ttnn_visualizer.file_locks import replace_file, take_flock
 from ttnn_visualizer.settings import get_min_hosted_free_bytes
-from werkzeug.exceptions import HTTPException
 
 try:
     import fcntl
@@ -112,10 +111,6 @@ _last_spool_sweep = -float("inf")
 
 # The `reason` of a refusal, for clients that branch on it.
 UPLOAD_STORAGE_FULL = "upload_storage_full"
-UPLOAD_STORAGE_FULL_MESSAGE = (
-    "The hosted visualizer has no room for new uploads right now. Try again later, "
-    "or open the report in a local install of TT-NN Visualizer."
-)
 
 # Each kind of refusal is logged at most this often per worker, so a run of them can't
 # flood the log, and when it was last logged.
@@ -168,14 +163,6 @@ class Reservation(NamedTuple):
 class ReservationsUnavailable(Exception):
     """The shared reservations can't be read or written, so the uploads in flight can't
     be counted."""
-
-
-class UploadStorageFull(HTTPException):
-    """An upload whose room ran out, or couldn't be checked, as its body arrived, or
-    one of whose parts couldn't be spooled."""
-
-    code = 507
-    description = UPLOAD_STORAGE_FULL_MESSAGE
 
 
 def upload_spool_directory(config: Mapping[str, Any]) -> Path:
@@ -738,7 +725,7 @@ def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]
 
 def upload_storage_full_response(_error: Optional[BaseException] = None) -> Any:
     return response_insufficient_storage(
-        UPLOAD_STORAGE_FULL_MESSAGE, reason=UPLOAD_STORAGE_FULL
+        UploadStorageFull.DEFAULT_MESSAGE, reason=UPLOAD_STORAGE_FULL
     )
 
 

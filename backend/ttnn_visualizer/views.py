@@ -84,6 +84,7 @@ from ttnn_visualizer.exceptions import (
     RemoteConnectionException,
     RemoteFileReadException,
     UploadHoldsUnfinishedWrite,
+    UploadStorageFull,
     error_response,
     response_bad_request,
     response_forbidden,
@@ -100,7 +101,6 @@ from ttnn_visualizer.file_uploads import (
     validate_files,
 )
 from ttnn_visualizer.hosted_uploads import (
-    UploadStorageFull,
     hosted_upload_space_required,
     release_upload_reservation,
     upload_storage_full_response,
