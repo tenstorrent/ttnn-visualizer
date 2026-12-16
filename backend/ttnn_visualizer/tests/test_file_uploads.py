@@ -1371,9 +1371,39 @@ def test_profiler_upload_with_a_sqlite_journal_writes_nothing(upload_app, make_r
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    # What to do about it, not the bare status phrase the other refusals get.
-    assert response.get_json() == {"error": UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE}
     assert not (_profiler_upload_root(upload_app) / "report").exists()
+
+
+@pytest.mark.parametrize(
+    ("route", "parts"),
+    [
+        (
+            "/api/local/upload/profiler",
+            [("report/db.sqlite", b"sqlite"), ("report/db.sqlite-journal", b"journal")],
+        ),
+        (
+            "/api/local/upload/performance",
+            [
+                ("report/profile_log_device.csv", b"csv,bytes\n"),
+                ("report/ops_perf_results_2026.csv", b"op,perf\n"),
+                ("report/db.sqlite-journal", b"journal"),
+            ],
+        ),
+    ],
+)
+def test_an_upload_with_a_sqlite_journal_is_told_what_to_do(
+    upload_app, make_report, route, parts
+):
+    """Not the bare status phrase the other refusals get: each route returns the text."""
+    response = upload_app.test_client().post(
+        route,
+        query_string={"instanceId": make_report()},
+        data={"files": [(BytesIO(body), name) for name, body in parts]},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json() == {"error": UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE}
 
 
 def test_profiler_upload_leaves_out_a_wal_index_and_keeps_the_report(

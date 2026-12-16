@@ -245,15 +245,14 @@ class DatabaseFileNotFoundException(Exception):
     pass
 
 
-# The step that clears a journal an interrupted run left for good: any read-write open
-# rolls it back, and copying the report again only copies the journal with it. Said
-# only of a report the reader produced, because on someone else's that open is the one
-# a crafted journal is waiting for.
-_FINISH_AN_INTERRUPTED_WRITE = (
-    "If that run was interrupted and the report is one you produced, finish the write "
-    "first, in the report's folder on the machine that made it: python3 -c "
-    "\"import sqlite3; sqlite3.connect('db.sqlite').execute('PRAGMA integrity_check')\""
-    " and then copy, sync or upload the report again."
+# What to do about a journal an interrupted run left. It names no command: the one that
+# clears a journal is a read-write open, which is what a crafted journal waits for, and
+# neither the app nor always the reader knows where a report's folder came from. The
+# command is in docs/src/troubleshooting.md, behind the condition that makes it safe.
+_AFTER_AN_INTERRUPTED_RUN = (
+    "If that run was interrupted, run it again, or finish the write on the machine "
+    "that made the report (see 'A report was left part-way through a write' on the "
+    "documentation's troubleshooting page)."
 )
 
 
@@ -268,10 +267,10 @@ class ReportDatabaseNeedsRecovery(Exception):
     """
 
     DEFAULT_MESSAGE = (
-        "The memory report's database cannot be read as it is: a db.sqlite-journal "
-        "file beside it means it was left part-way through a write, or its folder is "
-        "read-only. If the run that produced it is still going, copy or sync the "
-        f"report again once it has finished. {_FINISH_AN_INTERRUPTED_WRITE}"
+        "The memory report's database cannot be read as it is: a -journal file beside "
+        "it means it was left part-way through a write, or its folder is read-only. "
+        "If the run that produced it is still going, copy or sync the report again "
+        f"once it has finished. {_AFTER_AN_INTERRUPTED_RUN}"
     )
 
     def __init__(self, message: Optional[str] = None) -> None:
@@ -321,7 +320,7 @@ class UploadHoldsUnfinishedWrite(DataFormatError):
         "This report cannot be uploaded as it is: a -journal file beside its database "
         "means it was left part-way through a write. If the run that produced it is "
         "still going, upload the report again once it has finished. "
-        f"{_FINISH_AN_INTERRUPTED_WRITE}"
+        f"{_AFTER_AN_INTERRUPTED_RUN}"
     )
 
     def __init__(self, message: Optional[str] = None) -> None:

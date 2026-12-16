@@ -23,7 +23,10 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from ttnn_visualizer.exceptions import ReportDatabaseNeedsRecovery
+from ttnn_visualizer.exceptions import (
+    ReportDatabaseNeedsRecovery,
+    UploadHoldsUnfinishedWrite,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries, LocalQueryRunner
@@ -31,6 +34,11 @@ from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
     remove_stale_side_files,
 )
+
+_TROUBLESHOOTING_DOCS = (
+    Path(__file__).resolve().parents[3] / "docs" / "src" / "troubleshooting.md"
+)
+_DOCUMENTED_STEP_HEADING = "## A report was left part-way through a write"
 
 _PAGE_SIZE = 4096
 _SECTOR_SIZE = 512
@@ -152,26 +160,81 @@ def test_a_route_answers_a_hot_journal_with_a_409_that_says_what_to_do(
     assert victim.exists()
 
 
-def test_the_step_the_message_names_makes_an_interrupted_report_readable(tmp_path):
-    """Copying such a report again copies its journal too, so the message must not stop
-    there: it is run here as written, where the report is."""
+@pytest.mark.parametrize(
+    "refusal", [ReportDatabaseNeedsRecovery, UploadHoldsUnfinishedWrite]
+)
+def test_no_message_the_app_returns_carries_the_recovery_command(refusal):
+    """A read-write open is only safe on a report from the reader's own run, and the
+    app cannot tell: the command stays in the documentation, behind that condition."""
+    message = refusal.DEFAULT_MESSAGE
+
+    assert "sqlite3" not in message
+    assert "python" not in message
+    assert _DOCUMENTED_STEP_HEADING.removeprefix("## ") in message
+
+
+def _documented_recovery_section() -> str:
+    page = _TROUBLESHOOTING_DOCS.read_text(encoding="utf-8")
+    _, found, section = page.partition(f"{_DOCUMENTED_STEP_HEADING}\n")
+    assert found, f"{_TROUBLESHOOTING_DOCS.name} lost {_DOCUMENTED_STEP_HEADING!r}"
+    return section.split("\n## ")[0]
+
+
+def _documented_recovery_command() -> str:
+    step = re.search(r'^python3 -c "([^"]+)"$', _documented_recovery_section(), re.M)
+    assert step, "the documented recovery step lost its command"
+    return step.group(1)
+
+
+def test_the_documented_step_is_introduced_by_the_condition_that_makes_it_safe():
+    section = _documented_recovery_section()
+
+    condition = section.find(
+        "Only for a report from your own run, on the machine that ran it."
+    )
+    assert 0 <= condition < section.find("python3 -c")
+
+
+def test_the_documented_step_makes_an_interrupted_report_readable(tmp_path):
+    """Copying such a report again copies its journal too, so the documentation gives
+    the step that clears it: it is run here as written, where the report is."""
     database = _report_database(tmp_path / "report")
     journal = _write_hot_journal_of_an_interrupted_run(database)
     with DatabaseQueries(instance=_instance_for(database)) as queries:
         with pytest.raises(ReportDatabaseNeedsRecovery):
             queries.query_runner.execute_query("SELECT * FROM operations")
 
-    step = re.search(
-        r'python3 -c "([^"]+)"', ReportDatabaseNeedsRecovery.DEFAULT_MESSAGE
-    )
-    assert step, ReportDatabaseNeedsRecovery.DEFAULT_MESSAGE
     subprocess.run(
-        [sys.executable, "-c", step.group(1)], cwd=database.parent, check=True
+        [sys.executable, "-c", _documented_recovery_command()],
+        cwd=database.parent,
+        check=True,
     )
 
     assert not journal.exists()
     with DatabaseQueries(instance=_instance_for(database)) as queries:
         assert queries.query_runner.execute_query("SELECT * FROM operations") == [(1,)]
+
+
+def test_the_documented_step_creates_nothing_beside_a_database_of_another_name(
+    tmp_path,
+):
+    """It names `db.sqlite`; where the journal belongs to another file it must fail
+    rather than leave an empty database and the journal behind."""
+    folder = tmp_path / "report"
+    folder.mkdir()
+    (folder / "x.sqlite-journal").write_bytes(b"journal")
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _documented_recovery_command()],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert ran.returncode != 0
+    assert "unable to open database file" in ran.stderr
+    assert [path.name for path in folder.iterdir()] == ["x.sqlite-journal"]
 
 
 def test_a_report_database_cannot_be_written_through_its_connection(tmp_path):
