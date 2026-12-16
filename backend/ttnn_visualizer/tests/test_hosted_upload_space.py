@@ -23,6 +23,7 @@ import textwrap
 import threading
 import time
 import tracemalloc
+import weakref
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
@@ -928,10 +929,14 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
             ((held_bytes, *_),) = held.values()
             assert UPLOAD_COPIES * (sent - 1024) <= held_bytes
             assert held_bytes <= UPLOAD_COPIES * (sent + step)
-        # Hung up: the request ends, and its room goes back.
+        # Hung up: the request ends, and its room and spool file go back.
         assert (
             _wait_for(lambda: _reservations(hosted_app), until=lambda held: not held)
             == {}
+        )
+        assert (
+            _wait_for(lambda: hosted_uploads._open_spool_files, until=lambda n: n == 0)
+            == 0
         )
     finally:
         server.shutdown()
@@ -1192,7 +1197,7 @@ def test_every_part_of_a_hosted_upload_spools_to_one_file_on_the_upload_volume(
     ((directory, spooled),) = opened
     assert directory == spool
     assert spooled.size == sum(len(body) for _, body in parts)
-    assert spooled.file.closed
+    assert spooled.closed
     assert hosted_uploads._open_spool_files == 0
     assert list(spool.iterdir()) == []
 
@@ -1243,19 +1248,25 @@ def test_a_spool_file_gives_its_slot_back_once_however_it_ends(tmp_path):
 
     closed.close()
     closed.close()
-    file = dropped.file
+    finalized = weakref.ref(dropped)
     del dropped
     gc.collect()
 
+    assert finalized() is None
     assert hosted_uploads._open_spool_files == 0
-    assert file.closed
 
 
 def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_path):
     spool = hosted_uploads._UploadSpool(tmp_path)
     try:
         first = hosted_uploads._SpooledPart(spool, None)
-        first.write(b"one")
+        assert first.readable() and first.writable() and first.seekable()
+        assert first.write(b"one") == 3
+        first.seek(0)
+        # Only at its end: written from here, it would land at the spool's end.
+        with pytest.raises(RuntimeError):
+            first.write(b"x")
+        first.seek(0, io.SEEK_END)
         hosted_uploads._SpooledPart(spool, None).write(b"two")
 
         # The spool's descriptor reads every part, so no part may hand it out.
@@ -1263,6 +1274,8 @@ def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_
             first.fileno()
         with pytest.raises(RuntimeError):
             first.write(b"more")
+        with pytest.raises(ValueError):
+            first.seek(0, 3)
         first.close()
         closed_calls = (
             first.read,
@@ -1452,7 +1465,7 @@ def test_an_upload_whose_spool_file_cannot_be_made_is_refused(
     assert hosted_uploads._open_spool_files == 0
 
 
-def test_an_upload_holds_far_less_memory_than_its_parts(hosted_app):
+def test_an_upload_holds_far_less_memory_than_its_parts(hosted_app, volume):
     parts = [("report/db.sqlite", b"sqlite")]
     parts += [(f"report/part-{index}.bin", b"x" * 32 * 1024) for index in range(200)]
     body = _multipart(parts)
@@ -1464,6 +1477,8 @@ def test_an_upload_holds_far_less_memory_than_its_parts(hosted_app):
         content_length=len(body),
         content_type=f"multipart/form-data; boundary={_BOUNDARY}",
     ):
+        # The room the upload routes reserve before anything reads the body.
+        assert hosted_uploads._reserve_for_this_upload() is None
         tracemalloc.start()
         try:
             files = request.files.getlist("files")
@@ -1475,6 +1490,38 @@ def test_an_upload_holds_far_less_memory_than_its_parts(hosted_app):
 
     # Werkzeug's buffers and a record per part: nothing that grows with the bytes sent.
     assert peak < len(body) // 8, (peak, len(body))
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._open_spool_files == 0
+
+
+def test_an_upload_of_many_small_parts_holds_a_little_memory_for_each(
+    hosted_app, volume
+):
+    parts = [("report/db.sqlite", b"sqlite")]
+    parts += [
+        (f"report/part-{index}.txt", b"x" * 64)
+        for index in range(HOSTED_MAX_FORM_PARTS - 1)
+    ]
+    body = _multipart(parts)
+
+    with hosted_app.test_request_context(
+        "/api/local/upload/profiler",
+        method="POST",
+        input_stream=io.BytesIO(body),
+        content_length=len(body),
+        content_type=f"multipart/form-data; boundary={_BOUNDARY}",
+    ):
+        assert hosted_uploads._reserve_for_this_upload() is None
+        tracemalloc.start()
+        try:
+            files = request.files.getlist("files")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert len(files) == len(parts)
+
+    # A record for each part, in a few hundred bytes: no buffer or file of its own.
+    assert peak < len(parts) * 2_500, peak
 
 
 def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(
