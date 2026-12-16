@@ -103,6 +103,17 @@ describe('buildL1PeakDecomposition', () => {
         expect(result.peak?.operationId).toBe(1);
     });
 
+    it('passes over a captured graph entry that is not a node, as the backend replay does', () => {
+        const nodes = [allocate(1000, 400), allocate(2000, 600), free(2000), free(1000)];
+        const junk = [null, 7, 'node', [1]] as unknown as Node[];
+
+        const result = build([
+            { id: 1, device_operations: [...junk, ...nodes.slice(0, 2), ...junk, ...nodes.slice(2)] },
+        ]);
+
+        expect(result).toEqual(build([{ id: 1, device_operations: nodes }]));
+    });
+
     it('adds circular buffers to tensor occupancy', () => {
         const result = build([{ id: 1, device_operations: [allocate(1000, 400), cb(10, 250)] }]);
 

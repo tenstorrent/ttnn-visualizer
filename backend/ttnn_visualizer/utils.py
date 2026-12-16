@@ -965,10 +965,48 @@ def is_loopback_host(hostname: Optional[str]) -> bool:
         return False
     if hostname.lower() == "localhost":
         return True
-    try:
-        return ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
+    return _is_loopback_ip(hostname)
+
+
+def is_loopback_peer(address: Optional[str]) -> bool:
+    """Whether a connection's peer address, as a WSGI server reports it, is this machine.
+
+    Addresses only, never names. A dual-stack listener reports a client on 127.0.0.1
+    in its IPv4-mapped form.
+    """
+    if not address:
         return False
+    return _is_loopback_ip(address)
+
+
+def _is_loopback_ip(text: str) -> bool:
+    """Whether *text* is a loopback IP literal, an IPv4-mapped one counting as the IPv4.
+
+    Unwrapped by hand: only some Python releases count ``::ffff:127.0.0.1`` as loopback.
+    """
+    address = _ip_address(text)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address is not None and address.is_loopback
+
+
+def _ip_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """*text* as an IP address, or ``None`` when it is a name or not an address at all."""
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def gunicorn_bind_address(host: str, port: str) -> str:
+    """``host:port`` as gunicorn's ``--bind`` reads it, with an IPv6 literal bracketed.
+
+    Gunicorn splits an unbracketed value at its colons, so ``0:0::1:8000`` binds ``0``,
+    every IPv4 interface, on a random port.
+    """
+    if isinstance(_ip_address(host), ipaddress.IPv6Address):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
 
 
 def is_running_in_container():
@@ -1136,6 +1174,17 @@ INSTANCES_SESSION_KEY = "instances"
 # Every session list `SESSION_MAX_UPLOADED_REPORTS` caps and the event log's cookie
 # trim shortens.
 SESSION_REPORT_LIST_KEYS = (*UPLOAD_SESSION_KEYS, INSTANCES_SESSION_KEY)
+
+# The instance IDs SERVER_MODE accepts. The SPA makes its own from at most 52 base-36
+# digits and the server from 45 (`create_random_instance_id`), so every ID the app makes
+# fits, and each request that names a new one stores a row of about its size.
+MAX_HOSTED_INSTANCE_ID_LENGTH = 64
+_HOSTED_INSTANCE_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_HOSTED_INSTANCE_ID_LENGTH}}}")
+
+
+def is_valid_hosted_instance_id(instance_id: str) -> bool:
+    """Whether a hosted request may name the instance `instance_id`."""
+    return _HOSTED_INSTANCE_ID.fullmatch(instance_id) is not None
 
 
 def append_capped(
@@ -1378,13 +1427,17 @@ MEMORY_BUFFER_TYPE_PATTERN = re.compile(r"buffer_type=BufferType::([A-Z0-9_]+)")
 # The older printer. Later reports of this form drop `halo` for `mode=` and
 # `physical_shard_shape=`, so only the fields up to orientation are required.
 SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\(grid=\{(\[.*?\])\},shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
+    r"shard_spec=ShardSpec\("
+    # No grid holds a brace, so `[^{}]*` keeps this linear. Mirrored by
+    # OLDER_GRID_SOURCE in src/functions/parseMemoryConfigDevice.ts; change both.
+    r"grid=\{(\[[^{}]*\])\}"
+    r",shape=\{(\d+),\s*(\d+)\},orientation=ShardOrientation::([A-Z_]+)(?:,halo=(\d+))?"
 )
 # The newer printer, whose grid is a list of JSON-like core ranges, e.g.
 # `ShardSpec{grid=[{"start":{"x":0,"y":0},"end":{"x":3,"y":0}], shape=[32, 32], orientation=ShardOrientation::ROW_MAJOR}`.
-# No range holds a `]`, so the lazy match ends at the list's own.
+# No range holds a `[` or `]`, so `[^\[\]]*` ends at the list's own, in linear time.
 DEVICE_SHARD_SPEC_PATTERN = re.compile(
-    r"shard_spec=ShardSpec\{grid=(\[.*?\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
+    r"shard_spec=ShardSpec\{grid=(\[[^\[\]]*\]),\s*shape=\[(\d+),\s*(\d+)\],\s*orientation=ShardOrientation::([A-Z_]+)\}"
 )
 # One core range of that grid. tt-metal's `operator<<(const ShardSpec&)` closes `end`
 # but not the range itself, so the list is not JSON and the range's own `}` is not

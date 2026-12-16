@@ -6,6 +6,7 @@
 Pytest fixtures for API tests.
 """
 
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -17,7 +18,7 @@ from ttnn_visualizer import event_logging, usage_collection
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
-    clear_sum_profiling_cache,
+    clear_csv_read_caches,
 )
 from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
@@ -28,6 +29,7 @@ from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
+from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
 
 @pytest.fixture
@@ -51,6 +53,42 @@ def app():
 def client(app):
     """Flask test client for API requests (GET, POST, etc.)."""
     return app.test_client()
+
+
+@pytest.fixture
+def make_page_shell_app(monkeypatch, tmp_path):
+    """Builds a production app, the only kind ``catch_all`` serves the shell from.
+
+    Takes ``base_test_settings`` overrides. The stand-in ``index.html`` holds only the
+    placeholder ``catch_all`` replaces, so anything else in a page came from the config.
+    """
+
+    def _make(**overrides):
+        monkeypatch.setenv("FLASK_ENV", "production")
+        page_app = create_app(
+            settings_override=base_test_settings(str(tmp_path), **overrides)
+        )
+        (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+        page_app.static_folder = str(tmp_path)
+        return page_app
+
+    return _make
+
+
+# Matches HASHED_ASSET_PATTERN, so _cache_hashed_assets marks it immutable.
+HASHED_ASSET = "assets/index-Da3np4qB.js"
+
+
+@pytest.fixture
+def write_hashed_asset():
+    """Writes a hashed script into a static folder and returns its path under it."""
+
+    def _write(folder):
+        (folder / "assets").mkdir(exist_ok=True)
+        (folder / HASHED_ASSET).write_text("export {};\n")
+        return HASHED_ASSET
+
+    return _write
 
 
 @pytest.fixture
@@ -83,12 +121,48 @@ def captured_report_kwargs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _clear_sum_profiling_cache():
-    """Whether a CSV ran with sum profiling is cached per process, so it would
-    outlive its test."""
-    clear_sum_profiling_cache()
+def csv_read_caches_cleared():
+    """What a CSV holds is cached per process, so it would outlive its test: whether
+    it ran with sum profiling, and the signposts a report range is checked against."""
+    clear_csv_read_caches()
     yield
-    clear_sum_profiling_cache()
+    clear_csv_read_caches()
+
+
+@pytest.fixture
+def cp1252_locale(monkeypatch):
+    """Every text open of a performance CSV that names no encoding decodes it as cp1252,
+    as on a Windows host. Other files keep the host's: tt-perf-report's output, written
+    and read back in the locale, cannot hold its `μs` headers under cp1252. #2473"""
+    builtin_open = open
+    path_open = Path.open
+
+    def encoding_on_cp1252(file, mode, encoding):
+        if (
+            "b" not in mode
+            and encoding in (None, "locale")
+            and isinstance(file, (str, os.PathLike))
+            and Path(file).name.startswith(PERFORMANCE_OPS_PERF_PREFIX)
+        ):
+            return "cp1252"
+        return encoding
+
+    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        encoding = encoding_on_cp1252(file, mode, encoding)
+        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
+
+    def path_open_on_cp1252(
+        path, mode="r", buffering=-1, encoding=None, *args, **kwargs
+    ):
+        encoding = encoding_on_cp1252(path, mode, encoding)
+        return path_open(path, mode, buffering, encoding, *args, **kwargs)
+
+    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
+    # that would not reach it.
+    monkeypatch.setattr("builtins.open", open_on_cp1252)
+    monkeypatch.setattr("io.open", open_on_cp1252)
+    # 3.10's `Path.open` calls the `io.open` its accessor bound at import.
+    monkeypatch.setattr(Path, "open", path_open_on_cp1252)
 
 
 @pytest.fixture(autouse=True)

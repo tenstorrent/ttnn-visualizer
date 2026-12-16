@@ -18,6 +18,10 @@ export const WIDTH_SHARDED_L1_TWO_RANGES =
 export const OLDER_HEIGHT_SHARDED_L1 =
     'MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0) - (x=7,y=7)]},shape={1600, 96},orientation=ShardOrientation::ROW_MAJOR,mode=ShardMode::PHYSICAL,physical_shard_shape=std::nullopt),nd_shard_spec=NdShardSpec(shard_shape=Shape([1600, 96]),grid={[(x=0,y=0) - (x=7,y=7)]},orientation=ShardOrientation::ROW_MAJOR),created_with_nd_shard_spec=0)';
 
+// No printer writes a brace inside a grid; the backend reads this as no shard spec.
+export const OLDER_GRID_HOLDING_A_BRACE =
+    'MemoryConfig(memory_layout=TensorMemoryLayout::HEIGHT_SHARDED,buffer_type=BufferType::L1,shard_spec=ShardSpec(grid={[(x=0,y=0){]},shape={32, 64},orientation=ShardOrientation::ROW_MAJOR))';
+
 export const INTERLEAVED_DRAM =
     'MemoryConfig(memory_layout=TensorMemoryLayout::INTERLEAVED,buffer_type=BufferType::DRAM,shard_spec=std::nullopt,nd_shard_spec=std::nullopt,created_with_nd_shard_spec=0,per_core_allocation=0)';
 

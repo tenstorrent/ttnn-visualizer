@@ -34,8 +34,19 @@ import tempfile
 import threading
 import time
 import zlib
+from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NoReturn,
+    Optional,
+    Tuple,
+    TypedDict,
+)
 
 import orjson
 from ttnn_visualizer.exceptions import (
@@ -122,9 +133,20 @@ MAX_LOGGED_CHILD_STDERR_BYTES = 4_000
 # still be running.
 WORKSPACE_DIRECTORY_NAME = "builds"
 
+# CSVs whose signposts this worker's build children read and handed on, so a range on
+# one the worker never parses itself is checked before building. #2620
+MAX_KEPT_CHILD_SIGNPOSTS = 64
+
+# A signposts record's bounds, whatever its CSV holds: past either of the first two it
+# keeps no names, and a range needs no occurrence of a name past its second. #2620
+MAX_CHECKED_SIGNPOST_NAMES = 1_000
+MAX_CHECKED_SIGNPOST_NAME_CHARS = 64 * 1024
+KEPT_POSITIONS_PER_NAME = 2
+
 _RESULT_FILE_NAME = "result.json"
 _FRAME_FILE_NAME = "report.json.zst"
 _STDERR_FILE_NAME = "stderr.log"
+_SIGNPOSTS_FILE_NAME = "signposts.json"
 
 # A build's JSON, and whether it is healthy enough to store.
 InlineBuild = Callable[[], Tuple[bytes, bool]]
@@ -196,8 +218,103 @@ class _PrebuildYielded(Exception):
     """A prebuild that left the build slot to requests: never shown to anyone."""
 
 
+class SignpostsRecord(TypedDict, total=False):
+    """A CSV's signposts as a report range is checked against them, as JSON a build
+    child hands its worker: `csv_queries.signposts_record` writes one. #2620
+
+    Each name's first two positions and the order they are in; nothing, when there
+    are too many names to keep; or `error`, why they can't be read.
+    """
+
+    positions_by_name: Dict[str, List[int]]
+    sorted_by_host_time: bool
+    error: str
+
+
 _flights_by_key: Dict[str, _Flight] = {}
 _flights_lock = threading.Lock()
+
+_child_signposts: "OrderedDict[Tuple[FileSource, bool], SignpostsRecord]" = (
+    OrderedDict()
+)
+_child_signposts_lock = threading.Lock()
+
+
+def builds_inline(source: FileSource) -> bool:
+    """Whether a report of `source` builds in the worker rather than in a child: the
+    only CSVs the worker parses itself."""
+    return source.size < MAX_INLINE_REPORT_CSV_BYTES
+
+
+def child_signposts(
+    source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
+    """What a build child of this worker read of `source`'s signposts in
+    `tracing_mode`, or None. #2620"""
+    key = (source, tracing_mode)
+    with _child_signposts_lock:
+        record = _child_signposts.get(key)
+        if record is not None:
+            _child_signposts.move_to_end(key)
+        return record
+
+
+def clear_child_signposts() -> None:
+    with _child_signposts_lock:
+        _child_signposts.clear()
+
+
+def _keep_child_signposts(
+    source: FileSource, tracing_mode: bool, workspace: Path
+) -> None:
+    """Keep the signposts a child handed on, if it did, under the tracing mode this
+    worker asked it for: one whose CSV changed hands on none, and the build says why.
+    """
+    try:
+        record = orjson.loads((workspace / _SIGNPOSTS_FILE_NAME).read_bytes())
+    except FileNotFoundError:
+        return
+    except (OSError, orjson.JSONDecodeError):
+        logger.warning(
+            "Could not read the signposts a build of %s handed on", source.path
+        )
+        return
+    if not _is_signposts_record(record):
+        # Kept, it would fail every range checked against it until evicted.
+        logger.warning(
+            "Ignoring malformed signposts a build of %s handed on", source.path
+        )
+        return
+    key = (source, tracing_mode)
+    with _child_signposts_lock:
+        _child_signposts[key] = record
+        _child_signposts.move_to_end(key)
+        while len(_child_signposts) > MAX_KEPT_CHILD_SIGNPOSTS:
+            _child_signposts.popitem(last=False)
+
+
+def _is_signposts_record(record: Any) -> bool:
+    """Whether `record` has a `SignpostsRecord`'s shape: what a range is checked
+    against reads every name's first position."""
+    if not isinstance(record, dict):
+        return False
+    if record.keys() <= {"error"}:
+        return isinstance(record.get("error", ""), str)
+    if record.keys() != {"positions_by_name", "sorted_by_host_time"}:
+        return False
+    positions_by_name = record["positions_by_name"]
+    return (
+        isinstance(record["sorted_by_host_time"], bool)
+        and isinstance(positions_by_name, dict)
+        and len(positions_by_name) <= MAX_CHECKED_SIGNPOST_NAMES
+        and sum(map(len, positions_by_name)) <= MAX_CHECKED_SIGNPOST_NAME_CHARS
+        and all(
+            isinstance(positions, list)
+            and 0 < len(positions) <= KEPT_POSITIONS_PER_NAME
+            and all(type(position) is int for position in positions)
+            for positions in positions_by_name.values()
+        )
+    )
 
 
 @functools.lru_cache(maxsize=None)
@@ -299,7 +416,7 @@ def start_prebuild(
     the loop unasked. Returns whether one was started. A failure is logged, never
     raised: the request that wanted it will build it again and report the error.
     """
-    if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+    if builds_inline(source):
         return False
 
     def _prebuild() -> None:
@@ -322,16 +439,10 @@ def _build_once_across_workers(
     key: str,
     build_inline: InlineBuild,
 ) -> ReportFrame:
-    if source.size < MAX_INLINE_REPORT_CSV_BYTES:
+    if builds_inline(source):
         with _cross_worker_lock(directory, key):
             # Another worker may have stored it while this one waited for the lock.
-            frame = read_entry(directory, key)
-            if frame is not None:
-                return ReportFrame(frame, key)
-            report_json, healthy = build_inline()
-            if healthy:
-                return ReportFrame(write_entry(directory, key, report_json), key)
-            return ReportFrame(compress_report(report_json), None)
+            return _stored_or_built(directory, key, build_inline)
 
     # A worker holds a slot only with the lock, and the lock only while it builds:
     # it waits for each holding neither, so waiting on another key's build in the
@@ -362,6 +473,18 @@ def _build_once_across_workers(
             raise _PrebuildYielded("this worker's build slot is busy")
         with slots:
             pass
+
+
+def _stored_or_built(directory: Path, key: str, build: InlineBuild) -> ReportFrame:
+    """`key`'s stored report, or one `build` makes now: stored if healthy, else
+    returned with no key and never stored. For a build in the worker or a child."""
+    frame = read_entry(directory, key)
+    if frame is not None:
+        return ReportFrame(frame, key)
+    report_json, healthy = build()
+    if healthy:
+        return ReportFrame(write_entry(directory, key, report_json), key)
+    return ReportFrame(compress_report(report_json), None)
 
 
 def _build_sharing_failure(
@@ -610,15 +733,16 @@ def _build_in_child(
             # Ctrl+C reached the child with the launcher that prebuilt it (#2649):
             # a shutdown, not a failure worth a traceback or a failure record.
             raise _PrebuildYielded("interrupted")
-        return _child_report(source, key, workspace, completed.returncode)
+        return _child_report(source, key, options, workspace, completed.returncode)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _child_report(
-    source: FileSource, key: str, workspace: Path, returncode: int
+    source: FileSource, key: str, options: Any, workspace: Path, returncode: int
 ) -> ReportFrame:
-    """The report a child that exited with `returncode` left in `workspace`."""
+    """The report a child asked to build `key` with `options` left in `workspace`,
+    having exited with `returncode`."""
     stderr_path = workspace / _STDERR_FILE_NAME
     if returncode == _PAST_DEADLINE_EXIT_CODE:
         _past_deadline(source, stderr_path)
@@ -640,6 +764,8 @@ def _child_report(
             "Performance report build of %s warned: %s", source.path, stderr_tail
         )
 
+    # Kept whatever the outcome, as a child that refuses a range reads them first too.
+    _keep_child_signposts(source, options.tracing_mode, workspace)
     result = orjson.loads((workspace / _RESULT_FILE_NAME).read_bytes())
     outcome = result["outcome"]
     if outcome == _Outcome.INVALID_SIGNPOST_RANGE:
@@ -656,8 +782,25 @@ def _child_report(
     if outcome == _Outcome.DATA_FORMAT:
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
-    frame = (workspace / _FRAME_FILE_NAME).read_bytes()
-    return ReportFrame(frame, key if result["healthy"] else None)
+    # Not always the key asked for: a range the CSV ignores is under the one all
+    # share, and a degraded report, never stored, has none. It names cache files.
+    stored_under = result["key"]
+    if stored_under not in (None, key) and stored_under != _ignored_range_key(
+        source, options
+    ):
+        logger.error(
+            "Performance report build of %s named an unexpected cache key: %r",
+            source.path,
+            stored_under,
+        )
+        raise PerformanceReportBuildFailed("returned an unexpected cache key")
+    return ReportFrame((workspace / _FRAME_FILE_NAME).read_bytes(), stored_under)
+
+
+def _ignored_range_key(source: FileSource, options: Any) -> Optional[str]:
+    from ttnn_visualizer.csv_queries import ignored_range_key  # As in `_build`.
+
+    return ignored_range_key(source, options)
 
 
 def _past_deadline(source: FileSource, stderr_path: Path) -> NoReturn:
@@ -758,7 +901,11 @@ def _exit_when_cancelled(workspace: Path, finished: threading.Event) -> None:
 
 def _build(args: argparse.Namespace) -> int:
     # Here, not at the top: `csv_queries` imports this module.
-    from ttnn_visualizer.csv_queries import build_report_json, report_options
+    from ttnn_visualizer.csv_queries import (
+        build_report_json,
+        range_checked_against,
+        report_options,
+    )
 
     source = FileSource(**orjson.loads(args.source))
     options = report_options(orjson.loads(args.options))
@@ -769,22 +916,48 @@ def _build(args: argparse.Namespace) -> int:
         result = {"outcome": _Outcome.OTHER_CODE}
         (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
         return 0
+    record = _hand_on_signposts(args.workspace, source, options.tracing_mode)
     try:
-        report_json, healthy = build_report_json(source, options)
+        if record is not None:
+            # As the worker checks a range once it holds `record`, so both answer
+            # alike and a range the CSV ignores is stored under the key all share.
+            options = range_checked_against(record, options)
+        # Always read first: a cheap miss under the key its worker just found empty,
+        # but a range moved to the shared key may find the report already there.
+        report = _stored_or_built(
+            args.cache_directory,
+            entry_key(source, options),
+            lambda: build_report_json(source, options),
+        )
     except InvalidSignpostRange as error:
         result = {"outcome": _Outcome.INVALID_SIGNPOST_RANGE, "message": str(error)}
     except DataFormatError as error:
         result = {"outcome": _Outcome.DATA_FORMAT, "message": str(error)}
     else:
-        if healthy:
-            frame = write_entry(args.cache_directory, args.key, report_json)
-        else:
-            frame = compress_report(report_json)
-        (args.workspace / _FRAME_FILE_NAME).write_bytes(frame)
-        result = {"outcome": _Outcome.OK, "healthy": healthy}
+        (args.workspace / _FRAME_FILE_NAME).write_bytes(report.frame)
+        result = {"outcome": _Outcome.OK, "key": report.key}
 
     (args.workspace / _RESULT_FILE_NAME).write_bytes(orjson.dumps(result))
     return 0
+
+
+def _hand_on_signposts(
+    workspace: Path, source: FileSource, tracing_mode: bool
+) -> Optional[SignpostsRecord]:
+    """`source`'s signposts, written for the worker to keep, or None if they can't be
+    read: only an optimisation, so the build goes on and reports any reason."""
+    from ttnn_visualizer.csv_queries import signposts_record  # As in `_build`.
+
+    try:
+        record = signposts_record(source, tracing_mode)
+        (workspace / _SIGNPOSTS_FILE_NAME).write_bytes(orjson.dumps(record))
+    except (DataFormatError, OSError) as error:
+        logger.warning("Not handing on the signposts of %s: %s", source.path, error)
+        return None
+    except Exception:
+        logger.exception("Could not read the signposts of %s", source.path)
+        return None
+    return record
 
 
 if __name__ == "__main__":
