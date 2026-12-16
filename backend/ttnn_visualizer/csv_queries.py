@@ -2268,31 +2268,35 @@ class OpsPerformanceReportQueries:
         row would hold: the header is the first record even when it is blank, blank
         records are skipped and not counted, a short record has `None` past its end,
         and a column named twice is read from the later one.
+
+        A record it can't read, such as one with a cell past `MAX_PERF_CSV_FIELD_CHARS`,
+        is a `DataFormatError`, as in every other read of the CSV. #2524
         """
         csv_file.seek(0)
-        reader = csv.reader(csv_file)
-        header = next(reader, None)
-        if header is None:
-            return _RawCells(header=[], has_records=False)
+        with hardware_counters.readable_csv():
+            reader = csv.reader(csv_file)
+            header = next(reader, None)
+            if header is None:
+                return _RawCells(header=[], has_records=False)
 
-        position_by_name = {name: position for position, name in enumerate(header)}
-        wanted = [
-            name
-            for name in dict.fromkeys(columns_for(header))
-            if name in position_by_name
-        ]
-        positions = [position_by_name[name] for name in wanted]
-        cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
-        index = -1
-        for record in reader:
-            if not record:
-                continue
-            index += 1
-            if index in kept_indexes:
-                cells_by_index[index] = tuple(
-                    record[position] if position < len(record) else None
-                    for position in positions
-                )
+            position_by_name = {name: position for position, name in enumerate(header)}
+            wanted = [
+                name
+                for name in dict.fromkeys(columns_for(header))
+                if name in position_by_name
+            ]
+            positions = [position_by_name[name] for name in wanted]
+            cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
+            index = -1
+            for record in reader:
+                if not record:
+                    continue
+                index += 1
+                if index in kept_indexes:
+                    cells_by_index[index] = tuple(
+                        record[position] if position < len(record) else None
+                        for position in positions
+                    )
         return _RawCells(
             header=header,
             has_records=index >= 0,
@@ -2715,6 +2719,11 @@ class OpsPerformanceReportQueries:
                 # Signpost names are not unique, but tt-perf-report resolves a name
                 # to one of its rows, so the list holds one entry per name at that row.
                 signposts = resolved_signposts.listing()
+            except DataFormatError:
+                # The CSV's own data, which every build would fail on alike: refused,
+                # as the counters route refuses it, rather than served without the
+                # columns only this read finds. #2524
+                raise
             except Exception:
                 logger.exception("Error reading the raw CSV's cells")
                 raw_cells = _RawCells(header=[], has_records=False)

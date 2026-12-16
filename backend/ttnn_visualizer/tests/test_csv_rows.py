@@ -5,11 +5,13 @@
 """Reading the performance CSV's rows as tt-perf-report's `pandas.read_csv` counts
 them, pinned against pandas itself. #2388"""
 
+import csv
 import io
 
 import pandas as pd
 import pytest
 from ttnn_visualizer.csv_rows import (
+    MAX_PERF_CSV_FIELD_CHARS,
     PERF_CSV_ENCODING,
     is_blank_cell,
     is_blank_line,
@@ -166,3 +168,21 @@ def test_a_csv_of_blank_lines_has_no_rows():
     assert _rows(text) == []
     with pytest.raises(pd.errors.EmptyDataError):
         pd.read_csv(io.StringIO(text))
+
+
+def test_a_cell_is_read_whole_up_to_the_bound_and_refused_past_it():
+    """Past the `csv` module's own default, 128 Ki characters, which pandas reads. #2524"""
+    longest = "x" * MAX_PERF_CSV_FIELD_CHARS
+
+    assert _rows(HEADER + f"1,{longest},10\n") == [
+        ["a", "b", "c"],
+        ["1", longest, "10"],
+    ]
+    with pytest.raises(csv.Error, match="field larger than field limit"):
+        _rows(HEADER + f"1,{longest}x,10\n")
+
+
+def test_every_csv_reader_in_the_process_takes_cells_up_to_2_mi_characters():
+    """The `csv` module's limit is one for the process. A reader holds 6-12 bytes per
+    character of its longest cell, so raising this raises what a read can hold."""
+    assert csv.field_size_limit() == MAX_PERF_CSV_FIELD_CHARS == 2 * 1024 * 1024

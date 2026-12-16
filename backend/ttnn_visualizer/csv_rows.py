@@ -2,9 +2,9 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""How the performance CSV is opened and decoded (`open_perf_csv`), and its rows as
-tt-perf-report's `pandas.read_csv` counts them, which is how a report row's id names
-its CSV position. #2388 #2473"""
+"""How the performance CSV is opened and decoded (`open_perf_csv`), how long a cell
+its readers take, and its rows as tt-perf-report's `pandas.read_csv` counts them,
+which is how a report row's id names its CSV position. #2388 #2473 #2524"""
 
 import csv
 from pathlib import Path
@@ -13,6 +13,13 @@ from typing import Iterator, List, Optional, TextIO, Union
 # UTF-8 read past a leading byte-order mark, as pandas reads it: Excel's "CSV UTF-8"
 # writes one. #2473
 PERF_CSV_ENCODING = "utf-8-sig"
+
+# The longest cell a `csv` reader takes, set for the whole process: the module has no
+# per-reader limit. Its default, 128 Ki characters, refused captures that pandas, and
+# so tt-perf-report, reads whole. A reader holds 6-12 bytes per character of its
+# longest cell, so this bounds that at 12-24 MiB; a longer cell is a `csv.Error`. #2524
+MAX_PERF_CSV_FIELD_CHARS = 2 << 20
+csv.field_size_limit(MAX_PERF_CSV_FIELD_CHARS)
 
 # pandas' only blanks (`IS_WHITESPACE`): a form feed or a no-break space is text.
 _BLANKS = " \t"
@@ -52,6 +59,7 @@ def pandas_rows(source: TextIO) -> Iterator[List[str]]:
 
 
 __all__ = [
+    "MAX_PERF_CSV_FIELD_CHARS",
     "PERF_CSV_ENCODING",
     "is_blank_cell",
     "is_blank_line",
