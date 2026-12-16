@@ -2081,15 +2081,6 @@ def _date_failure(directory, key, failed_ns):
     path.write_bytes(orjson.dumps({**record, "failed_ns": failed_ns}))
 
 
-def _age_outcome(key, seconds):
-    """Date the outcome this worker keeps for `key` `seconds` earlier."""
-    with perf_report_builder._kept_outcomes_lock:
-        kept = perf_report_builder._kept_outcomes[key]
-        perf_report_builder._kept_outcomes[key] = dataclasses.replace(
-            kept, kept_at=kept.kept_at - seconds
-        )
-
-
 def _builds(*outcomes):
     """A build per call, each the next of `outcomes`: a report's JSON and whether it
     is healthy, or an error it raises. Returns the build and the outcomes it reached."""
@@ -2105,31 +2096,38 @@ def _builds(*outcomes):
     return _build, reached
 
 
+def _not_built():
+    raise AssertionError("a request built a report it had no need to")
+
+
 class _Clock:
-    """The `time` module as `perf_report_builder` reads it, its monotonic clock moved
-    on by `offset` seconds."""
+    """The `time` module as `perf_report_builder` reads it, its monotonic clock still
+    until a test moves it on."""
 
     def __init__(self):
-        self.offset = 0.0
+        self.now = time.monotonic()
 
     def __getattr__(self, name):
         return getattr(time, name)
 
     def monotonic(self):
-        return time.monotonic() + self.offset
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
 
 
-DEGRADED = (b'{"report":[]}', False)
-HEALTHY = (b"{}", True)
+DEGRADED_BUILD = (b'{"report":[]}', False)
+HEALTHY_BUILD = (b"{}", True)
 
 
-def _failed():
+def _failed_build():
     """A new one each time: an instance raised again gains a traceback each time."""
     return PerformanceReportBuildFailed("exited with 1")
 
 
-def _degraded():
-    return DEGRADED
+def _degraded_build():
+    return DEGRADED_BUILD
 
 
 class TestKeptOutcomes:
@@ -2148,8 +2146,10 @@ class TestKeptOutcomes:
             background=background,
         )
 
-    @pytest.fixture
+    @pytest.fixture(autouse=True)
     def clock(self, monkeypatch):
+        """Outcomes age only as a test says, however long a runner takes between
+        two lines."""
         clock = _Clock()
         monkeypatch.setattr(perf_report_builder, "time", clock)
         return clock
@@ -2164,10 +2164,12 @@ class TestKeptOutcomes:
                 answers.append(error)
         return answers
 
-    @pytest.mark.parametrize("first", [_failed, _degraded], ids=["failed", "degraded"])
+    @pytest.mark.parametrize(
+        "first", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
     def test_one_failure_of_the_moment_is_built_again_at_once(self, tmp_path, first):
         """As before: a full disk or a killed child, gone by the next build."""
-        build, reached = _builds(first(), HEALTHY)
+        build, reached = _builds(first(), HEALTHY_BUILD)
 
         *_, report = self._requests(tmp_path, build, 2)
 
@@ -2177,7 +2179,7 @@ class TestKeptOutcomes:
     @pytest.mark.parametrize(
         "error, answered_as",
         [
-            (_failed(), PerformanceReportBuildFailed),
+            (_failed_build(), PerformanceReportBuildFailed),
             (DataFormatError("the performance CSV could not be read"), DataFormatError),
             (InvalidSignpostRange("no signpost named 'x'"), InvalidSignpostRange),
             # A subclass is answered as the route answers it: a 422 with its message.
@@ -2202,19 +2204,21 @@ class TestKeptOutcomes:
     def test_a_second_degraded_report_in_a_row_is_served_without_building(
         self, tmp_path
     ):
-        build, reached = _builds(DEGRADED, DEGRADED)
+        build, reached = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
 
         answers = self._requests(tmp_path, build, 4)
 
         assert {answer.key for answer in answers} == {None}
-        assert {zstd.uncompress(answer.frame) for answer in answers} == {DEGRADED[0]}
+        assert {zstd.uncompress(answer.frame) for answer in answers} == {
+            DEGRADED_BUILD[0]
+        }
         assert answers[3] is answers[2] is answers[1]
         assert len(reached) == 2
         assert _entries(tmp_path / "cache") == []
 
     def test_a_failure_then_a_degraded_report_is_two_in_a_row(self, tmp_path):
-        failed = _failed()
-        build, reached = _builds(failed, DEGRADED)
+        failed = _failed_build()
+        build, reached = _builds(failed, DEGRADED_BUILD)
 
         answers = self._requests(tmp_path, build, 3)
 
@@ -2222,24 +2226,30 @@ class TestKeptOutcomes:
         assert answers[2] is answers[1]
         assert len(reached) == 2
 
-    @pytest.mark.parametrize("second", [_failed, _degraded], ids=["failed", "degraded"])
-    def test_once_its_time_has_passed_the_report_is_built_again(self, tmp_path, second):
-        build, reached = _builds(_failed(), second(), HEALTHY)
+    @pytest.mark.parametrize(
+        "second", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
+    def test_once_its_time_has_passed_the_report_is_built_again(
+        self, tmp_path, clock, second
+    ):
+        build, reached = _builds(_failed_build(), second(), HEALTHY_BUILD)
         self._requests(tmp_path, build, 2)
-        _age_outcome("key", perf_report_builder.KEPT_OUTCOME_SECONDS - 1)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS - 1)
         self._requests(tmp_path, build, 1)
         assert len(reached) == 2
 
-        _age_outcome("key", 1)
+        clock.advance(1)
         (report,) = self._requests(tmp_path, build, 1)
 
         assert report.key == "key"
         assert len(reached) == 3
 
-    def test_failures_further_apart_than_its_time_are_not_in_a_row(self, tmp_path):
-        build, reached = _builds(_failed(), _failed(), HEALTHY)
+    def test_failures_further_apart_than_its_time_are_not_in_a_row(
+        self, tmp_path, clock
+    ):
+        build, reached = _builds(_failed_build(), _failed_build(), HEALTHY_BUILD)
         self._requests(tmp_path, build, 1)
-        _age_outcome("key", perf_report_builder.KEPT_OUTCOME_SECONDS)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
 
         *_, report = self._requests(tmp_path, build, 2)
 
@@ -2258,7 +2268,7 @@ class TestKeptOutcomes:
             if len(calls) == 2:
                 # It runs past the first failure's time, while another request drops
                 # whatever is past its time, before failing too.
-                clock.offset += perf_report_builder.KEPT_OUTCOME_SECONDS + 1
+                clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS + 1)
                 perf_report_builder._kept_outcome("another key")
             raise PerformanceReportBuildFailed("took longer than 300 s")
 
@@ -2269,19 +2279,22 @@ class TestKeptOutcomes:
         )
         assert len(calls) == 2
 
-    def test_a_build_started_past_the_last_failures_time_is_none_of_a_row(self):
-        failure = perf_report_builder._failure_kind(_failed())
+    def test_an_outcome_is_looked_up_only_within_its_time(self, clock):
+        failure = perf_report_builder._failure_kind(_failed_build())
         perf_report_builder._keep_outcome("key", False, failure=failure)
-        assert perf_report_builder._failed_lately("key")
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS - 1)
+        assert perf_report_builder._kept_outcome("key") is not None
 
-        _age_outcome("key", perf_report_builder.KEPT_OUTCOME_SECONDS)
+        clock.advance(1)
 
-        assert not perf_report_builder._failed_lately("key")
+        assert perf_report_builder._kept_outcome("key") is None
 
     def test_a_healthy_build_between_two_failures_leaves_them_apart(self, tmp_path):
         """Each of them a failure of the moment, as far as the next build can tell."""
         directory = tmp_path / "cache"
-        build, reached = _builds(_failed(), HEALTHY, _failed(), HEALTHY)
+        build, reached = _builds(
+            _failed_build(), HEALTHY_BUILD, _failed_build(), HEALTHY_BUILD
+        )
         self._requests(tmp_path, build, 2)
         perf_report_cache.discard_entry(directory, "key")
 
@@ -2295,7 +2308,7 @@ class TestKeptOutcomes:
     ):
         """One that found no entry while the second failure's build ran, and leads a
         build only after that one ended, answers with what it kept."""
-        build, reached = _builds(_failed(), _failed())
+        build, reached = _builds(_failed_build(), _failed_build())
         self._requests(tmp_path, build, 1)
         join_flight = perf_report_builder._join_flight
 
@@ -2318,12 +2331,12 @@ class TestKeptOutcomes:
     ):
         """However long the request took to look: following a prebuild that then gave
         way can take minutes."""
-        build, reached = _builds(_failed(), _failed(), HEALTHY)
+        build, reached = _builds(_failed_build(), _failed_build(), HEALTHY_BUILD)
         self._requests(tmp_path, build, 2)
         join_flight = perf_report_builder._join_flight
 
         def _join_a_minute_later(key, background):
-            clock.offset += perf_report_builder.KEPT_OUTCOME_SECONDS
+            clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
             return join_flight(key, background)
 
         monkeypatch.setattr(perf_report_builder, "_join_flight", _join_a_minute_later)
@@ -2334,7 +2347,7 @@ class TestKeptOutcomes:
 
     def test_a_report_stored_since_is_served_over_a_kept_failure(self, tmp_path):
         """Another worker may have built it once the failure passed."""
-        build, reached = _builds(_failed(), _failed())
+        build, reached = _builds(_failed_build(), _failed_build())
         self._requests(tmp_path, build, 2)
         perf_report_cache.write_entry(tmp_path / "cache", "key", b"{}")
 
@@ -2344,18 +2357,91 @@ class TestKeptOutcomes:
         assert zstd.uncompress(report.frame) == b"{}"
         assert len(reached) == 2
 
-    @pytest.mark.parametrize("first", [_failed, _degraded], ids=["failed", "degraded"])
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_another_workers_failure_waited_on_counts_as_this_requests_build(
+        self, tmp_path
+    ):
+        """The record a failed child build leaves for the workers waiting on it is the
+        key's build failing, whichever worker ran it: dated as this worker's own, so
+        its next failure here is the second in a row."""
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        build, reached = _builds(_failed_build())
+        # Another worker's build of the key holds its lock file.
+        descriptor = _hold_lock(directory, "key")
+        try:
+            waiting, waiting_results = _in_thread(
+                lambda: self._request(tmp_path, build)
+            )
+            time.sleep(SETTLE_SECONDS)
+            # Its child fails, recording why, and another build takes the lock file.
+            perf_report_cache.write_failure(
+                directory, "key", "build_failed", "exited with 1"
+            )
+            _write_holder(descriptor, "another key")
+            waiting.join(BACKGROUND_DEADLINE_SECONDS)
+        finally:
+            os.close(descriptor)
+        dated = perf_report_builder._kept_outcomes["key"]
+
+        answers = self._requests(tmp_path, build, 2)
+
+        assert isinstance(waiting_results["error"], PerformanceReportBuildFailed)
+        assert dated.failure is None and dated.report is None
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert len(reached) == 1
+
+    @pytest.mark.parametrize(
+        "first", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
     def test_a_prebuild_nobody_waited_on_is_none_of_a_row(self, tmp_path, first):
         """Its failure is only logged: the request that wants the report builds it and
         reports its own error."""
-        build, reached = _builds(first(), _failed(), HEALTHY)
+        build, reached = _builds(first(), _failed_build(), HEALTHY_BUILD)
         with contextlib.suppress(PerformanceReportBuildFailed):
             self._request(tmp_path, build, background=True)
+        assert "key" not in perf_report_builder._kept_outcomes
 
         *_, report = self._requests(tmp_path, build, 2)
 
         assert report.key == "key"
         assert len(reached) == 3
+
+    def test_a_failing_prebuild_between_two_request_failures_dates_nothing(
+        self, tmp_path, clock
+    ):
+        """The requests' failures are still two in a row, dated from the first."""
+        build, reached = _builds(_failed_build(), _failed_build(), _failed_build())
+        self._requests(tmp_path, build, 1)
+        dated = perf_report_builder._kept_outcomes["key"]
+        clock.advance(1)
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._request(tmp_path, build, background=True)
+        assert perf_report_builder._kept_outcomes["key"] is dated
+
+        answers = self._requests(tmp_path, build, 2)
+
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert perf_report_builder._kept_outcomes["key"].failure is not None
+        assert len(reached) == 3
+
+    def test_a_prebuild_after_two_failures_takes_the_kept_one_without_building(
+        self, tmp_path
+    ):
+        """Nor does it date the failure again, so its time runs from the request's."""
+        build, reached = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2)
+        kept = perf_report_builder._kept_outcomes["key"]
+
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._request(tmp_path, _not_built, background=True)
+
+        assert perf_report_builder._kept_outcomes["key"] is kept
+        assert len(reached) == 2
 
     def test_a_prebuild_a_request_waited_on_counts_as_its_build(self, tmp_path):
         release = threading.Event()
@@ -2387,7 +2473,7 @@ class TestKeptOutcomes:
     def test_an_error_of_no_shared_kind_is_never_kept(self, tmp_path):
         """One the route has no answer for, such as a file gone mid-build."""
         gone = FileNotFoundError("gone")
-        build, reached = _builds(gone, gone, HEALTHY)
+        build, reached = _builds(gone, gone, HEALTHY_BUILD)
 
         *_, report = self._requests(tmp_path, build, 3)
 
@@ -2399,53 +2485,97 @@ class TestKeptOutcomes:
     ):
         monkeypatch.setattr(perf_report_builder, "MAX_KEPT_OUTCOMES", 2)
         for key in ("a", "b", "c"):
-            build, _ = _builds(_failed(), _failed())
+            build, _ = _builds(_failed_build(), _failed_build())
             self._requests(tmp_path, build, 2, key=key)
 
         assert list(perf_report_builder._kept_outcomes) == ["b", "c"]
 
+    def test_requests_cycling_through_more_keys_than_are_kept_each_build(
+        self, tmp_path
+    ):
+        """The bound's limit, as its comment says: each key's first failure is pushed
+        out before its second, so none is two in a row."""
+        keys = [
+            f"key-{index}" for index in range(perf_report_builder.MAX_KEPT_OUTCOMES + 1)
+        ]
+        builds = {key: _builds(_failed_build(), _failed_build()) for key in keys}
+
+        for _ in range(2):
+            for key in keys:
+                self._requests(tmp_path, builds[key][0], 1, key=key)
+
+        assert {len(reached) for _, reached in builds.values()} == {2}
+        assert all(
+            kept.failure is None for kept in perf_report_builder._kept_outcomes.values()
+        )
+
     def test_degraded_reports_are_kept_up_to_their_bytes(self, tmp_path, monkeypatch):
-        frame_bytes = len(perf_report_cache.compress_report(DEGRADED[0]))
+        frame_bytes = len(perf_report_cache.compress_report(DEGRADED_BUILD[0]))
         monkeypatch.setattr(
             perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", 2 * frame_bytes
         )
         for key in ("a", "b", "c"):
-            build, _ = _builds(DEGRADED, DEGRADED)
+            build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
             self._requests(tmp_path, build, 2, key=key)
 
         assert list(perf_report_builder._kept_outcomes) == ["b", "c"]
 
+    def test_a_kept_failure_outlasts_degraded_reports_past_the_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        """It holds no bytes, so pushing it out would free none."""
+        frame_bytes = len(perf_report_cache.compress_report(DEGRADED_BUILD[0]))
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", 2 * frame_bytes
+        )
+        build, _ = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2, key="failed")
+        for key in ("a", "b", "c"):
+            build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+            self._requests(tmp_path, build, 2, key=key)
+
+        assert list(perf_report_builder._kept_outcomes) == ["failed", "b", "c"]
+        assert perf_report_builder._kept_outcomes["failed"].failure is not None
+
     def test_a_degraded_report_past_the_bytes_kept_is_served_but_not_kept(
         self, tmp_path, monkeypatch
     ):
-        """Nor does it push out what is kept for other keys."""
-        frame_bytes = len(perf_report_cache.compress_report(DEGRADED[0]))
+        """Nor does it push out what is kept for other keys, degraded reports that fit
+        included."""
+        large = (orjson.dumps({"report": [str(index) for index in range(4000)]}), False)
         monkeypatch.setattr(
-            perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", frame_bytes - 1
+            perf_report_builder,
+            "MAX_KEPT_DEGRADED_BYTES",
+            len(perf_report_cache.compress_report(large[0])) - 1,
         )
-        build, _ = _builds(_failed(), _failed())
-        self._requests(tmp_path, build, 2, key="other")
-        build, reached = _builds(DEGRADED, DEGRADED, DEGRADED)
+        build, _ = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2, key="failed")
+        build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+        self._requests(tmp_path, build, 2, key="degraded")
+        build, reached = _builds(large, large, large)
 
         answers = self._requests(tmp_path, build, 3)
 
-        assert {zstd.uncompress(answer.frame) for answer in answers} == {DEGRADED[0]}
+        assert {zstd.uncompress(answer.frame) for answer in answers} == {large[0]}
         assert len(reached) == 3
-        assert perf_report_builder._kept_outcomes["other"].failure is not None
+        assert perf_report_builder._kept_outcomes["failed"].failure is not None
+        assert perf_report_builder._kept_outcomes["degraded"].report is not None
 
     @pytest.mark.parametrize("stored", [False, True], ids=["built", "stored"])
     def test_outcomes_past_their_time_go_at_a_request_for_any_key(
-        self, tmp_path, stored
+        self, tmp_path, clock, stored
     ):
         """Not held until their own key is asked for again, which may be never, even
         by a worker serving only reports already stored."""
-        build, _ = _builds(DEGRADED, DEGRADED)
+        build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
         self._requests(tmp_path, build, 2, key="old")
-        _age_outcome("old", perf_report_builder.KEPT_OUTCOME_SECONDS)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
         if stored:
             perf_report_cache.write_entry(tmp_path / "cache", "new", b"{}")
 
-        self._requests(tmp_path, _never_built if stored else lambda: HEALTHY, 1, "new")
+        self._requests(
+            tmp_path, _not_built if stored else lambda: HEALTHY_BUILD, 1, "new"
+        )
 
         assert "old" not in perf_report_builder._kept_outcomes
 

@@ -148,11 +148,16 @@ KEPT_POSITIONS_PER_NAME = 2
 # its key doing so, is kept to answer that key with for this long, without building: a
 # request repeated in a loop costs two builds, then none for this long, rather than one
 # each. Not the first, so a failure of the moment (a full disk, a killed child) that
-# the next build gets past is never repeated. #2524
+# the next build gets past is never repeated. A build past its deadline is kept like
+# any other: it is the costliest to repeat. #2524
 KEPT_OUTCOME_SECONDS = 60
 
 # Outcomes a worker keeps at once, and the bytes of the degraded reports among them;
-# a degraded report larger than that is served but not kept.
+# a degraded report larger than that is served but not kept. Each is per gunicorn
+# worker, so N workers hold up to N times as much and build a failing key up to 2N
+# times a minute. Kept per key, these bound one request repeated, not requests cycling
+# through more keys than are kept, which one CSV's view options alone allow: each of
+# those builds, as before.
 MAX_KEPT_OUTCOMES = 64
 MAX_KEPT_DEGRADED_BYTES = 64 << 20
 
@@ -249,7 +254,11 @@ class SignpostsRecord(TypedDict, total=False):
 class _KeptOutcome:
     """A request's build of a key that the cache never stores, and when it ended: the
     degraded report it returned, or how it failed, as `_failure_kind` gives it. Neither
-    for the first in a row, which only dates it."""
+    for the first in a row, which only dates it.
+
+    A `DataFormatError` subclass is answered as a plain one with its message, as the
+    route answers both; `PerformanceSourceChanged` names a CSV since changed, whose key
+    is not asked for again."""
 
     kept_at: float
     report: Optional[ReportFrame] = None
@@ -445,13 +454,20 @@ def _kept_or_built(
     """What this worker kept for `key`, or a build of it, keeping what that comes to.
 
     Looked up only as the leader, once no other build of `key` runs here: one that
-    ended after this request found no entry has kept its outcome by then.
+    ended after this request found no entry has kept its outcome by then. A failure
+    another worker's build left for its waiters counts as this request's build too.
     """
     kept = _kept_outcome(key)
-    if kept is not None:
-        return kept
-    # Decided now, as the build may run past the last outcome's time.
-    in_a_row = _failed_lately(key)
+    if kept is not None and kept.failure is not None:
+        # Made afresh, as one instance raised again gains a traceback each time.
+        error = _failure_from_record(*kept.failure)
+        if error is not None:
+            logger.info("Not building %s again: it failed twice lately", key)
+            raise error
+    if kept is not None and kept.report is not None:
+        return kept.report
+    # Decided now, as the build may run past the dated outcome's time.
+    in_a_row = kept is not None
     try:
         report = _build_once_across_workers(
             source, options, directory, key, build_inline
@@ -467,30 +483,13 @@ def _kept_or_built(
     return report
 
 
-def _kept_outcome(key: str) -> Optional[ReportFrame]:
-    """What the second of two request builds of `key` in a row came to, if it ended in
-    the last `KEPT_OUTCOME_SECONDS`: its degraded report, or its error, raised; else
-    None. #2524"""
+def _kept_outcome(key: str) -> Optional[_KeptOutcome]:
+    """What a request build of `key` that failed or degraded in the last
+    `KEPT_OUTCOME_SECONDS` came to, kept to answer with or only dated; else None.
+    #2524"""
     with _kept_outcomes_lock:
         _drop_outcomes_past_their_time()
-        kept = _kept_outcomes.get(key)
-    if kept is None:
-        return None
-    if kept.failure is not None:
-        # Made afresh, as one instance raised again gains a traceback each time.
-        error = _failure_from_record(*kept.failure)
-        if error is not None:
-            logger.info("Not building %s again: it failed twice lately", key)
-            raise error
-    return kept.report
-
-
-def _failed_lately(key: str) -> bool:
-    """Whether a request build of `key` failed or degraded in the last
-    `KEPT_OUTCOME_SECONDS`, so that one starting now is the next in a row."""
-    with _kept_outcomes_lock:
-        _drop_outcomes_past_their_time()
-        return key in _kept_outcomes
+        return _kept_outcomes.get(key)
 
 
 def _keep_outcome(
@@ -500,7 +499,8 @@ def _keep_outcome(
     failure: Optional[Tuple[str, str]] = None,
 ) -> None:
     """Date what a request's build of `key` came to, and keep it to answer with if it
-    is `in_a_row` and fits. Past either bound, the oldest kept go first."""
+    is `in_a_row` and fits. Past the count, the oldest go first; past the bytes, the
+    oldest degraded reports, as a failure frees none."""
     fits = report is None or len(report.frame) <= MAX_KEPT_DEGRADED_BYTES
     with _kept_outcomes_lock:
         _kept_outcomes.pop(key, None)
@@ -509,24 +509,25 @@ def _keep_outcome(
             if in_a_row and fits
             else _KeptOutcome(time.monotonic())
         )
-        degraded_bytes = sum(
-            len(kept.report.frame)
-            for kept in _kept_outcomes.values()
+        while len(_kept_outcomes) > MAX_KEPT_OUTCOMES:
+            _kept_outcomes.popitem(last=False)
+        degraded = [
+            (kept_key, len(kept.report.frame))
+            for kept_key, kept in _kept_outcomes.items()
             if kept.report is not None
-        )
-        while (
-            len(_kept_outcomes) > MAX_KEPT_OUTCOMES
-            or degraded_bytes > MAX_KEPT_DEGRADED_BYTES
-        ):
-            _, oldest = _kept_outcomes.popitem(last=False)
-            if oldest.report is not None:
-                degraded_bytes -= len(oldest.report.frame)
+        ]
+        degraded_bytes = sum(frame_bytes for _, frame_bytes in degraded)
+        for oldest_key, frame_bytes in degraded:
+            if degraded_bytes <= MAX_KEPT_DEGRADED_BYTES:
+                break
+            del _kept_outcomes[oldest_key]
+            degraded_bytes -= frame_bytes
 
 
 def _drop_outcomes_past_their_time() -> None:
-    """Called holding the lock, at every request whatever its key, its report stored or
-    not, so an outcome isn't held past its time for want of its own key being asked
-    for again."""
+    """Called holding the lock, by every request that looks a report up, whatever its
+    key and whether its report is stored, so an outcome isn't held past its time for
+    want of its own key being asked for again. One answered 304 looks nothing up."""
     oldest_kept_at = time.monotonic() - KEPT_OUTCOME_SECONDS
     while _kept_outcomes:
         oldest_key, oldest = next(iter(_kept_outcomes.items()))
@@ -542,6 +543,7 @@ def _forget_outcome(key: str) -> None:
 
 
 def clear_kept_outcomes() -> None:
+    """Forget every outcome this worker keeps, as a test needs between keys it reuses."""
     with _kept_outcomes_lock:
         _kept_outcomes.clear()
 
