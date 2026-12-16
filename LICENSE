@@ -172,7 +172,6 @@ The following separate and independent dependencies are utilized by this project
 - isort - MIT - https://github.com/PyCQA/isort/blob/main/LICENSE
 - mypy - MIT - https://github.com/python/mypy/blob/master/LICENSE
 - myst_parser - MIT - https://github.com/executablebooks/MyST-Parser
-- nbsphinx - MIT - https://github.com/spatialaudio/nbsphinx/
 - orjson - Dual-license Apache-2.0 or MIT - https://github.com/ijl/orjson/blob/master/LICENSE-APACHE and https://github.com/ijl/orjson/blob/master/LICENSE-MIT
 - pandas - BSD‑3‑Clause - https://github.com/pandas-dev/pandas/blob/main/LICENSE
 - playwright - Apache-2.0 - https://github.com/microsoft/playwright-python/blob/main/LICENSE
