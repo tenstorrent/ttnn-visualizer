@@ -370,13 +370,12 @@ def report_frame(
     prebuild wanted it (`_kept_outcome`). `background` is for a prebuild, which never
     waits on another build and gives way to requests (`_PrebuildYielded`).
     """
+    with _kept_outcomes_lock:
+        _drop_outcomes_past_their_time()
     while True:
         frame = read_entry(directory, key)
         if frame is not None:
             return ReportFrame(frame, key)
-        kept = _kept_outcome(key)
-        if kept is not None:
-            return kept
         flight, is_leader = _join_flight(key, background)
         if is_leader:
             return _lead_flight(flight, source, options, directory, key, build_inline)
@@ -422,25 +421,50 @@ def _lead_flight(
     build_inline: InlineBuild,
 ) -> ReportFrame:
     try:
-        # Decided now, as the build may run past the last outcome's time.
-        in_a_row = _failed_lately(key)
-        flight.report = _build_once_across_workers(
-            source, options, directory, key, build_inline
+        flight.report = _kept_or_built(
+            flight, source, options, directory, key, build_inline
         )
-        if flight.report.key is not None:
-            _forget_outcome(key)
-        elif not flight.background:
-            _keep_outcome(key, in_a_row, report=flight.report)
         return flight.report
     except BaseException as error:
-        if isinstance(error, _SHARED_FAILURES) and not flight.background:
-            _keep_outcome(key, in_a_row, failure=_failure_kind(error))
         flight.error = error
         raise
     finally:
         with _flights_lock:
             del _flights_by_key[key]
         flight.done.set()
+
+
+def _kept_or_built(
+    flight: _Flight,
+    source: FileSource,
+    options: Any,
+    directory: Path,
+    key: str,
+    build_inline: InlineBuild,
+) -> ReportFrame:
+    """What this worker kept for `key`, or a build of it, keeping what that comes to.
+
+    Looked up only as the leader, once no other build of `key` runs here: one that
+    ended after this request found no entry has kept its outcome by then.
+    """
+    kept = _kept_outcome(key)
+    if kept is not None:
+        return kept
+    # Decided now, as the build may run past the last outcome's time.
+    in_a_row = _failed_lately(key)
+    try:
+        report = _build_once_across_workers(
+            source, options, directory, key, build_inline
+        )
+    except _SHARED_FAILURES as error:
+        if not flight.background:
+            _keep_outcome(key, in_a_row, failure=_failure_kind(error))
+        raise
+    if report.key is not None:
+        _forget_outcome(key)
+    elif not flight.background:
+        _keep_outcome(key, in_a_row, report=report)
+    return report
 
 
 def _kept_outcome(key: str) -> Optional[ReportFrame]:
@@ -500,8 +524,9 @@ def _keep_outcome(
 
 
 def _drop_outcomes_past_their_time() -> None:
-    """Called holding the lock, at every lookup whatever its key, so an outcome isn't
-    held past its time for want of its own key being asked for again."""
+    """Called holding the lock, at every request whatever its key, its report stored or
+    not, so an outcome isn't held past its time for want of its own key being asked
+    for again."""
     oldest_kept_at = time.monotonic() - KEPT_OUTCOME_SECONDS
     while _kept_outcomes:
         oldest_key, oldest = next(iter(_kept_outcomes.items()))

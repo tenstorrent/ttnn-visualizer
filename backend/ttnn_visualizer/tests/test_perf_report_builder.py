@@ -2290,6 +2290,48 @@ class TestKeptOutcomes:
         assert report.key == "key"
         assert len(reached) == 4
 
+    def test_a_request_takes_what_a_build_ended_since_it_looked_kept(
+        self, tmp_path, monkeypatch
+    ):
+        """One that found no entry while the second failure's build ran, and leads a
+        build only after that one ended, answers with what it kept."""
+        build, reached = _builds(_failed(), _failed())
+        self._requests(tmp_path, build, 1)
+        join_flight = perf_report_builder._join_flight
+
+        def _join_once_the_second_failure_is_kept(key, background):
+            monkeypatch.setattr(perf_report_builder, "_join_flight", join_flight)
+            # The second failure's request: it builds, ends and keeps its outcome.
+            self._requests(tmp_path, build, 1)
+            return join_flight(key, background)
+
+        monkeypatch.setattr(
+            perf_report_builder, "_join_flight", _join_once_the_second_failure_is_kept
+        )
+        (answer,) = self._requests(tmp_path, build, 1)
+
+        assert isinstance(answer, PerformanceReportBuildFailed)
+        assert len(reached) == 2
+
+    def test_an_outcome_past_its_time_when_looked_up_is_not_answered(
+        self, tmp_path, clock, monkeypatch
+    ):
+        """However long the request took to look: following a prebuild that then gave
+        way can take minutes."""
+        build, reached = _builds(_failed(), _failed(), HEALTHY)
+        self._requests(tmp_path, build, 2)
+        join_flight = perf_report_builder._join_flight
+
+        def _join_a_minute_later(key, background):
+            clock.offset += perf_report_builder.KEPT_OUTCOME_SECONDS
+            return join_flight(key, background)
+
+        monkeypatch.setattr(perf_report_builder, "_join_flight", _join_a_minute_later)
+        (report,) = self._requests(tmp_path, build, 1)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
     def test_a_report_stored_since_is_served_over_a_kept_failure(self, tmp_path):
         """Another worker may have built it once the failure passed."""
         build, reached = _builds(_failed(), _failed())
@@ -2391,13 +2433,19 @@ class TestKeptOutcomes:
         assert len(reached) == 3
         assert perf_report_builder._kept_outcomes["other"].failure is not None
 
-    def test_outcomes_past_their_time_go_at_a_request_for_any_key(self, tmp_path):
-        """Not held until their own key is asked for again, which may be never."""
+    @pytest.mark.parametrize("stored", [False, True], ids=["built", "stored"])
+    def test_outcomes_past_their_time_go_at_a_request_for_any_key(
+        self, tmp_path, stored
+    ):
+        """Not held until their own key is asked for again, which may be never, even
+        by a worker serving only reports already stored."""
         build, _ = _builds(DEGRADED, DEGRADED)
         self._requests(tmp_path, build, 2, key="old")
         _age_outcome("old", perf_report_builder.KEPT_OUTCOME_SECONDS)
+        if stored:
+            perf_report_cache.write_entry(tmp_path / "cache", "new", b"{}")
 
-        self._requests(tmp_path, lambda: HEALTHY, 1, key="new")
+        self._requests(tmp_path, _never_built if stored else lambda: HEALTHY, 1, "new")
 
         assert "old" not in perf_report_builder._kept_outcomes
 
