@@ -1368,7 +1368,7 @@ def test_a_spooled_part_remakes_a_spool_folder_removed_meanwhile(tmp_path):
 
 
 def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, real_upload_volume
 ):
     # Every field differs, so taking the wrong one shows: what an unprivileged writer
     # may use rather than all that is free, in the unit the volume allocates in rather
@@ -1400,8 +1400,23 @@ def test_the_volume_is_measured_as_an_unprivileged_writer_sees_it(
     assert asked == [tmp_path]
 
 
+def test_a_test_that_fakes_no_volume_never_measures_the_runners_disk(
+    hosted_app, monkeypatch
+):
+    def _statvfs(path):
+        raise AssertionError("measured the runner's disk")
+
+    monkeypatch.setattr(hosted_uploads.os, "statvfs", _statvfs, raising=False)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _ok(response), response.get_data(as_text=True)
+
+
 @pytest.mark.skipif(not hasattr(os, "statvfs"), reason="needs statvfs")
-def test_a_real_volume_is_measured_consistently(tmp_path):
+def test_a_real_volume_is_measured_consistently(tmp_path, real_upload_volume):
     # Its free space and inodes move with every write on the machine, and on APFS so
     # does its inode total, so only what one reading must agree on is compared.
     measured = hosted_uploads.measure_volume(tmp_path)

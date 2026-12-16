@@ -116,9 +116,8 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         "SESSION_MAX_UPLOADED_REPORTS": _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
         "MAX_NPE_TRACE_BYTES": _DEFAULT_MAX_NPE_TRACE_BYTES,
         "NPE_INDEX_CACHE_MAX_BYTES": _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
-        # Not the shipped default, which is measured on the volume a test's data
-        # directory is on: a machine short of disk would refuse every hosted upload in the
-        # suite. The floor's own tests set it and fake the volume.
+        # Not the shipped default, a share of the volume; the floor's own tests set it.
+        # The volume itself is faked, by conftest's `roomy_upload_volume`.
         "MIN_HOSTED_FREE_BYTES": 1,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
