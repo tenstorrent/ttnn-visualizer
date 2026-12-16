@@ -585,7 +585,7 @@ class ReplayTooCostlyError(ValueError):
     Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
     can leave instants within rounding of each other, and each such tie is summed
     afresh. A non-finite total is compared exactly, so never ties. The main pass is
-    linear, but over graphs that may run to 2^30 characters together, so it is bounded
+    linear, but over graphs that may run to 2^30 bytes together, so it is bounded
     by time alone (`ReplayDeadlineError`). #2460
     """
 

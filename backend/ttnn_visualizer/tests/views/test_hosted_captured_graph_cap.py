@@ -5,7 +5,8 @@
 """
 Under ``SERVER_MODE``, a read of more captured graph than the hosted app takes is
 refused with a 413 before any graph is read, as is a memory report upload holding one.
-Local installs read and upload such a report as before, without measuring it.
+Local installs read and upload such a report as before, measured only by the agent's
+own bound where a read had it.
 
 The caps are pinned as literals once; every other test patches them down to the
 report's own sizes, so the reports stay small.
@@ -18,17 +19,20 @@ from http import HTTPStatus
 from io import BytesIO
 from itertools import count
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import pytest
 from ttnn_visualizer import queries, views
 from ttnn_visualizer.agent import bounds
 from ttnn_visualizer.models import InstanceTable
-from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.queries import DatabaseQueries, LocalQueryRunner
 from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
 from ttnn_visualizer.tests.test_agent_failures import _OUT_OF_MEMORY
-from ttnn_visualizer.tests.views.test_operation_summaries import _FULLY_RANKED_SCHEMA
+from ttnn_visualizer.tests.views.test_operation_summaries import (
+    _FULLY_RANKED_SCHEMA,
+    _RANKED_SCHEMA,
+)
 from ttnn_visualizer.utils import PROFILER_UPLOADS_SESSION_KEY
 
 
@@ -344,10 +348,6 @@ def test_past_both_bounds_the_total_is_named(app, client, make_report, monkeypat
     assert response.get_json()["error"] == _total_refusal(1)
 
 
-class _GraphRead(Exception):
-    """A captured graph read where none may happen."""
-
-
 # Fetches PyPI's release feed; it reads no report.
 _UNSWEPT_ROUTES = {"/api/latest-version"}
 
@@ -355,19 +355,25 @@ _UNSWEPT_ROUTES = {"/api/latest-version"}
 def test_no_other_hosted_route_reads_a_captured_graph(
     app, client, make_report, monkeypatch
 ):
-    """Every GET route under /api, past both bounds, with the graph reads failing: the
-    routes answering 413 are exactly `_ROUTES`, and no other one reads a graph. A route
-    reading `captured_graph` through its own SQL, rather than `query_device_operations`
-    or `iter_device_operations`, is not caught here."""
+    """Every GET route under /api, past both bounds, with each graph read recorded: the
+    routes answering 413 are exactly `_ROUTES`, and none reads a graph. A route reading
+    `captured_graph` through its own SQL, rather than `query_device_operations` or
+    `iter_device_operations`, is not caught here."""
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
     _cap(monkeypatch, 1, 1)
+    reads: List[str] = []
 
-    def _read(*_args, **_kwargs):
-        raise _GraphRead
+    def _query(*_args, **_kwargs):
+        reads.append("query_device_operations")
+        return []
 
-    monkeypatch.setattr(DatabaseQueries, "query_device_operations", _read)
-    monkeypatch.setattr(DatabaseQueries, "iter_device_operations", _read)
+    def _iter(*_args, **_kwargs):
+        reads.append("iter_device_operations")
+        return iter(())
+
+    monkeypatch.setattr(DatabaseQueries, "query_device_operations", _query)
+    monkeypatch.setattr(DatabaseQueries, "iter_device_operations", _iter)
 
     refused, read = set(), set()
     for rule in app.url_map.iter_rules():
@@ -376,14 +382,10 @@ def test_no_other_hosted_route_reads_a_captured_graph(
             continue
         if "GET" not in (rule.methods or set()):
             continue
-        try:
-            response = _get(client, re.sub(r"<[^>]*>", "2", path), instance_id)
-        except _GraphRead:
+        reads.clear()
+        response = _get(client, re.sub(r"<[^>]*>", "2", path), instance_id)
+        if reads:
             read.add(path)
-            continue
-        except Exception:
-            # A route failing for reasons of its own read no graph.
-            continue
         if response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
             refused.add(path)
 
@@ -393,19 +395,17 @@ def test_no_other_hosted_route_reads_a_captured_graph(
     }
 
 
-def _count_measures(monkeypatch) -> List[object]:
-    """The captured-graph measures run, one entry each, as SQL reaches SQLite."""
-    measures: List[object] = []
-    query_table = DatabaseQueries._query_table
+def _count_measures(monkeypatch) -> List[List[Any]]:
+    """The parameters of each captured-graph measure that reaches SQLite."""
+    measures: List[List[Any]] = []
+    execute_query = LocalQueryRunner.execute_query
 
-    def _counting(self, table_name, filters=None, *args, **kwargs):
-        if table_name == "captured_graph" and "SUM(" in str(
-            kwargs.get("select_clause")
-        ):
-            measures.append(filters)
-        return query_table(self, table_name, filters, *args, **kwargs)
+    def _counting(self, query, params=None):
+        if "FROM captured_graph NOT INDEXED" in query and "SUM(" in query:
+            measures.append(list(params or []))
+        return execute_query(self, query, params)
 
-    monkeypatch.setattr(DatabaseQueries, "_query_table", _counting)
+    monkeypatch.setattr(LocalQueryRunner, "execute_query", _counting)
     return measures
 
 
@@ -586,23 +586,30 @@ def test_a_hosted_upload_is_opened_read_only(app, client, monkeypatch, report_by
     assert opened == [(saved, {"immutable": True})]
 
 
-@pytest.mark.parametrize("immutable", [False, True], ids=["read-only", "immutable"])
-def test_a_read_only_connection_cannot_write(tmp_path, immutable):
+def _wal_database(tmp_path) -> Path:
     path = tmp_path / "wal.sqlite"
     writer = sqlite3.connect(path)
     writer.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t (x);")
     writer.close()
+    return path
 
-    connection = read_only_connection(path, immutable=immutable)
+
+@pytest.mark.parametrize("immutable", [False, True], ids=["read-only", "immutable"])
+def test_a_read_only_connection_cannot_write(tmp_path, immutable):
+    connection = read_only_connection(_wal_database(tmp_path), immutable=immutable)
+
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         connection.execute("INSERT INTO t VALUES (1)")
     assert connection.execute("SELECT COUNT(*) FROM t").fetchone() == (0,)
     connection.close()
 
-    # Only an immutable open leaves a WAL database without its index and log files.
-    assert (sorted(entry.name for entry in tmp_path.iterdir()) == ["wal.sqlite"]) is (
-        immutable
-    )
+
+def test_an_immutable_connection_writes_nothing_beside_the_database(tmp_path):
+    connection = read_only_connection(_wal_database(tmp_path), immutable=True)
+    connection.execute("SELECT COUNT(*) FROM t").fetchone()
+    connection.close()
+
+    assert [entry.name for entry in tmp_path.iterdir()] == ["wal.sqlite"]
 
 
 def test_a_graph_too_large_to_measure_is_refused_at_upload(
@@ -721,7 +728,22 @@ def test_the_extent_is_measured_once_per_filters(measured, monkeypatch):
     db.query_captured_graph_extent({"rank": 0})
     db.query_captured_graph_extent({"rank": 1})
 
-    assert measures == [{"rank": 0}, {"rank": 1}]
+    assert measures == [[0], [1]]
+
+
+def test_the_extent_is_kept_per_list_of_operations(measured, monkeypatch):
+    db = measured(_REPORT)
+    measures = _count_measures(monkeypatch)
+
+    assert db.query_captured_graph_extent({"operation_id": [1]}) == (
+        len(_SMALL_GRAPH),
+        len(_SMALL_GRAPH),
+    )
+    assert db.query_captured_graph_extent({"operation_id": [2]}) == (
+        len(_LARGE_GRAPH),
+        len(_LARGE_GRAPH),
+    )
+    assert measures == [[1], [2]]
 
 
 @pytest.mark.parametrize(
@@ -804,3 +826,191 @@ def test_the_agent_bound_counts_every_graph_the_read_holds(measured, monkeypatch
 
     with pytest.raises(bounds.GraphTooLargeError, match=f"{_TOTAL:,} bytes"):
         bounds.ensure_graph_readable(db, None, "a test")
+
+
+def _mislead_the_graph_index(path: str) -> None:
+    """Give `captured_graph` an index over two empty graphs its rows don't hold, as an
+    uploaded database can: answered from it, a measure sees 4 bytes."""
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        "CREATE TABLE decoy (captured_graph text);"
+        "INSERT INTO decoy VALUES ('[]'), ('[]');"
+        "CREATE INDEX decoy_graphs ON decoy (captured_graph);"
+        "CREATE INDEX graphs ON captured_graph (captured_graph);"
+    )
+    [(decoy_root,)] = connection.execute(
+        "SELECT rootpage FROM sqlite_master WHERE name = 'decoy_graphs'"
+    ).fetchall()
+    connection.execute("PRAGMA writable_schema = ON")
+    connection.execute(
+        "UPDATE sqlite_master SET rootpage = ? WHERE name = 'graphs'", (decoy_root,)
+    )
+    connection.commit()
+    connection.close()
+
+
+@_ROUTE_PARAMS
+def test_a_misleading_graph_index_does_not_shrink_the_measure(
+    app, client, make_report, monkeypatch, route, total, largest
+):
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+    _mislead_the_graph_index(_stored_instance(app, instance_id).profiler_path)
+    _cap(monkeypatch, total - 1)
+
+    response = _get(client, route, instance_id)
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+
+def test_a_misleading_graph_index_does_not_shrink_the_upload_measure(
+    app, client, monkeypatch, tmp_path
+):
+    app.config["SERVER_MODE"] = True
+    path = tmp_path / "misleading.sqlite"
+    connection = sqlite3.connect(path)
+    connection.executescript(SCHEMA_V2_1 + _REPORT)
+    connection.close()
+    _mislead_the_graph_index(str(path))
+    _cap(monkeypatch, _TOTAL - 1)
+
+    response = _upload(client, "mine", path.read_bytes())
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+
+def test_the_largest_rank_is_measured_without_sorting_graphs(measured, monkeypatch):
+    # Grouping in SQL sorts every row with its graph, loading each one.
+    db = measured(_RANKED_REPORT, schema=_FULLY_RANKED_SCHEMA)
+    statements: List[str] = []
+    iter_query = LocalQueryRunner.iter_query
+
+    def _recording(self, query, params=None):
+        statements.append(query)
+        return iter_query(self, query, params)
+
+    monkeypatch.setattr(LocalQueryRunner, "iter_query", _recording)
+
+    db.query_largest_rank_graph_extent()
+
+    [statement] = statements
+    opcodes = {
+        row[1] for row in db.query_runner.connection.execute(f"EXPLAIN {statement}")
+    }
+    assert not {opcode for opcode in opcodes if opcode.startswith("Sorter")}
+
+
+def test_the_largest_rank_and_the_largest_graph_can_differ(measured, graph_bytes):
+    # Rank 0 holds the most graph, in two graphs; rank 1 holds the largest graph.
+    db = measured(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO operations VALUES (2, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
+        "INSERT INTO captured_graph VALUES (1, printf('%.*c', 150, 'x'), 0);"
+        "INSERT INTO captured_graph VALUES (2, printf('%.*c', 150, 'x'), 0);"
+        "INSERT INTO captured_graph VALUES (1, printf('%.*c', 200, 'x'), 1);",
+        schema=_FULLY_RANKED_SCHEMA,
+    )
+
+    assert db.query_largest_rank_graph_extent() == (300, 200)
+
+
+# `captured_graph` ranked, `operations` not: the agent's reads then take every rank.
+_RANKED_GRAPHS_ONLY_SCHEMA = (
+    SCHEMA_V2_1 + "ALTER TABLE captured_graph ADD COLUMN rank int NOT NULL DEFAULT 0;"
+)
+
+
+def test_an_upload_whose_operations_carry_no_rank_is_measured_whole(
+    app, client, monkeypatch, report_bytes
+):
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, len(_LARGE_GRAPH))
+
+    response = _upload(
+        client,
+        "mine",
+        report_bytes(
+            _OPERATIONS
+            + f"INSERT INTO captured_graph VALUES (1, '{_SMALL_GRAPH}', 0);"
+            + f"INSERT INTO captured_graph VALUES (2, '{_LARGE_GRAPH}', 1);",
+            schema=_RANKED_GRAPHS_ONLY_SCHEMA,
+        ),
+    )
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _total_refusal(len(_LARGE_GRAPH))
+
+
+def test_a_ranked_generated_graph_column_measures_nothing(make_report, app):
+    instance_id = make_report(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);",
+        schema_sql=_RANKED_SCHEMA.replace(
+            _GRAPH_TABLE, "CREATE TABLE _unused (x int);"
+        ),
+    )
+    path = _stored_instance(app, instance_id).profiler_path
+    writer = sqlite3.connect(path)
+    writer.create_function("graph_text", 0, lambda: _LARGE_GRAPH, deterministic=True)
+    writer.executescript(
+        "CREATE TABLE captured_graph (operation_id int, rank int, captured_graph text "
+        "GENERATED ALWAYS AS (graph_text()) VIRTUAL);"
+        "INSERT INTO captured_graph (operation_id, rank) VALUES (1, 0), (1, 1);"
+    )
+    writer.close()
+
+    with DatabaseQueries(connection=sqlite3.connect(path)) as db:
+        assert db.query_largest_rank_graph_extent() == (0, 0)
+
+
+def test_the_l1_peak_measures_before_it_needs_a_device(
+    app, client, make_report, monkeypatch
+):
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(_REPORT.replace(_device(), ""), schema_sql=SCHEMA_V2_1)
+    _cap(monkeypatch, 1, 1)
+
+    response = _get(client, "/api/l1-peak", instance_id)
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+
+
+def _mid_run_copy(tmp_path) -> Tuple[bytes, bytes]:
+    """A WAL report copied while its run still wrote: the graphs are in its -wal only."""
+    path = tmp_path / "running.sqlite"
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.executescript("PRAGMA journal_mode=WAL;" + SCHEMA_V2_1 + _OPERATIONS)
+    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    writer.execute(f"INSERT INTO captured_graph VALUES (1, '{_SMALL_GRAPH}')")
+    writer.execute(f"INSERT INTO captured_graph VALUES (2, '{_LARGE_GRAPH}')")
+    copy = path.read_bytes(), Path(f"{path}-wal").read_bytes()
+    writer.close()
+    return copy
+
+
+@pytest.mark.parametrize(
+    "cap, status",
+    [(_TOTAL, HTTPStatus.OK), (_TOTAL - 1, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)],
+    ids=["at-the-cap", "past-the-cap"],
+)
+def test_an_uploaded_wal_is_measured_with_its_database(
+    app, client, monkeypatch, tmp_path, cap, status
+):
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, cap)
+    database, wal = _mid_run_copy(tmp_path)
+
+    response = _upload(client, "mine", database, **{"db.sqlite-wal": wal})
+
+    assert response.status_code == status
+    if status != HTTPStatus.OK:
+        _assert_discarded(app, client, "mine")
+        return
+    folder = _profiler_root(app) / response.get_json()["path"]
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "db.sqlite",
+        "db.sqlite-wal",
+    ]
+    assert (folder / "db.sqlite").read_bytes() == database
+    assert (folder / "db.sqlite-wal").read_bytes() == wal

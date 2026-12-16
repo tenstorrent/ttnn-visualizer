@@ -17,7 +17,7 @@ import urllib.request
 from enum import Enum
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 
 import orjson
 import yaml
@@ -175,7 +175,10 @@ from ttnn_visualizer.perf_report_response import (
     report_response,
 )
 from ttnn_visualizer.queries import DatabaseQueries
-from ttnn_visualizer.read_only_sqlite import read_only_connection
+from ttnn_visualizer.read_only_sqlite import (
+    read_only_connection,
+    remove_stale_side_files,
+)
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
@@ -651,14 +654,17 @@ def _hosted_graph_refusal(
 
 
 def _uploaded_graph_refusal(
-    profiler_path: Path,
+    profiler_path: Path, uploaded: Collection[Path]
 ) -> Optional[Tuple[Response, HTTPStatus]]:
     """The refusal of an uploaded memory report whose largest rank a hosted read would
-    refuse. Opened read-only and immutable, so nothing is written beside the upload; a
-    database that cannot be opened or read that way is left for the reads, as before.
-    A graph too large to load for measuring, as SQLite before 3.43 must, is refused."""
+    refuse. Opened read-only and immutable, so nothing is written beside the upload,
+    unless a WAL came with it: its rows are read then, as the reads will, and the index
+    SQLite makes beside it is removed. A database that cannot be opened or read is left
+    for the reads, as before; a graph too large to load for measuring, as SQLite before
+    3.43 must, is refused."""
+    with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
     try:
-        connection = read_only_connection(profiler_path, immutable=True)
+        connection = read_only_connection(profiler_path, immutable=not with_wal)
         with DatabaseQueries(connection=connection) as db:
             extent = db.query_largest_rank_graph_extent()
     except MemoryError:
@@ -666,6 +672,9 @@ def _uploaded_graph_refusal(
         return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _UNMEASURABLE_GRAPHS)
     except sqlite3.Error:
         return None
+    finally:
+        if with_wal:
+            remove_stale_side_files(profiler_path, uploaded)
     message = _captured_graph_refusal(*extent)
     if message is None:
         return None
@@ -2476,7 +2485,7 @@ def create_profiler_files():
         )
 
     if current_app.config["SERVER_MODE"]:
-        refused = _uploaded_graph_refusal(profiler_path)
+        refused = _uploaded_graph_refusal(profiler_path, paths)
         if refused is not None:
             discard_uploaded_files(paths, report_dir)
             return refused
