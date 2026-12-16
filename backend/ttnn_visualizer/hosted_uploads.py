@@ -160,7 +160,7 @@ class Reservation(NamedTuple):
     created: float
 
 
-class ReservationsUnavailable(Exception):
+class _ReservationsUnavailable(Exception):
     """The shared reservations can't be read or written, so the uploads in flight can't
     be counted."""
 
@@ -248,7 +248,7 @@ def reserve(
             if need.pid == os.getpid():
                 _own_tokens.add(token)
             return token
-    except (ReservationsUnavailable, OSError):
+    except (_ReservationsUnavailable, OSError):
         _own_tokens.discard(token)
         _warn_unchecked()
         return None
@@ -282,7 +282,7 @@ def grow(
             if shared:
                 _write_reservations(path, reservations)
             return True
-    except (ReservationsUnavailable, OSError):
+    except (_ReservationsUnavailable, OSError):
         _warn_unchecked()
         return False
 
@@ -302,7 +302,7 @@ def release(path: Path, token: str) -> None:
             if token in reservations:
                 del reservations[token]
                 _write_reservations(path, _live_reservations(reservations))
-    except (ReservationsUnavailable, OSError):
+    except (_ReservationsUnavailable, OSError):
         logger.warning("Could not release hosted upload reservation", exc_info=True)
 
 
@@ -418,7 +418,7 @@ def _is_running(pid: int) -> bool:
 def _held_reservations(path: Path) -> Iterator[bool]:
     """Hold the reservations against every other worker; False without `fcntl`.
 
-    Raises `ReservationsUnavailable` when they can't be held.
+    Raises `_ReservationsUnavailable` when they can't be held.
     """
     if fcntl is None:
         yield False
@@ -428,12 +428,12 @@ def _held_reservations(path: Path) -> Iterator[bool]:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     except OSError as error:
-        raise ReservationsUnavailable(f"can't open {lock_path}") from error
+        raise _ReservationsUnavailable(f"can't open {lock_path}") from error
     try:
         if not take_flock(
             descriptor, MAX_RESERVATIONS_WAIT_SECONDS, RESERVATIONS_POLL_SECONDS
         ):
-            raise ReservationsUnavailable("another worker held them too long")
+            raise _ReservationsUnavailable("another worker held them too long")
         yield True
     finally:
         os.close(descriptor)
@@ -443,7 +443,7 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
     """Every reservation the file holds; none if there is no file yet.
 
     The file is only ever replaced whole, so one that can't be read was damaged from
-    outside: it raises `ReservationsUnavailable` until someone removes it, rather than
+    outside: it raises `_ReservationsUnavailable` until someone removes it, rather than
     forget the uploads in flight.
     """
     try:
@@ -451,7 +451,7 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
     except FileNotFoundError:
         return {}
     except OSError as error:
-        raise ReservationsUnavailable(f"can't read {path}") from error
+        raise _ReservationsUnavailable(f"can't read {path}") from error
     try:
         stored = orjson.loads(contents)
         if not isinstance(stored, dict):
@@ -465,7 +465,7 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
             "until the file is removed",
             path,
         )
-        raise ReservationsUnavailable(f"{path} is unreadable")
+        raise _ReservationsUnavailable(f"{path} is unreadable")
 
 
 def _stored_reservation(held: Any) -> Reservation:
