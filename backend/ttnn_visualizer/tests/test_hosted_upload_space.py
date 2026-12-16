@@ -96,7 +96,7 @@ def _fresh_worker_state(monkeypatch):
     or logged lately."""
     monkeypatch.setattr(hosted_uploads, "_own_tokens", set())
     monkeypatch.setattr(hosted_uploads, "_last_spool_sweep", -float("inf"))
-    monkeypatch.setattr(hosted_uploads, "_last_refusal_warning", -float("inf"))
+    monkeypatch.setattr(hosted_uploads, "_last_refusal_logged", {})
     real_is_running = hosted_uploads._is_running
     monkeypatch.setattr(
         hosted_uploads,
@@ -1422,6 +1422,59 @@ def test_refusals_are_logged_at_most_once_a_minute(hosted_app, volume, caplog):
     assert statuses == [HTTPStatus.INSUFFICIENT_STORAGE] * 3
     refusals = [r for r in caplog.records if "Refusing hosted uploads" in r.message]
     assert len(refusals) == 1
+
+
+def _damaged_reservations(app, volume, monkeypatch):
+    path = reservations_path(app.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"[]")
+    return ["can't be read", "can't be checked"]
+
+
+def _unmeasurable_volume(app, volume, monkeypatch):
+    volume.unmeasurable()
+    return ["can't be measured"]
+
+
+def _spool_in_the_way(app, volume, monkeypatch):
+    spool = upload_spool_directory(app.config)
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_bytes(b"not a folder")
+    return ["its spool can't be created"]
+
+
+def _parts_that_cannot_spool(app, volume, monkeypatch):
+    def _temporary_file(dir):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
+    return ["a part can't be spooled"]
+
+
+@pytest.mark.parametrize(
+    "unsure",
+    [
+        _damaged_reservations,
+        _unmeasurable_volume,
+        _spool_in_the_way,
+        _parts_that_cannot_spool,
+    ],
+    ids=["reservations", "volume", "spool", "part"],
+)
+def test_refusals_made_when_unsure_are_logged_at_most_once_a_minute(
+    hosted_app, volume, monkeypatch, caplog, unsure
+):
+    messages = unsure(hosted_app, volume, monkeypatch)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        statuses = [_post(client, "profiler", body).status_code for _ in range(3)]
+
+    assert statuses == [HTTPStatus.INSUFFICIENT_STORAGE] * 3
+    for message in messages:
+        logged = [r for r in caplog.records if message in r.getMessage()]
+        assert len(logged) == 1, (message, caplog.text)
 
 
 def test_a_local_upload_reserves_nothing_and_spools_as_werkzeug_does(

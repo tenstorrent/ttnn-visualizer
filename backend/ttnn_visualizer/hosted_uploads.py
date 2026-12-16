@@ -24,6 +24,7 @@ under a lock file's `flock`.
 import contextlib
 import functools
 import logging
+import math
 import os
 import secrets
 import shutil
@@ -119,9 +120,10 @@ UPLOAD_STORAGE_FULL_MESSAGE = (
     "or open the report in a local install of TT-NN Visualizer."
 )
 
-# A refusal is logged at most this often per worker, so a run of them can't flood the log.
-REFUSAL_WARNING_INTERVAL_SECONDS = 60
-_last_refusal_warning = -float("inf")
+# Each kind of refusal is logged at most this often per worker, so a run of them can't
+# flood the log, and when it was last logged.
+REFUSAL_LOG_INTERVAL_SECONDS = 60
+_last_refusal_logged: Dict[str, float] = {}
 
 # Where the request's lease lives, for its spooled parts and `release_upload_reservation`.
 _LEASE_ATTRIBUTE = "hosted_upload_lease"
@@ -320,10 +322,24 @@ def release(path: Path, token: str) -> None:
 
 
 def _warn_unchecked() -> None:
-    logger.warning(
+    _log_refusal(
+        "unchecked",
+        logging.WARNING,
         "Refusing a hosted upload: its room on the upload volume can't be checked",
         exc_info=True,
     )
+
+
+def _log_refusal(
+    kind: str, level: int, message: str, *args: Any, exc_info: bool = False
+) -> None:
+    """Log a refusal, unless one of the same `kind` was logged in this worker within
+    `REFUSAL_LOG_INTERVAL_SECONDS`."""
+    now = time.monotonic()
+    if now - _last_refusal_logged.get(kind, -math.inf) < REFUSAL_LOG_INTERVAL_SECONDS:
+        return
+    _last_refusal_logged[kind] = now
+    logger.log(level, message, *args, exc_info=exc_info)
 
 
 def _has_room(
@@ -341,7 +357,9 @@ def _has_room(
     try:
         volume = measure()
     except OSError:
-        logger.warning(
+        _log_refusal(
+            "unmeasurable",
+            logging.WARNING,
             "Refusing a hosted upload: the upload volume can't be measured",
             exc_info=True,
         )
@@ -371,12 +389,9 @@ def _has_room(
 
 
 def _warn_refusal(unit: str, free: int, needed: int, floor: int) -> None:
-    global _last_refusal_warning
-    now = time.monotonic()
-    if now - _last_refusal_warning < REFUSAL_WARNING_INTERVAL_SECONDS:
-        return
-    _last_refusal_warning = now
-    logger.warning(
+    _log_refusal(
+        "full",
+        logging.WARNING,
         "Refusing hosted uploads: %d %s free on the upload volume after those in "
         "flight, %d needed, and %d must stay free",
         free,
@@ -458,7 +473,9 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
             raise ValueError("not a JSON object")
         return {token: _stored_reservation(held) for token, held in stored.items()}
     except ValueError:
-        logger.error(
+        _log_refusal(
+            "unreadable",
+            logging.ERROR,
             "Hosted upload reservations in %s can't be read; uploads are refused "
             "until the file is removed",
             path,
@@ -540,8 +557,11 @@ def _spool_failure_refuses() -> Iterator[None]:
     try:
         yield
     except OSError as error:
-        logger.warning(
-            "Refusing a hosted upload: a part can't be spooled", exc_info=True
+        _log_refusal(
+            "unspooled",
+            logging.WARNING,
+            "Refusing a hosted upload: a part can't be spooled",
+            exc_info=True,
         )
         raise UploadStorageFull() from error
 
@@ -744,8 +764,11 @@ def _reserve_for_this_upload() -> Optional[Any]:
     try:
         spool.mkdir(parents=True, exist_ok=True)
     except OSError:
-        logger.warning(
-            "Refusing a hosted upload: its spool can't be created", exc_info=True
+        _log_refusal(
+            "unspooled",
+            logging.WARNING,
+            "Refusing a hosted upload: its spool can't be created",
+            exc_info=True,
         )
         return upload_storage_full_response()
     _sweep_spool(spool)
