@@ -828,34 +828,36 @@ def test_the_agent_bound_counts_every_graph_the_read_holds(measured, monkeypatch
         bounds.ensure_graph_readable(db, None, "a test")
 
 
-def _mislead_the_graph_index(path: str) -> None:
-    """Give `captured_graph` an index over two empty graphs its rows don't hold, as an
-    uploaded database can: answered from it, a measure sees 4 bytes."""
+def _index_graphs_apart_from_their_rows(path: str) -> None:
+    """Give `captured_graph` an index whose entries are two empty graphs, unlike its
+    rows, so a measure that read the index would count 4 bytes."""
     connection = sqlite3.connect(path)
     connection.executescript(
-        "CREATE TABLE decoy (captured_graph text);"
-        "INSERT INTO decoy VALUES ('[]'), ('[]');"
-        "CREATE INDEX decoy_graphs ON decoy (captured_graph);"
+        "CREATE TABLE other (captured_graph text);"
+        "INSERT INTO other VALUES ('[]'), ('[]');"
+        "CREATE INDEX other_graphs ON other (captured_graph);"
         "CREATE INDEX graphs ON captured_graph (captured_graph);"
     )
-    [(decoy_root,)] = connection.execute(
-        "SELECT rootpage FROM sqlite_master WHERE name = 'decoy_graphs'"
+    [(other_root,)] = connection.execute(
+        "SELECT rootpage FROM sqlite_master WHERE name = 'other_graphs'"
     ).fetchall()
     connection.execute("PRAGMA writable_schema = ON")
     connection.execute(
-        "UPDATE sqlite_master SET rootpage = ? WHERE name = 'graphs'", (decoy_root,)
+        "UPDATE sqlite_master SET rootpage = ? WHERE name = 'graphs'", (other_root,)
     )
     connection.commit()
     connection.close()
 
 
 @_ROUTE_PARAMS
-def test_a_misleading_graph_index_does_not_shrink_the_measure(
+def test_the_measure_counts_the_rows_not_an_index(
     app, client, make_report, monkeypatch, route, total, largest
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _mislead_the_graph_index(_stored_instance(app, instance_id).profiler_path)
+    _index_graphs_apart_from_their_rows(
+        _stored_instance(app, instance_id).profiler_path
+    )
     _cap(monkeypatch, total - 1)
 
     response = _get(client, route, instance_id)
@@ -863,15 +865,15 @@ def test_a_misleading_graph_index_does_not_shrink_the_measure(
     assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
 
 
-def test_a_misleading_graph_index_does_not_shrink_the_upload_measure(
+def test_the_upload_measure_counts_the_rows_not_an_index(
     app, client, monkeypatch, tmp_path
 ):
     app.config["SERVER_MODE"] = True
-    path = tmp_path / "misleading.sqlite"
+    path = tmp_path / "indexed.sqlite"
     connection = sqlite3.connect(path)
     connection.executescript(SCHEMA_V2_1 + _REPORT)
     connection.close()
-    _mislead_the_graph_index(str(path))
+    _index_graphs_apart_from_their_rows(str(path))
     _cap(monkeypatch, _TOTAL - 1)
 
     response = _upload(client, "mine", path.read_bytes())

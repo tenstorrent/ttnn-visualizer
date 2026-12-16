@@ -63,9 +63,8 @@ def _captured_graph_bytes(sqlite_version: Tuple[int, int, int]) -> str:
 
 
 _CAPTURED_GRAPH_BYTES = _captured_graph_bytes(sqlite3.sqlite_version_info)
-# Every read and measure of `captured_graph` scans the table itself. From an index, a
-# measure and the read behind it could be answered from different b-trees, which an
-# uploaded database can make disagree.
+# Every read and measure of `captured_graph` scans the table itself, so a measure
+# counts exactly the rows the read behind it returns.
 _CAPTURED_GRAPH_TABLE = "captured_graph NOT INDEXED"
 
 
