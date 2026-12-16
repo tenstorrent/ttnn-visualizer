@@ -53,6 +53,7 @@ from ttnn_visualizer.exceptions import (
     error_payload,
     response_forbidden,
 )
+from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
     prebuild_performance_report,
@@ -515,6 +516,9 @@ def create_app(settings_override=None):
     # Hosted session IDs identify the event log, so browsers must never send them over
     # an unencrypted connection. ``settings_override`` bypasses Config's recomputation.
     app.config["SESSION_COOKIE_SECURE"] = is_flag_enabled(app.config["SERVER_MODE"])
+
+    # Werkzeug's own behaviour outside SERVER_MODE, which it checks on each request.
+    app.request_class = HostedUploadRequest
 
     _validate_startup_requirements(app.config)
     middleware(app)

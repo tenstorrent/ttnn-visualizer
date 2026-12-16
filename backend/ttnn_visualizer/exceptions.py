@@ -85,6 +85,16 @@ def response_forbidden(
     return error_response(HTTPStatus.FORBIDDEN, message, detail, reason=reason)
 
 
+def response_insufficient_storage(
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    reason: Optional[str] = None,
+):
+    return error_response(
+        HTTPStatus.INSUFFICIENT_STORAGE, message, detail, reason=reason
+    )
+
+
 class RemoteConnectionException(Exception):
     def __init__(
         self,

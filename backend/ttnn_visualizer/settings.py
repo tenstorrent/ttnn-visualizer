@@ -363,6 +363,42 @@ def _parse_byte_cap(env_value: Optional[str], default: int) -> int:
 _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
+# What a hosted upload must leave free on its volume, unless configured: a tenth of the
+# volume, and never less than this, so the report cache, its build workspaces, the app
+# database and logs keep room however the volume is sized. Uploads are refused somewhat
+# early: what one in flight has already written counts once in the volume's free space
+# and again in its reservation.
+_DEFAULT_MIN_HOSTED_FREE_BYTES = 5 * 1024 * 1024 * 1024
+_DEFAULT_MIN_HOSTED_FREE_DIVISOR = 10
+
+
+def get_min_hosted_free_bytes(configured: Optional[int], volume_bytes: int) -> int:
+    """The free space hosted uploads must leave on a volume of `volume_bytes`."""
+    if configured is not None:
+        return configured
+    return max(
+        _DEFAULT_MIN_HOSTED_FREE_BYTES, volume_bytes // _DEFAULT_MIN_HOSTED_FREE_DIVISOR
+    )
+
+
+def _require_min_hosted_free_bytes(env_value: str) -> int:
+    """Strict half, for the override loop: a whole number of bytes above zero, else
+    ``ValueError``, which the loop reports before keeping the declared floor."""
+    return _require_positive_byte_count(env_value)
+
+
+def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:
+    """Lenient half, for the class body: anything unusable leaves the floor to the
+    volume's size, which still holds one back, so a typo can't remove it."""
+    if env_value is None or not env_value.strip():
+        return None
+
+    try:
+        return _require_min_hosted_free_bytes(env_value)
+    except ValueError:
+        return None
+
+
 # Settings whose class body parses more richly than their type. Keyed by name because
 # the rule belongs to the setting: dispatching on ``int`` alone would drop the SSH port
 # range check, and ``MAX_CONTENT_LENGTH`` is an ``int`` whose empty value is not one.
@@ -372,6 +408,7 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
     "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
     "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
+    "MIN_HOSTED_FREE_BYTES": _require_min_hosted_free_bytes,
 }
 
 # Booleans an unreadable value must stop the app over rather than warn about. Registered
@@ -620,6 +657,11 @@ class DefaultConfig(object):
     # recently used are removed. #2461
     NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_cap(
         os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+    )
+    # Free space SERVER_MODE uploads must leave on their volume; None derives it from the
+    # volume's size (`get_min_hosted_free_bytes`).
+    MIN_HOSTED_FREE_BYTES = _parse_min_hosted_free_bytes(
+        os.getenv("MIN_HOSTED_FREE_BYTES")
     )
 
     # Path Settings

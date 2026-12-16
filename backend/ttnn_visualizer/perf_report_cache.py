@@ -42,6 +42,7 @@ from typing import (
 import orjson
 import zstd
 from ttnn_visualizer.event_logging import get_application_version
+from ttnn_visualizer.file_locks import take_flock
 from ttnn_visualizer.file_source import FileSource
 
 try:
@@ -689,20 +690,13 @@ def _consume_stale_mark(directory: Path) -> bool:
 
 
 def _take_ledger(descriptor: int) -> bool:
-    assert fcntl is not None
-    deadline = time.monotonic() + MAX_SIZE_LEDGER_WAIT_SECONDS
-    while True:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() > deadline:
-                logger.warning(
-                    "Another writer held the performance report cache size ledger "
-                    "too long; scanning the cache instead"
-                )
-                return False
-            time.sleep(SIZE_LEDGER_POLL_SECONDS)
+    if take_flock(descriptor, MAX_SIZE_LEDGER_WAIT_SECONDS, SIZE_LEDGER_POLL_SECONDS):
+        return True
+    logger.warning(
+        "Another writer held the performance report cache size ledger too long; "
+        "scanning the cache instead"
+    )
+    return False
 
 
 def _read_ledger(descriptor: int) -> Optional[Tuple[int, int]]:
@@ -716,6 +710,9 @@ def _read_ledger(descriptor: int) -> Optional[Tuple[int, int]]:
 
 
 def _write_ledger(descriptor: int, contents: bytes) -> None:
+    # In place, not through `file_locks.replace_file`: the ledger is the file its lock
+    # is held on, which a rename would swap from under the other writers. A ledger cut
+    # short by a killed writer reads as unset, and costs one scan.
     os.ftruncate(descriptor, 0)
     os.pwrite(descriptor, contents, 0)
 

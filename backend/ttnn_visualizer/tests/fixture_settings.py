@@ -45,6 +45,7 @@ PINNED_ENV_SETTINGS = frozenset(
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "MIN_HOSTED_FREE_BYTES",
         "NPE_INDEX_CACHE_MAX_BYTES",
         "SECRET_KEY",
         "SERVER_MODE",
@@ -115,6 +116,10 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         "SESSION_MAX_UPLOADED_REPORTS": _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
         "MAX_NPE_TRACE_BYTES": _DEFAULT_MAX_NPE_TRACE_BYTES,
         "NPE_INDEX_CACHE_MAX_BYTES": _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+        # Not the shipped default, which is measured on the volume a test's data
+        # directory is on: a machine short of disk would refuse every hosted upload in the
+        # suite. The floor's own tests set it and fake the volume.
+        "MIN_HOSTED_FREE_BYTES": 1,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
         "SSH_DEFAULT_PERFORMANCE_PATH": "",

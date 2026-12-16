@@ -1384,6 +1384,24 @@ Read-only is about the database file, not its folder. SQLite still creates `-wal
 
 `test_reports_are_opened_only_through_the_read_only_helper` (`tests/test_report_database_is_read_only.py`) counts the `sqlite3.connect` calls in each backend file, under any import alias, and fails when one is added anywhere.
 
+### Hosted uploads reserve room as their body arrives
+
+Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it, named after its worker. Nothing goes to the worker's memory or the system's temporary directory. A text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`, which Werkzeug also applies to its 64 KiB reads, so it can't go below 128 KiB. The parts are held to `MAX_FORM_PARTS` or `HOSTED_MAX_FORM_PARTS`, and the new folders to `MAX_HOSTED_UPLOAD_FOLDERS`.
+
+`@hosted_upload_space_required` checks before anything reads `request.files`, and the upload's reservation then grows as its body arrives:
+- **Before reading**, an upload is refused unless it could fit alone at its full size. That is twice the declared `Content-Length`, since the spooled parts and the saved copy both exist until the request ends, plus a block and an inode for every file and folder it may make: two per part and `MAX_HOSTED_UPLOAD_FOLDERS`, 2,128 inodes at the default 1,000 parts. A body that declares no size counts as the request cap, or `UNBOUNDED_UPLOAD_RESERVATION_BYTES` without one, and is cut off there. A scanner's copy becomes the saved copy by rename, so it adds none.
+- **As it arrives**, it holds twice what it has received, one `UPLOAD_RESERVATION_STEP_BYTES` ahead, and inodes one `UPLOAD_RESERVATION_STEP_PARTS` ahead. So a request that stalls holds little more than it has written. A step that would cross the floor ends the upload with the same refusal.
+- **The refusal** is a 507 `upload_storage_full`, given when what is free, less every reservation, would fall below the floor. The floor is `MIN_HOSTED_FREE_BYTES`; unset, it is a tenth of the volume and at least 5 GiB, and a twentieth of the volume's inodes stay free too. What an upload in flight has already written counts twice, once in the volume's free space and once in its reservation, so uploads are refused up to that much early.
+- **It fails closed.** When the room can't be checked, the upload is refused rather than let through: the volume can't be measured, the spool can't be made, the reservations' lock can't be opened or held within `MAX_RESERVATIONS_WAIT_SECONDS`, or their file can't be read. Keep it that way rather than letting one of these become a 500 or an unchecked write.
+- **Sharing.** Reservations live in one file every worker shares, replaced whole (`file_locks.replace_file`) under a separate lock file's polled `flock` (`file_locks.take_flock`, which `perf_report_cache` uses too). A worker killed mid-write leaves the last full one. All workers must share one host: liveness is checked by pid, and `flock` is local to a machine.
+- **Release.** `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. However long a request runs, its reservation counts until then. Only one whose worker has gone, or one of a worker's own whose request has ended, stops counting before it is given back. A scanner copy is swept only once its worker has gone.
+
+So:
+- A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`. A test walks `app.url_map` to hold every route that reads `request.files` to it, `@local_only` ones aside.
+- Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing. Bytes already written show up in what the volume reports free; bytes about to be written don't.
+
+`tests/test_hosted_upload_space.py` pins each part.
+
 ---
 
 ## Toolchain and package management
@@ -1494,12 +1512,14 @@ def delete_profiler_report(profiler_name, instance: Instance):
 ```python
 def response_bad_request(message: Optional[str] = None, detail: Optional[str] = None): …
 def response_not_found(message: Optional[str] = None, detail: Optional[str] = None): …
-def response_forbidden(message: Optional[str] = None, detail: Optional[str] = None): …
+def response_forbidden(message: Optional[str] = None, detail: Optional[str] = None, reason: Optional[str] = None): …
+def response_not_acceptable(message: Optional[str] = None, detail: Optional[str] = None): …
 def response_unprocessable_entity(message: Optional[str] = None, detail: Optional[str] = None): …
+def response_insufficient_storage(message: Optional[str] = None, detail: Optional[str] = None, reason: Optional[str] = None): …
 def response_internal_server_error(message: Optional[str] = None, detail: Optional[str] = None): …
 ```
 
-All five funnel through `error_response(...)` which produces a consistent `{"error": "...", "detail": "..."}` shape and the matching HTTP status code. Don't hand-roll `return jsonify({"error": "..."}), 400` — the frontend's `getResponseError` happens to recognise that minimal shape, but going through the helper buys you (a) the right `HTTPStatus.*` constant so the status code matches the semantic, (b) the optional `detail` field for additional context that the bare `jsonify` form drops, and (c) a single place to evolve the response shape if it ever needs to change. Duplicating the response-building inline diverges over time.
+All seven funnel through `error_response(...)` which produces a consistent `{"error": "...", "detail": "..."}` shape and the matching HTTP status code. Don't hand-roll `return jsonify({"error": "..."}), 400` — the frontend's `getResponseError` happens to recognise that minimal shape, but going through the helper buys you (a) the right `HTTPStatus.*` constant so the status code matches the semantic, (b) the optional `detail` field for additional context that the bare `jsonify` form drops, and (c) a single place to evolve the response shape if it ever needs to change. Duplicating the response-building inline diverges over time.
 
 Code with no app context, such as WSGI middleware, can't call `jsonify` and so can't use these helpers. It builds the body with `error_payload(status, message, detail)`, the dict `error_response` sends, and serialises that itself, as `_refuse_other_machines` (`app.py`) does, rather than hand-rolling the dict.
 
