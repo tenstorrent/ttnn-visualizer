@@ -655,6 +655,9 @@ def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
         b'{"a":[true,0,1,0]}',
         b'{"a":[1,0,2147483648,0]}',
         b'{"a":[1,0,-2147483649,0]}',
+        b'{"a":[1,0,1.5,0]}',
+        b'{"a":[1,0,true,0]}',
+        b'{"a":[1,0,"1",0]}',
         b'{"a":[1,0,1,"0"]}',
     ],
 )
