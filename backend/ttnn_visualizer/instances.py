@@ -4,7 +4,7 @@
 
 import json
 import os
-import random
+import secrets
 import string
 from logging import getLogger
 from pathlib import Path
@@ -569,7 +569,8 @@ def get_instances(instance_ids):
 
 
 def create_random_instance_id():
-    return "".join(random.choices(string.ascii_lowercase + string.digits, k=45))
+    alphabet = string.ascii_lowercase + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(45))
 
 
 def _report_name(path: Optional[Path]) -> str:
