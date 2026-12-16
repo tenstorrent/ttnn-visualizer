@@ -18,12 +18,15 @@ const getCheckboxIndicatorSelector = (state: string) =>
 // more.svg draws its dots with <circle>s, and Blueprint only recolours `path`, so these ship in the SVG's own colour
 const UNRECOLOURED_SELECTORS = ['.bp6-breadcrumbs-collapsed::before', '.bp6-dark .bp6-breadcrumbs-collapsed::before'];
 
-// [selector, fill], from Blueprint's svg-icon() calls and the colours _blueprintjs.scss gives them
+// Blueprint's white checkbox marks, which _blueprintjs.scss redraws in black in a later rule of equal specificity
+const OVERRIDDEN_SELECTORS = [getCheckboxIndicatorSelector('checked'), getCheckboxIndicatorSelector('indeterminate')];
+
+// [selector, fill] of the rule that wins, from Blueprint's svg-icon() calls and the colours _blueprintjs.scss gives them
 const FILL_BY_SELECTOR: [string, string][] = [
     ['.bp6-breadcrumbs > li::after', '#5f6b7c'],
     ['.bp6-dark .bp6-breadcrumbs > li::after', 'white'],
-    [getCheckboxIndicatorSelector('checked'), 'white'],
-    [getCheckboxIndicatorSelector('indeterminate'), 'white'],
+    [getCheckboxIndicatorSelector('checked'), '#202020'],
+    [getCheckboxIndicatorSelector('indeterminate'), '#202020'],
     [getCheckboxIndicatorSelector('checked:not(:disabled)'), '#111418'],
     [getCheckboxIndicatorSelector('indeterminate:not(:disabled)'), '#111418'],
 ];
@@ -54,7 +57,9 @@ describe('Blueprint inlined SVG icons', () => {
         }
     });
 
-    const getIcon = (selector: string) => icons.find(({ selectors }) => selectors.includes(selector))?.svg ?? null;
+    // The last rule for a selector, which is the one that applies when the earlier ones have equal specificity
+    const getIcon = (selector: string) =>
+        icons.filter(({ selectors }) => selectors.includes(selector)).at(-1)?.svg ?? null;
 
     it('inline without the inliner logging an error', () => {
         expect(inlinerErrors).toEqual([]);
@@ -62,7 +67,11 @@ describe('Blueprint inlined SVG icons', () => {
 
     it('inline an icon for each selector Blueprint asks for', () => {
         expect(icons.flatMap(({ selectors }) => selectors).sort()).toEqual(
-            [...FILL_BY_SELECTOR.map(([selector]) => selector), ...UNRECOLOURED_SELECTORS].sort(),
+            [
+                ...FILL_BY_SELECTOR.map(([selector]) => selector),
+                ...OVERRIDDEN_SELECTORS,
+                ...UNRECOLOURED_SELECTORS,
+            ].sort(),
         );
     });
 
