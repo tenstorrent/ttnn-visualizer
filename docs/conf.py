@@ -37,7 +37,6 @@ author = "Tenstorrent"
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
 # ones.
 extensions = [
-    "nbsphinx",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.napoleon",
@@ -51,6 +50,10 @@ sitemap_locales = [None]
 sitemap_url_scheme = "{link}"
 
 source_suffix = [".rst", ".md"]
+
+# Markdown links to a heading's slug (`page.md#some-heading`) resolve only for
+# headings down to this level; the deepest one linked today is a ###.
+myst_heading_anchors = 3
 
 # Napoleon settings
 napoleon_google_docstring = False

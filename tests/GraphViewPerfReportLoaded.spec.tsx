@@ -8,13 +8,20 @@ import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { Provider, createStore } from 'jotai';
 
-import type { OperationDescription } from '../src/model/APIData';
+import type { OperationRecord } from '../src/model/APIData';
 import type { ReportFolder } from '../src/definitions/Reports';
 
 // Route wiring only. The flag under test never reaches the DOM, so the graph is
 // stubbed to record what the route actually handed it.
-const { mockUseOperationsList, mockUseLinkedPerformanceReport, mockUseMatchedPerfOps, graphProps } = vi.hoisted(() => ({
-    mockUseOperationsList: vi.fn(),
+const {
+    mockUseOperationRecords,
+    mockUseOperationSummaries,
+    mockUseLinkedPerformanceReport,
+    mockUseMatchedPerfOps,
+    graphProps,
+} = vi.hoisted(() => ({
+    mockUseOperationRecords: vi.fn(),
+    mockUseOperationSummaries: vi.fn(),
     mockUseLinkedPerformanceReport: vi.fn(),
     mockUseMatchedPerfOps: vi.fn(),
     graphProps: [] as { isPerfReportLoaded: boolean }[],
@@ -23,7 +30,8 @@ const { mockUseOperationsList, mockUseLinkedPerformanceReport, mockUseMatchedPer
 vi.mock('react-helmet-async', () => ({ Helmet: () => null }));
 vi.mock('../src/hooks/useClearSelectedBuffer', () => ({ default: () => {} }));
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: () => mockUseOperationsList(),
+    useOperationRecords: () => mockUseOperationRecords(),
+    useOperationSummaries: () => mockUseOperationSummaries(),
     // The link-pinned report the route reads since #1883, not the view-filtered
     // `usePerformanceReport` — the overlay must not follow perf-tab filters.
     useLinkedPerformanceReport: () => mockUseLinkedPerformanceReport(),
@@ -41,7 +49,7 @@ import GraphView from '../src/routes/GraphView';
 import { activePerformanceReportAtom } from '../src/store/app';
 /* eslint-enable import/first */
 
-const OPERATIONS = [{ id: 1, name: 'matmul' }] as unknown as OperationDescription[];
+const OPERATIONS = [{ id: 1, name: 'matmul' }] as unknown as OperationRecord[];
 
 // Folder name is derived from the path's basename, which is what the API addresses
 // a report by, so a bare path is enough to stand in for a selected report.
@@ -50,7 +58,8 @@ const SELECTED_REPORT = { path: '/reports/resnet50-perf' } as ReportFolder;
 const renderRoute = (selectedReport: ReportFolder | null, perfReportData: unknown) => {
     const store = createStore();
     store.set(activePerformanceReportAtom, selectedReport);
-    mockUseOperationsList.mockReturnValue({ data: OPERATIONS, isLoading: false });
+    mockUseOperationSummaries.mockReturnValue({ data: [], isLoading: false });
+    mockUseOperationRecords.mockReturnValue({ data: OPERATIONS, isLoading: false });
     mockUseLinkedPerformanceReport.mockReturnValue({ data: perfReportData });
     mockUseMatchedPerfOps.mockReturnValue([]);
 

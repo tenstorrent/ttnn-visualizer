@@ -505,6 +505,7 @@ const summary = (id: number, name: string, file: string, line: number) =>
         call_site: { file, line, function: 'forward' },
         stack_trace_source_file_id: null,
         device_operation_names: [],
+        graph_device_operation_count: 0,
         linkable_device_operations: { starts: [], ends: [] },
         has_error: false,
     }) as OperationSummary;

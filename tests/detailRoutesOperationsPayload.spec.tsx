@@ -12,7 +12,8 @@
  * The Buffers Allocation sizes tab reads the records, and the server's count of every graph's circular buffers,
  * `GET /api/circular-buffer-allocations`.
  *
- * GraphTree still draws from every graph, and still reads the whole list.
+ * GraphTree reads the records and the summaries, and one operation's detail only when its device
+ * operations are expanded.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -22,6 +23,7 @@ import type { ReactElement } from 'react';
 import { Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BufferSummary from '../src/routes/BufferSummary';
+import GraphView from '../src/routes/GraphView';
 import OperationDetails from '../src/routes/OperationDetails';
 import Operations from '../src/routes/Operations';
 import Tensors from '../src/routes/Tensors';
@@ -35,6 +37,7 @@ import { TAB_IDS } from '../src/definitions/BufferSummary';
 import { activeProfilerReportAtom, profilerReportLocationAtom, selectedBufferSummaryTabAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { installCapturingResizeObserver } from './helpers/capturingResizeObserver';
+import { FakeOpGraphWorker } from './helpers/fakeOpGraphWorker';
 import { buildTensor } from './helpers/operationDetailsFixtures';
 
 vi.mock('../src/libs/axiosInstance', () => ({
@@ -247,5 +250,20 @@ describe('routes that draw no graph', () => {
         await waitFor(() => expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS));
         expect(requestedUrls().filter((url) => url === Endpoints.OPERATION_RECORDS)).toHaveLength(1);
         expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+    });
+});
+
+describe('GraphTree', () => {
+    it("reads the records and summaries, and no operation's graph before an expand", async () => {
+        // jsdom has no Worker; the layout is not what this asks about.
+        vi.stubGlobal('Worker', FakeOpGraphWorker);
+        renderRoute(ROUTES.GRAPHTREE, `${ROUTES.GRAPHTREE}/:operationId?`, <GraphView />);
+
+        await waitFor(() => {
+            expect(requestedUrls()).toContain(Endpoints.OPERATION_RECORDS);
+            expect(requestedUrls()).toContain(Endpoints.OPERATION_SUMMARIES);
+        });
+        expect(requestedUrls()).not.toContain(Endpoints.OPERATIONS_LIST);
+        expect(requestedUrls().filter((url) => url.startsWith(`${Endpoints.OPERATIONS_LIST}/`))).toEqual([]);
     });
 });

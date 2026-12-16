@@ -11,11 +11,12 @@ import {
     UseQueryOptions,
     UseQueryResult,
     keepPreviousData,
+    queryOptions,
     useQueries,
     useQuery,
     useQueryClient,
 } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { NumberRange } from '@blueprintjs/core';
 import Ajv from 'ajv';
@@ -1063,25 +1064,33 @@ export const useMlir = (fileName: string | null) => {
 };
 
 /**
+ * One operation's detail, its captured graph included: what Operation Details shows, and what the
+ * GraphTree fetches for an operation it expands, so the two share one cache entry. #2460
+ *
+ * Scoped by the active report's path. Operation ids reset per report, so a key of
+ * `[..., operationId]` collides across reports and serves the previously-loaded report's payload
+ * when the same id is revisited under the new one. See #1674.
+ */
+export const operationDetailQueryOptions = (
+    operationId: number | null,
+    activeProfilerReport: Pick<ReportFolder, 'path' | 'syncedName'> | null,
+) =>
+    queryOptions<OperationDetailsData, AxiosError>({
+        queryFn: () => fetchOperationDetails(getFolderReportId(activeProfilerReport), operationId),
+        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
+        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
+        staleTime: Infinity,
+    });
+
+/**
  * @description One operation's whole detail from `GET /api/operations/<id>`, without the whole
  * operations list. A null id resolves to `defaultOperation` without a request. Shares its cache
  * with `useOperationDetails`, so the Operation Details route reuses what the tensor drawer read.
  */
 export const useOperationDetailQuery = (operationId: number | null) => {
-    // Scope the cache by the active report's path. Operation ids reset per
-    // report, so a key of `[..., operationId]` collides across reports and
-    // serves the previously-loaded report's payload when the same id is
-    // revisited under the new one. See #1674.
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
-    const reportId = getFolderReportId(activeProfilerReport);
-    const fetchDetails = useCallback(() => fetchOperationDetails(reportId, operationId), [reportId, operationId]);
 
-    return useQuery<OperationDetailsData, AxiosError>({
-        queryFn: () => fetchDetails(),
-        queryKey: [OPERATION_DETAIL_QUERY_KEY, operationId, activeProfilerReport?.path],
-        ...getMemoryReportRetry(2, (retryAttempt) => Math.min(retryAttempt * 100, 500)),
-        staleTime: Infinity,
-    });
+    return useQuery(operationDetailQueryOptions(operationId, activeProfilerReport));
 };
 
 export const useOperationDetails = (operationId: number | null) => {
@@ -1148,22 +1157,6 @@ export const useNextOperation = (operationId: number) => {
     });
 
     return operation ? { id: operation.id, name: operation.name } : undefined;
-};
-
-export const useGetDeviceOperationsListByOp = () => {
-    const { data: operations } = useOperationsList();
-
-    return useMemo(() => {
-        return (
-            operations
-                ?.map((operation) => {
-                    return { id: operation.id, name: operation.name, ops: operation.deviceOperationNameList };
-                })
-                .filter((data) => {
-                    return data.ops.length > 0;
-                }) || []
-        );
-    }, [operations]);
 };
 
 // Memoised across call sites, not per hook invocation:
