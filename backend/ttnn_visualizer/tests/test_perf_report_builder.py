@@ -2102,10 +2102,11 @@ def _not_built():
 
 class _Clock:
     """The `time` module as `perf_report_builder` reads it, its monotonic clock still
-    until a test moves it on."""
+    until a test moves it on. From zero, so whole seconds add up exactly: from a real
+    reading such as 255.66, 59 s then 1 s can come to a hair under 60."""
 
     def __init__(self):
-        self.now = time.monotonic()
+        self.now = 0.0
 
     def __getattr__(self, name):
         return getattr(time, name)
@@ -2359,7 +2360,7 @@ class TestKeptOutcomes:
 
     @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
     def test_another_workers_failure_waited_on_counts_as_this_requests_build(
-        self, tmp_path
+        self, tmp_path, monkeypatch
     ):
         """The record a failed child build leaves for the workers waiting on it is the
         key's build failing, whichever worker ran it: dated as this worker's own, so
@@ -2367,13 +2368,22 @@ class TestKeptOutcomes:
         directory = tmp_path / "cache"
         directory.mkdir()
         build, reached = _builds(_failed_build())
+        waits = threading.Event()
+        wait_for_lock = perf_report_builder._wait_for_lock
+
+        def _waiting_for_lock(*args):
+            waits.set()
+            return wait_for_lock(*args)
+
+        monkeypatch.setattr(perf_report_builder, "_wait_for_lock", _waiting_for_lock)
         # Another worker's build of the key holds its lock file.
         descriptor = _hold_lock(directory, "key")
         try:
             waiting, waiting_results = _in_thread(
                 lambda: self._request(tmp_path, build)
             )
-            time.sleep(SETTLE_SECONDS)
+            # Dated after the wait begins, as only such a record is shared with it.
+            assert waits.wait(BACKGROUND_DEADLINE_SECONDS)
             # Its child fails, recording why, and another build takes the lock file.
             perf_report_cache.write_failure(
                 directory, "key", "build_failed", "exited with 1"
