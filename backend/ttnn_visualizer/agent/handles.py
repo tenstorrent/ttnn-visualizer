@@ -48,6 +48,7 @@ from ttnn_visualizer.csv_rows import (
 )
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.perf_report_cache import tt_perf_report_version
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
 # The SQLite database a memory report carries. Named here rather than imported
@@ -416,15 +417,6 @@ TOOL_TABLES: Dict[str, frozenset] = {
 _CRITICAL_PATH_TABLES = TOOL_TABLES["subgraph_between"] | {"captured_graph"}
 # The captured graphs the link aligns, and the stack traces each linked row is filed by.
 _SOURCE_LINES_TABLES = frozenset({"operations", "captured_graph", "stack_traces"})
-
-
-def read_only_connection(db_file: Path) -> sqlite3.Connection:
-    """Open a SQLite file read-only.
-
-    Percent-encoded: a `#` or `?` in a folder name otherwise ends the path early, and
-    SQLite opens a different file, read-write, creating it when it is missing.
-    """
-    return sqlite3.connect(f"{db_file.absolute().as_uri()}?mode=ro", uri=True)
 
 
 def _read_profiler_db(

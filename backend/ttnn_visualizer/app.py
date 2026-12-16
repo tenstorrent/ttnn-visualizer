@@ -48,6 +48,7 @@ from ttnn_visualizer.exceptions import (
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
+    ReportDatabaseNeedsRecovery,
     ReportNotLoadedException,
     error_payload,
     response_forbidden,
@@ -621,6 +622,12 @@ def middleware(app: flask.Flask):
         response = jsonify({"error": str(error)})
         response.status_code = HTTPStatus.NOT_FOUND
         return response
+
+    # 409, not 422: the frontend reads a 422 from the report metadata route as a
+    # legacy report that still opens.
+    @app.errorhandler(ReportDatabaseNeedsRecovery)
+    def handle_report_database_needs_recovery(error: ReportDatabaseNeedsRecovery):
+        return jsonify({"error": str(error)}), HTTPStatus.CONFLICT
 
     @app.errorhandler(InvalidRequestPayload)
     def handle_invalid_request_payload(error: InvalidRequestPayload):
