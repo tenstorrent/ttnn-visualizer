@@ -881,6 +881,32 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
     assert hosted_uploads._own_tokens == set()
 
 
+@pytest.mark.parametrize("kind", sorted(_UPLOADS))
+def test_a_spool_that_cannot_be_remade_for_a_part_refuses_the_upload(
+    hosted_app, volume, monkeypatch, kind
+):
+    spool = upload_spool_directory(hosted_app.config)
+    part_started = hosted_uploads._UploadLease.part_started
+
+    def _spool_replaced_by_a_file(lease):
+        if spool.is_dir():
+            spool.rmdir()
+            spool.write_bytes(b"not a folder")
+        part_started(lease)
+
+    monkeypatch.setattr(
+        hosted_uploads._UploadLease, "part_started", _spool_replaced_by_a_file
+    )
+
+    response = _post(hosted_app.test_client(), kind, _multipart(_UPLOADS[kind]))
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert spool.read_bytes() == b"not a folder"
+    assert _saved(hosted_app, kind) == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+
+
 @pytest.fixture
 def no_fcntl(monkeypatch):
     """A system without `fcntl`, which shares no reservations between workers."""
