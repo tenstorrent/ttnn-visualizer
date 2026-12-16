@@ -1397,7 +1397,7 @@ Under `SERVER_MODE` an upload can only take space on one volume, the one it is s
 - **Release.** `release_upload_reservation` gives a reservation back in `teardown_request`, whatever ends the request. However long a request runs, its reservation counts until then. Only one whose worker has gone, or one of a worker's own whose request has ended, stops counting before it is given back. A scanner copy is swept only once its worker has gone.
 
 So:
-- A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`. A test walks `app.url_map` to hold every route that reads `request.files` to it, `@local_only` ones aside.
+- A new hosted upload route takes the decorator, after `@hosted_instance_owner_required`. Without it, a hosted file part raises rather than spool unreserved, and a test walks `app.url_map` to hold every route that reads `request.files`, `form` or `values` to it, `@local_only` ones aside.
 - Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing. Bytes already written show up in what the volume reports free; bytes about to be written don't.
 
 `tests/test_hosted_upload_space.py` pins each part.

@@ -640,9 +640,10 @@ class HostedUploadRequest(flask.Request):
     """Flask's request, keeping hosted upload parts out of the worker's memory.
 
     Under `SERVER_MODE` every file part spools to the upload volume, however small, and
-    grows its upload's reservation as it arrives. No text field may hold more than
-    `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts is always bounded. Elsewhere
-    this is Werkzeug's own behaviour. Decided per request, like every other hosted rule.
+    grows its upload's reservation as it arrives; one with no reservation to grow is
+    refused. No text field may hold more than `HOSTED_MAX_FORM_MEMORY_SIZE`, and the
+    number of parts is always bounded. Elsewhere this is Werkzeug's own behaviour.
+    Decided per request, like every other hosted rule.
     """
 
     @property
@@ -681,11 +682,13 @@ class HostedUploadRequest(flask.Request):
                 total_content_length, content_type, filename, content_length
             )
         lease = g.get(_LEASE_ATTRIBUTE)
-        if lease is not None:
-            lease.part_started()
-        spooled = _spool_file(upload_spool_directory(current_app.config))
         if lease is None:
-            return spooled
+            # Its parts would take room nothing reserved: a route missing the decorator.
+            raise RuntimeError(
+                "A hosted upload was read without @hosted_upload_space_required"
+            )
+        lease.part_started()
+        spooled = _spool_file(upload_spool_directory(current_app.config))
         return _ReservingFile(spooled, lease)  # type: ignore[return-value]
 
 

@@ -14,6 +14,7 @@ import errno
 import inspect
 import io
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -26,6 +27,7 @@ from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 
+import flask
 import orjson
 import pytest
 from ttnn_visualizer import hosted_uploads, views
@@ -1241,7 +1243,7 @@ def test_an_upload_refused_for_its_instance_reserves_nothing(
 
 def test_every_hosted_route_that_reads_uploaded_files_reserves_room_for_them(app):
     """A hosted route that parses multipart spools to the upload volume, so it must
-    reserve room there first."""
+    reserve room there first. Reading any of these parses the whole body."""
     reading = {}
     for rule in app.url_map.iter_rules():
         view = app.view_functions[rule.endpoint]
@@ -1251,7 +1253,7 @@ def test_every_hosted_route_that_reads_uploaded_files_reserves_room_for_them(app
             source = inspect.getsource(inspect.unwrap(view))
         except (OSError, TypeError):
             continue
-        if "request.files" in source:
+        if re.search(r"\brequest\.(files|form|values)\b", source):
             reading[rule.rule] = getattr(view, HOSTED_UPLOAD_SPACE_MARKER, False)
 
     assert set(reading) == {
@@ -1260,6 +1262,25 @@ def test_every_hosted_route_that_reads_uploaded_files_reserves_room_for_them(app
         "/api/local/upload/npe",
     }
     assert all(reading.values()), reading
+
+
+def test_a_hosted_upload_read_without_a_reservation_is_refused(
+    hosted_app, volume, monkeypatch
+):
+    opened = _record_spool_files(monkeypatch)
+
+    with hosted_app.test_request_context(
+        "/api/local/upload/profiler",
+        method="POST",
+        data=_multipart(_UPLOADS["profiler"]),
+        content_type=f"multipart/form-data; boundary={_BOUNDARY}",
+    ):
+        with pytest.raises(RuntimeError, match="hosted_upload_space_required"):
+            flask.request.files
+
+    assert opened == []
+    assert volume.measured == []
+    assert not reservations_path(hosted_app.config).exists()
 
 
 def _record_spool_files(monkeypatch) -> list:
