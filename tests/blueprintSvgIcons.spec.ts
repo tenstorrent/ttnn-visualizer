@@ -4,13 +4,13 @@
 
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getCompiledRules, getCompiledStylesheet } from './helpers/compiledStylesheets';
+import { decodeInlinedSvg, parseSvg } from './helpers/inlinedSvg';
 
 // Blueprint inlines a few icons into its CSS through our svg-icon() Sass function, recolouring them on the way.
 // The function logs and returns an empty value on any error rather than failing the build, so a broken inliner
 // ships blank or wrongly coloured icons with a green build. These checks read the CSS that ships instead.
 
 const STYLESHEET = 'src/scss/_blueprintjs.scss';
-const INLINED_ICON = /url\("data:image\/svg\+xml,([^"]*)"\)/;
 
 const getCheckboxIndicatorSelector = (state: string) =>
     `.bp6-control.bp6-checkbox input:${state} ~ .bp6-control-indicator::before`;
@@ -35,11 +35,9 @@ interface InlinedIcon {
 
 const compileInlinedIcons = (): InlinedIcon[] =>
     getCompiledRules(getCompiledStylesheet(STYLESHEET)).flatMap(({ selectors, body }) => {
-        const svg = body.match(INLINED_ICON)?.[1];
-        return svg === undefined ? [] : [{ selectors, svg: decodeURIComponent(svg) }];
+        const svg = decodeInlinedSvg(body);
+        return svg === null ? [] : [{ selectors, svg }];
     });
-
-const parseSvg = (svg: string) => new DOMParser().parseFromString(svg, 'image/svg+xml');
 
 describe('Blueprint inlined SVG icons', () => {
     let icons: InlinedIcon[];
@@ -48,12 +46,15 @@ describe('Blueprint inlined SVG icons', () => {
     // One compile for the file. The spy goes on first, as the inliner logs its errors while Sass compiles.
     beforeAll(() => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
-        icons = compileInlinedIcons();
-        inlinerErrors = [...consoleError.mock.calls];
-        consoleError.mockRestore();
+        try {
+            icons = compileInlinedIcons();
+            inlinerErrors = [...consoleError.mock.calls];
+        } finally {
+            consoleError.mockRestore();
+        }
     });
 
-    const getIcon = (selector: string) => icons.find(({ selectors }) => selectors.includes(selector))?.svg;
+    const getIcon = (selector: string) => icons.find(({ selectors }) => selectors.includes(selector))?.svg ?? null;
 
     it('inline without the inliner logging an error', () => {
         expect(inlinerErrors).toEqual([]);
@@ -74,14 +75,14 @@ describe('Blueprint inlined SVG icons', () => {
     });
 
     it.each(FILL_BY_SELECTOR)('fill every path of the %s icon with %s', (selector, fill) => {
-        const paths = [...parseSvg(getIcon(selector) ?? '').querySelectorAll('path')];
+        const paths = [...parseSvg(getIcon(selector)).querySelectorAll('path')];
 
         expect(paths).not.toHaveLength(0);
         paths.forEach((path) => expect(path.getAttribute('fill')).toBe(fill));
     });
 
     it.each(UNRECOLOURED_SELECTORS)('leave the %s icon, which has no paths, as drawn', (selector) => {
-        const svg = parseSvg(getIcon(selector) ?? '');
+        const svg = parseSvg(getIcon(selector));
 
         expect(svg.querySelectorAll('path')).toHaveLength(0);
         expect(svg.querySelectorAll('[fill]')).toHaveLength(0);

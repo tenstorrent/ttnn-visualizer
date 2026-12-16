@@ -23,7 +23,7 @@ import serialize from 'dom-serializer';
 import { parseDocument } from 'htmlparser2';
 import svgToDataUri from 'mini-svg-data-uri';
 import { readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import * as sass from 'sass';
 
 const LOG_PREFIX = '[sassSvgInliner]';
@@ -65,7 +65,7 @@ function resolveIconPath(base, path) {
     const resolvedPath = resolve(base, path);
     const pathFromBase = relative(base, resolvedPath);
 
-    if (pathFromBase.startsWith('..') || isAbsolute(pathFromBase)) {
+    if (pathFromBase === '..' || pathFromBase.startsWith(`..${sep}`) || isAbsolute(pathFromBase)) {
         throw new Error(`Icon path is outside ${base}: ${path}`);
     }
 
@@ -109,17 +109,25 @@ function changeStyle(source, selectorsMap) {
 }
 
 /**
- * Recursively transforms a Sass map into a JS object.
+ * @typedef {{ [key: string]: string | SassMapObject }} SassMapObject
+ */
+
+/**
+ * A Sass map as a JS object, reading strings without their quotes and printing other values as Sass would.
  *
  * @param {sass.SassMap} sassMap
- * @returns {Record<string, any>}
+ * @returns {SassMapObject}
  */
 function mapToObj(sassMap) {
     const valueByKey = Object.create(null);
     const entriesByKey = sassMap.contents.toJS();
 
     for (const [key, value] of /** @type {[string, sass.Value][]} */ (Object.entries(entriesByKey))) {
-        valueByKey[key] = value instanceof sass.SassMap ? mapToObj(value) : value.toString();
+        if (value instanceof sass.SassMap) {
+            valueByKey[key] = mapToObj(value);
+        } else {
+            valueByKey[key] = value instanceof sass.SassString ? value.text : value.toString();
+        }
     }
 
     return valueByKey;
