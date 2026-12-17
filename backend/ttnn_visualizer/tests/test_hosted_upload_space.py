@@ -644,7 +644,6 @@ def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
 @pytest.mark.parametrize(
     "contents",
     [
-        b"",
         b"[]",
         b'{"a":1}',
         b'{"a":null}',
@@ -741,20 +740,19 @@ def test_the_reservations_file_is_replaced_whole(hosted_app, volume, other_worke
     assert path.with_name(path.name + ".lock").exists()
 
 
-def test_the_reservations_file_is_on_disk_before_it_replaces_the_last(
+def test_the_reservations_file_is_replaced_whole_and_never_synced(
     tmp_path, monkeypatch
 ):
     path = tmp_path / "upload-reservations.json"
     path.write_bytes(b"{}")
-    steps = []
-    real_fsync, real_replace = os.fsync, os.replace
+    replaced = []
+    real_replace = os.replace
 
     def _fsync(descriptor):
-        steps.append(("fsync", os.fstat(descriptor).st_size))
-        real_fsync(descriptor)
+        raise AssertionError("synced under the reservations' lock")
 
     def _replace(source, destination):
-        steps.append(("replace", Path(destination)))
+        replaced.append((Path(source).read_bytes(), Path(destination)))
         real_replace(source, destination)
 
     monkeypatch.setattr(file_locks.os, "fsync", _fsync)
@@ -762,8 +760,40 @@ def test_the_reservations_file_is_on_disk_before_it_replaces_the_last(
 
     file_locks.replace_file(path, b'{"a":[1,0,1,0]}')
 
-    assert steps == [("fsync", len(b'{"a":[1,0,1,0]}')), ("replace", path)]
+    assert replaced == [(b'{"a":[1,0,1,0]}', path)]
     assert path.read_bytes() == b'{"a":[1,0,1,0]}'
+
+
+def test_an_empty_reservations_file_holds_none(hosted_app, volume):
+    # What a host crash can leave of the unsynced file: every worker it named is gone.
+    path = reservations_path(hosted_app.config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _ok(response), response.get_data(as_text=True)
+    assert _reservations(hosted_app) == {}
+
+
+def test_a_refusal_that_drops_nothing_leaves_the_reservations_file_alone(
+    hosted_app, volume, other_worker
+):
+    held = Reservation(bytes=1, inodes=0, pid=other_worker, created=time.time())
+    _hold(hosted_app, held)
+    path = reservations_path(hosted_app.config)
+    before = path.stat().st_ino
+    volume(0)
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert path.stat().st_ino == before
+    assert _reservations(hosted_app) == {"held-0": list(held)}
 
 
 def test_a_rewrite_cut_short_leaves_the_last_full_file_and_refuses(

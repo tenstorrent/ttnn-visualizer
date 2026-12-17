@@ -231,14 +231,13 @@ def reserve(
     token = secrets.token_hex(8)
     try:
         with _held_reservations(path) as shared:
-            reservations = (
-                _live_reservations(_read_reservations(path)) if shared else {}
-            )
+            stored = _read_reservations(path) if shared else {}
+            reservations = _live_reservations(stored)
             if not _has_room(
                 measure, fits or need, reservations, configured_min_free_bytes
             ):
-                if shared:
-                    # Rewritten even on a refusal, which drops the stale ones it found.
+                if shared and reservations != stored:
+                    # Rewritten on a refusal only to drop the ended ones it found.
                     _write_reservations(path, reservations)
                 return None
             reservations[token] = need
@@ -440,7 +439,7 @@ def _held_reservations(path: Path) -> Iterator[bool]:
 
 
 def _read_reservations(path: Path) -> Dict[str, Reservation]:
-    """Every reservation the file holds; none if there is no file yet.
+    """Every reservation the file holds; none if there is no file yet, or an empty one.
 
     The file is only ever replaced whole, so one that can't be read was damaged from
     outside: it raises `_ReservationsUnavailable` until someone removes it, rather than
@@ -452,6 +451,10 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
         return {}
     except OSError as error:
         raise _ReservationsUnavailable(f"can't read {path}") from error
+    if not contents:
+        # Unsynced, so a host crash can empty it, ending every worker it names; one
+        # emptied from outside while they run is read the same, rather than refused.
+        return {}
     try:
         stored = orjson.loads(contents)
         if not isinstance(stored, dict):
