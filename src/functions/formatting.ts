@@ -87,7 +87,9 @@ const toShortTypeLabel = (input: string) => {
     if (!key) {
         return input;
     }
-    return TYPE_LABELS[key] ?? key.toLowerCase();
+    // Own keys only: the name is the report's, and `constructor` or `__proto__` would
+    // otherwise read something off `Object.prototype` that is not a string.
+    return Object.hasOwn(TYPE_LABELS, key) ? TYPE_LABELS[key] : key.toLowerCase();
 };
 
 const SHORT_SHA_LENGTH = 7;

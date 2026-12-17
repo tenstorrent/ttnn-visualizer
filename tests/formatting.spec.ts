@@ -24,6 +24,7 @@ import {
     getOpCountText,
     stripGitRemoteSuffix,
     toReadableCoreRangeSet,
+    toReadableType,
 } from '../src/functions/formatting';
 
 describe('formatShortSha', () => {
@@ -295,4 +296,18 @@ describe('toReadableCoreRangeSet', () => {
     ])('formats %s', (_label, ranges, expected) => {
         expect(toReadableCoreRangeSet(ranges)).toBe(expected);
     });
+});
+
+describe('toReadableType', () => {
+    it('shortens a known type and lower-cases any other', () => {
+        expect(toReadableType('DataType.BFLOAT16')).toBe('bf16');
+        expect(toReadableType('DataType.COMPLEX64')).toBe('complex64');
+    });
+
+    it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty'])(
+        'reads %s as a name, not as something every object has',
+        (name) => {
+            expect(toReadableType(name)).toBe(name.toLowerCase());
+        },
+    );
 });
