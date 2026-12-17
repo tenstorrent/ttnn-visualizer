@@ -1326,28 +1326,39 @@ def test_an_upload_whose_parts_outrun_its_room_is_refused(
     _assert_left_nothing(hosted_app, "profiler")
 
 
+@contextlib.contextmanager
+def _serving(app):
+    """`app` behind Werkzeug's development server, over a real socket; its port."""
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        serving.join()
+        server.server_close()
+
+
+def _upload_head(declared, instance_id) -> bytes:
+    """A memory report upload's request line and headers, and its one part's head."""
+    return (
+        f"POST /api/local/upload/profiler?instanceId={instance_id} HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        f"Content-Type: multipart/form-data; boundary={_BOUNDARY}\r\n"
+        f"Content-Length: {declared}\r\n\r\n"
+    ).encode() + _part_head("report/db.sqlite")
+
+
 def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
     hosted_app, volume, monkeypatch
 ):
     step = 64 * 1024
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    server = make_server("127.0.0.1", 0, hosted_app, threaded=True)
-    serving = threading.Thread(target=server.serve_forever, daemon=True)
-    serving.start()
-    declared = _GIB
     sent = 4 * step
-    try:
-        with socket.create_connection(("127.0.0.1", server.server_port)) as stalled:
-            stalled.sendall(
-                (
-                    "POST /api/local/upload/profiler?instanceId=stalled HTTP/1.1\r\n"
-                    "Host: 127.0.0.1\r\n"
-                    f"Content-Type: multipart/form-data; boundary={_BOUNDARY}\r\n"
-                    f"Content-Length: {declared}\r\n\r\n"
-                ).encode()
-                + _part_head("report/db.sqlite")
-                + b"x" * sent
-            )
+    with _serving(hosted_app) as port:
+        with socket.create_connection(("127.0.0.1", port)) as stalled:
+            stalled.sendall(_upload_head(_GIB, "stalled") + b"x" * sent)
             held = _wait_for(
                 lambda: _reservations(hosted_app),
                 until=lambda held: any(
@@ -1363,10 +1374,63 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
             _wait_for(lambda: _reservations(hosted_app), until=lambda held: not held)
             == {}
         )
-    finally:
-        server.shutdown()
-        serving.join()
-        server.server_close()
+
+
+def _send_until_hung_up(connection, data) -> None:
+    with contextlib.suppress(OSError):
+        connection.sendall(data)
+
+
+def _read_response(connection):
+    """The status line and body of a response, read as far as its Content-Length, as
+    a client does: the development server drains the rest of the body before it closes.
+    """
+    received = b""
+    while b"\r\n\r\n" not in received:
+        received += connection.recv(64 * 1024)
+    head, _, body = received.partition(b"\r\n\r\n")
+    (length,) = re.findall(rb"(?im)^content-length:\s*(\d+)\s*$", head)
+    while len(body) < int(length):
+        body += connection.recv(64 * 1024)
+    return head.split(b"\r\n", 1)[0], body
+
+
+@pytest.mark.parametrize(
+    "cause", ["room runs out", "part can't be spooled"], ids=["room", "spool"]
+)
+def test_a_mid_body_refusal_reaches_a_client_still_sending(
+    hosted_app, volume, monkeypatch, cause
+):
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
+    if cause == "room runs out":
+        volume(_PLENTY)
+        volume.then(_FLOOR)
+    else:
+        _parts_that_cannot_spool(hosted_app, volume, monkeypatch)
+
+    with _serving(hosted_app) as port:
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as client:
+            sending = threading.Thread(
+                target=_send_until_hung_up,
+                args=(client, _upload_head(_GIB, "mid-body") + b"x" * (300 * 1024)),
+                daemon=True,
+            )
+            sending.start()
+            status, body = _read_response(client)
+        sending.join(timeout=30)
+
+    # Answered while the client was still sending, rather than reset.
+    assert status == b"HTTP/1.1 507 INSUFFICIENT STORAGE"
+    assert orjson.loads(body) == {
+        "error": UploadStorageFull.DEFAULT_MESSAGE,
+        "reason": UPLOAD_STORAGE_FULL,
+    }
+    # The request ends on its server thread once the client hangs up.
+    _wait_for(
+        lambda: (_reservations(hosted_app), set(hosted_uploads._own_tokens)),
+        until=lambda left: left == ({}, set()),
+    )
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 def test_an_undeclared_size_reserves_the_request_cap():
