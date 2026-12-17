@@ -10,9 +10,9 @@ and still reached production unnoticed, because nothing put it in front of the p
 shipping the release (#2004). Documentation that has to be gone looking for is not a
 release control.
 
-The release PR runs this against `main..dev` and pastes the result into the PR body, so
-a new or tightened requirement arrives as a heading on the thing a human is already
-reading before they publish.
+Whoever opens the release PR from `dev` to `main` runs this against `main..dev` and puts
+the result at the top of the PR body, so a new or tightened requirement arrives as a
+heading on the thing a human is already reading before they publish.
 
 Comparing the rows is not enough. A requirement staged in `1.0.0` with
 `enforced_from: 2.0.0` has a byte-identical row in both refs, so the release that bumps
@@ -108,9 +108,9 @@ def release_version(ref: str) -> Optional[str]:
 def _version_key(version: Optional[str]) -> Optional[Tuple[int, ...]]:
     """Leading numeric components, mirroring ``startup_requirements._version_key``.
 
-    Duplicated rather than imported on purpose: this script runs from a bare checkout in
-    the release workflow, with no virtualenv and nothing installed, so it stays on the
-    standard library. ``test_startup_requirements_release_diff.py`` pins the two to the
+    Duplicated rather than imported on purpose: this script runs from a bare checkout
+    when the release PR is opened, with no virtualenv and nothing installed, so it stays
+    on the standard library. ``test_startup_requirements_release_diff.py`` pins the two to the
     same answers.
     """
     if version is None:
