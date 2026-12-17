@@ -949,6 +949,31 @@ def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_lo
     _assert_left_nothing(hosted_app, "profiler")
 
 
+@pytest.mark.skipif(file_locks.fcntl is None, reason="needs POSIX file locks")
+def test_a_zero_wait_tries_a_held_lock_once_on_a_clock_that_has_not_moved(
+    tmp_path, monkeypatch
+):
+    # A coarse clock can still read the deadline after the first attempt.
+    def _polled(_seconds):
+        raise AssertionError("a zero wait polled the lock")
+
+    path = tmp_path / "held.lock"
+    holder = os.open(path, os.O_CREAT | os.O_RDWR)
+    waiter = os.open(path, os.O_RDWR)
+    try:
+        file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_EX)
+        with monkeypatch.context() as patch:
+            patch.setattr(file_locks.time, "monotonic", lambda: 100.0)
+            patch.setattr(file_locks.time, "sleep", _polled)
+
+            taken = file_locks.take_flock(waiter, 0, 0.01)
+    finally:
+        os.close(waiter)
+        os.close(holder)
+
+    assert taken is False
+
+
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
 def test_an_upload_is_refused_when_the_reservations_cannot_be_locked(
     hosted_app, volume
