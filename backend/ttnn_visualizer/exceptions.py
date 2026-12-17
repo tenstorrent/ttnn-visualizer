@@ -346,7 +346,7 @@ class UploadStorageFull(HTTPException):
         "The hosted visualizer has no room for new uploads right now. Try again later, "
         "or open the report in a local install of TT-NN Visualizer."
     )
-    code = 507
+    code = HTTPStatus.INSUFFICIENT_STORAGE
     description = DEFAULT_MESSAGE
 
 
