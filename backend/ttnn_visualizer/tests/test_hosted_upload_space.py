@@ -2791,6 +2791,12 @@ def _releases_that_fail(app, volume, monkeypatch):
     return "Could not release hosted upload reservation", _ok
 
 
+def _spool_files_that_fail_to_close(app, volume, monkeypatch):
+    # A part whose flush failed is still buffered, so its spool file fails to close.
+    _spool_files_on(monkeypatch, _FullDisk)
+    return "Could not close a hosted upload spool file", _refused
+
+
 # How to bring about each kind `_log_refusal` throttles: each returns what it logs and
 # how every upload then ends.
 _LOGGED_KINDS = {
@@ -2802,6 +2808,7 @@ _LOGGED_KINDS = {
     hosted_uploads._RefusalKind.UNSPOOLED: _parts_that_cannot_spool,
     hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: _no_spool_budget,
     hosted_uploads._RefusalKind.UNRELEASED: _releases_that_fail,
+    hosted_uploads._RefusalKind.UNCLOSED: _spool_files_that_fail_to_close,
 }
 
 

@@ -168,8 +168,8 @@ NOT_MULTIPART_REFUSAL = "An upload must be sent as multipart/form-data."
 
 
 class _RefusalKind(enum.Enum):
-    """What a logged refusal, or a release that failed, was for. Each kind is throttled
-    on its own."""
+    """What a logged refusal, or a release or spool file close that failed, was for.
+    Each kind is throttled on its own."""
 
     FULL = enum.auto()
     UNCHECKED = enum.auto()
@@ -179,6 +179,7 @@ class _RefusalKind(enum.Enum):
     UNSPOOLED = enum.auto()
     AT_SPOOL_BUDGET = enum.auto()
     UNRELEASED = enum.auto()
+    UNCLOSED = enum.auto()
 
 
 # Each kind of refusal is logged at most this often per worker, so a run of them can't
@@ -409,8 +410,8 @@ def _warn_unchecked() -> None:
 def _log_refusal(
     kind: _RefusalKind, level: int, message: str, *args: Any, exc_info: bool = False
 ) -> None:
-    """Log a refusal, or a release that failed, unless one of the same `kind` was logged
-    in this worker within `REFUSAL_LOG_INTERVAL_SECONDS`."""
+    """Log a refusal, or a release or spool file close that failed, unless one of the
+    same `kind` was logged in this worker within `REFUSAL_LOG_INTERVAL_SECONDS`."""
     now = time.monotonic()
     if now - _last_refusal_logged.get(kind, -math.inf) < REFUSAL_LOG_INTERVAL_SECONDS:
         return
@@ -692,8 +693,13 @@ def _close_spool(file: IO[bytes]) -> None:
         file.close()
     except OSError:
         # Its request is over, so a file that fails to close must not replace its
-        # response.
-        logger.warning("Could not close a hosted upload spool file", exc_info=True)
+        # response. A part whose flush failed fails it again here, once per upload.
+        _log_refusal(
+            _RefusalKind.UNCLOSED,
+            logging.WARNING,
+            "Could not close a hosted upload spool file",
+            exc_info=True,
+        )
     finally:
         _give_back_spool_slot()
 
