@@ -70,7 +70,7 @@ What the exit status means:
 
 * `0` lets the file through.
 * Any other status refuses the whole upload with a 422, and none of its files are saved. The backend does not tell "found something" apart from "failed to scan". ClamAV's `clamscan` exits `1` on a find and `2` on an error, and both refuse the upload.
-* A command that cannot be started (not found, not executable) also refuses the upload, as does a scan that takes longer than **300 seconds** for one file. On a timeout the scanner is killed along with its whole process group. The limit is per file and cannot be configured. Requests wait for every scan to finish, so allow for this in any proxy or load-balancer timeout in front of the app.
+* A command that cannot be started (not found, not executable) also refuses the upload, as does a value that isn't a valid command line (an unbalanced quote, say) and a scan that takes longer than **300 seconds** for one file. On a timeout the scanner is killed along with its whole process group. The limit is per file and cannot be configured. Requests wait for every scan to finish, so allow for this in any proxy or load-balancer timeout in front of the app.
 
 The copy the scanner sees:
 

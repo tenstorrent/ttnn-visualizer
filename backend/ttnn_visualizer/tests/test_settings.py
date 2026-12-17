@@ -112,10 +112,12 @@ def test_environment_output_redacts_the_malware_scanner(capsys):
     assert "a-key-that-must-not-be-printed" not in output
 
 
-def test_environment_output_shows_an_unset_malware_scanner(capsys):
-    """Nothing to hide, and an operator reading it learns that uploads go unscanned."""
+@pytest.mark.parametrize("malware_scanner", [None, "", "   ", "\t\n"])
+def test_environment_output_shows_an_unset_malware_scanner(capsys, malware_scanner):
+    """Nothing to hide, and an operator reading it learns that uploads go unscanned.
+    A blank value configures no scanner either, so it reads the same as an unset one."""
     config = DefaultConfig()
-    config.MALWARE_SCANNER = None
+    config.MALWARE_SCANNER = malware_scanner
 
     _print_environment(config)
 

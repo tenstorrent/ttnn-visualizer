@@ -348,10 +348,11 @@ def _validate_startup_requirements(config: Mapping[str, Any]) -> None:
 def _print_environment(config: DefaultConfig) -> None:
     print("\nENVIRONMENT:")
     for key, value in config.to_dict().items():
-        # An unset value has nothing to hide, and showing it says the setting is off.
-        rendered_value = (
-            "***REDACTED***" if key in SENSITIVE_CONFIG_KEYS and value else value
-        )
+        rendered_value = value
+        if key in SENSITIVE_CONFIG_KEYS:
+            # A blank value configures nothing (an empty or whitespace-only scanner
+            # leaves uploads unscanned), so it prints as unset rather than hidden.
+            rendered_value = "***REDACTED***" if str(value or "").strip() else None
         print(f"{key}={rendered_value}")
 
 

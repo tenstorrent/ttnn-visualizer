@@ -12,6 +12,7 @@ in `construct_dest_path` and `extract_uploaded_name`) so a future refactor can't
 silently undo it.
 """
 
+import logging
 import os
 import subprocess
 import tempfile
@@ -997,6 +998,30 @@ def test_a_blank_scanner_counts_as_unset(upload_app, make_report, malware_scanne
     assert (
         _profiler_upload_root(upload_app) / "report" / "db.sqlite"
     ).read_bytes() == b"sqlite"
+
+
+def test_an_unparsable_scanner_refuses_the_upload_without_logging_it(
+    upload_app, make_report, caplog
+):
+    """An unbalanced quote used to surface as a 500 with a bare traceback."""
+    upload_app.config["MALWARE_SCANNER"] = (
+        "scan --api-key 'a-key-that-must-not-be-logged"
+    )
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    with caplog.at_level(logging.ERROR, logger="ttnn_visualizer.file_uploads"):
+        response = _upload_folder(
+            client, instance_id, [("report/db.sqlite", b"sqlite")]
+        )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _temp_files(upload_app) == temp_before
+    assert not (_profiler_upload_root(upload_app) / "report").exists()
+    assert "not a valid command line" in caplog.text
+    assert "a-key-that-must-not-be-logged" not in caplog.text
 
 
 def test_a_hung_scanner_times_out_and_refuses_the_upload(

@@ -359,14 +359,21 @@ def _remove_folders(folders):
 def malware_scanner_command() -> Optional[List[str]]:
     """The configured malware scanner's arguments, or None when none is configured.
 
-    A value of only whitespace counts as unset, as an empty one does. It splits to no
-    arguments at all, so the copy's path appended after them used to become the
-    program to run, and every upload was refused.
+    A value of only whitespace counts as unset, as an empty one does: split, it gives
+    no arguments at all, which would leave the copy's path as the program to run.
+
+    A value that isn't a valid command line, such as one with an unbalanced quote,
+    refuses the upload as a scanner that can't run does. The log names the problem
+    but not the value, which can carry a credential.
     """
     configured = current_app.config.get("MALWARE_SCANNER")
     if not configured or not configured.strip():
         return None
-    return shlex.split(configured)
+    try:
+        return shlex.split(configured)
+    except ValueError as error:
+        logger.error("MALWARE_SCANNER is not a valid command line: %s", error)
+        raise DataFormatError("The upload could not be scanned.") from error
 
 
 def scan_uploaded_files(files, scanner: List[str]):
