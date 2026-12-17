@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib
 import urllib.request
@@ -24,7 +26,7 @@ import yaml
 import zstd
 from flask import Blueprint, Response, abort, current_app, jsonify, request, session
 from pydantic import ValidationError
-from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer import descriptor_yaml, hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
     L1_PEAK_TOP_OPERATION_COUNT,
@@ -55,6 +57,7 @@ from ttnn_visualizer.decorators import (
     remote_exception_handler,
     with_instance,
 )
+from ttnn_visualizer.descriptor_yaml import load_descriptor, load_descriptor_documents
 from ttnn_visualizer.enums import (
     ConnectionTestStates,
     HostKeyIssue,
@@ -74,6 +77,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DataFormatError,
+    DescriptorTooLarge,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
@@ -83,6 +87,8 @@ from ttnn_visualizer.exceptions import (
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
+    ReportDatabaseRefused,
+    ReportQueryDeadlineExceeded,
     UploadHoldsUnfinishedWrite,
     UploadStorageFull,
     error_response,
@@ -183,6 +189,7 @@ from ttnn_visualizer.perf_report_response import (
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
+    refuse_a_damaged_database,
     remove_stale_side_files,
 )
 from ttnn_visualizer.report_fingerprint import (
@@ -192,6 +199,7 @@ from ttnn_visualizer.report_fingerprint import (
 from ttnn_visualizer.report_source_file import (
     list_report_source_files,
     read_report_source_file,
+    report_references_source_path,
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
@@ -276,9 +284,29 @@ api = Blueprint("api", __name__)
 api.teardown_request(release_upload_reservation)
 api.register_error_handler(UploadStorageFull, upload_storage_full_response)
 
-# Sent on JSON endpoints that stream report-derived content so browsers can't
-# MIME-sniff the response as HTML and execute embedded markup.
+
+# What `read_only_connection` refuses, whichever route's read met it. On the blueprint:
+# every route that reads a report's database is one of its routes. 409, as for
+# `ReportDatabaseNeedsRecovery`: the frontend reads a 422 from the report metadata
+# route as a legacy report that still opens.
+@api.errorhandler(ReportDatabaseRefused)
+def report_database_refused_response(error: ReportDatabaseRefused):
+    return error_response(HTTPStatus.CONFLICT, str(error))
+
+
+# 503: the same read may fit on a quieter machine, and nothing about the request was
+# wrong. The worker is free again, which is the point of the deadline.
+@api.errorhandler(ReportQueryDeadlineExceeded)
+def report_query_deadline_response(error: ReportQueryDeadlineExceeded):
+    logger.warning("Stopped a memory report read at its deadline")
+    return error_response(HTTPStatus.SERVICE_UNAVAILABLE, str(error))
+
+
+# Every response is already `nosniff` (`_harden_responses`, `app.py`). Stated again on
+# the responses that send a report's raw bytes or strings as JSON, so the guarantee
+# is visible at the route to a reader, or a scanner, that sees only this module.
 _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
 
 # What one permitted page may write into a privacy-reviewed artefact in a single request.
 # Not inherited: hosted `MAX_CONTENT_LENGTH` defaults to a report-sized cap, while local
@@ -287,6 +315,9 @@ _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
 # beside the write-atomicity guarantee it bounds — a full batch of the largest permitted event
 # must still fit inside this.
 MAX_EVENT_LOG_REQUEST_BYTES = 16 * 1024
+
+# A report name and two paths. Not inherited either, for the reason above.
+MAX_NOTIFY_REQUEST_BYTES = 16 * 1024
 
 # Module-private, unlike the cap above: that is part of the contract the tests pin, this
 # is just the envelope's field name. The shape of an event *inside* the envelope belongs
@@ -481,6 +512,24 @@ def _read_remote_stack_source(
     return read_stack_source_remote(SSHClient(remote_connection), file_path)
 
 
+STACK_SOURCE_NOT_IN_REPORT = "The loaded report does not reference this file path."
+
+
+def _may_look_up_stack_source(db: DatabaseQueries, file_path: Optional[str]) -> bool:
+    """Whether ``?filePath=`` may be looked up outside the report, on this machine or
+    over the instance's SSH connection.
+
+    Only a path the report itself names. The remote read runs ``cat`` on whatever
+    absolute path it is given, as the user who owns the SSH keys, so a caller that
+    reached this route could otherwise read any file on the remote host; the local read
+    is held to the tt-metal checkouts, and to the same rule. Never under ``SERVER_MODE``,
+    where neither lookup runs and the traces need not be searched.
+    """
+    if not file_path or current_app.config.get("SERVER_MODE"):
+        return False
+    return report_references_source_path(db, file_path)
+
+
 def _remote_stack_source_path_availability(
     instance: Instance,
     file_path: Optional[str],
@@ -494,10 +543,13 @@ def _remote_stack_source_path_availability(
             return _stack_source_availability_response(
                 True, source=StackSourceOrigin.DATABASE
             )
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
-    if not file_path:
+    # A path the report names nowhere is not probed, or the answer would say which
+    # files exist on this machine or the remote host.
+    if not file_path or not may_look_up:
         return _stack_source_availability_response(False)
 
     # `remapped` is None when the file is unavailable, False on a literal-path hit,
@@ -537,6 +589,7 @@ def _remote_stack_source_read(
         if report_result is not None:
             content, resolved_path = report_result
             return stack_source_response(content, resolved_path)
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
@@ -552,6 +605,9 @@ def _remote_stack_source_read(
         return response_forbidden(
             "Stack source reads are not available in server mode.",
         )
+
+    if not may_look_up:
+        return response_forbidden(STACK_SOURCE_NOT_IN_REPORT)
 
     if remote_connection:
         try:
@@ -673,15 +729,30 @@ def _uploaded_graph_refusal(
     unless a WAL came with it: its rows are read then, as the reads will, and the index
     SQLite makes beside it is removed. A database that cannot be opened or read is left
     for the reads, as before; a graph too large to load for measuring, as SQLite before
-    3.43 must, is refused."""
+    3.43 must, is refused.
+
+    Before any of that, the refusal of one whose pages are damaged, or which
+    `read_only_connection` refuses: an upload is the one moment the whole file can be
+    checked, and every hosted report arrives as one. On the measure's connection, so
+    the check and the measure share one deadline: two would leave the worker no time
+    to answer inside its own timeout."""
     with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
     try:
-        connection = read_only_connection(profiler_path, immutable=not with_wal)
+        connection = read_only_connection(
+            # The page check runs on another thread under gevent.
+            profiler_path,
+            immutable=not with_wal,
+            check_same_thread=False,
+        )
         with DatabaseQueries(connection=connection) as db:
+            refuse_a_damaged_database(connection)
             extent = db.query_largest_rank_graph_extent()
     except MemoryError:
         logger.warning("Refused captured graphs too large to measure")
         return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _UNMEASURABLE_GRAPHS)
+    # A database every read would refuse, or stop at its deadline, is not kept.
+    except (ReportDatabaseRefused, ReportQueryDeadlineExceeded) as error:
+        return error_response(HTTPStatus.UNPROCESSABLE_ENTITY, str(error))
     except sqlite3.Error:
         return None
     finally:
@@ -1210,6 +1281,11 @@ def operation_detail(operation_id, instance: Instance):
 @with_instance
 @timer
 def operation_history(instance: Instance):
+    # `Path("None").parent` is the working directory, so without a report loaded this
+    # would serve whatever `operation_history.json` the process was started beside.
+    if not instance.profiler_path:
+        return Response(orjson.dumps([]), mimetype="application/json")
+
     operation_history_filename = "operation_history.json"
     operation_history_file = (
         Path(str(instance.profiler_path)).parent / operation_history_filename
@@ -1335,6 +1411,10 @@ def get_config(instance: Instance):
     logical rank 0 (``config_1_of_<world>.json``). Pass ``?rank=<logical_rank>``
     to read another host's file (debugging).
     """
+    # As `operation_history`: no report must not mean the working directory's config.
+    if not instance.profiler_path:
+        return {}
+
     report_dir = Path(str(instance.profiler_path)).parent
     logical_rank = _rank_query_param()
 
@@ -2820,6 +2900,24 @@ def _respond_local_synced_folders(list_fn, directory_config_key: str):
     )
 
 
+def _hosted_descriptor_cap() -> Optional[int]:
+    """The most a cluster or mesh descriptor may hold here, or None where it isn't
+    capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return descriptor_yaml.MAX_HOSTED_DESCRIPTOR_BYTES
+
+
+def _descriptor_too_large(
+    kind: str, path: Path, refusal: DescriptorTooLarge
+) -> Tuple[Response, HTTPStatus]:
+    logger.warning("Refused %s descriptor %s: %s", kind, path, refusal)
+    return _too_large_to_open_here(
+        f"The {kind} descriptor is larger than {refusal.max_bytes:,} bytes",
+        "the report",
+    )
+
+
 @api.route("/cluster-descriptor", methods=["GET"])
 @with_instance
 def get_cluster_descriptor(instance: Instance):
@@ -2843,8 +2941,7 @@ def get_cluster_descriptor(instance: Instance):
         return response_not_found("cluster_descriptor.yaml not found")
 
     try:
-        with open(path, "r", encoding="utf-8") as cluster_desc_file:
-            cluster_desc = yaml.safe_load(cluster_desc_file)
+        cluster_desc = load_descriptor(path, _hosted_descriptor_cap())
         # Chip unique ids are 64-bit; the browser would round them on parse. #1950
         return jsonify(stringify_chip_unique_ids(cluster_desc)), HTTPStatus.OK
 
@@ -2853,6 +2950,9 @@ def get_cluster_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse cluster descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the cluster descriptor.")
+
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("cluster", path, refusal)
 
     except Exception:
         logger.exception("Failed to read cluster descriptor %s", path)
@@ -2884,17 +2984,16 @@ def get_mesh_descriptor(instance: Instance):
         )
 
     try:
-        with open(path, "r", encoding="utf-8") as mesh_descriptor_path:
-            # Mesh-descriptor files in some multi-host reports are emitted as a
-            # multi-document YAML stream (one ``chips:`` block per rank). The
-            # legacy single-doc shape is still common, so preserve it; expose
-            # multi-doc files under a ``docs`` envelope so the FE can pick the
-            # block that matches the requested rank.
-            docs = [
-                doc
-                for doc in yaml.safe_load_all(mesh_descriptor_path)
-                if isinstance(doc, dict)
-            ]
+        # Mesh-descriptor files in some multi-host reports are emitted as a
+        # multi-document YAML stream (one ``chips:`` block per rank). The
+        # legacy single-doc shape is still common, so preserve it; expose
+        # multi-doc files under a ``docs`` envelope so the FE can pick the
+        # block that matches the requested rank.
+        docs = [
+            doc
+            for doc in load_descriptor_documents(path, _hosted_descriptor_cap())
+            if isinstance(doc, dict)
+        ]
         if not docs:
             # Keep the single-doc contract stable so the FE doesn't have to
             # special-case an empty-payload shape.
@@ -2906,6 +3005,8 @@ def get_mesh_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse mesh descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the mesh descriptor.")
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("mesh", path, refusal)
 
 
 # Why a table rather than a guard per state: this is the only place that reads
@@ -3777,6 +3878,16 @@ def update_current_instance(instance: Instance):
         )
 
 
+def _is_network_share_path(path: str) -> bool:
+    """Whether *path* names a share by host (`\\\\host\\share`, `//host/share`).
+
+    Looking at one makes Windows sign in to whichever host it names, and the path here
+    is a link's choice, not the reader's: checked on the text, before anything resolves
+    or stats it. A share mounted at a drive letter or a directory is an ordinary path.
+    """
+    return len(path) >= 2 and path[0] in "\\/" and path[1] in "\\/"
+
+
 @api.route("/instance/local-paths", methods=["POST"])
 @local_only
 def open_local_report_paths():
@@ -3807,6 +3918,8 @@ def open_local_report_paths():
             continue
         if not isinstance(path, str) or not Path(path).is_absolute():
             return response_bad_request(f"{key} must be an absolute path.")
+        if _is_network_share_path(path):
+            return response_bad_request(f"{key} must not be a network share.")
         try:
             directory = Path(path).resolve()
             is_report = is_valid(directory)
@@ -3860,8 +3973,6 @@ def get_npe_data(instance: Instance):
 
 
 def _npe_index_json_response(payload: dict) -> Response:
-    # nosniff: the body echoes report-derived strings; pinning the type stops a
-    # browser from content-sniffing this JSON as HTML (defence-in-depth XSS).
     return Response(
         orjson.dumps(payload),
         mimetype="application/json",
@@ -4018,9 +4129,13 @@ def get_mlir_json(instance: Instance):
 
 
 @api.route("/notify", methods=["POST"])
+@local_only
 def notify_report_update():
-    """
-    Endpoint to receive notifications about report updates and broadcast them via websockets.
+    """Broadcast a "report generated" notice from a local test run to this install's tabs.
+
+    ``@local_only``: the notice goes to every connected socket, and its only sender is
+    the pytest plugin posting to the user's own install. Hosted, anyone could have
+    broadcast to every visitor.
     """
     from ttnn_visualizer.sockets import (
         ExitStatus,
@@ -4028,17 +4143,25 @@ def notify_report_update():
         emit_report_generated,
     )
 
+    # Before anything reads the stream, and outside the ``try`` below, which would turn
+    # the 413 into a 500. See ``MAX_EVENT_LOG_REQUEST_BYTES`` for why it is set here.
+    request.max_content_length = MAX_NOTIFY_REQUEST_BYTES
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return response_bad_request("Expected a JSON object")
+
+    report_name = data.get("report_name")
+    exit_status_str = data.get("exit_status")
+
+    if not isinstance(report_name, str) or not report_name:
+        return response_bad_request("report_name is required")
+
+    # The body is broadcast as it came, so each field is held to the type the client reads.
+    for optional_text in ("exit_status", "profiler_path", "performance_path"):
+        if not isinstance(data.get(optional_text), (str, type(None))):
+            return response_bad_request(f"{optional_text} must be a string")
+
     try:
-        data = request.get_json()
-        if not data:
-            return response_bad_request("No JSON data provided")
-
-        report_name = data.get("report_name")
-        exit_status_str = data.get("exit_status")
-
-        if not report_name:
-            return response_bad_request("report_name is required")
-
         # Validate status
         try:
             exit_status = (
@@ -4056,7 +4179,8 @@ def notify_report_update():
         )
         emit_report_generated(report_generated)
 
-        logger.info(f"Report generated notification processed: {report_name}")
+        # %r escapes control characters, so a crafted name can't forge a log line.
+        logger.info("Report generated notification processed: %r", report_name)
 
         return Response(
             orjson.dumps(
@@ -4076,29 +4200,92 @@ def notify_report_update():
         return response_internal_server_error("Internal server error")
 
 
+# One PyPI answer serves every caller for this long. The route is anonymous and hosted,
+# so fetching per request would let any visitor drive outbound requests from the server.
+LATEST_VERSION_CACHE_SECONDS = 15 * 60
+# Shorter, so a blip is retried soon, but long enough that failing fetches (each waits
+# out the timeout) cannot be driven back to back either.
+LATEST_VERSION_FAILURE_CACHE_SECONDS = 60
+# The feed is a few kilobytes; anything approaching this is not the feed.
+_MAX_RELEASES_FEED_BYTES = 1024 * 1024
+_RELEASES_FEED_URL = "https://pypi.org/rss/project/ttnn-visualizer/releases.xml"
+
+
+@dataclasses.dataclass(frozen=True)
+class _LatestVersionAnswer:
+    expires_at: float
+    fetched: bool
+    version: Optional[str]
+
+
+# Per worker: with several workers each fetches once per window, which is still a
+# fixed ceiling on outbound requests whatever the request rate.
+_latest_version_answer: Optional[_LatestVersionAnswer] = None
+
+
+@functools.lru_cache(maxsize=None)
+def _latest_version_lock() -> threading.Lock:
+    """Held across the fetch, so requests arriving together wait for one answer rather
+    than each starting their own.
+
+    Made on first use, not at import, so under gevent it is the patched, cooperative
+    lock: a real one would stall the worker's whole loop for as long as the fetch takes.
+    """
+    return threading.Lock()
+
+
+def _fetch_latest_version() -> Optional[str]:
+    releases_request = urllib.request.Request(
+        _RELEASES_FEED_URL,
+        headers={"Content-Type": "application/xml"},
+        method="GET",
+    )
+
+    with urllib.request.urlopen(releases_request, timeout=2) as url_response:
+        response = url_response.read(_MAX_RELEASES_FEED_BYTES).decode("utf-8")
+
+    match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
+    return match.group(1) if match else None
+
+
+def _latest_version() -> _LatestVersionAnswer:
+    global _latest_version_answer
+
+    with _latest_version_lock():
+        previous = _latest_version_answer
+        if previous is not None and time.monotonic() < previous.expires_at:
+            return previous
+
+        try:
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_CACHE_SECONDS,
+                fetched=True,
+                version=_fetch_latest_version(),
+            )
+        except Exception:
+            logger.exception("Error fetching releases XML")
+            # A version already known outlives a failed refresh: the feed being
+            # unreachable for a moment says nothing about what the latest release is.
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_FAILURE_CACHE_SECONDS,
+                fetched=previous is not None and previous.fetched,
+                version=previous.version if previous is not None else None,
+            )
+
+        _latest_version_answer = answer
+        return answer
+
+
 @api.route("/latest-version", methods=["GET"])
 def get_latest_version():
-    try:
-        headers = {"Content-Type": "application/xml"}
-        releases_request = urllib.request.Request(
-            "https://pypi.org/rss/project/ttnn-visualizer/releases.xml",
-            headers=headers,
-            method="GET",
-        )
-
-        with urllib.request.urlopen(releases_request, timeout=2) as url_response:
-            response = url_response.read().decode("utf-8")
-
-        match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
-        latest_version = match.group(1) if match else None
-
-        return Response(
-            orjson.dumps(latest_version),
-            mimetype="application/json",
-        )
-    except Exception as e:
-        logger.error(f"Error fetching releases XML: {str(e)}")
+    answer = _latest_version()
+    if not answer.fetched:
         return response_internal_server_error("Failed to fetch releases")
+
+    return Response(
+        orjson.dumps(answer.version),
+        mimetype="application/json",
+    )
 
 
 @api.route("/event-log/events", methods=["POST"])

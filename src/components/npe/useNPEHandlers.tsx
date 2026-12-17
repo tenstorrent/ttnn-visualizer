@@ -91,9 +91,24 @@ export const useShowActiveTransfers = ({
     );
 };
 
+const isIndexBelow = (value: unknown, size: number): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < size;
+
+/**
+ * Whether a link's row and column are cells of a chip `rows` by `cols`.
+ *
+ * A trace is somebody else's file, and these coordinates index arrays: a row of `"__proto__"`
+ * reaches `Array.prototype`, so writing through it would change every array in the tab, and a
+ * row of a billion would size one for it.
+ */
+export const isLinkOnGrid = (link: readonly unknown[], rows: number, cols: number): boolean =>
+    isIndexBelow(link[NPE_LINK.Y], rows) && isIndexBelow(link[NPE_LINK.X], cols);
+
 export function useSelectedTransferGrouping(
     selectedTransferList: NoCTransfer[],
     selectedNode: { coords: number[] } | null,
+    rows: number,
+    cols: number,
 ) {
     const transferListSelectionRendering = useMemo(() => {
         const selectedNoCByDevice = new Map<number, Array<Array<Array<{ transfer: number; nocId: NoCID }>>>>();
@@ -101,6 +116,9 @@ export function useSelectedTransferGrouping(
         selectedTransferList.forEach((transfer) => {
             transfer.route.forEach((route) => {
                 route.links.forEach((link) => {
+                    if (!isLinkOnGrid(link, rows, cols)) {
+                        return;
+                    }
                     const [deviceId, row, col] = link;
                     const list = selectedNoCByDevice.get(deviceId) || [];
 
@@ -117,7 +135,7 @@ export function useSelectedTransferGrouping(
         });
 
         return selectedNoCByDevice;
-    }, [selectedTransferList]);
+    }, [selectedTransferList, rows, cols]);
 
     const groupedTransfersByNoCID = useMemo<Record<NoCID, NoCTransfer[]>>(() => {
         if (!selectedNode?.coords) {
@@ -125,7 +143,9 @@ export function useSelectedTransferGrouping(
         }
 
         const [targetDeviceID, targetRow, targetCol] = selectedNode.coords;
-        const groups: Record<NoCID, NoCTransfer[]> = {} as Record<NoCID, NoCTransfer[]>;
+        // No prototype: the keys are a trace's NoC ids, and on a plain object one named
+        // `constructor` or `__proto__` would find an inherited value instead of no group.
+        const groups: Record<NoCID, NoCTransfer[]> = Object.create(null);
 
         selectedTransferList.forEach((transfer) => {
             transfer.route.forEach((route) => {
