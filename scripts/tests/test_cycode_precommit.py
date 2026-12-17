@@ -178,7 +178,8 @@ def test_set_up_hook_fetches_the_pinned_tag(harness, runner):
     assert "could not download" in result.stderr
     [call] = harness.curl_calls()
     assert f"{REPO_URL}/-/raw/{VERSION}/bin/cycode-precommit.sh -o " in call
-    assert "--connect-timeout" in call and "--max-time" in call
+    assert "--connect-timeout 5" in call and "--max-time 30" in call
+    assert "--proto =https" in call and "--proto-redir =https" in call
 
 
 def test_cli_alone_is_not_an_opt_in(harness):
@@ -193,22 +194,80 @@ def test_cli_alone_is_not_an_opt_in(harness):
 
 
 @pytest.mark.parametrize(
-    "line",
+    "env_text",
     [
+        f"CYCODE_PRECOMMIT_URL={REPO_URL}\n",
+        f'export CYCODE_PRECOMMIT_URL="{REPO_URL}"\r\n',
+        f"CYCODE_PRECOMMIT_URL='{REPO_URL}'\n",
+        f"  export   CYCODE_PRECOMMIT_URL = {REPO_URL}  \n",
+        f"CYCODE_PRECOMMIT_URL={REPO_URL} # from IT's guide\n",
+        f"CYCODE_PRECOMMIT_URL={REPO_URL}/\n",
+        f"CYCODE_PRECOMMIT_URL=https://first.example.invalid\nCYCODE_PRECOMMIT_URL={REPO_URL}\n",
         f"CYCODE_PRECOMMIT_URL={REPO_URL}",
-        f'export CYCODE_PRECOMMIT_URL="{REPO_URL}"\r',
     ],
-    ids=["plain", "exported_quoted_crlf"],
+    ids=[
+        "plain",
+        "exported_quoted_crlf",
+        "single_quoted",
+        "spaced",
+        "inline_comment",
+        "trailing_slash",
+        "last_assignment_wins",
+        "no_final_newline",
+    ],
 )
-def test_repository_url_falls_back_to_the_env_file(harness, line):
+def test_repository_url_falls_back_to_the_env_file(harness, env_text):
     harness.install_cycode()
-    harness.env_file.write_text(f"# comment\nOTHER=1\n{line}\n")
+    harness.env_file.write_text(f"# comment\nOTHER=1\n{env_text}")
 
     result = harness.run(CYCODE_PRECOMMIT_URL="")
 
     assert result.returncode == 1
     [call] = harness.curl_calls()
-    assert f"{REPO_URL}/-/raw/{VERSION}/bin/cycode-precommit.sh -o " in call
+    assert f" {REPO_URL}/-/raw/{VERSION}/bin/cycode-precommit.sh -o " in call
+
+
+@pytest.mark.parametrize(
+    "env_text",
+    [
+        # .env.sample ships this line; filling it in without removing the `#`
+        # must not opt anyone in.
+        f"# CYCODE_PRECOMMIT_URL={REPO_URL}\n",
+        f"CYCODE_PRECOMMIT_URL_OLD={REPO_URL}\n",
+        "CYCODE_PRECOMMIT_URL=\n",
+    ],
+    ids=["commented_out", "longer_name", "empty"],
+)
+def test_env_file_lines_that_do_not_set_the_url(harness, env_text):
+    harness.install_cycode()
+    harness.env_file.write_text(env_text)
+
+    result = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert result.returncode == 0
+    assert "CYCODE_PRECOMMIT_URL is not set" in result.stderr
+    assert harness.curl_calls() == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gitlab.example.invalid/cycode-precommit",
+        "file:///etc/passwd",
+        "-Kattacker.cfg",
+        "gitlab.example.invalid/cycode-precommit",
+    ],
+    ids=["http", "file", "curl_option", "no_scheme"],
+)
+def test_url_that_is_not_https_never_reaches_curl(harness, url):
+    harness.install_cycode()
+
+    result = harness.run(CYCODE_PRECOMMIT_URL=url)
+
+    assert result.returncode == 1
+    assert "must be an https:// URL" in result.stderr
+    assert url not in result.stderr
+    assert harness.curl_calls() == []
 
 
 def test_environment_wins_over_the_env_file(harness):
@@ -223,12 +282,17 @@ def test_environment_wins_over_the_env_file(harness):
 
 def test_env_file_is_read_not_executed(harness):
     marker = harness.root / "ran"
-    harness.env_file.write_text(f"touch '{marker}'\nX=$(touch '{marker}')\n")
+    harness.install_cycode()
+    # The command substitution sits in the value that is actually used.
+    harness.env_file.write_text(
+        f"touch '{marker}'\nCYCODE_PRECOMMIT_URL=$(touch '{marker}')\n"
+    )
 
     result = harness.run(CYCODE_PRECOMMIT_URL="")
 
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert not marker.exists()
+    assert harness.curl_calls() == []
 
 
 @pytest.mark.parametrize("set_up_by", ["repository_url", "earlier_cache"])

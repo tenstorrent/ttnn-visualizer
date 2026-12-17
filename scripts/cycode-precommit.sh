@@ -48,19 +48,48 @@ CACHE_DIR="${CACHE_ROOT}/${VERSION}"
 SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
 
 # Reads the one variable rather than sourcing the file: .env is not shell, and
-# sourcing would run whatever it contains on every commit.
+# sourcing would run whatever it contains on every commit. Accepts what dotenv
+# parsers do: leading whitespace, `export`, spaces round `=`, quotes, and a
+# trailing ` # comment` on an unquoted value. The last assignment wins.
+# The trims are inline expansions, not a helper called through $(...): this runs
+# on every commit, and a subshell per .env line would cost a fork each.
 url_from_env_file() {
     local file="$1" line value=""
     [ -f "${file}" ] || return 0
     while IFS= read -r line || [ -n "${line}" ]; do
         line="${line%$'\r'}"
-        line="${line#export }"
+        line="${line#"${line%%[![:space:]]*}"}"
         case "${line}" in
-            CYCODE_PRECOMMIT_URL=*) value="${line#CYCODE_PRECOMMIT_URL=}" ;;
+            export[[:space:]]*)
+                line="${line#export}"
+                line="${line#"${line%%[![:space:]]*}"}"
+                ;;
+        esac
+        case "${line}" in
+            CYCODE_PRECOMMIT_URL*) line="${line#CYCODE_PRECOMMIT_URL}" ;;
+            *) continue ;;
+        esac
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "${line}" in
+            =*) value="${line#=}" ;;
+            *) continue ;;
+        esac
+        value="${value#"${value%%[![:space:]]*}"}"
+        case "${value}" in
+            \"*)
+                value="${value#\"}"
+                value="${value%%\"*}"
+                ;;
+            \'*)
+                value="${value#\'}"
+                value="${value%%\'*}"
+                ;;
+            *)
+                value="${value%%[[:space:]]#*}"
+                value="${value%"${value##*[![:space:]]}"}"
+                ;;
         esac
     done <"${file}"
-    value="${value#[\"\']}"
-    value="${value%[\"\']}"
     printf '%s' "${value}"
 }
 
@@ -152,7 +181,13 @@ if [ ! -f "${RUN_COPY}" ] || [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; th
     if [ -z "${CYCODE_PRECOMMIT_URL}" ]; then
         die "set CYCODE_PRECOMMIT_URL, in your shell or the repo's .env, to the cycode-precommit repository URL (see the setup notes in scripts/cycode-precommit.sh)."
     fi
-    if ! curl -fsSL --connect-timeout 5 --max-time 30 \
+    # A value that isn't an https URL could be read by curl as an option, or
+    # send the request in clear text. Don't echo it: the host is internal.
+    case "${CYCODE_PRECOMMIT_URL}" in
+        https://*) ;;
+        *) die "CYCODE_PRECOMMIT_URL must be an https:// URL." ;;
+    esac
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 30 \
         "${CYCODE_PRECOMMIT_URL%/}/-/raw/${VERSION}/bin/cycode-precommit.sh" -o "${RUN_COPY}"; then
         die "could not download cycode-precommit ${VERSION} (VPN needed once)."
     fi
