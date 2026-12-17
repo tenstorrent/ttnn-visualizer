@@ -286,3 +286,36 @@ class TestLatestVersionCache:
 
         read = mock_urlopen.return_value.read
         read.assert_called_once_with(views._MAX_RELEASES_FEED_BYTES)
+
+    def test_a_failed_refresh_keeps_the_version_already_known(
+        self, client, monkeypatch
+    ):
+        now = [1000.0]
+        monkeypatch.setattr(views.time, "monotonic", lambda: now[0])
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            _pypi_answering(mock_urlopen, b"<title>1.2.3</title>")
+            client.get("/api/latest-version")
+
+            mock_urlopen.side_effect = OSError("Network error")
+            now[0] += views.LATEST_VERSION_CACHE_SECONDS + 1
+            stale = client.get("/api/latest-version")
+            # Retried after the shorter failure window, not the full one.
+            now[0] += views.LATEST_VERSION_FAILURE_CACHE_SECONDS - 1
+            client.get("/api/latest-version")
+            assert mock_urlopen.call_count == 2
+            now[0] += 2
+            client.get("/api/latest-version")
+
+        assert stale.status_code == HTTPStatus.OK
+        assert stale.get_json() == "1.2.3"
+        assert mock_urlopen.call_count == 3
+
+    def test_a_feed_naming_no_version_is_fetched_once(self, client):
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            _pypi_answering(mock_urlopen, b"<rss></rss>")
+
+            answers = [client.get("/api/latest-version") for _ in range(2)]
+
+        assert [answer.get_json() for answer in answers] == [None, None]
+        assert mock_urlopen.call_count == 1

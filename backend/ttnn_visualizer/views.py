@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -277,9 +278,6 @@ api = Blueprint("api", __name__)
 api.teardown_request(release_upload_reservation)
 api.register_error_handler(UploadStorageFull, upload_storage_full_response)
 
-# Sent on JSON endpoints that stream report-derived content so browsers can't
-# MIME-sniff the response as HTML and execute embedded markup.
-_NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
 
 # What one permitted page may write into a privacy-reviewed artefact in a single request.
 # Not inherited: hosted `MAX_CONTENT_LENGTH` defaults to a report-sized cap, while local
@@ -1214,7 +1212,7 @@ def operation_history(instance: Instance):
     # `Path("None").parent` is the working directory, so without a report loaded this
     # would serve whatever `operation_history.json` the process was started beside.
     if not instance.profiler_path:
-        return jsonify([])
+        return Response(orjson.dumps([]), mimetype="application/json")
 
     operation_history_filename = "operation_history.json"
     operation_history_file = (
@@ -2416,7 +2414,7 @@ def get_npe_timeline(instance: Instance):
         logger.error("Error reading NPE file: %s", error)
         return response_unprocessable_entity()
 
-    return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
+    return Response(content, mimetype="application/json")
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -3878,17 +3876,11 @@ def get_npe_data(instance: Instance):
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()
 
-    return Response(npe_data, mimetype="application/json", headers=_NOSNIFF_HEADERS)
+    return Response(npe_data, mimetype="application/json")
 
 
 def _npe_index_json_response(payload: dict) -> Response:
-    # nosniff: the body echoes report-derived strings; pinning the type stops a
-    # browser from content-sniffing this JSON as HTML (defence-in-depth XSS).
-    return Response(
-        orjson.dumps(payload),
-        mimetype="application/json",
-        headers=_NOSNIFF_HEADERS,
-    )
+    return Response(orjson.dumps(payload), mimetype="application/json")
 
 
 def _npe_index_folder() -> Path:
@@ -4119,9 +4111,17 @@ class _LatestVersionAnswer:
 # Per worker: with several workers each fetches once per window, which is still a
 # fixed ceiling on outbound requests whatever the request rate.
 _latest_version_answer: Optional[_LatestVersionAnswer] = None
-# Held across the fetch so requests arriving together wait for one answer rather than
-# each starting their own.
-_latest_version_lock = threading.Lock()
+
+
+@functools.lru_cache(maxsize=None)
+def _latest_version_lock() -> threading.Lock:
+    """Held across the fetch, so requests arriving together wait for one answer rather
+    than each starting their own.
+
+    Made on first use, not at import, so under gevent it is the patched, cooperative
+    lock: a real one would stall the worker's whole loop for as long as the fetch takes.
+    """
+    return threading.Lock()
 
 
 def _fetch_latest_version() -> Optional[str]:
@@ -4141,10 +4141,10 @@ def _fetch_latest_version() -> Optional[str]:
 def _latest_version() -> _LatestVersionAnswer:
     global _latest_version_answer
 
-    with _latest_version_lock:
-        answer = _latest_version_answer
-        if answer is not None and time.monotonic() < answer.expires_at:
-            return answer
+    with _latest_version_lock():
+        previous = _latest_version_answer
+        if previous is not None and time.monotonic() < previous.expires_at:
+            return previous
 
         try:
             answer = _LatestVersionAnswer(
@@ -4154,10 +4154,12 @@ def _latest_version() -> _LatestVersionAnswer:
             )
         except Exception:
             logger.exception("Error fetching releases XML")
+            # A version already known outlives a failed refresh: the feed being
+            # unreachable for a moment says nothing about what the latest release is.
             answer = _LatestVersionAnswer(
                 expires_at=time.monotonic() + LATEST_VERSION_FAILURE_CACHE_SECONDS,
-                fetched=False,
-                version=None,
+                fetched=previous is not None and previous.fetched,
+                version=previous.version if previous is not None else None,
             )
 
         _latest_version_answer = answer

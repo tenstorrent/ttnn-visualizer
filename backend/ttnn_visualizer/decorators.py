@@ -127,6 +127,9 @@ def session_owns_hosted_instance(instance_id: str) -> bool:
     instance left with an owner no request can match: a session that has none yet
     owns nothing. The page mints one before its socket connects (`app.catch_all`).
     """
+    # The shape first, as for a request: looking an instance up can store one.
+    if not is_valid_hosted_instance_id(instance_id):
+        return False
     if not session.get("instance_owner"):
         return False
     return _hosted_instance_for_session(instance_id) is not None

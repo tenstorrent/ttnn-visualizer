@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from flask import current_app, session
+from flask import current_app
 from flask_socketio import join_room, leave_room
 from ttnn_visualizer.decorators import session_owns_hosted_instance
 from ttnn_visualizer.utils import SerializeableDataclass, is_valid_hosted_instance_id

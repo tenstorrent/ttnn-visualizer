@@ -424,7 +424,7 @@ _REMOTE_HOST_PATTERN = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9._:%-]*", re.ASCII)
 
 REMOTE_HOST_SHAPE_REFUSAL = (
     "must be a hostname, an SSH config alias or an IP address: letters, digits, "
-    "'.', '-', '_' and ':' only"
+    "'.', '-', '_' and ':' only, plus '%' for an IPv6 zone"
 )
 
 

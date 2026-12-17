@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 from http import HTTPStatus
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -132,6 +132,8 @@ def test_connection_rejects_an_option_like_ssh_target(overrides):
         "h\u00f6st",
         "[::1]",
         "a" * 254,
+        ".host",
+        "%eth0",
     ],
     ids=[
         "space",
@@ -145,6 +147,8 @@ def test_connection_rejects_an_option_like_ssh_target(overrides):
         "non-ascii",
         "bracketed",
         "too-long",
+        "leading-dot",
+        "leading-zone",
     ],
 )
 def test_connection_rejects_a_host_that_is_not_shaped_like_one(host):
@@ -595,6 +599,22 @@ class TestRemoteCommandOutputIsBounded:
 
         with pytest.raises(RemoteCommandFailedError, match="No such file"):
             client.execute_command(RemoteCommand.of("true"))
+
+    def test_the_caller_s_timeout_and_the_limit_reach_the_bounded_run(
+        self, monkeypatch
+    ):
+        client = SSHClient(_connection())
+        bounded = MagicMock(
+            return_value=subprocess.CompletedProcess([], 0, stdout="out", stderr="")
+        )
+        monkeypatch.setattr("ttnn_visualizer.ssh_client.run_bounded", bounded)
+
+        assert client.execute_command(RemoteCommand.of("true"), timeout=7) == "out"
+
+        assert bounded.call_args.kwargs == {
+            "timeout": 7,
+            "max_output_bytes": 256 * 1024 * 1024,
+        }
 
     def test_a_silent_command_still_times_out(self, monkeypatch):
         client = self._local_command(monkeypatch, "import time; time.sleep(30)")

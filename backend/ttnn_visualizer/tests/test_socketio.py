@@ -131,3 +131,20 @@ def test_local_socket_joins_any_instance(app):
     app.test_client().get("/api/instance", query_string={"instanceId": "shared"})
 
     assert _connects(app, app.test_client(), "shared") is True
+
+
+def test_a_hosted_page_load_is_what_lets_its_socket_join(make_page_shell_app):
+    """The socket test clients above are handed an owner token; a browser gets its
+    one from the page. If the page stopped minting it, every hosted socket would be
+    refused with nothing here failing."""
+    page_app = make_page_shell_app(SERVER_MODE=True)
+    loaded = page_app.test_client()
+    assert loaded.get(page_app.config["BASE_PATH"]).status_code == HTTPStatus.OK
+
+    assert _connects(page_app, loaded, "new-tab") is True
+    # A client that never loaded the page holds no token, and one that did is not
+    # this instance's owner.
+    assert _connects(page_app, page_app.test_client(), "new-tab") is False
+    other_page = page_app.test_client()
+    other_page.get(page_app.config["BASE_PATH"])
+    assert _connects(page_app, other_page, "new-tab") is False

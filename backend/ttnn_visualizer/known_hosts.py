@@ -282,7 +282,7 @@ def _unresolved_host_key_status(
         scan_port=target.port,
         entry_name=known_hosts_entry_name(target.host, target.port),
         is_proxied=False,
-        known_hosts_files=(DEFAULT_KNOWN_HOSTS_PATH,),
+        known_hosts_files=_default_known_hosts_files(),
         write_target=DEFAULT_KNOWN_HOSTS_PATH,
     )
     return fallback.describe(issue)
@@ -357,13 +357,13 @@ def search_known_hosts(
     revoked_location: Optional[str] = None
 
     if paths is None:
-        search_paths: Sequence[Path] = (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths: Sequence[Path] = _default_known_hosts_files()
     elif isinstance(paths, Path):
         # Normalised rather than rejected: a bare Path is not iterable, so the
         # alternative is a TypeError at the first file instead of a search.
         search_paths = (paths,)
     else:
-        search_paths = tuple(paths) or (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths = tuple(paths) or _default_known_hosts_files()
 
     for known_hosts in search_paths:
         try:

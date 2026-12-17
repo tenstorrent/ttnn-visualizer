@@ -957,6 +957,41 @@ class TestTheTargetIsSanitisedBeforeReachingArgv:
 
         assert response.status_code == HTTPStatus.BAD_REQUEST
 
+    @pytest.mark.parametrize("endpoint_suffix", ["", "/trust"], ids=["offer", "trust"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "host other",
+            "host,other",
+            "host\nother ssh-ed25519 AAAA",
+            "user@host",
+            "[::1]",
+            "a" * 254,
+        ],
+        ids=["space", "comma", "newline", "second-username", "bracketed", "too-long"],
+    )
+    def test_a_host_not_shaped_like_one_is_refused_before_any_command(
+        self, app, client, monkeypatch, host, endpoint_suffix
+    ):
+        """The host names the `known_hosts` entry, where a space or comma adds a name
+        and a newline adds an entry, and is handed to `ssh-keyscan` as written."""
+        calls = _open_local_gate(app, monkeypatch)
+        commands = []
+        _patch_run(monkeypatch, lambda argv, **kwargs: commands.append(argv))
+        target = _payload(host=host)
+
+        if endpoint_suffix:
+            response = client.post(
+                HOST_KEY_ENDPOINT + endpoint_suffix,
+                json={"target": target, "fingerprints": [ED25519_FINGERPRINT]},
+            )
+        else:
+            response = client.post(HOST_KEY_ENDPOINT, json=target)
+
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert commands == []
+        assert calls["appended"] == []
+
     def test_a_path_bearing_host_is_collapsed_to_an_inert_segment(self):
         """Documents the surprising half: a payload with a separator is basenamed."""
         assert HostKeyTarget(host="/etc/../tmp/pwn", port=22).host == "pwn"
