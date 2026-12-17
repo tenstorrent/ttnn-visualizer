@@ -15,6 +15,7 @@ import gc
 import inspect
 import io
 import os
+import select
 import shlex
 import socket
 import subprocess
@@ -871,24 +872,76 @@ def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
 
 
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
-def test_the_lock_file_gets_what_the_turn_left_of_the_wait(tmp_path, monkeypatch):
-    clock = iter([100.0, 103.0])
+@pytest.mark.parametrize(
+    "turn_took, left", [(3.0, 7.0), (11.0, 0.0)], ids=["some left", "none left"]
+)
+def test_the_lock_file_gets_what_the_turn_left_of_the_wait(
+    tmp_path, monkeypatch, turn_took, left
+):
+    monkeypatch.setattr(hosted_uploads, "MAX_RESERVATIONS_WAIT_SECONDS", 10)
+    readings = [100.0, 100.0 + turn_took]
     waited = []
+
+    def _monotonic():
+        assert readings, "the clock was read more than once before and once after"
+        return readings.pop(0)
 
     def _take_flock(descriptor, wait_seconds, poll_seconds):
         waited.append(wait_seconds)
         return True
 
     monkeypatch.setattr(hosted_uploads, "take_flock", _take_flock)
-    monkeypatch.setattr(
-        hosted_uploads, "time", SimpleNamespace(monotonic=lambda: next(clock))
-    )
+    monkeypatch.setattr(hosted_uploads, "time", SimpleNamespace(monotonic=_monotonic))
 
     with hosted_uploads._held_reservations(tmp_path / "reservations.json") as shared:
         assert shared
 
-    # Three seconds went on the turn, so the lock file gets the rest of the wait.
-    assert waited == [hosted_uploads.MAX_RESERVATIONS_WAIT_SECONDS - 3.0]
+    assert waited == [left]
+
+
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
+    hosted_app, volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
+    real_grow = hosted_uploads.grow
+    turn = hosted_uploads._reservations_turn()
+    grown = []
+
+    def _grow_with_the_turn_held(*args):
+        # Another request in this worker holds the reservations past the wait, at
+        # the first step only, so the release afterwards still gets its turn.
+        grown.append(args)
+        held, done = threading.Event(), threading.Event()
+
+        def _hold():
+            with turn:
+                held.set()
+                done.wait()
+
+        holder = threading.Thread(target=_hold)
+        holder.start()
+        held.wait()
+        wait = hosted_uploads.MAX_RESERVATIONS_WAIT_SECONDS
+        hosted_uploads.MAX_RESERVATIONS_WAIT_SECONDS = 0
+        try:
+            return real_grow(*args)
+        finally:
+            hosted_uploads.MAX_RESERVATIONS_WAIT_SECONDS = wait
+            done.set()
+            holder.join()
+
+    monkeypatch.setattr(hosted_uploads, "grow", _grow_with_the_turn_held)
+    body = _multipart([("report/db.sqlite", b"x" * (300 * 1024))])
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert len(grown) == 1
+    assert _refused(response), response.get_data(as_text=True)
+    assert _saved(hosted_app, "profiler") == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+    assert hosted_uploads._open_spool_files == 0
 
 
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
@@ -1315,7 +1368,7 @@ def _record_spools(monkeypatch) -> list:
     return opened
 
 
-def test_a_hosted_upload_read_without_a_reservation_is_refused(
+def test_a_hosted_upload_read_without_a_reservation_raises(
     hosted_app, volume, monkeypatch
 ):
     opened = _record_spools(monkeypatch)
@@ -1588,26 +1641,14 @@ def test_uploads_of_many_small_parts_at_once_hold_one_spool_file_each(
 _STALLING_CLIENT = textwrap.dedent("""
     import socket
     import sys
+    from pathlib import Path
 
-    port, uploads, boundary = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+    port, requests = int(sys.argv[1]), sys.argv[2:]
     sys.stdin.readline()
     held = []
-    for index in range(uploads):
-        part = (
-            f"--{boundary}\\r\\n"
-            'Content-Disposition: form-data; name="files"; filename="report/db.sqlite"'
-            "\\r\\n\\r\\n"
-        ).encode() + b"x" * 1024
+    for request in requests:
         connection = socket.create_connection(("127.0.0.1", port))
-        connection.sendall(
-            (
-                f"POST /api/local/upload/profiler?instanceId=held{index} HTTP/1.1\\r\\n"
-                "Host: 127.0.0.1\\r\\n"
-                f"Content-Type: multipart/form-data; boundary={boundary}\\r\\n"
-                f"Content-Length: {len(part) + 1024}\\r\\n\\r\\n"
-            ).encode()
-            + part
-        )
+        connection.sendall(Path(request).read_bytes())
         held.append(connection)
     print("sent", flush=True)
     sys.stdin.read()
@@ -1618,18 +1659,27 @@ _STALLING_CLIENT = textwrap.dedent("""
     not os.path.isdir("/dev/fd"), reason="counts descriptors in /dev/fd"
 )
 def test_uploads_at_the_budget_stay_within_their_share_of_the_open_file_limit(
-    hosted_app, volume, monkeypatch
+    hosted_app, volume, monkeypatch, tmp_path
 ):
     # The budget comes from the soft limit: three quarters of 16, at three each, is 4.
     soft_limit = 16
     monkeypatch.setattr(hosted_uploads, "resource", _open_file_limits(soft_limit))
     budget = hosted_uploads._spool_file_budget()
     assert budget == 4
+    # Each stops partway through its first part, which is still arriving.
+    part = _part_head("report/db.sqlite") + b"x" * 1024
+    requests = []
+    for index in range(budget):
+        request_path = tmp_path / f"held-{index}"
+        request_path.write_bytes(
+            _request_head("profiler", f"held{index}", len(part) + 1024) + part
+        )
+        requests.append(str(request_path))
     with _serving(hosted_app) as port:
         # From another process, so that what is counted here is the server's alone,
         # and only once its pipes to this one are counted in what was open before.
         client = subprocess.Popen(
-            [sys.executable, "-c", _STALLING_CLIENT, str(port), str(budget), _BOUNDARY],
+            [sys.executable, "-c", _STALLING_CLIENT, str(port), *requests],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -1638,6 +1688,7 @@ def test_uploads_at_the_budget_stay_within_their_share_of_the_open_file_limit(
             before = _open_descriptors()
             client.stdin.write("go\n")
             client.stdin.flush()
+            assert select.select([client.stdout], [], [], 30)[0], "nothing was sent"
             assert client.stdout.readline() == "sent\n"
             assert (
                 _wait_for(
@@ -1646,18 +1697,34 @@ def test_uploads_at_the_budget_stay_within_their_share_of_the_open_file_limit(
                 == budget
             )
             # Every upload admitted, and none still holding the reservations' lock.
-            _wait_for(
+            assert not _wait_for(
                 lambda: hosted_uploads._reservations_turn().locked(),
                 until=lambda locked: not locked,
             )
 
             assert hosted_uploads._open_spool_files == budget
+            # Three each for the four, which is all of their share: this counts the
+            # whole process, so a descriptor opened meanwhile for anything else fails
+            # it, on purpose.
             added = _open_descriptors() - before
-            assert added <= budget * hosted_uploads.DESCRIPTORS_PER_UPLOAD, added
             assert added <= soft_limit * hosted_uploads.UPLOADS_SHARE_OF_OPEN_FILES
+            # And at the budget, the next upload is refused.
+            assert _refused(
+                _post(
+                    hosted_app.test_client(),
+                    "profiler",
+                    _multipart(_UPLOADS["profiler"]),
+                )
+            )
         finally:
             client.stdin.close()
-            client.wait(timeout=30)
+            try:
+                client.wait(timeout=30)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+                    client.wait()
+                client.stdout.close()
             assert (
                 _wait_for(
                     lambda: hosted_uploads._open_spool_files, until=lambda n: n == 0
@@ -1806,8 +1873,8 @@ def _open_file_limits(soft_limit):
 
 @pytest.mark.parametrize(
     "soft_limit, budget",
-    [(1024, 256), (65_536, 16_384), (3, 1), (-1, None)],
-    ids=["1024", "65536", "tiny", "unlimited"],
+    [(1024, 256), (1023, 255), (65_536, 16_384), (3, 1), (-1, None)],
+    ids=["1024", "1023", "65536", "tiny", "unlimited"],
 )
 def test_a_worker_spools_at_most_a_quarter_of_its_open_file_limit(
     monkeypatch, soft_limit, budget

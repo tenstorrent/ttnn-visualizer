@@ -123,7 +123,9 @@ def _reservations_turn() -> threading.Lock:
     only one of them at a time holds a descriptor on it and the rest wait holding none.
 
     Made on first use, not at import, so under gevent it is the patched, cooperative
-    lock: a real one would stall the worker's whole loop while a request waits.
+    lock: a real one would stall the worker's whole loop while a request waits. Two
+    threads making their first call at once may each get a lock of their own; `flock`
+    still keeps them apart.
     """
     return threading.Lock()
 
@@ -136,14 +138,14 @@ SCANNER_COPY_PREFIX = "scan-"
 SPOOL_SWEEP_INTERVAL_SECONDS = 60
 _last_spool_sweep = -float("inf")
 
-# What an upload holds open from when it is admitted until its request ends: its
-# connection, a database connection and its spool file. Saving a part opens one more for
-# as long as the copy takes.
+# What an upload holds open while its body arrives: its connection, a database connection
+# and its spool file. Saving a part opens one more, for as long as its copy takes.
 DESCRIPTORS_PER_UPLOAD = 3
 
-# The share of a worker's open-file limit its uploads may hold, which decides how many
-# spool files it may have open; the rest is left for everything else. An upload past the
-# budget is refused before its body is read, like one the volume has no room for.
+# The share of a worker's open-file limit its uploads may hold while their bodies arrive,
+# which decides how many spool files it may have open; the rest is left for everything
+# else. An upload past the budget is refused before its body is read, like one the volume
+# has no room for.
 UPLOADS_SHARE_OF_OPEN_FILES = 3 / 4
 
 # The spool files this worker holds open. Reentrant: a spool dropped unclosed gives its
@@ -748,6 +750,7 @@ class _SpooledPart(io.RawIOBase):
     position, and as a raw stream it reads lines a byte at a time.
     """
 
+    # Optional for tests alone: an upload's parts are always made with its lease.
     def __init__(self, spool: _UploadSpool, lease: Optional[_UploadLease]) -> None:
         super().__init__()
         self._spool = spool
