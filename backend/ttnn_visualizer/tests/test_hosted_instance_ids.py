@@ -258,10 +258,14 @@ def test_a_socket_joins_only_with_an_id_the_app_could_make(
 ):
     caplog.set_level(logging.DEBUG)
     app.config["SERVER_MODE"] = server_mode
+    http = app.test_client()
+    # A hosted socket joins only its own session's instance, so this session has one.
+    with http.session_transaction() as flask_session:
+        flask_session["instance_owner"] = "socket-test-owner"
     sio = socketio.test_client(
         app,
         query_string=f"instanceId={instance_id}",
-        flask_test_client=app.test_client(),
+        flask_test_client=http,
     )
     try:
         assert sio.is_connected("/") is connected

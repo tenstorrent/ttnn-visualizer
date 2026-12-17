@@ -4,7 +4,7 @@
 
 import { getBufferColor, getTensorColor } from './colorGenerator';
 import { formatMemorySize, getMemoryAddress } from './math';
-import { toReadableShape, toReadableType } from './formatting';
+import { escapePlotlyTemplateText, toReadableShape, toReadableType } from './formatting';
 import { Chunk, ColoredChunk, DecoratedBufferChunk, Tensor } from '../model/APIData';
 import { PlotDataOverrides } from '../definitions/PlotConfigurations';
 import { PlotDataCustom } from '../model/PlotData';
@@ -196,7 +196,7 @@ const createHoverTemplate = (
     const canDeallocateText =
         options?.lateDeallocation && chunk.lateDeallocation ? ` - <u>${LATE_DEALLOC_OPPORTUNITY_TEXT}</u>` : '';
     const tensorDetails = tensor
-        ? `${toReadableShape(tensor.shape)} ${toReadableType(tensor.dtype)}<br />${tensorMemoryLayout || ''}<br />Tensor ${tensor.id}${canDeallocateText}`
+        ? `${escapePlotlyTemplateText(toReadableShape(tensor.shape))} ${escapePlotlyTemplateText(toReadableType(tensor.dtype))}<br />${escapePlotlyTemplateText(tensorMemoryLayout || '')}<br />Tensor ${tensor.id}${canDeallocateText}`
         : '';
     // Plotly hover doesn't decode named HTML entities — use ASCII dash. #1652
     let aliasedHeader = '';

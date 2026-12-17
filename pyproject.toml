@@ -52,6 +52,9 @@ package-dir = { "" = "backend" }
 
 [tool.setuptools.packages.find]
 where = ["backend"]
+# The suite and its fixtures are for a checkout, not an install. `pytest_plugin.py`
+# stays: it is what a tt-metal run loads.
+exclude = ["ttnn_visualizer.tests", "ttnn_visualizer.tests.*"]
 
 [tool.setuptools.package-data]
 ttnn_visualizer = ["alembic.ini", "alembic/**/*.py"]

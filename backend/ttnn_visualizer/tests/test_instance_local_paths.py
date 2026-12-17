@@ -139,6 +139,10 @@ class TestLocalPaths:
             ("/reports/bge_m3", "Expected a JSON object."),
             ({"profiler_path": "relative/report"}, "must be an absolute path"),
             ({"profiler_path": 7}, "must be an absolute path"),
+            # Refused on its text, on every platform: only Windows would look the host
+            # up, and by then it has offered that host the reader's credentials.
+            ({"profiler_path": "//files.example.com/share/report"}, "network share"),
+            ({"performance_path": "//files.example.com/share"}, "network share"),
             ({"performance_path": "/no/such/report"}, "No performance report"),
             ({"profiler_path": "", "performance_path": ""}, "One of profiler_path"),
         ],
@@ -564,3 +568,36 @@ class TestServeStopsPrebuilds:
             app_module._serve([sys.executable, "-c", "raise SystemExit(3)"], None)
 
         assert cancelled == [1]
+
+
+@pytest.mark.parametrize(
+    "path, is_share",
+    [
+        ("//host/share/report", True),
+        ("\\\\host\\share\\report", True),
+        ("\\/host/share", True),
+        ("/home/user/report", False),
+        ("C:\\reports\\run", False),
+        ("/", False),
+        ("", False),
+    ],
+)
+def test_a_share_named_by_host_is_told_apart_from_a_local_path(path, is_share):
+    from ttnn_visualizer.views import _is_network_share_path
+
+    assert _is_network_share_path(path) is is_share
+
+
+@pytest.mark.usefixtures("local_mode")
+def test_a_network_share_is_refused_before_it_is_looked_at(client, monkeypatch):
+    def fail(self, *args, **kwargs):
+        raise AssertionError(f"{self} must not be resolved")
+
+    monkeypatch.setattr("pathlib.Path.resolve", fail)
+
+    response = client.post(
+        ENDPOINT, json={"profiler_path": "//files.example.com/share/report"}
+    )
+
+    assert response.status_code == 400
+    assert "network share" in response.get_json()["error"]
