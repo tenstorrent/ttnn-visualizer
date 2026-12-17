@@ -20,6 +20,7 @@ from ttnn_visualizer.exceptions import InstanceUpdateFailed
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.instances import update_instance
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.utils import UPLOAD_SESSION_KEYS
 
 # Each upload route, where it saves, and the smallest body it accepts.
 _UPLOADS = {
@@ -49,9 +50,9 @@ def _upload_root(app, endpoint: str) -> Path:
     return Path(app.config["LOCAL_DATA_DIRECTORY"]) / app.config[directory_setting]
 
 
-def _post_upload(app, endpoint: str, query_string: dict):
+def _post_upload(app, endpoint: str, query_string: dict, client=None):
     _, parts = _UPLOADS[endpoint]
-    return app.test_client().post(
+    return (client or app.test_client()).post(
         endpoint,
         query_string=query_string,
         data={"files": [(BytesIO(body), name) for name, body in parts]},
@@ -114,6 +115,54 @@ def test_an_upload_whose_instance_update_fails_is_not_answered_as_attached(
 
     assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert response.get_json() == {"error": InstanceUpdateFailed.DEFAULT_MESSAGE}
+
+
+@pytest.fixture
+def hosted_app(app, monkeypatch):
+    monkeypatch.setitem(app.config, "SERVER_MODE", True)
+    return app
+
+
+def _saved_files(root: Path) -> list:
+    return [path for path in root.rglob("*") if path.is_file()] if root.exists() else []
+
+
+@pytest.mark.parametrize("endpoint", sorted(_UPLOADS))
+def test_a_hosted_upload_whose_instance_update_fails_is_discarded(
+    hosted_app, monkeypatch, endpoint
+):
+    """Nothing could reach it, as it isn't recorded in the session either, so it would
+    only hold shared upload space, and a retry would save another copy."""
+    client = hosted_app.test_client()
+    # Owned by this session first, so the refusal comes from the attaching write.
+    client.get("/api/instance", query_string={"instanceId": "pytest-hosted"})
+    _refuse_commits(monkeypatch)
+
+    response = _post_upload(
+        hosted_app, endpoint, {"instanceId": "pytest-hosted"}, client=client
+    )
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert _saved_files(_upload_root(hosted_app, endpoint)) == []
+    with client.session_transaction() as flask_session:
+        assert not any(flask_session.get(key) for key in UPLOAD_SESSION_KEYS)
+
+
+def test_a_local_reupload_whose_instance_update_fails_keeps_the_folder(
+    local_app, monkeypatch
+):
+    """Locally a re-upload overwrites the existing folder's files, so they stay."""
+    endpoint = "/api/local/upload/profiler"
+    report = _upload_root(local_app, endpoint) / "report"
+    report.mkdir(parents=True)
+    (report / "config.json").write_bytes(b"{}")
+    _refuse_commits(monkeypatch)
+
+    response = _post_upload(local_app, endpoint, {"instanceId": "pytest-local"})
+
+    assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert (report / "db.sqlite").read_bytes() == b"sqlite"
+    assert (report / "config.json").exists()
 
 
 def test_a_refused_report_switch_is_an_error(local_app, client, monkeypatch):
