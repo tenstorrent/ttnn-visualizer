@@ -61,6 +61,14 @@ except (
 
 logger = logging.getLogger(__name__)
 
+
+def _open_index(db_path: Path) -> sqlite3.Connection:
+    """An index this app built, opened read-only. No deadline: its tables are the
+    app's own, and reading every timestep of a large local trace may take SQLite
+    longer than a report's read may."""
+    return read_only_connection(db_path, deadline=False)
+
+
 # Serialises index builds within a single process; the file lock below extends
 # that across gunicorn worker processes.
 _BUILD_LOCK = threading.Lock()
@@ -761,7 +769,7 @@ def _is_index_fresh(db_path: Path, source_identity: str) -> bool:
     if not db_path.exists():
         return False
     try:
-        conn = read_only_connection(db_path)
+        conn = _open_index(db_path)
         try:
             version = conn.execute(
                 "SELECT value FROM meta WHERE key = 'index_version'"
@@ -1027,7 +1035,7 @@ def indexed_link_demand(npe_path: Path) -> Iterator[Optional[LinkDemand]]:
     if db_path is None:
         yield None
         return
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         common_info = orjson.loads(meta["common_info"])
@@ -1365,7 +1373,7 @@ def _mark_used(db_path: Path) -> None:
 
 def read_summary(db_path: Path) -> dict:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         # _SUMMARY_COLUMNS are hardcoded constants, not user input — safe to inline.
@@ -1397,7 +1405,7 @@ def read_summary(db_path: Path) -> dict:
 
 def read_window(db_path: Path, t: int) -> Optional[dict]:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         row = conn.execute(
             "SELECT avg_link_demand, avg_link_util, max_link_demand, "

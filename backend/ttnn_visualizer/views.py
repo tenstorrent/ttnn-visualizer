@@ -37,7 +37,7 @@ import yaml
 import zstd
 from flask import Blueprint, Response, abort, current_app, jsonify, request, session
 from pydantic import ValidationError
-from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer import descriptor_yaml, hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
     L1_PEAK_TOP_OPERATION_COUNT,
@@ -68,6 +68,7 @@ from ttnn_visualizer.decorators import (
     remote_exception_handler,
     with_instance,
 )
+from ttnn_visualizer.descriptor_yaml import load_descriptor, load_descriptor_documents
 from ttnn_visualizer.enums import (
     ConnectionTestStates,
     HostKeyIssue,
@@ -87,6 +88,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DataFormatError,
+    DescriptorTooLarge,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
@@ -97,6 +99,8 @@ from ttnn_visualizer.exceptions import (
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
+    ReportDatabaseRefused,
+    ReportQueryDeadlineExceeded,
     UploadHoldsUnfinishedWrite,
     error_response,
     response_bad_request,
@@ -203,6 +207,7 @@ from ttnn_visualizer.perf_report_response import (
 from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
+    refuse_a_damaged_database,
     remove_stale_side_files,
 )
 from ttnn_visualizer.report_fingerprint import (
@@ -301,6 +306,24 @@ api = Blueprint("api", __name__)
 # same refusal as one refused before.
 api.teardown_request(release_upload_reservation)
 api.register_error_handler(UploadStorageFull, upload_storage_full_response)
+
+
+# What `read_only_connection` refuses, whichever route's read met it. On the blueprint:
+# every route that reads a report's database is one of its routes. 409, as for
+# `ReportDatabaseNeedsRecovery`: the frontend reads a 422 from the report metadata
+# route as a legacy report that still opens.
+@api.errorhandler(ReportDatabaseRefused)
+def report_database_refused_response(error: ReportDatabaseRefused):
+    return error_response(HTTPStatus.CONFLICT, str(error))
+
+
+# 503: the same read may fit on a quieter machine, and nothing about the request was
+# wrong. The worker is free again, which is the point of the deadline.
+@api.errorhandler(ReportQueryDeadlineExceeded)
+def report_query_deadline_response(error: ReportQueryDeadlineExceeded):
+    logger.warning("Stopped a memory report read at its deadline")
+    return error_response(HTTPStatus.SERVICE_UNAVAILABLE, str(error))
+
 
 # Every response is already `nosniff` (`_harden_responses`, `app.py`). Stated again on
 # the responses that send a report's raw bytes or strings as JSON, so the guarantee
@@ -749,15 +772,30 @@ def _uploaded_graph_refusal(
     unless a WAL came with it: its rows are read then, as the reads will, and the index
     SQLite makes beside it is removed. A database that cannot be opened or read is left
     for the reads, as before; a graph too large to load for measuring, as SQLite before
-    3.43 must, is refused."""
+    3.43 must, is refused.
+
+    Before any of that, the refusal of one whose pages are damaged, or which
+    `read_only_connection` refuses: an upload is the one moment the whole file can be
+    checked, and every hosted report arrives as one. On the measure's connection, so
+    the check and the measure share one deadline: two would leave the worker no time
+    to answer inside its own timeout."""
     with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
     try:
-        connection = read_only_connection(profiler_path, immutable=not with_wal)
+        connection = read_only_connection(
+            # The page check runs on another thread under gevent.
+            profiler_path,
+            immutable=not with_wal,
+            check_same_thread=False,
+        )
         with DatabaseQueries(connection=connection) as db:
+            refuse_a_damaged_database(connection)
             extent = db.query_largest_rank_graph_extent()
     except MemoryError:
         logger.warning("Refused captured graphs too large to measure")
         return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _UNMEASURABLE_GRAPHS)
+    # A database every read would refuse, or stop at its deadline, is not kept.
+    except (ReportDatabaseRefused, ReportQueryDeadlineExceeded) as error:
+        return error_response(HTTPStatus.UNPROCESSABLE_ENTITY, str(error))
     except sqlite3.Error:
         return None
     finally:
@@ -2942,6 +2980,24 @@ def _respond_local_synced_folders(list_fn, directory_config_key: str):
     )
 
 
+def _hosted_descriptor_cap() -> Optional[int]:
+    """The most a cluster or mesh descriptor may hold here, or None where it isn't
+    capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return descriptor_yaml.MAX_HOSTED_DESCRIPTOR_BYTES
+
+
+def _descriptor_too_large(
+    kind: str, path: Path, refusal: DescriptorTooLarge
+) -> Tuple[Response, HTTPStatus]:
+    logger.warning("Refused %s descriptor %s: %s", kind, path, refusal)
+    return _too_large_to_open_here(
+        f"The {kind} descriptor is larger than {refusal.max_bytes:,} bytes",
+        "the report",
+    )
+
+
 @api.route("/cluster-descriptor", methods=["GET"])
 @with_instance
 def get_cluster_descriptor(instance: Instance):
@@ -2965,8 +3021,7 @@ def get_cluster_descriptor(instance: Instance):
         return response_not_found("cluster_descriptor.yaml not found")
 
     try:
-        with open(path, "r", encoding="utf-8") as cluster_desc_file:
-            cluster_desc = yaml.safe_load(cluster_desc_file)
+        cluster_desc = load_descriptor(path, _hosted_descriptor_cap())
         # Chip unique ids are 64-bit; the browser would round them on parse. #1950
         return jsonify(stringify_chip_unique_ids(cluster_desc)), HTTPStatus.OK
 
@@ -2975,6 +3030,9 @@ def get_cluster_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse cluster descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the cluster descriptor.")
+
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("cluster", path, refusal)
 
     except Exception:
         logger.exception("Failed to read cluster descriptor %s", path)
@@ -3006,17 +3064,16 @@ def get_mesh_descriptor(instance: Instance):
         )
 
     try:
-        with open(path, "r", encoding="utf-8") as mesh_descriptor_path:
-            # Mesh-descriptor files in some multi-host reports are emitted as a
-            # multi-document YAML stream (one ``chips:`` block per rank). The
-            # legacy single-doc shape is still common, so preserve it; expose
-            # multi-doc files under a ``docs`` envelope so the FE can pick the
-            # block that matches the requested rank.
-            docs = [
-                doc
-                for doc in yaml.safe_load_all(mesh_descriptor_path)
-                if isinstance(doc, dict)
-            ]
+        # Mesh-descriptor files in some multi-host reports are emitted as a
+        # multi-document YAML stream (one ``chips:`` block per rank). The
+        # legacy single-doc shape is still common, so preserve it; expose
+        # multi-doc files under a ``docs`` envelope so the FE can pick the
+        # block that matches the requested rank.
+        docs = [
+            doc
+            for doc in load_descriptor_documents(path, _hosted_descriptor_cap())
+            if isinstance(doc, dict)
+        ]
         if not docs:
             # Keep the single-doc contract stable so the FE doesn't have to
             # special-case an empty-payload shape.
@@ -3028,6 +3085,8 @@ def get_mesh_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse mesh descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the mesh descriptor.")
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("mesh", path, refusal)
 
 
 # Why a table rather than a guard per state: this is the only place that reads
