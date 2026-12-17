@@ -2758,6 +2758,11 @@ def _parts_that_cannot_spool(app, volume, monkeypatch):
     return "a part can't be spooled", _refused
 
 
+def _parts_that_cannot_be_read_back(app, volume, monkeypatch):
+    _spool_files_on(monkeypatch, _FailingDisk)
+    return "a part can't be spooled", _refused
+
+
 def _no_room(app, volume, monkeypatch):
     volume(0)
     return "free on the upload volume", _refused
@@ -2797,28 +2802,36 @@ def _spool_files_that_fail_to_close(app, volume, monkeypatch):
     return "Could not close a hosted upload spool file", _refused
 
 
-# How to bring about each kind `_log_refusal` throttles: each returns what it logs and
-# how every upload then ends.
+# How to bring about each kind `_log_refusal` throttles, at each place it is logged:
+# each returns what it logs and how every upload then ends.
 _LOGGED_KINDS = {
-    hosted_uploads._RefusalKind.FULL: _no_room,
-    hosted_uploads._RefusalKind.UNCHECKED: _reservations_that_cannot_be_held,
-    hosted_uploads._RefusalKind.UNMEASURABLE: _unmeasurable_volume,
-    hosted_uploads._RefusalKind.UNREADABLE: _damaged_reservations,
-    hosted_uploads._RefusalKind.SPOOL_UNMADE: _spool_in_the_way,
-    hosted_uploads._RefusalKind.UNSPOOLED: _parts_that_cannot_spool,
-    hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: _no_spool_budget,
-    hosted_uploads._RefusalKind.UNRELEASED: _releases_that_fail,
-    hosted_uploads._RefusalKind.UNCLOSED: _spool_files_that_fail_to_close,
+    hosted_uploads._RefusalKind.FULL: [_no_room],
+    hosted_uploads._RefusalKind.UNCHECKED: [_reservations_that_cannot_be_held],
+    hosted_uploads._RefusalKind.UNMEASURABLE: [_unmeasurable_volume],
+    hosted_uploads._RefusalKind.UNREADABLE: [_damaged_reservations],
+    hosted_uploads._RefusalKind.SPOOL_UNMADE: [_spool_in_the_way],
+    hosted_uploads._RefusalKind.UNSPOOLED: [
+        _parts_that_cannot_spool,
+        _parts_that_cannot_be_read_back,
+    ],
+    hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: [_no_spool_budget],
+    hosted_uploads._RefusalKind.UNRELEASED: [_releases_that_fail],
+    hosted_uploads._RefusalKind.UNCLOSED: [_spool_files_that_fail_to_close],
 }
 
 
 @pytest.mark.parametrize(
-    "kind", list(hosted_uploads._RefusalKind), ids=lambda kind: kind.name
+    "kind, bring_about",
+    [
+        pytest.param(kind, bring_about, id=f"{kind.name}{bring_about.__name__}")
+        for kind in hosted_uploads._RefusalKind
+        for bring_about in _LOGGED_KINDS[kind]
+    ],
 )
 def test_each_kind_of_refusal_is_logged_once_a_minute_whatever_others_were(
-    hosted_app, volume, monkeypatch, caplog, kind
+    hosted_app, volume, monkeypatch, caplog, kind, bring_about
 ):
-    message, ended = _LOGGED_KINDS[kind](hosted_app, volume, monkeypatch)
+    message, ended = bring_about(hosted_app, volume, monkeypatch)
     # Every other kind was logged just now, so this one is logged only under its own.
     now = time.monotonic()
     hosted_uploads._last_refusal_logged.update(
