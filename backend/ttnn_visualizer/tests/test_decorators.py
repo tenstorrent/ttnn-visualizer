@@ -265,6 +265,7 @@ GATED_ROUTES = {
     ("/api/instance/local-paths", "POST"),
     ("/api/mlir", "GET"),
     ("/api/mlir/active", "POST"),
+    ("/api/notify", "POST"),
     ("/api/npe/summary", "GET"),
     ("/api/npe/window", "GET"),
     ("/api/performance/comparison-candidates", "GET"),
