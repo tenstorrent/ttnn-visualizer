@@ -2008,6 +2008,7 @@ def test_a_hosted_upload_read_without_a_reservation_raises(
             request.files.getlist("files")
 
     assert opened == []
+    assert not upload_spool_directory(hosted_app.config).exists()
     assert volume.measured == []
     assert not reservations_path(hosted_app.config).exists()
 
