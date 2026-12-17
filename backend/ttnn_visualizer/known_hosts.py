@@ -35,6 +35,21 @@ logger = logging.getLogger(__name__)
 DEFAULT_KNOWN_HOSTS_PATH = Path.home() / ".ssh" / "known_hosts"
 DEFAULT_SSH_PORT = 22
 
+# The rest of what OpenSSH reads when no config names a file: its compiled-in
+# `UserKnownHostsFile` and `GlobalKnownHostsFile` defaults, after the user's own
+# `known_hosts`. Missing files are skipped by the search, as OpenSSH skips them.
+_OTHER_DEFAULT_KNOWN_HOSTS_PATHS: Tuple[Path, ...] = (
+    Path.home() / ".ssh" / "known_hosts2",
+    Path("/etc/ssh/ssh_known_hosts"),
+    Path("/etc/ssh/ssh_known_hosts2"),
+)
+
+
+def _default_known_hosts_files() -> Tuple[Path, ...]:
+    """Every file a connection that reads no config checks a host key against."""
+    return (DEFAULT_KNOWN_HOSTS_PATH, *_OTHER_DEFAULT_KNOWN_HOSTS_PATHS)
+
+
 # `ssh -G` only reads config files and resolves names; a host that does not exist
 # still answers immediately, so this bounds a pathological ProxyCommand rather than
 # any normal call.
@@ -179,7 +194,9 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
     if (target.identityFile or "").strip():
         # With `-F os.devnull` the connection reads no config, so resolution is the
         # identity function and `ssh -G` would only add a way to fail. The default
-        # known-hosts files still apply — `-F` suppresses the config, not the defaults.
+        # known-hosts files still apply — `-F` suppresses the config, not the defaults —
+        # and that is all of them: a host pinned only in the administrator's global
+        # file has a key, so a different one is a changed key, not a new host to offer.
         return ResolvedSshTarget(
             requested_host=target.host,
             username=target.username,
@@ -187,7 +204,7 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
             scan_port=target.port,
             entry_name=known_hosts_entry_name(target.host, target.port),
             is_proxied=False,
-            known_hosts_files=(DEFAULT_KNOWN_HOSTS_PATH,),
+            known_hosts_files=_default_known_hosts_files(),
             write_target=DEFAULT_KNOWN_HOSTS_PATH,
         )
 
@@ -265,7 +282,7 @@ def _unresolved_host_key_status(
         scan_port=target.port,
         entry_name=known_hosts_entry_name(target.host, target.port),
         is_proxied=False,
-        known_hosts_files=(DEFAULT_KNOWN_HOSTS_PATH,),
+        known_hosts_files=_default_known_hosts_files(),
         write_target=DEFAULT_KNOWN_HOSTS_PATH,
     )
     return fallback.describe(issue)
@@ -340,13 +357,13 @@ def search_known_hosts(
     revoked_location: Optional[str] = None
 
     if paths is None:
-        search_paths: Sequence[Path] = (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths: Sequence[Path] = _default_known_hosts_files()
     elif isinstance(paths, Path):
         # Normalised rather than rejected: a bare Path is not iterable, so the
         # alternative is a TypeError at the first file instead of a search.
         search_paths = (paths,)
     else:
-        search_paths = tuple(paths) or (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths = tuple(paths) or _default_known_hosts_files()
 
     for known_hosts in search_paths:
         try:

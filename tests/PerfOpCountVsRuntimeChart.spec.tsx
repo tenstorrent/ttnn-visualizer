@@ -66,6 +66,29 @@ describe('PerfOpCountVsRuntimeChart', () => {
         }
     });
 
+    it('shows an op code spelt as a template field or markup as written', () => {
+        const opCode = '%{data.name}<b>Matmul</b>';
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[[row(opCode)]]}
+                    selectedOpCodes={[{ opCode, colour: MarkerColours[0] }]}
+                    onOpCodeClick={vi.fn()}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as { customdata?: string[]; hovertemplate?: string }[];
+        expect(traces.length).toBeGreaterThan(0);
+
+        for (const trace of traces) {
+            expect(trace.hovertemplate).toBe('%&#123;data.name}&lt;b&gt;Matmul&lt;/b&gt;<br />%{y:.1%}');
+            // The click handler filters by this, so it stays the op code itself.
+            expect(trace.customdata).toEqual([opCode]);
+        }
+    });
+
     it('calls onOpCodeClick with customdata from a bar segment click', () => {
         const onOpCodeClick = vi.fn();
 

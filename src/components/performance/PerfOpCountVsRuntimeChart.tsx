@@ -10,6 +10,7 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PlotConfiguration } from '../../definitions/PlotConfigurations';
 import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
+import { escapePlotlyTemplateText } from '../../functions/formatting';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
@@ -66,7 +67,7 @@ function PerfOpCountVsRuntimeChart({
                             y: [(groupedDatasets[dataIndex].byOpCode.get(opCode)?.count ?? 0) / data.length],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                            hovertemplate: `${opCode}<br />%{y:.1%}`,
+                            hovertemplate: `${escapePlotlyTemplateText(opCode)}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
                                 color: colourByOpCode.get(opCode),
@@ -87,7 +88,7 @@ function PerfOpCountVsRuntimeChart({
                             y: [(grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                            hovertemplate: `${opCode}<br />%{y:.1%}`,
+                            hovertemplate: `${escapePlotlyTemplateText(opCode)}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
                                 color: colourByOpCode.get(opCode),
