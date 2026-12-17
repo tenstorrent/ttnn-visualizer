@@ -8,8 +8,10 @@ The commands are this interpreter running a short script, never a host.
 """
 
 import json
+import os
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -22,7 +24,7 @@ _HOLDS_THE_PIPES_OPEN = (
     "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'])\n"
 )
 
-# A deadline of one second, and the grace a killed command's readers are given.
+# Comfortably past a deadline of one second, and far short of the pipes' holder.
 _PROMPT_SECONDS = 5
 
 
@@ -125,9 +127,33 @@ def test_the_limit_is_reported_promptly_when_the_other_pipe_is_held_open():
     assert time.monotonic() - started < _PROMPT_SECONDS
 
 
+def _open_descriptors() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+def test_a_held_open_pipe_leaves_no_thread_or_descriptor_behind():
+    """Each timeout would otherwise cost a thread and two pipes until the holder exits."""
+    threads, descriptors = threading.active_count(), _open_descriptors()
+
+    for _ in range(3):
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run(_HOLDS_THE_PIPES_OPEN, timeout=0.5)
+
+    assert threading.active_count() == threads
+    assert _open_descriptors() == descriptors
+
+
+def test_a_finished_command_returns_at_once_however_long_the_timeout():
+    started = time.monotonic()
+
+    for _ in range(20):
+        assert _run("print('done')", timeout=30).stdout == "done\n"
+
+    assert time.monotonic() - started < 20
+
+
 # Run in a fresh interpreter, patched as gunicorn's gevent worker patches it before
-# importing the app: there the readers are greenlets, and closing a pipe one is
-# reading raises in place of the error being reported.
+# importing the app: there `selectors` and the pipes are gevent's own.
 _UNDER_GEVENT = """
 from gevent import monkey
 
