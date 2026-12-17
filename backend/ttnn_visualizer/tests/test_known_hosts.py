@@ -32,7 +32,7 @@ ECDSA_BLOB = (
 )
 ECDSA_FINGERPRINT = "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM"
 
-SCAN_HOST = "aus-wh-05"
+SCAN_HOST = "gpu-host-05"
 SCAN_PORT = 45985
 SCAN_ENTRY = f"[{SCAN_HOST}]:{SCAN_PORT}"
 
@@ -846,15 +846,15 @@ class TestTheEndpointHonoursResolution:
         _open_local_gate(
             app,
             monkeypatch,
-            resolved=_resolved(scan_port=2222, entry_name="[aus-wh-05]:2222"),
+            resolved=_resolved(scan_port=2222, entry_name="[gpu-host-05]:2222"),
             existing=KnownHostsMatch(lines=[]),
             offers=[offered_key],
         )
 
         body = client.post(HOST_KEY_ENDPOINT, json=_payload()).get_json()
 
-        assert body["removalCommand"] == "ssh-keygen -R '[aus-wh-05]:2222'"
-        assert body["terminalCommand"] == "ssh -p 2222 aus-wh-05"
+        assert body["removalCommand"] == "ssh-keygen -R '[gpu-host-05]:2222'"
+        assert body["terminalCommand"] == "ssh -p 2222 gpu-host-05"
 
 
 class TestTheTargetIsSanitisedBeforeReachingArgv:
