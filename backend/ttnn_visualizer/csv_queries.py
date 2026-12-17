@@ -34,6 +34,7 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
@@ -1205,12 +1206,20 @@ class DeviceLogMeta(NamedTuple):
     max_cores: Optional[int] = None
 
 
-# Twice the longest first-line name or value tt-metal writes, a 32-character RUN_ID, so a
-# field it adds still reads while a crafted one cannot fill an answer. #2256
+# Twice the longest first-line value tt-metal writes, a 32-character RUN_ID, so a
+# longer one of a known field is left out rather than filling an answer. #2256
 MAX_CAPTURE_FIELD_CHARS = 64
-# Four times the fields tt-metal writes, for the same reason. The patterns below read
-# past it, so a clock or ARCH after the cap reaches only the tools that use them. #2292
-MAX_CAPTURE_FIELDS = 16
+# The fields a device log's first line is known to open with, and the shape of each
+# one's value: tt-metal's `writeCSVHeader` writes the first three, and some 2026
+# captures a RUN_ID. Anything else on the line is not returned: the line is the
+# capture's text, and any `key: value` it held once reached an agent as server-named
+# fields, whatever file the log turned out to be.
+CAPTURE_FIELD_VALUES: Dict[str, Pattern[str]] = {
+    "ARCH": re.compile(r"[A-Za-z0-9_]+"),
+    "CHIP_FREQ[MHz]": re.compile(r"[0-9]+(?:\.[0-9]+)?"),
+    "Max Compute Cores": re.compile(r"[0-9]+"),
+    "RUN_ID": re.compile(r"[A-Za-z0-9_-]+"),
+}
 # Searched for anywhere on the line, so a missing comma or a leading BOM still reads. A
 # number of ten digits or more is no count, rather than an int too long to parse.
 _META_FREQUENCY = re.compile(r"CHIP_FREQ\[MHz\]:\s*(\d{1,9})(?!\d)")
@@ -1429,9 +1438,10 @@ class DeviceLogProfilerQueries:
     def read_capture_metadata(cls, instance: Instance) -> Dict[str, str]:
         """The `ARCH: …, CHIP_FREQ[MHz]: …` line every device log opens with.
 
-        A field whose name or value is over `MAX_CAPTURE_FIELD_CHARS` characters, and
-        any after the first `MAX_CAPTURE_FIELDS` names, is left out, so a key the line
-        holds can be missing here.
+        Only the fields of `CAPTURE_FIELD_VALUES`, each where its value has that
+        field's shape and at most `MAX_CAPTURE_FIELD_CHARS` characters, so a key the
+        line holds can be missing here. A field the line repeats keeps the first value
+        that reads, as `parse_device_meta` does.
 
         `__enter__` skips the line (`offset=1`) because pandas would read it as a
         header, so the only way to the clock is to read the line directly — and
@@ -1447,19 +1457,30 @@ class DeviceLogProfilerQueries:
         path = Path(instance.performance_path, cls.DEVICE_LOG_FILE)
         try:
             with open(path, "rb") as handle:
-                first_line = handle.readline(_META_LINE_LIMIT).decode("utf-8")
+                raw = handle.readline(_META_LINE_LIMIT)
+                first_line = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return {}
 
+        fields = first_line.split(",")
+        if len(raw) == _META_LINE_LIMIT and not raw.endswith(b"\n"):
+            # The read stopped inside the line, so its last field may be cut short:
+            # a clock cut from 1000 to 10 still has a clock's shape.
+            fields = fields[:-1]
         metadata: Dict[str, str] = {}
-        for field in first_line.split(","):
+        for field in fields:
             key, separator, value = field.partition(":")
             key, value = key.strip(), value.strip()
-            if not separator or max(len(key), len(value)) > MAX_CAPTURE_FIELD_CHARS:
+            shape = CAPTURE_FIELD_VALUES.get(key)
+            if (
+                not separator
+                or shape is None
+                or key in metadata
+                or len(value) > MAX_CAPTURE_FIELD_CHARS
+                or shape.fullmatch(value) is None
+            ):
                 continue
             metadata[key] = value
-            if len(metadata) == MAX_CAPTURE_FIELDS:
-                break
         return metadata
 
     def _zone_phase(self, purpose: str) -> Tuple[Optional[str], str, str]:
