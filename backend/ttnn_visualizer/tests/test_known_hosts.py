@@ -209,6 +209,21 @@ class TestResolvingTheTarget:
         assert resolved.entry_name == SCAN_ENTRY
         assert resolved.alias is None
 
+    def test_an_identity_file_still_searches_every_default_known_hosts_file(
+        self, monkeypatch, isolated_known_hosts
+    ):
+        """`-F os.devnull` drops the config, not OpenSSH's default files, global ones included."""
+        resolved = resolve_ssh_target(_target(identityFile="/home/u/.ssh/id_ed25519"))
+
+        assert resolved.known_hosts_files == (
+            isolated_known_hosts,
+            Path.home() / ".ssh" / "known_hosts2",
+            Path("/etc/ssh/ssh_known_hosts"),
+            Path("/etc/ssh/ssh_known_hosts2"),
+        )
+        # Only ever the user's own file: the global ones are the administrator's.
+        assert resolved.write_target == isolated_known_hosts
+
     def test_the_port_flag_is_passed_only_for_a_non_default_port(self, monkeypatch):
         """Mirrors `SSHClient._build_base_ssh_cmd`: `-p` only when the port isn't 22.
 
@@ -534,6 +549,56 @@ class TestTheOfferEndpoint:
         assert body["issue"] == HostKeyIssue.CHANGED.value
         assert body["offers"] == []
         assert body["knownHostsEntry"] == "/home/u/.ssh/known_hosts:3"
+
+    @pytest.mark.parametrize("endpoint_suffix", ["", "/trust"], ids=["offer", "trust"])
+    def test_a_key_pinned_only_in_a_global_file_is_changed_with_an_identity_file(
+        self, app, client, monkeypatch, tmp_path, isolated_known_hosts, endpoint_suffix
+    ):
+        """With an identity file only the user's file was searched, so a host the
+        administrator pinned globally looked new and its changed key was offered."""
+        global_file = tmp_path / "etc" / "ssh_known_hosts"
+        monkeypatch.setattr(
+            "ttnn_visualizer.known_hosts._OTHER_DEFAULT_KNOWN_HOSTS_PATHS",
+            (global_file,),
+        )
+        calls = _open_local_gate(app, monkeypatch)
+        searched = []
+
+        def run(argv, **kwargs):
+            if argv[0] == "ssh-keygen":
+                searched.append(Path(argv[argv.index("-f") + 1]))
+                if searched[-1] == global_file:
+                    return _completed(
+                        stdout=(
+                            f"# Host {SCAN_ENTRY} found: line 3\n"
+                            f"{SCAN_ENTRY} ssh-ed25519 {ECDSA_BLOB}\n"
+                        )
+                    )
+                return _completed(returncode=1)
+            if argv[0] == "ssh-keyscan":
+                return _completed(stdout=f"{_offer_line()}\n")
+            raise AssertionError(f"unexpected command: {argv}")
+
+        _patch_run(monkeypatch, run)
+        target = _payload(identityFile="/home/u/.ssh/id_ed25519")
+
+        if endpoint_suffix:
+            response = client.post(
+                HOST_KEY_ENDPOINT + endpoint_suffix,
+                json={"target": target, "fingerprints": [ED25519_FINGERPRINT]},
+            )
+        else:
+            response = client.post(HOST_KEY_ENDPOINT, json=target)
+
+        assert searched == [isolated_known_hosts, global_file]
+        assert calls["appended"] == []
+        if endpoint_suffix:
+            assert response.status_code != HTTPStatus.OK
+        else:
+            body = response.get_json()
+            assert body["issue"] == HostKeyIssue.CHANGED.value
+            assert body["offers"] == []
+            assert body["knownHostsEntry"] == f"{global_file}:3"
 
     def test_an_already_trusted_key_reports_no_issue(
         self, app, client, monkeypatch, resolved_target, offered_key

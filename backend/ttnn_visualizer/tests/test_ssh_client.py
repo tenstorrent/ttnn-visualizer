@@ -11,6 +11,8 @@ its ProxyJump, IdentityFile and friends; a set identity file must isolate the ru
 import os
 import shlex
 import subprocess
+import sys
+import time
 from http import HTTPStatus
 from unittest.mock import patch
 
@@ -112,6 +114,64 @@ def test_the_base_command_passes_a_non_default_port():
 def test_connection_rejects_an_option_like_ssh_target(overrides):
     with pytest.raises(ValidationError, match="must not start with '-'"):
         _connection(**overrides)
+
+
+# The host also names a `known_hosts` entry, where whitespace and commas separate names
+# and a newline starts another entry, and it is handed to `ssh-keyscan` as written.
+@pytest.mark.parametrize(
+    "host",
+    [
+        "host other-host",
+        "host,other-host",
+        "host\nother-host ssh-ed25519 AAAA",
+        "host\tother",
+        "host\x00",
+        "user@host",
+        "host;id",
+        "$(id)",
+        "h\u00f6st",
+        "[::1]",
+        "a" * 254,
+    ],
+    ids=[
+        "space",
+        "comma",
+        "newline",
+        "tab",
+        "nul",
+        "second-username",
+        "semicolon",
+        "substitution",
+        "non-ascii",
+        "bracketed",
+        "too-long",
+    ],
+)
+def test_connection_rejects_a_host_that_is_not_shaped_like_one(host):
+    with pytest.raises(ValidationError):
+        _connection(host=host)
+    with pytest.raises(ValidationError):
+        _mlir_connection(host=host)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "work-gpu",
+        "my_box",
+        "host.example.com",
+        # A rooted name is still a name.
+        "host.example.com.",
+        "10.0.0.5",
+        "::1",
+        "2001:db8::1",
+        "fe80::1%eth0",
+        "a" * 253,
+    ],
+)
+def test_connection_accepts_hostnames_aliases_and_ip_literals(host):
+    assert _connection(host=host).host == host
+    assert _mlir_connection(host=host).host == host
 
 
 # Pydantic's lax mode coerces bytes and bytearray to str *after* our "before" validators
@@ -323,6 +383,10 @@ class TestHostKeyFailuresAreTheConnectionsVerdict:
             raise subprocess.CalledProcessError(255, argv, output="", stderr=stderr)
 
         patch("subprocess.run", side_effect=run).start()
+        patch(
+            "ttnn_visualizer.ssh_client.run_bounded",
+            side_effect=lambda argv, **kwargs: run(argv),
+        ).start()
         return client
 
     def test_an_unknown_host_key_carries_a_422_and_its_own_advice(self):
@@ -388,7 +452,7 @@ def test_execute_command_tells_a_non_zero_remote_exit_apart_as_a_command_failure
     client = SSHClient(_connection())
     error = subprocess.CalledProcessError(1, ["ssh"], output="", stderr="")
 
-    with patch("subprocess.run", side_effect=error):
+    with patch("ttnn_visualizer.ssh_client.run_bounded", side_effect=error):
         with pytest.raises(RemoteCommandFailedError):
             client.execute_command(RemoteCommand.of("test", "-f", "/src/a.py"))
 
@@ -407,7 +471,7 @@ def test_execute_command_keeps_a_failed_connection_apart_from_a_command_failure(
 ):
     client = SSHClient(_connection())
 
-    with patch("subprocess.run", side_effect=error):
+    with patch("ttnn_visualizer.ssh_client.run_bounded", side_effect=error):
         with pytest.raises(SSHException) as excinfo:
             client.execute_command(RemoteCommand.of("test", "-f", "/src/a.py"))
 
@@ -481,3 +545,59 @@ def test_read_file_lets_a_connection_failure_through(error):
             client.read_file("/src/a.py")
 
     assert excinfo.value is error
+
+
+class TestRemoteCommandOutputIsBounded:
+    """The remote host decides how much a command writes; the app decides how much it keeps."""
+
+    @staticmethod
+    def _local_command(monkeypatch, script: str) -> SSHClient:
+        """A client whose "ssh" is this interpreter running *script*, never a host."""
+        client = SSHClient(_connection())
+        monkeypatch.setattr(client, "_base_ssh_cmd", [sys.executable, "-c", script])
+        return client
+
+    def test_output_within_the_limit_is_returned_whole(self, monkeypatch):
+        client = self._local_command(
+            monkeypatch, "import sys; sys.stdout.write('x' * 1000)"
+        )
+        monkeypatch.setattr(
+            "ttnn_visualizer.ssh_client.MAX_REMOTE_COMMAND_OUTPUT_BYTES", 1000
+        )
+
+        assert client.execute_command(RemoteCommand.of("true")) == "x" * 1000
+
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_a_command_writing_without_end_is_stopped_at_the_limit(
+        self, monkeypatch, stream
+    ):
+        client = self._local_command(
+            monkeypatch,
+            f"import sys\nwhile True: sys.{stream}.write('x' * 65536)",
+        )
+        monkeypatch.setattr(
+            "ttnn_visualizer.ssh_client.MAX_REMOTE_COMMAND_OUTPUT_BYTES", 1024 * 1024
+        )
+
+        started = time.monotonic()
+        with pytest.raises(SSHException, match="more than 1 MiB of output") as excinfo:
+            client.execute_command(RemoteCommand.of("true"), timeout=30)
+
+        # Stopped by the limit, well before the timeout would have.
+        assert time.monotonic() - started < 15
+        assert not isinstance(excinfo.value, RemoteCommandFailedError)
+
+    def test_a_non_zero_exit_still_carries_its_stderr(self, monkeypatch):
+        client = self._local_command(
+            monkeypatch,
+            "import sys; sys.stderr.write('cat: /x: No such file or directory'); sys.exit(1)",
+        )
+
+        with pytest.raises(RemoteCommandFailedError, match="No such file"):
+            client.execute_command(RemoteCommand.of("true"))
+
+    def test_a_silent_command_still_times_out(self, monkeypatch):
+        client = self._local_command(monkeypatch, "import time; time.sleep(30)")
+
+        with pytest.raises(SSHException, match="timed out"):
+            client.execute_command(RemoteCommand.of("true"), timeout=1)

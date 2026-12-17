@@ -3787,6 +3787,16 @@ def update_current_instance(instance: Instance):
         )
 
 
+def _is_network_share_path(path: str) -> bool:
+    """Whether *path* names a share by host (`\\\\host\\share`, `//host/share`).
+
+    Looking at one makes Windows sign in to whichever host it names, and the path here
+    is a link's choice, not the reader's: checked on the text, before anything resolves
+    or stats it. A share mounted at a drive letter or a directory is an ordinary path.
+    """
+    return len(path) >= 2 and path[0] in "\\/" and path[1] in "\\/"
+
+
 @api.route("/instance/local-paths", methods=["POST"])
 @local_only
 def open_local_report_paths():
@@ -3817,6 +3827,8 @@ def open_local_report_paths():
             continue
         if not isinstance(path, str) or not Path(path).is_absolute():
             return response_bad_request(f"{key} must be an absolute path.")
+        if _is_network_share_path(path):
+            return response_bad_request(f"{key} must not be a network share.")
         try:
             directory = Path(path).resolve()
             is_report = is_valid(directory)

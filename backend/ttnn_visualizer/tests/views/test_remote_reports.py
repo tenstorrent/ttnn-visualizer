@@ -1788,7 +1788,13 @@ class TestConnectionTestReportStatuses:
                 255, argv, output="", stderr="Host key verification failed.\r\n"
             )
 
-        with patch("subprocess.run", side_effect=run):
+        with (
+            patch("subprocess.run", side_effect=run),
+            patch(
+                "ttnn_visualizer.ssh_client.run_bounded",
+                side_effect=lambda argv, **kwargs: run(argv),
+            ),
+        ):
             response = client.post(
                 "/api/remote/test", json=_remote_connection_payload()
             )
@@ -1820,7 +1826,13 @@ class TestConnectionTestReportStatuses:
                 255, argv, output="", stderr=CHANGED_HOST_STDERR
             )
 
-        with patch("subprocess.run", side_effect=run):
+        with (
+            patch("subprocess.run", side_effect=run),
+            patch(
+                "ttnn_visualizer.ssh_client.run_bounded",
+                side_effect=lambda argv, **kwargs: run(argv),
+            ),
+        ):
             response = client.post(
                 "/api/remote/test", json=_remote_connection_payload()
             )
