@@ -426,11 +426,30 @@ def _upload_prefix():
     """The hosted upload folder prefix; empty locally.
 
     The second orders uploads; the random part keeps two same-name uploads in the same
-    second, from different sessions, out of one shared folder.
+    second, from different sessions, out of one shared folder. `hosted_upload_time`
+    reads it back, so the two change together.
     """
     if not current_app.config["SERVER_MODE"]:
         return ""
     return f"{int(time.time())}_{secrets.token_hex(4)}_"
+
+
+# A name `_upload_prefix` began: the second it was saved, eight hex digits, then the
+# name the client chose. Only the prefix is the server's, so nothing after it is read.
+# Ten digits, as every second from 2001 to 2286 has, so a folder an operator named
+# `2024_deadbeef_run` is not taken for an upload from 1970.
+_HOSTED_UPLOAD_NAME = re.compile(r"(?P<saved>[0-9]{10})_[0-9a-f]{8}_.+", re.DOTALL)
+
+
+def hosted_upload_time(name):
+    """The second the hosted upload *name* was saved, or None for any other name.
+
+    How hosted retention tells an upload from everything else in an upload folder, a
+    demo report among them, and how old it is. A folder's times on disk are not used:
+    they move when anything is written in it.
+    """
+    found = _HOSTED_UPLOAD_NAME.fullmatch(name)
+    return int(found["saved"]) if found else None
 
 
 def _refuse_an_over_long_name(relative_path):

@@ -399,6 +399,40 @@ def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:
         return None
 
 
+# How long a SERVER_MODE upload is kept, counted from when it was saved. A week: long
+# enough to come back to a report over a working week and its weekend, short enough
+# that a volume someone filled on purpose has room again within days. Never less than
+# an hour: an upload's folder is named when its save starts, once its body has arrived,
+# and a save takes far less, so none is swept while it is still being written.
+_DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS = 7 * 24
+_MIN_HOSTED_UPLOAD_RETENTION_HOURS = 1
+
+
+def _require_hosted_upload_retention_hours(env_value: str) -> int:
+    """Strict half, for the override loop: a whole number of hours, at least one, else
+    ``ValueError``, which the loop reports before keeping the declared retention."""
+    hours = int(env_value, 10)
+    if hours < _MIN_HOSTED_UPLOAD_RETENTION_HOURS:
+        raise ValueError(
+            f"retention of {hours} hours is below the shortest allowed, "
+            f"{_MIN_HOSTED_UPLOAD_RETENTION_HOURS}"
+        )
+
+    return hours
+
+
+def _parse_hosted_upload_retention_hours(env_value: Optional[str]) -> int:
+    """Lenient half, for the class body: anything unusable is the default, which still
+    removes uploads, so a typo can't keep them for good or remove them at once."""
+    if env_value is None or not env_value.strip():
+        return _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS
+
+    try:
+        return _require_hosted_upload_retention_hours(env_value)
+    except ValueError:
+        return _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS
+
+
 # Settings whose class body parses more richly than their type. Keyed by name because
 # the rule belongs to the setting: dispatching on ``int`` alone would drop the SSH port
 # range check, and ``MAX_CONTENT_LENGTH`` is an ``int`` whose empty value is not one.
@@ -409,6 +443,7 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
     "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
     "MIN_HOSTED_FREE_BYTES": _require_min_hosted_free_bytes,
+    "HOSTED_UPLOAD_RETENTION_HOURS": _require_hosted_upload_retention_hours,
 }
 
 # Booleans an unreadable value must stop the app over rather than warn about. Registered
@@ -662,6 +697,11 @@ class DefaultConfig(object):
     # volume's size (`get_min_hosted_free_bytes`).
     MIN_HOSTED_FREE_BYTES = _parse_min_hosted_free_bytes(
         os.getenv("MIN_HOSTED_FREE_BYTES")
+    )
+    # Hours a SERVER_MODE upload is kept before the retention sweep removes it
+    # (`hosted_retention.py`); local installs keep theirs until the user deletes them.
+    HOSTED_UPLOAD_RETENTION_HOURS = _parse_hosted_upload_retention_hours(
+        os.getenv("HOSTED_UPLOAD_RETENTION_HOURS")
     )
 
     # Path Settings

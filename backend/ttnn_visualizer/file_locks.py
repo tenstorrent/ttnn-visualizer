@@ -33,6 +33,18 @@ def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> boo
             time.sleep(poll_seconds)
 
 
+def try_flock(descriptor: int) -> bool:
+    """Take an exclusive `flock` on `descriptor` if nothing else holds it, without
+    waiting. Always True without `fcntl`, where there is no other worker to hold it."""
+    if fcntl is None:
+        return True
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
 def replace_file(path: Path, contents: bytes) -> None:
     """Write `contents` to `path` whole, through a temporary file beside it and a rename,
     so a reader, or a writer killed midway, never finds half of it.

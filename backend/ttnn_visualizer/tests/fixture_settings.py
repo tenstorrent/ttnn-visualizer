@@ -42,6 +42,7 @@ PINNED_ENV_SETTINGS = frozenset(
     {
         "BASE_PATH",
         "DEBUG",
+        "HOSTED_UPLOAD_RETENTION_HOURS",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
@@ -120,6 +121,10 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         # directory is on: a machine short of disk would refuse every hosted upload in the
         # suite. The floor's own tests set it and fake the volume.
         "MIN_HOSTED_FREE_BYTES": 1,
+        # Not the shipped default: tests name hosted uploads by fixed, long-past times,
+        # and the first hosted request of a run would sweep them. Over a century, so
+        # the sweep runs and finds nothing; retention's own tests set it.
+        "HOSTED_UPLOAD_RETENTION_HOURS": 1_000_000,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
         "SSH_DEFAULT_PERFORMANCE_PATH": "",

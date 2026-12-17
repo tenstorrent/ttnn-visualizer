@@ -58,6 +58,7 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     NPEManifestTooLarge,
+    PerformanceReportFilesNotFound,
     PerformanceReportNotLoadedException,
     PerformanceSourceChanged,
     PerfReportExit,
@@ -1301,7 +1302,10 @@ class DeviceLogProfilerQueries:
             strip_columns=True,
         )
 
-        self.runner.__enter__()
+        try:
+            self.runner.__enter__()
+        except FileNotFoundError as error:
+            raise _device_log_not_found(self.runner.file_path) from error
 
         self._require_columns(self.runner.df)
 
@@ -1959,8 +1963,19 @@ class DeviceLogProfilerQueries:
         file_path = Path(
             instance.performance_path, DeviceLogProfilerQueries.DEVICE_LOG_FILE
         )
-        with open(file_path, "r") as f:
-            return f.read()
+        try:
+            with open(file_path, "r") as f:
+                return f.read()
+        except FileNotFoundError as error:
+            raise _device_log_not_found(file_path) from error
+
+
+def _device_log_not_found(
+    file_path: Union[str, Path],
+) -> PerformanceReportFilesNotFound:
+    # The path stays in the log: hosted error bodies reach untrusted callers.
+    logger.warning("Device log not found: %s", file_path)
+    return PerformanceReportFilesNotFound()
 
 
 class OpsPerformanceQueries:
@@ -1993,9 +2008,9 @@ class OpsPerformanceQueries:
 
         latest_file = newest_ops_perf_file(performance_path)
         if latest_file is None:
-            raise FileNotFoundError(
-                f"No performance results file found at {performance_path}"
-            )
+            # The path stays in the log: hosted error bodies reach untrusted callers.
+            logger.warning("No performance results file found at %s", performance_path)
+            raise PerformanceReportFilesNotFound()
         return str(latest_file)
 
     @staticmethod

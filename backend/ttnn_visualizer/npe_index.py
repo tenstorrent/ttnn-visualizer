@@ -39,6 +39,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     NoReturn,
     Optional,
@@ -162,6 +163,11 @@ CACHED_INDEX_DIRECTORY_NAME = "npe-indexes"
 # Hex digits of the resolved trace path's SHA-256 that name its cached index: 64 bits,
 # so two traces sharing one is negligible.
 _CACHED_INDEX_NAME_LENGTH = 16
+
+
+def cached_index_directory(config: Mapping[str, Any]) -> Path:
+    """Where an app with `config` keeps the indexes of performance reports' traces."""
+    return Path(config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
 
 
 def get_cached_index_path(npe_path: Path, cache_directory: Path) -> Path:

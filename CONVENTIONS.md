@@ -446,6 +446,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
 | `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
+| `performance_path` set but its device log or `ops_perf_results` CSV missing on disk | **404** | `Performance report not found.` (`PerformanceReportFilesNotFound`); the path goes to the server log only. A hosted upload past its retention is the usual cause ([Hosted uploads are removed](#hosted-uploads-are-removed)) |
 | `db.sqlite` can only be read by writing to it first: a `db.sqlite-journal` sits beside it, or it is in WAL mode with no `-wal` or `-shm` in a folder the server cannot write to | **409** | `The memory report's database cannot be read as it is: …` (`ReportDatabaseNeedsRecovery`). Not 422, which the frontend reads from `/api/report-metadata` as a legacy report that still opens. See [A report's database is opened read-only](#a-reports-database-is-opened-read-only) |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
@@ -1402,6 +1403,28 @@ So:
 - Hosted code that writes derived bytes for an upload, such as an index or a sidecar, reserves them through `hosted_uploads.reserve` before writing. Bytes already written show up in what the volume reports free; bytes about to be written don't.
 
 `tests/test_hosted_upload_space.py` pins each part.
+
+### Hosted uploads are removed
+
+The floor above stops the volume filling; on its own it also means that once anonymous uploads reach it, every later upload is refused until someone clears the volume by hand. So under `SERVER_MODE` a saved upload is deleted in two ways (`hosted_retention.py`), and local installs in neither:
+
+- **When its session's list drops it.** `SESSION_MAX_UPLOADED_REPORTS` keeps a session's newest uploads of each kind; one that falls off (`_record_hosted_upload`, `_trim_session_report_lists`) is deleted at once by `_remove_unreachable_hosted_uploads`, unless an instance still has it open (`any_instance_reads`), which leaves it to the sweep. No other session ever held its name, so the list and the session's instances were the only ways to it. Entries the event log's cookie trim drops are left to the sweep.
+- **When its retention ends.** `_sweep_aged_hosted_uploads` runs before every hosted API request and deletes each upload saved more than `HOSTED_UPLOAD_RETENTION_HOURS` ago (a week by default, never under an hour), whoever uploaded it and whether or not a tab has it open. It runs at most once per `SWEEP_INTERVAL_SECONDS`, in a worker and across them: the time of the last sweep is kept in `<APP_DATA_DIRECTORY>/upload-retention.lock`, which a sweep holds by `flock` while it runs, so a second worker stands aside. Running before the request means an upload is admitted against the room the sweep just gave back.
+
+**Age is the second in the upload's name**, which `_upload_prefix` wrote and `hosted_upload_time` reads back. Not the folder's times on disk: anything written in a folder moves them, and a visitor who could move them could keep an upload for good. Reading a report therefore never extends its life, by design: sessions cost nothing to make, so an upload that activity kept alive could hold the volume at its floor indefinitely.
+
+**What may be deleted** is decided in one place, `removable_upload`, and everything else stays:
+- the name reads as a hosted upload (`<10-digit seconds>_<8 hex>_<name>`) and is not a demo report's; demo reports, the spool and anything an operator put beside them have other names;
+- its upload folder resolves to inside `LOCAL_DATA_DIRECTORY`, and is not that directory itself;
+- it is a real folder (a report) or a real file (an NPE trace, or the index beside one) directly in that folder, never a link. `shutil.rmtree` removes a link inside a report without following it.
+
+**Deleting goes through `report_removal.py`**, which the local delete routes use too, so a performance report's cached reports and trace indexes, and the index beside an uploaded trace, go with it. Don't add another `rmtree` of a report. A removal never raises into the request it ran in: one that fails, or meets another worker's, is left for the next sweep.
+
+**An instance may point at an upload that is gone**, since rows outlive uploads. The read answers 404 from the handlers that already cover an unloaded report: `DatabaseFileNotFoundException` for a memory report, `PerformanceReportFilesNotFound` for a performance report, and the NPE routes' own `FileNotFoundError` handling. A request already reading the upload when it goes keeps the files it has open. `test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500` walks every GET route that takes only an instance; a new route that opens a report's files by another path needs the same answer.
+
+There is no per-session byte quota: a session is a cookie anyone can discard, so a quota on one bounds nothing, and the cap on its list already bounds what one session keeps. Limiting how fast one client can upload belongs to the reverse proxy.
+
+`tests/test_hosted_retention.py` pins each part.
 
 ---
 
