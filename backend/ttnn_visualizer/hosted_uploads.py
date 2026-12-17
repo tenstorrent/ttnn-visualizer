@@ -693,7 +693,7 @@ def _close_spool(file: IO[bytes]) -> None:
         file.close()
     except OSError:
         # Its request is over, so a file that fails to close must not replace its
-        # response. A part whose flush failed fails it again here, once per upload.
+        # response. After a part's flush fails, its buffered bytes fail the close too.
         _log_refusal(
             _RefusalKind.UNCLOSED,
             logging.WARNING,
