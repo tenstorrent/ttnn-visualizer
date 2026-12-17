@@ -121,7 +121,10 @@ class _QueryBudget:
         self.exceeded = False
 
     def out_of_time(self) -> bool:
-        running = 0.0 if self.entered is None else _clock() - self.entered
+        # Read once: the watchdog asks from its own thread, and the reading thread
+        # clears `entered` the moment its call into SQLite returns.
+        entered = self.entered
+        running = 0.0 if entered is None else _clock() - entered
         if self.spent + running > self.limit:
             self.exceeded = True
         return self.exceeded
@@ -293,12 +296,16 @@ def _interrupt_overdue_reads(sleep: Callable[[float], None]) -> None:
             connection = reference()
             if connection is None or connection.budget.entered is None:
                 continue
-            if connection.budget.out_of_time():
-                try:
+            try:
+                if connection.budget.out_of_time():
                     connection.interrupt()
-                except sqlite3.Error:
-                    # Closed since it was found running.
-                    pass
+            except sqlite3.Error:
+                # Closed since it was found running.
+                pass
+            except Exception:
+                # Nothing that goes wrong with one connection may end the thread:
+                # every read after would run without it.
+                logger.exception("The read watchdog could not check a connection")
             del connection
 
 

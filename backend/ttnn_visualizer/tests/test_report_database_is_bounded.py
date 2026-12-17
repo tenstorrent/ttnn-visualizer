@@ -501,6 +501,73 @@ def test_a_count_over_a_shared_subtree_is_stopped(tmp_path, monkeypatch):
     assert elapsed.seconds < _PROMPT_SECONDS
 
 
+def test_a_read_that_returns_while_the_watchdog_asks_is_not_past_its_deadline(
+    monkeypatch,
+):
+    """The watchdog asks from its own thread, and the reading thread clears `entered`
+    as its call into SQLite returns: here, while the watchdog looks at the clock."""
+    budget = read_only_sqlite._QueryBudget()
+    budget.limit = 1.0
+    budget.entered = 0.0
+
+    def _clock_as_the_read_returns() -> float:
+        budget.entered = None
+        return 100.0
+
+    monkeypatch.setattr(read_only_sqlite, "_clock", _clock_as_the_read_returns)
+
+    assert budget.out_of_time() is True
+
+
+def test_the_watchdog_outlives_a_connection_it_cannot_check(monkeypatch):
+    """Whatever goes wrong checking one connection, the next is still checked."""
+    checked = []
+
+    class _Budget:
+        entered = 0.0
+
+        def __init__(self, fails: bool) -> None:
+            self._fails = fails
+
+        def out_of_time(self) -> bool:
+            checked.append(self._fails)
+            if self._fails:
+                raise TypeError("as the race once raised")
+            return True
+
+    class _Connection:
+        def __init__(self, fails: bool) -> None:
+            self.budget = _Budget(fails)
+            self.interrupted = False
+
+        def interrupt(self) -> None:
+            self.interrupted = True
+
+    failing, overdue = _Connection(fails=True), _Connection(fails=False)
+    monkeypatch.setattr(
+        read_only_sqlite,
+        "_watched",
+        {1: lambda: failing, 2: lambda: overdue},
+    )
+
+    class _Stop(Exception):
+        pass
+
+    ticks = []
+
+    def _sleep(_seconds: float) -> None:
+        if len(ticks) == 2:
+            raise _Stop
+        ticks.append(1)
+
+    with pytest.raises(_Stop):
+        read_only_sqlite._interrupt_overdue_reads(_sleep)
+
+    # Both connections, on both ticks: the failure ended neither the pass nor the loop.
+    assert checked == [True, False, True, False]
+    assert overdue.interrupted
+
+
 def test_the_watchdog_is_not_a_greenlet(tmp_path):
     """Under the hosted app's gevent worker a greenlet waits for the read it is there
     to stop. In a process of its own, as patching threads cannot be undone."""
