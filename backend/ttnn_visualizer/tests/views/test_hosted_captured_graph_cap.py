@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Tuple
 import pytest
 from ttnn_visualizer import queries, views
 from ttnn_visualizer.agent import bounds
+from ttnn_visualizer.exceptions import ReportDatabaseRefused
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.queries import DatabaseQueries, LocalQueryRunner
 from ttnn_visualizer.read_only_sqlite import read_only_connection
@@ -260,13 +261,19 @@ def generated_graph_report(make_report, app):
 
 
 @_EACH_ROUTE
-def test_a_generated_graph_column_is_never_evaluated(
-    app, client, generated_graph_report, monkeypatch, route
+@pytest.mark.parametrize("server_mode", [False, True], ids=["local", "hosted"])
+def test_a_generated_graph_column_is_refused_unevaluated(
+    app, client, generated_graph_report, monkeypatch, route, server_mode
 ):
-    app.config["SERVER_MODE"] = True
+    """Refused before any read, so its expression, which would fail, never runs; and
+    in every mode, as any generated column is (`read_only_connection`)."""
+    app.config["SERVER_MODE"] = server_mode
     _cap(monkeypatch, 1, 1)
 
-    assert _get(client, route, generated_graph_report).status_code == HTTPStatus.OK
+    response = _get(client, route, generated_graph_report)
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.get_json()["error"] == ReportDatabaseRefused.DEFAULT_MESSAGE
 
 
 @_EACH_ROUTE
@@ -583,7 +590,8 @@ def test_a_hosted_upload_is_opened_read_only(app, client, monkeypatch, report_by
 
     assert response.status_code == HTTPStatus.OK
     saved = Path(_stored_instance(app, "mine").profiler_path)
-    assert opened == [(saved, {"immutable": True})]
+    # Once to check its pages, once to measure its graphs.
+    assert opened == [(saved, {"immutable": True, "check_same_thread": False})]
 
 
 def _wal_database(tmp_path) -> Path:
@@ -865,9 +873,12 @@ def test_the_measure_counts_the_rows_not_an_index(
     assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
 
 
-def test_the_upload_measure_counts_the_rows_not_an_index(
+def test_an_upload_whose_index_shares_another_indexs_pages_is_refused_unmeasured(
     app, client, monkeypatch, tmp_path
 ):
+    """Two indexes on one page is damage SQLite never writes, so an upload of it is
+    refused whole before it is measured. A report already on disk is measured by its
+    rows (`test_the_measure_counts_the_rows_not_an_index`)."""
     app.config["SERVER_MODE"] = True
     path = tmp_path / "indexed.sqlite"
     connection = sqlite3.connect(path)
@@ -875,10 +886,13 @@ def test_the_upload_measure_counts_the_rows_not_an_index(
     connection.close()
     _index_graphs_apart_from_their_rows(str(path))
     _cap(monkeypatch, _TOTAL - 1)
+    _refuse(monkeypatch, "query_largest_rank_graph_extent")
 
     response = _upload(client, "mine", path.read_bytes())
 
-    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json()["error"] == ReportDatabaseRefused.DAMAGED_MESSAGE
+    _assert_discarded(app, client, "mine")
 
 
 def test_the_largest_rank_is_measured_without_sorting_graphs(measured, monkeypatch):
