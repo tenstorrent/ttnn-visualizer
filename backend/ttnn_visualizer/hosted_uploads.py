@@ -121,6 +121,7 @@ class _RefusalKind(enum.Enum):
     UNCHECKED = enum.auto()
     UNMEASURABLE = enum.auto()
     UNREADABLE = enum.auto()
+    SPOOL_UNMADE = enum.auto()
     UNSPOOLED = enum.auto()
 
 
@@ -552,17 +553,16 @@ def _spool_file(directory: Path) -> IO[bytes]:
 
 
 @contextlib.contextmanager
-def _spool_failure_refuses() -> Iterator[None]:
-    """End the upload with the 507 when one of its parts can't be spooled."""
+def _spool_failure_refuses(
+    kind: _RefusalKind = _RefusalKind.UNSPOOLED,
+    message: str = "Refusing a hosted upload: a part can't be spooled",
+) -> Iterator[None]:
+    """End the upload with the 507 when its spool, or one of its parts, can't be
+    written, logging `message` as `kind`."""
     try:
         yield
     except OSError as error:
-        _log_refusal(
-            _RefusalKind.UNSPOOLED,
-            logging.WARNING,
-            "Refusing a hosted upload: a part can't be spooled",
-            exc_info=True,
-        )
+        _log_refusal(kind, logging.WARNING, message, exc_info=True)
         raise UploadStorageFull() from error
 
 
@@ -761,16 +761,11 @@ def _reserve_for_this_upload() -> Optional[Any]:
     assert parts_limit is not None
 
     spool = upload_spool_directory(config)
-    try:
+    with _spool_failure_refuses(
+        _RefusalKind.SPOOL_UNMADE,
+        "Refusing a hosted upload: its spool can't be created",
+    ):
         spool.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        _log_refusal(
-            _RefusalKind.UNSPOOLED,
-            logging.WARNING,
-            "Refusing a hosted upload: its spool can't be created",
-            exc_info=True,
-        )
-        return upload_storage_full_response()
     _sweep_spool(spool)
 
     lease = _UploadLease(

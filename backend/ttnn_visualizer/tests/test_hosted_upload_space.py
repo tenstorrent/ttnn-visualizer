@@ -1758,6 +1758,24 @@ def test_refusals_made_when_unsure_are_logged_at_most_once_a_minute(
         assert len(logged) == 1, (message, caplog.text)
 
 
+def test_a_spool_that_cannot_be_made_does_not_silence_a_part_that_cannot_spool(
+    hosted_app, volume, monkeypatch, caplog
+):
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        _spool_in_the_way(hosted_app, volume, monkeypatch)
+        assert _refused(_post(client, "profiler", body))
+        upload_spool_directory(hosted_app.config).unlink()
+        _parts_that_cannot_spool(hosted_app, volume, monkeypatch)
+        assert _refused(_post(client, "profiler", body))
+
+    for message in ("its spool can't be created", "a part can't be spooled"):
+        logged = [r for r in caplog.records if message in r.getMessage()]
+        assert len(logged) == 1, (message, caplog.text)
+
+
 def test_a_local_upload_reserves_nothing_and_spools_as_werkzeug_does(
     app, volume, monkeypatch
 ):
