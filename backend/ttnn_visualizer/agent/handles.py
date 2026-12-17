@@ -13,6 +13,7 @@ answer; that is the capture, not the app's session.) #1995
 """
 
 import csv
+import os
 import re
 import sqlite3
 from collections import OrderedDict
@@ -48,7 +49,16 @@ from ttnn_visualizer.csv_rows import (
 )
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.perf_report_cache import tt_perf_report_version
-from ttnn_visualizer.read_only_sqlite import read_only_connection
+from ttnn_visualizer.read_only_sqlite import (
+    SQLITE_SIDE_FILE_SUFFIXES,
+    read_only_connection,
+)
+from ttnn_visualizer.report_files import (
+    ReportFolderRefused,
+    refusal,
+    uncontained_entries,
+    uncontained_named,
+)
 from ttnn_visualizer.utils import pick_cluster_descriptor_path
 
 # The SQLite database a memory report carries. Named here rather than imported
@@ -180,6 +190,51 @@ class ReportRegistry:
         ) = OrderedDict()
         self._next_id = 1
 
+    def require_contained(self, label: str, directory: Optional[str]) -> None:
+        """Refuse the report folder an argument `label` named while it holds a link
+        out of itself or anything but regular files and folders: see `report_files`.
+
+        Asked before every read of a handle, so a folder changed after `load_report`
+        is refused too. Listed afresh each time, which costs one listing and no call
+        per regular file: a kept answer would have to know the folder had not changed,
+        and its timestamps do not say so within one tick of the clock. A folder that is
+        gone passes: the read that follows says so its own way. One that is there
+        and cannot be listed is refused, since its files can still be opened by name
+        and nothing has checked them.
+        """
+        if directory is None:
+            return
+        _require_where_it_was(label, directory)
+        try:
+            found = uncontained_entries(Path(directory))
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError as error:
+            raise ReportFolderRefused(
+                f"{label} cannot be listed ({type(error).__name__}), so what it "
+                "holds cannot be checked. Only a report folder that can be listed "
+                "is read"
+            ) from error
+        if found:
+            raise ReportFolderRefused(refusal(label, found))
+
+    @staticmethod
+    def require_trace_contained(label: str, npe_path: Optional[str]) -> None:
+        """Refuse a tt-npe trace that is, or has beside it as its index or one of
+        that index's SQLite side files, a link or anything but a regular file. By name, since a trace is named on its own: its folder is not a
+        report's, and may hold what it likes."""
+        if npe_path is None:
+            return
+        trace = Path(npe_path)
+        _require_where_it_was(label, str(trace.parent))
+        index = npe_index.get_index_path(trace.name).name
+        names = [trace.name, index, *(f"{index}{s}" for s in SQLITE_SIDE_FILE_SUFFIXES)]
+        # A trace that is a folder is refused where it is read, by name: as "not a
+        # file" at load, and as "no longer a readable file" after it.
+        entries = uncontained_named(trace.parent, names, (trace.name,))
+        if entries:
+            raise ReportFolderRefused(refusal(label, entries))
+
     def add(
         self,
         profiler_path: Optional[str],
@@ -198,12 +253,20 @@ class ReportRegistry:
 
     def get(self, handle: str) -> Instance:
         try:
-            return self._instances[handle]
+            instance = self._instances[handle]
         except KeyError:
             known = ", ".join(sorted(self._instances)) or "none"
             raise UnknownHandleError(
                 f"unknown handle {handle!r}; loaded handles: {known}"
             ) from None
+        self.require_contained(f"{handle}'s memory report", instance.profiler_path)
+        self.require_contained(
+            f"{handle}'s performance report", instance.performance_path
+        )
+        self.require_trace_contained(
+            f"the folder of {handle}'s tt-npe trace", instance.npe_path
+        )
+        return instance
 
     def cached_report(
         self,
@@ -337,10 +400,35 @@ def read_once(
     return outcome
 
 
+def _require_where_it_was(label: str, directory: str) -> None:
+    """Refuse a folder that no longer resolves to itself: a handle holds each folder
+    resolved, so one of its own or any above it since swapped for a link would send
+    every later read somewhere the check at load never looked. A caller may still
+    name a folder through a link when it loads one."""
+    try:
+        resolved = os.path.realpath(directory, strict=True)
+    except OSError:
+        # Gone: the read that follows says so its own way.
+        return
+    if resolved != directory:
+        raise ReportFolderRefused(
+            f"{label} no longer resolves to the folder it was loaded from, so it "
+            "is not read: a folder on its path has been replaced by a link. Call "
+            "load_report again once it is put back"
+        )
+
+
 def _resolved(label: str, path: Optional[str], directory: bool) -> Optional[str]:
     if path is None:
         return None
-    resolved = Path(path).expanduser().resolve()
+    named = Path(path).expanduser()
+    if not directory:
+        # A trace is named on its own, so the rule is asked of it where it was named:
+        # resolved, a link out of its folder is a file in another.
+        ReportRegistry.require_trace_contained(
+            f"{label}'s folder", str(named.parent.resolve() / named.name)
+        )
+    resolved = named.resolve()
     if not (resolved.is_dir() if directory else resolved.is_file()):
         kind = "directory" if directory else "file"
         raise ValueError(f"{label} is not a {kind}: {resolved}")
@@ -875,6 +963,10 @@ def load_report(
     profiler = _resolved(memory_label, memory_path, directory=True)
     performance = _resolved("performance_path", performance_path, directory=True)
     npe = _resolved("npe_path", npe_path, directory=False)
+    # Before a handle exists, so a refused folder leaves none behind to call.
+    registry.require_contained(memory_label, profiler)
+    registry.require_contained("performance_path", performance)
+    registry.require_trace_contained("npe_path's folder", npe)
     handle = registry.add(profiler, performance, npe)
     instance = registry.get(handle)
 

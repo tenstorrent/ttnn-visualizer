@@ -48,12 +48,14 @@ from ttnn_visualizer.agent import (
 from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
+    MAX_UNEXPECTED_ERROR_CHARS,
     GraphTooLargeError,
     bounded,
     cut_text,
     ensure_graph_readable,
     page_of,
     parsed_offset,
+    shown_in_text,
 )
 from ttnn_visualizer.agent.captured_graph import UnreadableGraphError, parse_graph
 from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry
@@ -278,7 +280,9 @@ def _redacted(error: Exception) -> str:
     plain replace also ate the start of the `tmpXXXX` names `tempfile` gives its files.
     """
     directory = re.escape(tempfile.gettempdir())
-    return re.sub(rf"(?<![\w.-]){directory}(?![\w.-])", "<tmp>", str(error))
+    masked = re.sub(rf"(?<![\w.-]){directory}(?![\w.-])", "<tmp>", str(error))
+    # A library's message can quote the cell it failed on, at any length.
+    return shown_in_text(masked, MAX_UNEXPECTED_ERROR_CHARS)
 
 
 def _device_operation_names(raw: Optional[str]) -> Dict[NodeOrder, List[str]]:

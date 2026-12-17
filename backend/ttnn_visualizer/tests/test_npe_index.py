@@ -804,7 +804,7 @@ def test_eviction_of_a_missing_folder_does_nothing(tmp_path):
     ],
 )
 def test_each_file_of_an_index_folder_is_named_for_its_index(name, index):
-    assert npe_index._index_name_of(name) == index
+    assert npe_index.index_name_of(name) == index
 
 
 def test_removing_a_deleted_reports_indexes_takes_their_temporary_files(tmp_path):

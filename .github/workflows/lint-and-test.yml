@@ -39,6 +39,18 @@ jobs:
             # Get changed files, filter for .ts, .tsx, .cjs, and .mjs, exclude deleted files, output as space-separated string
             CHANGED_FILES=$(git diff --name-only --diff-filter=d "origin/$BASE_REF" | awk '/\.(ts|tsx|cjs|mjs)$/ { print }' | tr '\n' ' ' | xargs)
             echo "changed=$CHANGED_FILES" >> $GITHUB_OUTPUT
+            # Lint styles runs over the whole tree, so it only needs to know
+            # whether anything its result depends on changed, not which file:
+            # a stylesheet, the Stylelint config, the Prettier config it
+            # applies, or the installed Stylelint packages. A pathspec diff's
+            # exit status answers that without parsing file names, which git
+            # quotes when they contain non-ASCII characters. Any git error
+            # also counts as a change, so the lint runs rather than skips.
+            if ! git diff --quiet "origin/$BASE_REF" -- '*.scss' stylelint.config.mjs .prettierrc package.json pnpm-lock.yaml; then
+              echo "styles_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "styles_changed=false" >> "$GITHUB_OUTPUT"
+            fi
 
       - name: Lint changed TypeScript/JavaScript
         if: ${{ steps.pr_changes.outputs.changed != '' }}
@@ -51,7 +63,7 @@ jobs:
         background: true
 
       - name: Lint styles
-        if: ${{ steps.pr_changes.outputs.changed_scss != '' }}
+        if: ${{ steps.pr_changes.outputs.styles_changed == 'true' }}
         run: pnpm lint:scss
         background: true
 
