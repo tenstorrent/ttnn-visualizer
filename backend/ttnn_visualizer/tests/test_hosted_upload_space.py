@@ -56,15 +56,16 @@ from ttnn_visualizer.hosted_uploads import (
     reserve,
     upload_spool_directory,
 )
+from ttnn_visualizer.tests.fixture_settings import ROOMY_UPLOAD_VOLUME
 from werkzeug.serving import make_server
 
 _FLOOR = 1 << 30
-_VOLUME_BYTES = 1 << 40
-_PLENTY = 1 << 39
-_BLOCK = 4096
+_VOLUME_BYTES = ROOMY_UPLOAD_VOLUME.total_bytes
+_PLENTY = ROOMY_UPLOAD_VOLUME.free_bytes
+_BLOCK = ROOMY_UPLOAD_VOLUME.block_bytes
 _GIB = 1 << 30
 # Inodes enough that only a test about inodes ever runs short of them.
-_INODES = 10**9
+_INODES = ROOMY_UPLOAD_VOLUME.free_inodes
 # A pid no test process has: `_is_running` is made to report it gone, rather than rely
 # on the pid of a process that has ended, which the system may hand out again.
 _GONE_PID = 2**30 + 7
@@ -118,7 +119,7 @@ class _FakeVolume:
 
     def __init__(self, monkeypatch):
         self.measured: list = []
-        self._volume = Volume(_VOLUME_BYTES, _PLENTY, _INODES, _INODES, _BLOCK)
+        self._volume = ROOMY_UPLOAD_VOLUME
         self._later = None
         self._unmeasurable = False
         monkeypatch.setattr(hosted_uploads, "measure_volume", self._measure)

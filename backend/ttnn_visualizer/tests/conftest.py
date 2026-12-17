@@ -25,11 +25,13 @@ from ttnn_visualizer.event_logging import (
     RUN_ID_ENV_VAR,
 )
 from ttnn_visualizer.extensions import db
-from ttnn_visualizer.hosted_uploads import Volume
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.fixture_settings import (
+    ROOMY_UPLOAD_VOLUME,
+    base_test_settings,
+)
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
 from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
@@ -170,14 +172,6 @@ def cp1252_locale(monkeypatch):
     monkeypatch.setattr(Path, "open", path_open_on_cp1252)
 
 
-# Room in bytes and inodes for anything a test uploads, at any floor a test sets.
-_ROOMY_UPLOAD_VOLUME = Volume(
-    total_bytes=1 << 40,
-    free_bytes=1 << 39,
-    total_inodes=10**9,
-    free_inodes=10**9,
-    block_bytes=4096,
-)
 _measure_upload_volume = hosted_uploads.measure_volume
 
 
@@ -186,7 +180,7 @@ def roomy_upload_volume(monkeypatch):
     """Hosted uploads measure a volume with room to spare, not the runner's disk, so a
     machine short of blocks or inodes can't turn a suite's uploads into 507s."""
     monkeypatch.setattr(
-        hosted_uploads, "measure_volume", lambda path: _ROOMY_UPLOAD_VOLUME
+        hosted_uploads, "measure_volume", lambda path: ROOMY_UPLOAD_VOLUME
     )
 
 
