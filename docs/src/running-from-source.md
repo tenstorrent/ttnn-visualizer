@@ -67,6 +67,9 @@ The app still accepts its own origin without configuration where it can recognis
 Set it when the app is reached under some *other* hostname, including:
 
 * a hosted deployment behind a reverse proxy or TLS termination;
-* a separately hosted front end calling this API.
+* a separately hosted front end calling this API;
+* a local install opened under a hostname of your own, such as an `/etc/hosts` alias or a tunnel's public name.
 
 A hostname the app wasn't launched with is not trusted just because it resolves here, even via `X-Forwarded-Host`: a page on an attacker-controlled domain can point its own name at your loopback interface, and the socket handshake would otherwise accept it as same-origin. Addresses aren't affected, since no name is resolved. Setting `ALLOWED_ORIGINS` to an empty string trusts nothing beyond those self-recognised origins.
+
+In local mode the same rule applies to every request, not only to sockets and writes: one whose `Host` header names neither `localhost`, an IP address, the `--host` address, nor the hostname of an `ALLOWED_ORIGINS` entry is answered with a 403. A wildcard (`*`) entry names no hostname. That check compares only the hostname, so it passes a listed name on any port; writes and the socket handshake still compare the whole origin, exactly, so list each origin as the browser sends it, scheme, lowercase name and port included. A listed hostname is trusted only as far as its name resolution can be: prefer an `/etc/hosts` alias to a name other machines on the network can answer for. See {ref}`troubleshooting <local-mode-host-refused>` if you reach a local install under a hostname of your own.
