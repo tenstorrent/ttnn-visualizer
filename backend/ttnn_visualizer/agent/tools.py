@@ -428,14 +428,17 @@ def _unknown_signpost(name: str, resolved: ResolvedSignposts) -> str:
 
 
 def _source_now(instance: Instance) -> Optional[object]:
-    """The CSV a report would be read from now, or None when there is none.
+    """The capture a report would be read from now, or None when it has no CSV.
 
-    None leaves nothing to compare, and the read that follows fails on its own.
+    The CSV, and the architecture its device log names: a CSV naming none is worked
+    out for that one (#2528). None leaves nothing to compare, and the read that
+    follows fails on its own.
     """
     try:
-        return OpsPerformanceReportQueries.report_source(instance)
+        source = OpsPerformanceReportQueries.report_source(instance)
     except (FileNotFoundError, PerformanceReportNotLoadedException):
         return None
+    return source, OpsPerformanceReportQueries.log_architecture(instance)
 
 
 def _pin_source(registry: ReportRegistry, handle: str) -> Optional[object]:
@@ -459,8 +462,9 @@ def _require_same_source(
 
     The whole snapshot and the operation link come from that capture, and rows are
     matched to operations by CSV position. A read of a rewritten or newer CSV would
-    put its rows under the old link's operation ids, so it is refused and a fresh
-    handle asked for.
+    put its rows under the old link's operation ids, and a device log now naming
+    another architecture would work its figures out for that one, so either is
+    refused and a fresh handle asked for.
     """
     pinned = _pin_source(registry, handle)
     if pinned is not None and _source_now(instance) != pinned:

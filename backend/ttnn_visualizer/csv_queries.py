@@ -871,7 +871,7 @@ class _Unheld(Exception):
         self.rows_read = rows_read
 
 
-class ReportArchitectureSource(str, Enum):
+class _ReportArchitectureSource(str, Enum):
     """Where the architecture a report's FLOPs %, DRAM %, bound and available cores are
     worked out for was read. #2528"""
 
@@ -900,11 +900,11 @@ def _report_architecture(
     """The architecture tt-perf-report worked a report out for, as it names it, and
     where that was read: the CSV's own, else the device log's, else its default."""
     if csv_architecture is not None:
-        source, named = ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
+        source, named = _ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
     elif log_architecture is not None:
-        source, named = ReportArchitectureSource.DEVICE_LOG, log_architecture
+        source, named = _ReportArchitectureSource.DEVICE_LOG, log_architecture
     else:
-        source, named = ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
+        source, named = _ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
     return {
         "name": perf_report.ArchitectureSpec.from_name(named).name,
         "source": source.value,
@@ -2581,15 +2581,16 @@ class OpsPerformanceReportQueries:
         )
 
     @staticmethod
-    def _with_log_architecture(instance, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """`kwargs`, with the architecture `instance`'s device log names, which a CSV
-        naming none is worked out for. #2528"""
-        return {
-            **kwargs,
-            "log_architecture": _perf_report_architecture(
-                DeviceLogProfilerQueries.architecture(instance)
-            ),
-        }
+    def log_architecture(instance) -> Optional[str]:
+        """tt-perf-report's name for the architecture `instance`'s device log names,
+        which a CSV naming none is worked out for, or None. #2528"""
+        return _perf_report_architecture(
+            DeviceLogProfilerQueries.architecture(instance)
+        )
+
+    @classmethod
+    def _with_log_architecture(cls, instance, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        return {**kwargs, "log_architecture": cls.log_architecture(instance)}
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -2651,7 +2652,9 @@ class OpsPerformanceReportQueries:
         # Resolved before generating, so a range tt-perf-report would answer from
         # other rows is refused without running it, and the `signposts` list below
         # offers only ranges this accepts.
-        resolved_signposts = read_signposts(csv_file, options.tracing_mode)
+        resolved_signposts = read_signposts(
+            csv_file, options.tracing_mode, read_architecture=True
+        )
         check_signpost_range(
             resolved_signposts, options.start_signpost, options.end_signpost
         )
@@ -3044,7 +3047,8 @@ class ResolvedSignposts:
     # Distinct finite `DEVICE ID`s the rows name, read as numbers as tt-perf-report
     # reads them, or None when the CSV has no such column.
     device_count: Optional[int] = None
-    # The first `DEVICE ARCH` the rows name, as tt-perf-report picks one, or None.
+    # The first `DEVICE ARCH` the rows name, as tt-perf-report picks one, or None:
+    # read only when asked.
     architecture: Optional[str] = None
 
     def _in_bound_order(self) -> List[Tuple[str, List[int]]]:
@@ -3067,7 +3071,10 @@ class ResolvedSignposts:
 
 
 def resolve_signposts(
-    csv_file: IO[str], tracing_mode: bool = False, low_memory: bool = False
+    csv_file: IO[str],
+    tracing_mode: bool = False,
+    low_memory: bool = False,
+    read_architecture: bool = False,
 ) -> ResolvedSignposts:
     """Read a perf CSV's signposts as `generate_perf_report` orders them.
 
@@ -3082,14 +3089,12 @@ def resolve_signposts(
     numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
     read that way is read again as text, in one more chunked pass for all of them:
     the text a whole-file parse keeps for a column it cannot type.
+
+    `read_architecture` also reads `DEVICE ARCH`, which only a report's build needs.
     """
-    wanted = {
-        _OP_TYPE_COLUMN,
-        _OP_CODE_COLUMN,
-        _HOST_START_COLUMN,
-        _DEVICE_ID_COLUMN,
-        _DEVICE_ARCH_COLUMN,
-    }
+    wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
+    if read_architecture:
+        wanted.add(_DEVICE_ARCH_COLUMN)
 
     def read(columns: Set[str], as_text: bool = False) -> pd.DataFrame:
         csv_file.seek(0)
@@ -3159,7 +3164,10 @@ def _first_architecture(rows: pd.DataFrame) -> Optional[str]:
 
 
 def read_signposts(
-    csv_file: IO[str], tracing_mode: bool = False, low_memory: bool = False
+    csv_file: IO[str],
+    tracing_mode: bool = False,
+    low_memory: bool = False,
+    read_architecture: bool = False,
 ) -> ResolvedSignposts:
     """`resolve_signposts`, with an unreadable capture answered as the caller's data.
 
@@ -3169,7 +3177,7 @@ def read_signposts(
     same through either.
     """
     try:
-        return resolve_signposts(csv_file, tracing_mode, low_memory)
+        return resolve_signposts(csv_file, tracing_mode, low_memory, read_architecture)
     except ValueError as error:
         raise DataFormatError(
             f"could not read the report's signposts: {error}"

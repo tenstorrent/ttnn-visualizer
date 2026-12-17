@@ -198,7 +198,8 @@ name the trace itself.
   but its signposts cannot be read, `signposts_problem` says why. Loading reads the
   signposts, so a handle answers from the CSV it was loaded on (or, if it was loaded before
   one was written, the first one a read finds): one rewritten or superseded after that is
-  refused, and `load_report` again gives a fresh handle.
+  refused, as is a device log that comes to name another architecture, and `load_report`
+  again gives a fresh handle.
 - `arch` and `device_count` are keyed by the file each was read from, since a handle's two
   reports can come from different runs. `arch.device_log` is the `ARCH` field of the device
   profiler log's header. `capture` returns only the header fields tt-metal is known to write
@@ -441,7 +442,8 @@ A row's `bound` and `cores`, its `flops_percent` and `dram_percent` (`utilisatio
 `available_cores` (`cores`) and the flags built on them are worked out for one architecture,
 which every answer carrying these rows names as `tt_perf_report_architecture`: `top_ops`,
 `operation_detail`, `core_spread`, `hw_utilisation` and `stall_breakdown`. Its `name` is
-tt-perf-report's (`wormhole`, `blackhole`), and its `source` says where it was read:
+tt-perf-report's: `wormhole` or `blackhole`, or a card such as `blackhole_p100` where the
+CSV names one. Its `source` says where it was read:
 `performance_csv`, the CSV's `DEVICE ARCH`; `device_log`, where the CSV names none and the
 device log names Wormhole or Blackhole; or `tt_perf_report_default`, Wormhole, which
 tt-perf-report takes when neither names one it has figures for. Captures made with hardware

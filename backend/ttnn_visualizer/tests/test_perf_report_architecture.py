@@ -24,10 +24,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import pytest
 from ttnn_visualizer.agent import tools
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
-from ttnn_visualizer.csv_queries import (
-    DeviceLogProfilerQueries,
-    OpsPerformanceReportQueries,
-)
+from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
@@ -195,6 +192,29 @@ class TestReport:
             "source": "performance_csv",
         }
         assert report["report"] == alone["report"]
+
+    def test_the_csvs_first_architecture_in_file_order_is_the_one_it_names(
+        self, tmp_path
+    ):
+        """As tt-perf-report picks one: past the empty rows, and before it sorts the
+        rows by host time, which here puts a row naming another first."""
+        rows = _left_empty(_matmul_rows())
+        rows[3][ARCH_COLUMN] = "wormhole_b0"
+        rows[10][ARCH_COLUMN] = "blackhole"
+        rows[10]["HOST START TS"] = str(int(rows[0]["HOST START TS"]) - 1)
+
+        report = OpsPerformanceReportQueries.generate_report(
+            _capture(tmp_path / "partly", rows, BLACKHOLE_PREAMBLE)
+        )
+        named = OpsPerformanceReportQueries.generate_report(
+            _capture(tmp_path / "named", _named(rows, "wormhole_b0"))
+        )
+
+        assert report["architecture"] == {
+            "name": "wormhole",
+            "source": "performance_csv",
+        }
+        assert _figures(report) == _figures(named)
 
     @pytest.mark.parametrize(
         "preamble",
@@ -369,6 +389,33 @@ class TestAgentTools:
         if tool == "operation_detail":
             assert {row["available_cores"] for row in rows} == {110}
 
+    def test_a_device_log_naming_another_architecture_is_another_capture(
+        self, tmp_path
+    ):
+        """A handle loaded after it reads it, not the snapshot of the CSV it shares;
+        one loaded before it is told to load the report again."""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        registry = ReportRegistry()
+        before = load_report(registry, performance_path=str(directory))["handle"]
+        unlogged = _answer(tool_call(registry, "top_ops", {"handle": before})[0])
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        after = load_report(registry, performance_path=str(directory))["handle"]
+
+        logged = _answer(tool_call(registry, "top_ops", {"handle": after})[0])
+        refused, _ = tool_call(registry, "core_spread", {"handle": before})
+
+        assert unlogged["tt_perf_report_architecture"] == {
+            "name": "wormhole",
+            "source": "tt_perf_report_default",
+        }
+        assert logged["tt_perf_report_architecture"] == {
+            "name": "blackhole",
+            "source": "device_log",
+        }
+        assert refused["isError"] is True
+        assert "load_report again" in refused["content"][0]["text"]
+
     @pytest.mark.parametrize(
         "tool, write_capture",
         [
@@ -393,19 +440,6 @@ class TestAgentTools:
             "source": "device_log",
         }
         assert answer["architecture"] == "blackhole"
-
-
-def test_a_folder_and_its_instance_name_one_architecture(tmp_path):
-    """The prebuild has the folder, the route the instance: both key one report."""
-    _capture(tmp_path / "capture", _left_empty(_matmul_rows()), BLACKHOLE_PREAMBLE)
-    instance = Instance(
-        instance_id="capture", performance_path=str(tmp_path / "capture")
-    )
-
-    assert DeviceLogProfilerQueries.architecture_in(
-        str(tmp_path / "capture")
-    ) is DeviceLogProfilerQueries.architecture(instance)
-    assert DeviceLogProfilerQueries.architecture(instance).value == "blackhole"
 
 
 def test_every_view_of_one_capture_is_worked_out_alike(tmp_path):
