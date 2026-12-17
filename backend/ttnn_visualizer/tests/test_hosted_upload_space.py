@@ -986,43 +986,59 @@ class _FullDisk(io.FileIO):
         raise _no_space()
 
 
+class _FailingDisk(io.FileIO):
+    """A file on a failing volume: it takes writes, and every read the OS sees fails."""
+
+    def readinto(self, buffer):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    def readall(self):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def _spool_files_on(monkeypatch, disk) -> None:
+    """Make each upload's spool file one on `disk`, buffered and unnamed as a real one
+    is."""
+
+    def _temporary_file(dir):
+        path = Path(dir) / "spooled"
+        spooled = io.BufferedRandom(disk(path, "w+"), buffer_size=_SPOOL_BUFFER_BYTES)
+        path.unlink()
+        return spooled
+
+    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
+
+
 @pytest.mark.parametrize(
-    "part_bytes",
+    "disk, part_bytes",
     [
-        None,
-        # Past the file's write buffer, so the write itself reaches the OS.
-        100 * 1024,
-        # Within it, so nothing reaches the OS until Werkzeug rewinds the part.
-        100,
+        (None, 1),
+        # Past the spool file's write buffer, so the write itself reaches the OS.
+        (_FullDisk, 100 * 1024),
+        # Within it, so nothing reaches the OS until the spool flushes the part.
+        (_FullDisk, 100),
+        # Spooled whole, then unreadable as the upload is saved.
+        (_FailingDisk, 100),
     ],
-    ids=["creating", "writing", "flushing"],
+    ids=["creating", "writing", "flushing", "reading back"],
 )
 @pytest.mark.parametrize("kind", sorted(_UPLOADS))
 def test_a_part_that_cannot_be_spooled_refuses_the_upload(
-    hosted_app, volume, monkeypatch, tmp_path, kind, part_bytes
+    hosted_app, volume, monkeypatch, kind, disk, part_bytes
 ):
-    opened = []
+    if disk is None:
 
-    def _temporary_file(dir):
-        if part_bytes is None:
+        def _no_spool_file(dir):
             raise _no_space()
-        opened.append(
-            io.BufferedRandom(
-                _FullDisk(tmp_path / "spooled", "w+"), buffer_size=_SPOOL_BUFFER_BYTES
-            )
-        )
-        return opened[-1]
 
-    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
-    filename = _UPLOADS[kind][0][0]
-    body = _multipart([(filename, b"x" * (part_bytes or 1))])
+        monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _no_spool_file)
+    else:
+        _spool_files_on(monkeypatch, disk)
+    # Every part the route needs, so the one read back gets as far as being saved.
+    body = _multipart([(filename, b"x" * part_bytes) for filename, _ in _UPLOADS[kind]])
 
     response = _post(hosted_app.test_client(), kind, body)
 
-    for spooled in opened:
-        # Closing flushes what is left, which fails again.
-        with contextlib.suppress(OSError):
-            spooled.close()
     assert _refused(response), response.get_data(as_text=True)
     _assert_left_nothing(hosted_app, kind)
 
@@ -2107,8 +2123,9 @@ def test_a_spooled_write_that_fails_does_so_for_its_own_part(tmp_path):
         part = hosted_uploads._SpooledPart(spool, None)
         spool._file = _FullVolumeFile(spool._file)
 
-        with pytest.raises(OSError):
+        with pytest.raises(UploadStorageFull) as refused:
             part.write(b"part")
+        assert isinstance(refused.value.__cause__, OSError)
     finally:
         spool.close()
 
@@ -2715,10 +2732,7 @@ def _spool_in_the_way(app, volume, monkeypatch):
 
 
 def _parts_that_cannot_spool(app, volume, monkeypatch):
-    def _temporary_file(dir):
-        raise _no_space()
-
-    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
+    _spool_files_on(monkeypatch, _FullDisk)
     return ["a part can't be spooled"]
 
 

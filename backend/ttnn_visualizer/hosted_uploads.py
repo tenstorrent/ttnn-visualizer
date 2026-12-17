@@ -717,8 +717,8 @@ def _spool_failure_refuses(
     kind: _RefusalKind = _RefusalKind.UNSPOOLED,
     message: str = "Refusing a hosted upload: a part can't be spooled",
 ) -> Iterator[None]:
-    """End the upload with the 507 when its spool, or one of its parts, can't be
-    written, logging `message` as `kind`."""
+    """End the upload with the 507 when its spool can't be made, or one of its parts
+    can't be written to it or read back, logging `message` as `kind`."""
     try:
         yield
     except OSError as error:
@@ -735,8 +735,9 @@ def _step_ahead(received: int, step: int, limit: int) -> int:
 class _UploadSpool:
     """The one file all of a hosted request's parts spool to, each after the last.
 
-    Only ever appended to; each part reads back its own stretch. It holds one of the
-    worker's spool slots until it is closed, or dropped unclosed.
+    Only ever appended to; each part reads back its own stretch. A write or read that
+    fails ends the upload with the 507. It holds one of the worker's spool slots until
+    it is closed, or dropped unclosed.
     """
 
     def __init__(self, directory: Path) -> None:
@@ -756,14 +757,16 @@ class _UploadSpool:
     def append(self, data: "ReadableBuffer") -> None:
         # Flushed at once, so a write that fails does so here, for the part it belongs
         # to, rather than at whichever seek or read comes next.
-        self._file.seek(self.size)
-        self._file.write(data)
-        self._file.flush()
+        with _spool_failure_refuses():
+            self._file.seek(self.size)
+            self._file.write(data)
+            self._file.flush()
         self.size += memoryview(data).nbytes
 
     def read_at(self, offset: int, size: int) -> bytes:
-        self._file.seek(offset)
-        return self._file.read(size)
+        with _spool_failure_refuses():
+            self._file.seek(offset)
+            return self._file.read(size)
 
     def close(self) -> None:
         self._finalizer()
