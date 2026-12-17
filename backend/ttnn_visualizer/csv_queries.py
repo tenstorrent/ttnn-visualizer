@@ -60,6 +60,7 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     NPEManifestTooLarge,
+    PerformanceReportFilesNotFoundException,
     PerformanceReportNotLoadedException,
     PerformanceSourceChanged,
     PerfReportExit,
@@ -939,6 +940,39 @@ def _physical_line_count(text_file: IO[str]) -> int:
     return newlines + 1
 
 
+def _performance_files_missing(
+    file_path: Union[str, Path],
+) -> PerformanceReportFilesNotFoundException:
+    """What a read raises for a performance report whose file isn't there. The path
+    stays in the log: hosted error bodies reach untrusted callers."""
+    # Debug, not a warning: a tab left open on a swept report asks again on each poll,
+    # and the 404 already tells it what happened.
+    logger.debug("Performance report file not found: %s", file_path)
+    return PerformanceReportFilesNotFoundException()
+
+
+@contextmanager
+def _reading_performance_file(file_path: Union[str, Path]) -> Iterator[None]:
+    """Turn the file at `file_path` going missing into `PerformanceReportFilesNotFoundException`.
+
+    Wrap every step that finds, opens or reopens a performance report's file: a hosted
+    upload is deleted when its retention ends, and that can land between any two of
+    them. Answered with the same 404 as a report that was never loaded, never a 500.
+    """
+    try:
+        yield
+    except PerformanceReportFilesNotFoundException:
+        raise
+    except FileNotFoundError as error:
+        raise _performance_files_missing(file_path) from error
+    except PerformanceSourceChanged as error:
+        # Removing a file changes its ctime, so one deleted while open reads as
+        # changed; with nothing left at its path, it is gone, not rewritten.
+        if os.path.exists(file_path):
+            raise
+        raise _performance_files_missing(file_path) from error
+
+
 class LocalCSVQueryRunner:
     def __init__(
         self,
@@ -965,11 +999,12 @@ class LocalCSVQueryRunner:
     def __enter__(self):
         # Load the CSV file
         try:
-            self.df = pd.read_csv(
-                self.file_path,
-                skiprows=self.offset,
-                nrows=0 if self.stream else self.max_rows,
-            )
+            with _reading_performance_file(self.file_path):
+                self.df = pd.read_csv(
+                    self.file_path,
+                    skiprows=self.offset,
+                    nrows=0 if self.stream else self.max_rows,
+                )
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1059,23 +1094,25 @@ class LocalCSVQueryRunner:
         collected = 0
 
         try:
-            chunks = pd.read_csv(
-                self.file_path, skiprows=self.offset, chunksize=CSV_CHUNK_SIZE
-            )
-            for chunk in chunks:
-                if self.strip_columns:
-                    chunk.columns = chunk.columns.str.strip()
+            # Reopened here after `__enter__` read its header.
+            with _reading_performance_file(self.file_path):
+                chunks = pd.read_csv(
+                    self.file_path, skiprows=self.offset, chunksize=CSV_CHUNK_SIZE
+                )
+                for chunk in chunks:
+                    if self.strip_columns:
+                        chunk.columns = chunk.columns.str.strip()
 
-                matched = self._apply_filters(chunk, filters)
-                if limit is not None:
-                    matched = matched.head(limit - collected)
+                    matched = self._apply_filters(chunk, filters)
+                    if limit is not None:
+                        matched = matched.head(limit - collected)
 
-                if not matched.empty:
-                    frames.append(matched)
-                    collected += len(matched)
+                    if not matched.empty:
+                        frames.append(matched)
+                        collected += len(matched)
 
-                if limit is not None and collected >= limit:
-                    break
+                    if limit is not None and collected >= limit:
+                        break
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1490,15 +1527,19 @@ class DeviceLogProfilerQueries:
         assert runner is not None, "checked by `_zone_phase`"
         wanted = set(columns)
         try:
-            # Closed as the generator is, so a read given up partway leaves no file open.
-            with pd.read_csv(
-                runner.file_path,
-                skiprows=runner.offset,
-                chunksize=CSV_CHUNK_SIZE,
-                # The header carries a leading space on every field after the
-                # first, so the names are matched stripped.
-                usecols=lambda name: name.strip() in wanted,
-            ) as chunks:
+            # Reopened for each pass, after `__enter__` read its header. Closed as the
+            # generator is, so a read given up partway leaves no file open.
+            with (
+                _reading_performance_file(runner.file_path),
+                pd.read_csv(
+                    runner.file_path,
+                    skiprows=runner.offset,
+                    chunksize=CSV_CHUNK_SIZE,
+                    # The header carries a leading space on every field after the
+                    # first, so the names are matched stripped.
+                    usecols=lambda name: name.strip() in wanted,
+                ) as chunks,
+            ):
                 for chunk in chunks:
                     chunk.columns = chunk.columns.str.strip()
                     yield chunk
@@ -1525,7 +1566,10 @@ class DeviceLogProfilerQueries:
         path = cls.device_log_path(instance)
         if path is None:
             return None
-        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+        with (
+            _reading_performance_file(path),
+            open(path, "r", encoding="utf-8", errors="ignore") as handle,
+        ):
             return parse_device_meta(handle.readline(_META_LINE_LIMIT).strip())
 
     @classmethod
@@ -1971,7 +2015,7 @@ class DeviceLogProfilerQueries:
         file_path = Path(
             instance.performance_path, DeviceLogProfilerQueries.DEVICE_LOG_FILE
         )
-        with open(file_path, "r") as f:
+        with _reading_performance_file(file_path), open(file_path, "r") as f:
             return f.read()
 
 
@@ -2003,11 +2047,11 @@ class OpsPerformanceQueries:
             raise PerformanceReportNotLoadedException()
         performance_path = Path(instance.performance_path)
 
-        latest_file = newest_ops_perf_file(performance_path)
+        # A file can be listed, then gone before its time is read.
+        with _reading_performance_file(performance_path):
+            latest_file = newest_ops_perf_file(performance_path)
         if latest_file is None:
-            raise FileNotFoundError(
-                f"No performance results file found at {performance_path}"
-            )
+            raise _performance_files_missing(performance_path)
         return str(latest_file)
 
     @staticmethod
@@ -2022,9 +2066,11 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open_perf_csv(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
-        ) as f:
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with (
+            _reading_performance_file(file_path),
+            open_perf_csv(file_path, newline=None) as f,
+        ):
             return f.read()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -2359,9 +2405,9 @@ class OpsPerformanceReportQueries:
         The newest `ops_perf_results` file, so a capture written later is a
         different source, and so is the same file rewritten in place.
         """
-        return FileSource.at(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-        )
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with _reading_performance_file(file_path):
+            return FileSource.at(file_path)
 
     @staticmethod
     def read_sum_profiled(path: str) -> bool:
@@ -3130,7 +3176,10 @@ def _generate_performance_report(
     csv_path = Path(source.path)
     # With universal newlines, as `read_text` read it, so a cell's line breaks read as
     # they did when the whole text was held. #2333
-    with open_perf_csv(csv_path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(csv_path),
+        open_perf_csv(csv_path, newline=None) as csv_file,
+    ):
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3206,7 +3255,10 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
 
     Opened as the build opens it, so names read alike, and read in chunks.
     """
-    with open_perf_csv(source.path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(source.path),
+        open_perf_csv(source.path, newline=None) as csv_file,
+    ):
         _require_unchanged(source, csv_file)
         try:
             signposts = read_signposts(csv_file, tracing_mode, low_memory=True)

@@ -199,10 +199,6 @@ def save_uploaded_files(
     :param base_directory: The base directory for saving the files.
     :param parent_folder_name: The name to use for the directory.
     """
-    # One prefix for the whole upload: computed per file, a part saved after the clock
-    # ticks over (likely while the malware scanner works through the parts) would land
-    # in a sibling folder, splitting the report.
-    prefix = _upload_prefix()
     # Dropped, where a journal is refused: nothing needs the uploader's WAL index.
     wal_indexes = [
         file for file in files if _upload_name_ends_with(file, _SQLITE_WAL_INDEX_SUFFIX)
@@ -212,24 +208,10 @@ def save_uploaded_files(
             "Leaving %s SQLite -shm part(s) out of the upload", len(wal_indexes)
         )
         files = [file for file in files if file not in wal_indexes]
-    dest_paths = [
-        construct_dest_path(file, base_directory, parent_folder_name, prefix=prefix)
-        for file in files
-    ]
-    report_root = (
-        Path(base_directory) / f"{prefix}{parent_folder_name}"
-        if parent_folder_name
-        else None
+    prefix = _upload_prefix()
+    dest_paths, report_root, created_folders = _destinations(
+        files, base_directory, parent_folder_name, prefix
     )
-
-    # Folders this upload makes, recorded before it makes any: on failure only those are
-    # removed, so a local re-upload's existing folders survive even when emptied.
-    created_folders = {
-        folder
-        for dest_path in dest_paths
-        for folder in (dest_path.parent, *dest_path.parent.parents)
-        if not folder.exists()
-    }
     # A hosted upload's reservation counts a block and an inode for each folder it may
     # make, so their number has to be bounded.
     if (
@@ -248,6 +230,14 @@ def save_uploaded_files(
         if current_app.config["MALWARE_SCANNER"]:
             temp_paths = scan_uploaded_files(files)
             try:
+                if prefix:
+                    # Named again once the scan is done: retention reads a hosted
+                    # upload's age from its name, and a slow scan would otherwise
+                    # leave it that much nearer removal before anyone has opened it.
+                    prefix = _upload_prefix()
+                    dest_paths, report_root, created_folders = _destinations(
+                        files, base_directory, parent_folder_name, prefix
+                    )
                 for temp_path, dest_path in zip(temp_paths, dest_paths):
                     logger.info(f"Saving uploaded file (clean): {dest_path}")
                     _write_into_place(
@@ -287,6 +277,32 @@ def save_uploaded_files(
         os.utime(uploaded_dir, None)
 
     return saved_paths
+
+
+def _destinations(files, base_directory, parent_folder_name, prefix):
+    """Where an upload's parts go, its report folder, and the folders it would make.
+
+    One prefix for the whole upload: computed per file, a part saved after the clock
+    ticks over would land in a sibling folder, splitting the report. The folders are
+    recorded before any is made: on failure only those are removed, so a local
+    re-upload's existing folders survive even when emptied.
+    """
+    dest_paths = [
+        construct_dest_path(file, base_directory, parent_folder_name, prefix=prefix)
+        for file in files
+    ]
+    report_root = (
+        Path(base_directory) / f"{prefix}{parent_folder_name}"
+        if parent_folder_name
+        else None
+    )
+    created_folders = {
+        folder
+        for dest_path in dest_paths
+        for folder in (dest_path.parent, *dest_path.parent.parents)
+        if not folder.exists()
+    }
+    return dest_paths, report_root, created_folders
 
 
 def _write_into_place(dest_path, write):
@@ -427,11 +443,30 @@ def _upload_prefix():
     """The hosted upload folder prefix; empty locally.
 
     The second orders uploads; the random part keeps two same-name uploads in the same
-    second, from different sessions, out of one shared folder.
+    second, from different sessions, out of one shared folder. `hosted_upload_time`
+    reads it back, so the two change together.
     """
     if not current_app.config["SERVER_MODE"]:
         return ""
     return f"{int(time.time())}_{secrets.token_hex(4)}_"
+
+
+# A name `_upload_prefix` began: the second it was saved, eight hex digits, then the
+# name the client chose. Only the prefix is the server's, so nothing after it is read.
+# Ten digits, as every second from 2001 to 2286 has, so a folder an operator named
+# `2024_deadbeef_run` is not taken for an upload from 1970.
+_HOSTED_UPLOAD_NAME = re.compile(r"(?P<saved>[0-9]{10})_[0-9a-f]{8}_.+", re.DOTALL)
+
+
+def hosted_upload_time(name):
+    """The second the hosted upload *name* was saved, or None for any other name.
+
+    How hosted retention tells an upload from everything else in an upload folder, a
+    demo report among them, and how old it is. A folder's times on disk are not used:
+    they move when anything is written in it.
+    """
+    found = _HOSTED_UPLOAD_NAME.fullmatch(name)
+    return int(found["saved"]) if found else None
 
 
 def _refuse_an_over_long_name(relative_path):

@@ -24,14 +24,23 @@ def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> boo
     """
     assert fcntl is not None
     deadline = time.monotonic() + wait_seconds
-    while True:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(poll_seconds)
+    while not try_flock(descriptor):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(poll_seconds)
+    return True
+
+
+def try_flock(descriptor: int) -> bool:
+    """Take an exclusive `flock` on `descriptor` if nothing else holds it, without
+    waiting. Always True without `fcntl`, where there is no other worker to hold it."""
+    if fcntl is None:
+        return True
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
 
 
 def replace_file(path: Path, contents: bytes) -> None:

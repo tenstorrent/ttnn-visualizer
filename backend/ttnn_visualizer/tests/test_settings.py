@@ -32,6 +32,7 @@ from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
 )
 from ttnn_visualizer.settings import (
+    _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS,
     _DEFAULT_MAX_NPE_TRACE_BYTES,
     _DEFAULT_MIN_HOSTED_FREE_BYTES,
     _DEFAULT_MIN_HOSTED_FREE_DIVISOR,
@@ -43,6 +44,8 @@ from ttnn_visualizer.settings import (
     _ENV_OVERRIDE_SKIP,
     _ENV_OVERRIDE_UNCONFIGURED,
     _ENV_PARSERS,
+    _MAX_HOSTED_UPLOAD_RETENTION_HOURS,
+    _MIN_HOSTED_UPLOAD_RETENTION_HOURS,
     _RECOMPUTE_HONOURS,
     _STRICT_BOOLEANS,
     DEFAULT_SECRET_KEY,
@@ -754,6 +757,71 @@ def test_the_hosted_free_space_floor_is_derived_unless_configured():
     assert result.stdout.strip() == "None"
 
 
+def test_hosted_uploads_are_kept_a_week_and_never_less_than_an_hour():
+    # Literals, not the constants: how long a visitor's upload is kept is a policy
+    # decision, and a change to it should fail here.
+    assert _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS == 168
+    assert _MIN_HOSTED_UPLOAD_RETENTION_HOURS == 1
+    assert _MAX_HOSTED_UPLOAD_RETENTION_HOURS == 1_000_000
+
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        absent_env=("HOSTED_UPLOAD_RETENTION_HOURS",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
+
+
+@pytest.mark.parametrize("env_value", ["72", " 72 ", "1", "1000000"])
+def test_env_override_sets_the_hosted_upload_retention(env_value, monkeypatch):
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.HOSTED_UPLOAD_RETENTION_HOURS == int(env_value)
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_an_unusable_hosted_upload_retention_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero would remove every upload as it lands; anything unreadable is reported,
+    # never obeyed.
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert (
+        config.HOSTED_UPLOAD_RETENTION_HOURS
+        == DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS
+    )
+    assert "HOSTED_UPLOAD_RETENTION_HOURS" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_importing_settings_keeps_the_default_retention_for_an_unusable_value(
+    env_value,
+):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        HOSTED_UPLOAD_RETENTION_HOURS=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
+
+
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
     # Coercion follows the declared type, keeping these strings for gunicorn's argv.
     monkeypatch.setenv("PORT", "9123")
@@ -1249,6 +1317,7 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "GUNICORN_WORKERS",
         "GUNICORN_WORKER_CLASS",
         "HOST",
+        "HOSTED_UPLOAD_RETENTION_HOURS",
         "LAUNCH_BROWSER_ON_START",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
