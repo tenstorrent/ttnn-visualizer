@@ -1903,6 +1903,7 @@ def test_a_hosted_upload_that_is_not_multipart_is_refused_unread(
     content_type, body = _NOT_MULTIPART[body_type]
     watched = _WatchedBody(body)
     asked = _record_reservations(monkeypatch)
+    opened = _record_spools(monkeypatch)
 
     response = hosted_app.test_client().post(
         f"/api/local/upload/{kind}",
@@ -1916,6 +1917,7 @@ def test_a_hosted_upload_that_is_not_multipart_is_refused_unread(
     assert response.get_json() == {"error": NOT_MULTIPART_REFUSAL}
     assert watched.reads == 0
     assert asked == []
+    assert opened == []
     assert volume.measured == []
     _assert_left_nothing(hosted_app, kind)
     assert not reservations_path(hosted_app.config).exists()

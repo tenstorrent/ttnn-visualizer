@@ -1009,9 +1009,9 @@ def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]
     file, and reserve its room as its body arrives.
 
     For every route that stores a hosted upload. A body that isn't multipart is refused
-    with a 400 before anything reads it. The room it reserves is given back by
-    `release_upload_reservation` when the request ends, however it ends, and its spool
-    file is closed with the request.
+    with a 400 before anything reads it or opens a spool file for it. The room it
+    reserves is given back by `release_upload_reservation` when the request ends,
+    however it ends, and its spool file is closed with the request.
     """
 
     @functools.wraps(func)
