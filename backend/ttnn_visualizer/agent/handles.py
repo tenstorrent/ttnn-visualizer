@@ -13,6 +13,7 @@ answer; that is the capture, not the app's session.) #1995
 """
 
 import csv
+import os
 import re
 import sqlite3
 from collections import OrderedDict
@@ -203,6 +204,7 @@ class ReportRegistry:
         """
         if directory is None:
             return
+        _require_where_it_was(label, directory)
         try:
             found = uncontained_entries(Path(directory))
         except (FileNotFoundError, NotADirectoryError):
@@ -225,6 +227,7 @@ class ReportRegistry:
         if npe_path is None:
             return
         trace = Path(npe_path)
+        _require_where_it_was(label, str(trace.parent))
         index = npe_index.get_index_path(trace.name).name
         names = [trace.name, index, *(f"{index}{s}" for s in SQLITE_SIDE_FILE_SUFFIXES)]
         entries = uncontained_named(trace.parent, names)
@@ -394,6 +397,24 @@ def read_once(
     if isinstance(outcome, Exception):
         raise outcome.with_traceback(None)
     return outcome
+
+
+def _require_where_it_was(label: str, directory: str) -> None:
+    """Refuse a folder that no longer resolves to itself: a handle holds each folder
+    resolved, so one of its own or any above it since swapped for a link would send
+    every later read somewhere the check at load never looked. A caller may still
+    name a folder through a link when it loads one."""
+    try:
+        resolved = os.path.realpath(directory, strict=True)
+    except OSError:
+        # Gone: the read that follows says so its own way.
+        return
+    if resolved != directory:
+        raise ReportFolderRefused(
+            f"{label} no longer resolves to the folder it was loaded from, so it "
+            "is not read: a folder on its path has been replaced by a link. Call "
+            "load_report again once it is put back"
+        )
 
 
 def _resolved(label: str, path: Optional[str], directory: bool) -> Optional[str]:

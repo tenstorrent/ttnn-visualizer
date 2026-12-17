@@ -640,7 +640,9 @@ class TestBoundedAnswer:
         assert len(keys) == 2
         assert keys[1] == f"{keys[0]}_full_length"
         assert len(keys[1]) < MAX_ANSWER_KEY_CHARS + 48
-        assert answer["by"][keys[1]] == 5000
+        assert answer["by"][keys[1]] == len(
+            value if isinstance(value, str) else str(value)
+        )
 
     @pytest.mark.parametrize("field", sorted(bounds.UNCUT_ANSWER_FIELDS))
     def test_a_path_or_a_link_is_never_cut(self, field):
@@ -654,12 +656,40 @@ class TestBoundedAnswer:
 
         assert bounded_answer(answer) == answer
 
-    def test_a_blob_where_text_belongs_is_cut_by_its_bytes(self):
-        answer = bounded_answer({"name": b"\x00" * 5000, "names": [b"\x01" * 5000]})
+    def test_a_blob_where_text_belongs_is_cut_as_it_is_shown(self):
+        """`default=str` writes a byte as up to four characters, so the text an agent
+        reads is what is cut, not the bytes."""
+        answer = bounded_answer(
+            {"name": b"\x00" * 5000, "names": [b"\x01" * 5000], "set": {b"\x02" * 5000}}
+        )
 
-        assert answer["name"] == b"\x00" * MAX_ANSWER_FIELD_CHARS
-        assert answer["name_full_length"] == 5000
-        assert answer["names"] == [b"\x01" * MAX_ANSWER_FIELD_CHARS]
+        assert answer["name"] == str(b"\x00" * 5000)[:MAX_ANSWER_FIELD_CHARS]
+        assert answer["name_full_length"] == len(str(b"\x00" * 5000))
+        for listed in (answer["names"], answer["set"]):
+            assert len(listed[0]) < MAX_ANSWER_FIELD_CHARS + CUT_NOTE_CHARS
+
+    def test_a_blob_is_bounded_in_the_answer_an_agent_reads(self):
+        result, _ = _call(lambda arguments: {"name": b"\x00" * 512})
+
+        shown = json.loads(result["content"][0]["text"])
+
+        assert len(shown["name"]) == MAX_ANSWER_FIELD_CHARS
+        assert shown["name_full_length"] == len(str(b"\x00" * 512))
+
+    def test_a_link_field_deeper_down_is_cut_like_any_text(self):
+        """A key the report chose can share a link field's name."""
+        answer = bounded_answer(
+            {
+                "app_link": "l" * 5000,
+                "core_range_set": {"app_link": {"name": "A" * 5000}},
+                "rows": [{"performance_path": "p" * 5000}],
+            }
+        )
+
+        assert answer["app_link"] == "l" * 5000
+        nested = answer["core_range_set"]["app_link"]["name"]
+        assert nested == "A" * MAX_ANSWER_FIELD_CHARS
+        assert answer["rows"][0]["performance_path"] == "p" * MAX_ANSWER_FIELD_CHARS
 
 
 def _call(handler: Callable[[Dict], Dict]) -> Tuple[Dict, McpToolOutcome]:
@@ -947,6 +977,27 @@ class TestAFrameTheServerWillNotRead:
         assert len(frame) < server.MAX_LINE_BYTES < len(frame.encode())
 
         assert _served(frame + "\n")[0]["error"]["code"] == -32600
+
+    def test_an_unterminated_last_frame_is_counted_in_bytes_too(self):
+        frame = json.dumps(
+            {"jsonrpc": "2.0", "id": 7, "method": "ping", "pad": "€" * 400_000},
+            ensure_ascii=False,
+        )
+
+        responses = _served(f"{PING}\n{frame}")
+
+        assert responses[0] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+        assert responses[1]["error"]["code"] == -32600
+        assert len(responses) == 2
+
+    def test_an_integer_past_pythons_digit_limit_is_a_parse_error(self):
+        """`json.loads` raises a plain ValueError for it, which once ended the
+        session."""
+        responses = _served(f'{{"id": {"9" * 5000}}}\n{PING}\n')
+
+        assert responses[0]["error"]["code"] == -32700
+        assert len(responses[0]["error"]["message"]) < MAX_UNEXPECTED_ERROR_CHARS + 64
+        assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
 
     def test_a_last_frame_with_no_newline_is_still_answered(self):
         assert _served(PING) == [{"jsonrpc": "2.0", "id": 7, "result": {}}]

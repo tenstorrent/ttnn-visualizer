@@ -272,15 +272,20 @@ def _bounded_key(key: Any) -> Any:
     return f"{key[:MAX_ANSWER_KEY_CHARS]}...#{short_digest(key)}"
 
 
+def _as_shown(value: object) -> object:
+    """A value as the answer's JSON writes it: `bytes` as the text `default=str`
+    gives, which is up to four characters a byte, so it is that text that is cut."""
+    return str(value) if isinstance(value, (bytes, bytearray)) else value
+
+
 def _bounded_value(field: str, value: object, limit: int) -> object:
     if isinstance(value, dict):
-        return bounded_answer(value)
-    if isinstance(value, (list, tuple)):
+        return _bounded(value, root=False)
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_bounded_value(field, item, limit) for item in value]
+    value = _as_shown(value)
     if isinstance(value, str):
         return shown_in_text(value, limit)
-    if isinstance(value, bytes) and len(value) > limit:
-        return value[:limit]
     return value
 
 
@@ -290,15 +295,22 @@ def bounded_answer(payload: Dict[str, Any]) -> Dict[str, Any]:
     with its full length beside it; one in a list under a field is cut where it
     stands and says its length, since a list has no place beside an item. A cut a
     tool made itself is left as it made it."""
+    return _bounded(payload, root=True)
+
+
+def _bounded(payload: Dict[str, Any], root: bool) -> Dict[str, Any]:
     bounded: Dict[Any, Any] = {}
     for key, value in payload.items():
         field = _bounded_key(key)
         name = key if isinstance(key, str) else ""
-        if name in UNCUT_ANSWER_FIELDS:
+        value = _as_shown(value)
+        # Only where the server puts them, and only a text: deeper down, the same
+        # name can be a key the report chose.
+        if root and name in UNCUT_ANSWER_FIELDS and isinstance(value, str):
             bounded[field] = value
             continue
         limit = _field_limit(name)
-        if isinstance(value, (str, bytes)):
+        if isinstance(value, str):
             cut = cut_text(name, value, limit)
             bounded[field] = cut.pop(name)
             # A tool's own count of what it cut is not overwritten by a second cut's.

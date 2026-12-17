@@ -10,6 +10,7 @@ device never answered at all.
 """
 
 import os
+import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -518,10 +519,67 @@ class TestALinkIntoAFolderBelow:
         with pytest.raises(ReportFolderRefused, match="only the file itself is read"):
             load_report(ReportRegistry(), npe_path=str(trace))
 
-    def test_a_named_link_to_nothing_reads_as_an_absent_file(self, tmp_path):
+    def test_a_named_link_to_nothing_is_refused_too(self, tmp_path):
+        """It could be given a target once it has passed."""
         (tmp_path / "gone").symlink_to("nowhere")
 
-        assert report_files.uncontained_named(tmp_path.resolve(), ["gone"]) == []
+        assert report_files.uncontained_named(tmp_path.resolve(), ["gone"]) == [
+            report_files.UncontainedEntry("gone", report_files.LINK_NAMED)
+        ]
+
+
+class TestAFolderSwappedForALinkAfterLoading:
+    """A handle holds each folder resolved: one since swapped, or with a folder above
+    it swapped, for a link would send every later read where no check looked."""
+
+    def _swap_for_a_link(self, folder: Path) -> None:
+        elsewhere = folder.parent / "elsewhere"
+        shutil.copytree(folder, elsewhere)
+        _link(elsewhere, DEVICE_LOG, folder.parent / "outside" / ".git-credentials")
+        (elsewhere / DEVICE_LOG).unlink()
+        shutil.copy(
+            folder.parent / "outside" / ".git-credentials", elsewhere / DEVICE_LOG
+        )
+        shutil.rmtree(folder)
+        folder.symlink_to(elsewhere, target_is_directory=True)
+
+    def test_a_report_folder_swapped_for_a_link_is_refused(self, performance):
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(performance))["handle"]
+
+        self._swap_for_a_link(performance)
+
+        with pytest.raises(ReportFolderRefused, match="no longer resolves"):
+            registry.get(handle)
+
+    def test_a_folder_above_it_swapped_for_a_link_is_refused(self, tmp_path):
+        above = tmp_path / "above"
+        folder = above / "report"
+        write_ops_perf(folder, smoke_rows())
+        write_device_log(folder)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(folder))["handle"]
+        elsewhere = tmp_path / "elsewhere"
+        shutil.copytree(above, elsewhere)
+        shutil.rmtree(above)
+        above.symlink_to(elsewhere, target_is_directory=True)
+
+        with pytest.raises(ReportFolderRefused, match="no longer resolves"):
+            registry.get(handle)
+
+    def test_a_traces_folder_swapped_for_a_link_is_refused(self, tmp_path):
+        folder = tmp_path / "traces"
+        folder.mkdir()
+        (folder / "trace.json").write_text("{}")
+        registry = ReportRegistry()
+        handle = load_report(registry, npe_path=str(folder / "trace.json"))["handle"]
+        elsewhere = tmp_path / "elsewhere"
+        shutil.copytree(folder, elsewhere)
+        shutil.rmtree(folder)
+        folder.symlink_to(elsewhere, target_is_directory=True)
+
+        with pytest.raises(ReportFolderRefused, match="no longer resolves"):
+            registry.get(handle)
 
 
 @pytest.mark.skipif(

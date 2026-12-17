@@ -1506,8 +1506,9 @@ def _frames(stdin: TextIO) -> Iterator[Optional[str]]:
             yield line if fits else None
             continue
         if len(line) <= MAX_LINE_BYTES:
-            # The last line, unterminated.
-            yield line
+            # The last line, unterminated, counted as the bytes sent like any other.
+            fits = len(line.encode("utf-8", "surrogatepass")) <= MAX_LINE_BYTES
+            yield line if fits else None
             return
         while True:
             rest = stdin.readline(MAX_LINE_BYTES)
@@ -1536,8 +1537,13 @@ def serve(
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError as error:
-            _write(stdout, _error(None, -32700, f"parse error: {error}"))
+        except ValueError as error:
+            # JSONDecodeError, and the plain ValueError of an integer past Python's
+            # digit limit, which once ended the session.
+            _write(
+                stdout,
+                _error(None, -32700, f"parse error: {shown_unexpected_error(error)}"),
+            )
             continue
         except RecursionError:
             # A frame of nothing but brackets: refused like any other malformed one,

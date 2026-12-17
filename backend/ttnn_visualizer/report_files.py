@@ -119,15 +119,16 @@ def uncontained_named(directory: Path, names: Iterable[str]) -> List[Uncontained
     for a file named on its own, whose folder is not a report's and may hold anything,
     and the files a reader opens beside it.
 
-    Stricter on a link than a whole folder's check: one that resolves at all is
-    refused, since the entry it stands for, and the side files SQLite opens beside
-    that, are not among `names` and so go unchecked."""
+    Stricter on a link than a whole folder's check: every link is refused, since
+    the entry it stands for, and the side files SQLite opens beside that, are not
+    among `names` and so go unchecked; and one to nothing yet can be given a target
+    after the check."""
     found: List[UncontainedEntry] = []
     for name in names:
         path = os.path.join(directory, name)
         is_link = os.path.islink(path)
         problem = _entry_problem(directory, path, is_link)
-        if is_link and problem is None and os.path.exists(path):
+        if is_link and problem is None:
             problem = LINK_NAMED
         if problem is not None:
             found.append(UncontainedEntry(name, problem))

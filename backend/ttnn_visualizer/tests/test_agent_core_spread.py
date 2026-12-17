@@ -1336,12 +1336,13 @@ def test_a_crafted_architecture_reads_as_none_in_every_tool(tmp_path, line):
     assert meta is not None and meta.architecture is None
 
 
-@pytest.mark.xfail(strict=True, reason="#2292")
-def test_a_clock_past_the_field_cap_reads_alike_in_every_tool(tmp_path):
-    """The split stops at the cap and the pattern reads on, so `zone_timings` loses
-    the clock that `core_spread`, `zone_intervals` and the inventory keep."""
+def test_a_clock_after_many_unknown_fields_reads_alike_in_every_tool(tmp_path):
+    """Unknown fields are ignored however many lead the line, so every tool reads
+    the clock after them. There was once a cap on fields read, past which
+    `zone_timings` lost the clock that the others kept."""
+    unknown = ", ".join(f"F{index}: {index}" for index in range(40))
     loaded, timings, intervals, spread, _ = _every_tool(
-        tmp_path, f"{_FIELDS_TO_THE_CAP}, CHIP_FREQ[MHz]: 1000"
+        tmp_path, f"{unknown}, CHIP_FREQ[MHz]: 1000"
     )
     timed = "zone_intervals" in loaded["answerable"]
 
