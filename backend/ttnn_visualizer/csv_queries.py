@@ -20,6 +20,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from typing import (
@@ -224,6 +225,8 @@ _OP_CODE_COLUMN = "OP CODE"
 _HOST_START_COLUMN = "HOST START TS"
 # Read in the same pass for the agent's `load_report`, which reports the device count.
 _DEVICE_ID_COLUMN = "DEVICE ID"
+# Read in the same pass, so the build knows if the CSV names its architecture. #2528
+_DEVICE_ARCH_COLUMN = "DEVICE ARCH"
 
 # The `OP TYPE` of a device op: the only rows `merge_device_rows` groups across devices.
 _DEVICE_OP_TYPE = "tt_dnn_device"
@@ -866,6 +869,46 @@ class _Unheld(Exception):
         self.rows_read = rows_read
 
 
+class ReportArchitectureSource(str, Enum):
+    """Where the architecture a report's FLOPs %, DRAM %, bound and available cores are
+    worked out for was read. #2528"""
+
+    PERFORMANCE_CSV = "performance_csv"
+    DEVICE_LOG = "device_log"
+    # Neither the CSV nor the device log names one tt-perf-report knows: Wormhole.
+    TT_PERF_REPORT_DEFAULT = "tt_perf_report_default"
+
+
+# The device log's architectures tt-perf-report has a spec for, by its name for each.
+_PERF_REPORT_ARCHITECTURES = {
+    DeviceArchitecture.WORMHOLE: "wormhole",
+    DeviceArchitecture.BLACKHOLE: "blackhole",
+}
+
+
+def _perf_report_architecture(architecture: DeviceArchitecture) -> Optional[str]:
+    """tt-perf-report's name for a device log's architecture, or None for one it has no
+    spec for: a report naming none is then worked out for its default."""
+    return _PERF_REPORT_ARCHITECTURES.get(architecture)
+
+
+def _report_architecture(
+    csv_architecture: Optional[str], log_architecture: Optional[str]
+) -> Dict[str, str]:
+    """The architecture tt-perf-report worked a report out for, as it names it, and
+    where that was read: the CSV's own, else the device log's, else its default."""
+    if csv_architecture is not None:
+        source, named = ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
+    elif log_architecture is not None:
+        source, named = ReportArchitectureSource.DEVICE_LOG, log_architecture
+    else:
+        source, named = ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
+    return {
+        "name": perf_report.ArchitectureSpec.from_name(named).name,
+        "source": source.value,
+    }
+
+
 @dataclass(frozen=True)
 class _PerformanceReportOptions:
     start_signpost: Optional[str]
@@ -881,6 +924,9 @@ class _PerformanceReportOptions:
     # more than their own. Opt-in: the agent's registry keeps its reports' dicts per
     # handle and no tool reads them.
     device_row_ids: bool
+    # The device log's architecture, as `_perf_report_architecture` names it, for a CSV
+    # naming none: an option, so the cache key names it. #2528
+    log_architecture: Optional[str] = None
 
 
 @dataclass
@@ -1546,6 +1592,14 @@ class DeviceLogProfilerQueries:
         except OSError:
             return DeviceArchitecture.UNKNOWN
         return architecture_of(meta.architecture if meta is not None else None)
+
+    @classmethod
+    def architecture_in(cls, performance_path: str) -> DeviceArchitecture:
+        """`architecture` of the report in the folder `performance_path`, which is all
+        of it a report's prebuild has."""
+        return cls.architecture(
+            Instance(instance_id="", performance_path=performance_path)
+        )
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
@@ -2225,7 +2279,7 @@ class OpsPerformanceReportQueries:
     DEFAULT_PRINT_SIGNPOSTS = True
     DEFAULT_MIN_PERCENTAGE = 0.5
     DEFAULT_ID_RANGE = None
-    DEFAULT_ARCH = None
+    DEFAULT_LOG_ARCHITECTURE = None
     DEFAULT_NO_ADVICE = False
     DEFAULT_TRACING_MODE = False
     DEFAULT_RAW_OP_CODES = True
@@ -2409,7 +2463,9 @@ class OpsPerformanceReportQueries:
         beyond one request can keep a partial one apart from a healthy one.
         """
         source = cls.report_source(instance)
-        return _generate_performance_report(source, cls._report_options(**kwargs))
+        return _generate_performance_report(
+            source, cls._report_options(**cls._with_log_architecture(instance, kwargs))
+        )
 
     @classmethod
     def generate_report_json(cls, instance, **kwargs) -> bytes:
@@ -2418,7 +2474,8 @@ class OpsPerformanceReportQueries:
         Uncached: the route serves reports through `generate_report_frame`.
         """
         return build_report_json(
-            cls.report_source(instance), cls._report_options(**kwargs)
+            cls.report_source(instance),
+            cls._report_options(**cls._with_log_architecture(instance, kwargs)),
         )[0]
 
     @classmethod
@@ -2438,7 +2495,9 @@ class OpsPerformanceReportQueries:
         A signpost range is checked first; see `_range_checked_options`.
         """
         source = cls.report_source(instance)
-        options = cls._range_checked_options(source, **kwargs)
+        options = cls._range_checked_options(
+            source, **cls._with_log_architecture(instance, kwargs)
+        )
         return report_frame(
             source,
             options,
@@ -2453,7 +2512,12 @@ class OpsPerformanceReportQueries:
         under, without building it: what a client's cached copy is validated by.
         Raises as `generate_report_frame` would for a range the report can't honour."""
         source = cls.report_source(instance)
-        return entry_key(source, cls._range_checked_options(source, **kwargs))
+        return entry_key(
+            source,
+            cls._range_checked_options(
+                source, **cls._with_log_architecture(instance, kwargs)
+            ),
+        )
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2465,13 +2529,30 @@ class OpsPerformanceReportQueries:
         if csv_path is None:
             return False
         source = FileSource.at(csv_path)
+        options = replace(
+            LINKED_VIEW_OPTIONS,
+            log_architecture=_perf_report_architecture(
+                DeviceLogProfilerQueries.architecture_in(performance_path)
+            ),
+        )
         return start_prebuild(
             source,
-            LINKED_VIEW_OPTIONS,
+            options,
             cache_directory,
-            entry_key(source, LINKED_VIEW_OPTIONS),
-            lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+            entry_key(source, options),
+            lambda: build_report_json(source, options),
         )
+
+    @staticmethod
+    def _with_log_architecture(instance, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """`kwargs`, with the architecture `instance`'s device log names, which a CSV
+        naming none is worked out for. #2528"""
+        return {
+            **kwargs,
+            "log_architecture": _perf_report_architecture(
+                DeviceLogProfilerQueries.architecture(instance)
+            ),
+        }
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -2488,6 +2569,9 @@ class OpsPerformanceReportQueries:
             ),
             detail_columns=kwargs.get("detail_columns", cls.DEFAULT_DETAIL_COLUMNS),
             device_row_ids=kwargs.get("device_row_ids", cls.DEFAULT_DEVICE_ROW_IDS),
+            log_architecture=kwargs.get(
+                "log_architecture", cls.DEFAULT_LOG_ARCHITECTURE
+            ),
         )
 
     @classmethod
@@ -2535,6 +2619,13 @@ class OpsPerformanceReportQueries:
             resolved_signposts, options.start_signpost, options.end_signpost
         )
         _check_device_count(resolved_signposts)
+        # tt-perf-report reads a CSV's own architecture and takes Wormhole for one
+        # naming none, so only then is it given the device log's. #2528
+        log_architecture = (
+            options.log_architecture
+            if resolved_signposts.architecture is None
+            else None
+        )
 
         # Determine if we should skip stacked report
         data_row_count = line_count - 1
@@ -2589,7 +2680,7 @@ class OpsPerformanceReportQueries:
                         print_signposts,
                         cls.DEFAULT_MIN_PERCENTAGE,
                         cls.DEFAULT_ID_RANGE,
-                        cls.DEFAULT_ARCH,
+                        log_architecture,
                         csv_output_file.name,
                         cls.DEFAULT_NO_ADVICE,
                         tracing_mode,
@@ -2884,6 +2975,10 @@ class OpsPerformanceReportQueries:
                 # A merged row is one device's, so a reader names which on a report
                 # of more than one.
                 "device_count": resolved_signposts.device_count,
+                # What FLOPs %, DRAM %, bound and available cores are worked out for.
+                "architecture": _report_architecture(
+                    resolved_signposts.architecture, log_architecture
+                ),
             }
             if degraded:
                 raise DegradedPerformanceReport(result)
@@ -2912,6 +3007,8 @@ class ResolvedSignposts:
     # Distinct finite `DEVICE ID`s the rows name, read as numbers as tt-perf-report
     # reads them, or None when the CSV has no such column.
     device_count: Optional[int] = None
+    # The first `DEVICE ARCH` the rows name, as tt-perf-report picks one, or None.
+    architecture: Optional[str] = None
 
     def _in_bound_order(self) -> List[Tuple[str, List[int]]]:
         return sorted(self.positions_by_name.items(), key=lambda item: item[1][0])
@@ -2949,7 +3046,13 @@ def resolve_signposts(
     read that way is read again as text, in one more chunked pass for all of them:
     the text a whole-file parse keeps for a column it cannot type.
     """
-    wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
+    wanted = {
+        _OP_TYPE_COLUMN,
+        _OP_CODE_COLUMN,
+        _HOST_START_COLUMN,
+        _DEVICE_ID_COLUMN,
+        _DEVICE_ARCH_COLUMN,
+    }
 
     def read(columns: Set[str], as_text: bool = False) -> pd.DataFrame:
         csv_file.seek(0)
@@ -2981,6 +3084,8 @@ def resolve_signposts(
                 rows[column] = as_text[column]
     csv_file.seek(0)
 
+    # Before the sort: tt-perf-report takes the first in file order.
+    architecture = _first_architecture(rows)
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
     if sorted_by_host_time:
         rows = rows.sort_values(by=_HOST_START_COLUMN)
@@ -3001,7 +3106,19 @@ def resolve_signposts(
         # a number none, so they are counted as it counts them.
         device_ids = pd.to_numeric(rows[_DEVICE_ID_COLUMN], errors="coerce")
         device_count = int(device_ids[np.isfinite(device_ids)].nunique())
-    return ResolvedSignposts(dict(positions_by_name), sorted_by_host_time, device_count)
+    return ResolvedSignposts(
+        dict(positions_by_name), sorted_by_host_time, device_count, architecture
+    )
+
+
+def _first_architecture(rows: pd.DataFrame) -> Optional[str]:
+    """`ArchitectureSpec._get_arch_name_from_df`'s pick, before it falls back to
+    Wormhole: the first `DEVICE ARCH` neither missing nor empty. #2528"""
+    if _DEVICE_ARCH_COLUMN not in rows.columns:
+        return None
+    named = rows[_DEVICE_ARCH_COLUMN].dropna()
+    named = named[named != ""]
+    return None if named.empty else str(named.iloc[0])
 
 
 def read_signposts(

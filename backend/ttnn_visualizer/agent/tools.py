@@ -791,6 +791,12 @@ def named_sub_devices(sub_devices: Iterable[str]) -> str:
     return ", ".join(named) + (f" and {unnamed} more" if unnamed else "")
 
 
+def report_architecture(report: Dict) -> Dict[str, object]:
+    """For an answer with `project_row`'s rows: the architecture tt-perf-report worked
+    their bound, cores, FLOPs and DRAM out for, and where it was read. #2528"""
+    return {"tt_perf_report_architecture": report.get("architecture")}
+
+
 def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
     """One performance row as every tool reports it.
 
@@ -957,6 +963,7 @@ def top_ops(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(signposts, ignored),
+        **report_architecture(report),
         **perf_detail.summary(
             groups, empty, counters_architecture(registry, handle, groups)
         ),
@@ -1690,7 +1697,8 @@ def core_spread(
     # A cached report answers without asking where it came from, and the log is
     # read live: rows of a rewritten CSV would be joined to zones they never had.
     _require_same_source(registry, handle, instance)
-    report_rows = canonical_report(registry, handle).get("report", [])
+    report = canonical_report(registry, handle)
+    report_rows = report.get("report", [])
     rows = _spread_rows(report_rows, perf_id, limit)
     index = _core_spread_index(registry, handle, report_rows, clock_mhz)
 
@@ -1735,6 +1743,7 @@ def core_spread(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(None),
+        **report_architecture(report),
         "note": CORE_SPREAD_NOTE,
     }
     caveats = []
@@ -2601,6 +2610,7 @@ __all__ = [
     "raw_op_code",
     "range_ignored",
     "read_flag_inputs",
+    "report_architecture",
     "row_limit",
     "share_percent",
     "sum_profiled",

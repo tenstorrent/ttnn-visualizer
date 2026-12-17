@@ -437,6 +437,18 @@ although every one was measured. Total percentages still count that time.
 Do not add `overlap` up across rows: merged devices' rows each take one device's timing, so
 their overlap does not sum to any device's.
 
+A row's `bound` and `cores`, its `flops_percent` and `dram_percent` (`utilisation`), its
+`available_cores` (`cores`) and the flags built on them are worked out for one architecture,
+which every answer carrying these rows names as `tt_perf_report_architecture`: `top_ops`,
+`operation_detail`, `core_spread`, `hw_utilisation` and `stall_breakdown`. Its `name` is
+tt-perf-report's (`wormhole`, `blackhole`), and its `source` says where it was read:
+`performance_csv`, the CSV's `DEVICE ARCH`; `device_log`, where the CSV names none and the
+device log names Wormhole or Blackhole; or `tt_perf_report_default`, Wormhole, which
+tt-perf-report takes when neither names one it has figures for. Captures made with hardware
+counters, with sum or dispatch-core profiling or without runtime analysis leave `DEVICE ARCH`
+empty, and CSVs from tt-metal releases before the column have none. The web application works
+the same rows out the same way.
+
 **`include` adds the fields that say why an operation took its time.** A `top_ops` row and
 an `operation_detail` `perf_rows` entry name the operation and its metric unless asked for
 more. Asked for more, rows are capped at 25 rather than 100: with every group a row runs to

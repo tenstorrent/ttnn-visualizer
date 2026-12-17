@@ -306,7 +306,8 @@ def hw_utilisation(
     count = bounded(limit, MAX_LIMIT)
 
     table = tools.hardware_counter_table(registry, handle)
-    rows = tools.canonical_report(registry, handle).get("report", [])
+    report = tools.canonical_report(registry, handle)
+    rows = report.get("report", [])
     ops = _ops(rows)
     report_total = sum(op.device_time or 0.0 for op in ops)
     architecture = tools.device_architecture(registry, handle)
@@ -316,6 +317,7 @@ def hw_utilisation(
         "handle": handle,
         **tools.device_time_header(report_total),
         "architecture": architecture.value or None,
+        **tools.report_architecture(report),
         "capture_groups": {
             group.value: state.value
             for group, state in hardware_counters.group_states(

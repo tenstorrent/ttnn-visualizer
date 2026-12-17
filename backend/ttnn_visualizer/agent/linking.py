@@ -780,6 +780,9 @@ def operation_detail(
             tools.device_time_header(link.report_device_time_total if rows else None)
         )
         result.update(
+            tools.report_architecture(tools.canonical_report(registry, handle))
+        )
+        result.update(
             perf_detail.summary(
                 groups, empty, tools.counters_architecture(registry, handle, groups)
             )
