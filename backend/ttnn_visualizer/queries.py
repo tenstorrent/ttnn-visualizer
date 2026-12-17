@@ -144,9 +144,19 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = read_only_connection(
-                Path(db_path), isolation_level=None, timeout=30
-            )
+            try:
+                self.connection = read_only_connection(
+                    Path(db_path), isolation_level=None, timeout=30
+                )
+            except sqlite3.OperationalError:
+                if Path(db_path).exists():
+                    raise
+                # Removed since the check above: a hosted upload's retention can end
+                # between the two. The same 404 as one that was never there.
+                logger.warning("Memory report database not found: %s", db_path)
+                raise DatabaseFileNotFoundException(
+                    "Memory report database not found."
+                ) from None
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """
