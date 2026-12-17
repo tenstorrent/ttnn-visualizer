@@ -48,7 +48,11 @@ from typing import (
 import flask
 import orjson
 from flask import current_app, g, request
-from ttnn_visualizer.exceptions import UploadStorageFull, response_insufficient_storage
+from ttnn_visualizer.exceptions import (
+    UploadStorageFull,
+    response_bad_request,
+    response_insufficient_storage,
+)
 from ttnn_visualizer.file_locks import replace_file, take_flock
 from ttnn_visualizer.settings import get_min_hosted_free_bytes
 
@@ -113,6 +117,11 @@ _last_spool_sweep = -float("inf")
 
 # The `reason` of a refusal, for clients that branch on it.
 UPLOAD_STORAGE_FULL = "upload_storage_full"
+
+# The one body a hosted upload may send: Werkzeug reads any other form body into memory
+# whole, past every part this module spools and reserves for.
+HOSTED_UPLOAD_MIMETYPE = "multipart/form-data"
+NOT_MULTIPART_REFUSAL = "An upload must be sent as multipart/form-data."
 
 
 class _RefusalKind(enum.Enum):
@@ -748,13 +757,16 @@ def hosted_upload_space_required(func: Callable[..., Any]) -> Callable[..., Any]
     """Refuse a hosted upload the upload volume has no room for, and reserve its room as
     its body arrives.
 
-    For every route that stores a hosted upload. The room it reserves is given back by
+    For every route that stores a hosted upload. A body that isn't multipart is refused
+    with a 400 before anything reads it. The room it reserves is given back by
     `release_upload_reservation` when the request ends, however it ends.
     """
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         if current_app.config["SERVER_MODE"]:
+            if request.mimetype != HOSTED_UPLOAD_MIMETYPE:
+                return response_bad_request(NOT_MULTIPART_REFUSAL)
             refusal = _reserve_for_this_upload()
             if refusal is not None:
                 return refusal

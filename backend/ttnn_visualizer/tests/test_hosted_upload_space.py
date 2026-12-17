@@ -43,6 +43,7 @@ from ttnn_visualizer.hosted_uploads import (
     HOSTED_MAX_FORM_PARTS,
     HOSTED_UPLOAD_SPACE_MARKER,
     MAX_HOSTED_UPLOAD_FOLDERS,
+    NOT_MULTIPART_REFUSAL,
     UNBOUNDED_UPLOAD_RESERVATION_BYTES,
     UPLOAD_COPIES,
     UPLOAD_RESERVATION_STEP_BYTES,
@@ -1572,6 +1573,76 @@ def test_a_hosted_upload_keeps_its_wal_and_leaves_out_its_wal_index(
     ]
     assert _reservations(hosted_app) == {}
     assert list(upload_spool_directory(hosted_app.config).iterdir()) == []
+
+
+class _WatchedBody(io.BytesIO):
+    """A request body that counts every read of it."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.reads = 0
+
+    def read(self, *args):
+        self.reads += 1
+        return super().read(*args)
+
+    def readinto(self, buffer):
+        self.reads += 1
+        return super().readinto(buffer)
+
+    def readline(self, *args):
+        self.reads += 1
+        return super().readline(*args)
+
+
+_NOT_MULTIPART = {
+    "urlencoded": ("application/x-www-form-urlencoded", b"files=" + b"x" * 4096),
+    "json": ("application/json", b'{"files": []}'),
+    "text": ("text/plain", b"files"),
+    "no type": (None, b"files"),
+}
+
+
+@pytest.mark.parametrize("body_type", sorted(_NOT_MULTIPART))
+@pytest.mark.parametrize("kind", sorted(_UPLOADS))
+def test_a_hosted_upload_that_is_not_multipart_is_refused_unread(
+    hosted_app, volume, monkeypatch, kind, body_type
+):
+    content_type, body = _NOT_MULTIPART[body_type]
+    watched = _WatchedBody(body)
+    asked = _record_reservations(monkeypatch)
+
+    response = hosted_app.test_client().post(
+        f"/api/local/upload/{kind}",
+        query_string={"instanceId": "mine"},
+        data=body,
+        content_type=content_type,
+        environ_overrides={"wsgi.input": watched},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.get_json() == {"error": NOT_MULTIPART_REFUSAL}
+    assert watched.reads == 0
+    assert asked == []
+    assert volume.measured == []
+    assert _saved(hosted_app, kind) == []
+    assert not reservations_path(hosted_app.config).exists()
+
+
+def test_a_local_upload_that_is_not_multipart_is_read_as_before(hosted_app, volume):
+    hosted_app.config["SERVER_MODE"] = False
+    content_type, body = _NOT_MULTIPART["urlencoded"]
+    watched = _WatchedBody(body)
+
+    response = hosted_app.test_client().post(
+        "/api/local/upload/profiler",
+        data=body,
+        content_type=content_type,
+        environ_overrides={"wsgi.input": watched},
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert watched.reads > 0
 
 
 def test_an_upload_refused_for_its_instance_reserves_nothing(
