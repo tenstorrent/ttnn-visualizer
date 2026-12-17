@@ -65,6 +65,7 @@ from ttnn_visualizer.settings import (
     DefaultConfig,
     build_socketio_origin_check,
     get_effective_max_content_length,
+    host_names_this_app,
 )
 from ttnn_visualizer.startup_requirements import enforce
 from ttnn_visualizer.startup_requirements import report as report_startup_requirements
@@ -102,15 +103,19 @@ REFUSED_PEERS_REMEMBERED = 1024
 # How much of each remembered peer is kept: an IPv6 address with its scope id fits,
 # and a peer a server took from a header can't grow the memory past the bound.
 REFUSED_PEER_KEY_CHARS = 64
+# What each check's limiter counts, as its window notices name it: a refused Host comes
+# from this machine, so calling it a peer would point the reader at the wrong thing.
+REFUSED_PEERS_NOUN = "peers"
+REFUSED_HOSTS_NOUN = "Host headers"
 # First refusals each worker logs as warnings per window; the rest log at debug level.
 REFUSAL_WARNINGS_PER_WINDOW = 20
 REFUSAL_WARNING_WINDOW_SECONDS = 60
 REFUSAL_CAP_NOTICE = (
-    "Refused %d new peers within %g s; further refusals log at debug level until that "
+    "Refused %d new %s within %g s; further refusals log at debug level until that "
     "window ends"
 )
 REFUSALS_HELD_BACK_NOTICE = (
-    "Refused %d more new peers in a %g s window that ended %.1f s ago; those refusals "
+    "Refused %d more new %s in a %g s window that ended %.1f s ago; those refusals "
     "logged at debug level"
 )
 
@@ -125,6 +130,14 @@ ALLOWED_ORIGINS_SETTING = "ALLOWED_ORIGINS"
 CROSS_SITE_WRITE_REMEDY = (
     f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
     "if it should be allowed to write."
+)
+# A page whose name was rebound to this machine is same-origin with the app, so the
+# Host header is the only thing that tells its reads from the app's own.
+OTHER_HOST_REFUSAL = "Local mode answers only to this machine's own names"
+OTHER_HOST_REMEDY = (
+    "The request's Host header names neither this machine (localhost, an IP address "
+    f"or the --host address) nor a host in {ALLOWED_ORIGINS_SETTING}; add the origin "
+    f"the browser uses to {ALLOWED_ORIGINS_SETTING} if it should be served."
 )
 # Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
 # write check. server.headers in vite.config.ts must send the same values.
@@ -394,6 +407,8 @@ class _RefusalLimiter:
     """Limits how refusals are logged: a warning for a peer's first, within a cap.
 
     A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+    The key need not be a peer: the ``Host`` check remembers the refused ``Host`` in
+    its place, and *what* is the plural the window notices call the things counted.
 
     *lock* guards the window and its count; it is a new ``threading.Lock`` unless given.
     """
@@ -405,7 +420,9 @@ class _RefusalLimiter:
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
         lock: Optional[AbstractContextManager[Any]] = None,
+        what: str = REFUSED_PEERS_NOUN,
     ) -> None:
+        self._what = what
         self._recent_peers = _RecentPeers(peers_remembered)
         self._warnings_per_window = warnings_per_window
         self._window_seconds = window_seconds
@@ -438,57 +455,97 @@ class _RefusalLimiter:
             logger.warning(
                 REFUSALS_HELD_BACK_NOTICE,
                 held_back,
+                self._what,
                 self._window_seconds,
                 ended_ago,
             )
         if past_cap == 1:
             logger.warning(
-                REFUSAL_CAP_NOTICE, self._warnings_per_window, self._window_seconds
+                REFUSAL_CAP_NOTICE,
+                self._warnings_per_window,
+                self._what,
+                self._window_seconds,
             )
         return logging.WARNING if past_cap <= 0 else logging.DEBUG
 
 
 def _refuse_other_machines(app: flask.Flask) -> None:
-    """Refuse every request that reaches a local-mode app from another machine.
+    """Refuse every request that reaches a local-mode app from another machine, or
+    under a name that is not this machine's.
 
-    Covers servers ``main()`` did not start, which bind wherever they were told
-    (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
+    The peer check covers servers ``main()`` did not start, which bind wherever they
+    were told (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set,
+    ``flask run``). The ``Host`` check covers DNS rebinding, where the peer is the
+    user's own browser and the page is same-origin, so nothing else tells its reads
+    from the app's own.
     """
     wsgi_app = app.wsgi_app
-    refusal_limiter = _RefusalLimiter(
-        REFUSED_PEERS_REMEMBERED,
-        REFUSAL_WARNINGS_PER_WINDOW,
-        REFUSAL_WARNING_WINDOW_SECONDS,
-    )
+
+    def new_limiter(what: str) -> _RefusalLimiter:
+        return _RefusalLimiter(
+            REFUSED_PEERS_REMEMBERED,
+            REFUSAL_WARNINGS_PER_WINDOW,
+            REFUSAL_WARNING_WINDOW_SECONDS,
+            what=what,
+        )
+
+    # One per check: a refused Host arrives from loopback, so its limiter remembers
+    # the Host in the peer's place, and neither check's refusals use up the other's cap.
+    peer_refusals = new_limiter(REFUSED_PEERS_NOUN)
+    host_refusals = new_limiter(REFUSED_HOSTS_NOUN)
+
     # jsonify, and so response_forbidden, needs an app context, which WSGI
     # middleware runs outside of.
-    refusal_body = json.dumps(
-        error_payload(HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY)
-    ).encode()
+    def refusal_body(refusal: str, remedy: str) -> bytes:
+        return json.dumps(error_payload(HTTPStatus.FORBIDDEN, refusal, remedy)).encode()
+
+    other_machine_body = refusal_body(OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY)
+    other_host_body = refusal_body(OTHER_HOST_REFUSAL, OTHER_HOST_REMEDY)
+
+    def refuse(body: bytes, environ, start_response):
+        # A Response holds per-request state, so only the body is shared.
+        response = flask.Response(
+            body, status=HTTPStatus.FORBIDDEN, mimetype="application/json"
+        )
+        return response(environ, start_response)
 
     def serve_this_machine_only(environ, start_response):
         # Read per request, like the cross-site check: tests flip it after creation.
         if is_flag_enabled(app.config["SERVER_MODE"]):
             return wsgi_app(environ, start_response)
-        peer = _connection_peer(environ)
-        if is_loopback_peer(peer):
-            return wsgi_app(environ, start_response)
 
-        # %r escapes control characters, so a crafted path can't forge a log line.
-        logger.log(
-            refusal_limiter.note_refusal(peer),
-            "Refused %r %r from %r: %s. %s",
-            environ.get("REQUEST_METHOD"),
-            environ.get("PATH_INFO"),
-            peer,
-            OTHER_MACHINE_REFUSAL,
-            OTHER_MACHINE_REMEDY,
-        )
-        # A Response holds per-request state, so only the body is shared.
-        response = flask.Response(
-            refusal_body, status=HTTPStatus.FORBIDDEN, mimetype="application/json"
-        )
-        return response(environ, start_response)
+        peer = _connection_peer(environ)
+        if not is_loopback_peer(peer):
+            # %r escapes control characters, so a crafted path can't forge a log line.
+            logger.log(
+                peer_refusals.note_refusal(peer),
+                "Refused %r %r from %r: %s. %s",
+                environ.get("REQUEST_METHOD"),
+                environ.get("PATH_INFO"),
+                peer,
+                OTHER_MACHINE_REFUSAL,
+                OTHER_MACHINE_REMEDY,
+            )
+            return refuse(other_machine_body, environ, start_response)
+
+        # The header as the server received it: ProxyFix is inside this wrapper, and
+        # X-Forwarded-Host is the sender's to write, so neither can stand in for it.
+        host = environ.get("HTTP_HOST")
+        if not host_names_this_app(
+            host, app.config[ALLOWED_ORIGINS_SETTING], app.config["HOST"]
+        ):
+            logger.log(
+                host_refusals.note_refusal(host),
+                "Refused %r %r for Host %r: %s. %s",
+                environ.get("REQUEST_METHOD"),
+                environ.get("PATH_INFO"),
+                host,
+                OTHER_HOST_REFUSAL,
+                OTHER_HOST_REMEDY,
+            )
+            return refuse(other_host_body, environ, start_response)
+
+        return wsgi_app(environ, start_response)
 
     app.wsgi_app = serve_this_machine_only
 

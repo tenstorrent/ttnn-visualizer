@@ -325,6 +325,41 @@ class TestDatabaseQueries(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].stack_trace, "trace_data")
 
+    def test_iter_stack_traces_containing_reads_the_needle_literally(self):
+        # `instr`, not `LIKE`: a path's `_` and `%` are themselves, and so is its case.
+        self.connection.executescript("""
+            INSERT INTO stack_traces VALUES (1, 'File "/proj/a_b.py", line 1, in f');
+            INSERT INTO stack_traces VALUES (2, 'File "/proj/aXb.py", line 1, in f');
+            INSERT INTO stack_traces VALUES (3, 'File "/proj/100%.py", line 1, in f');
+            INSERT INTO stack_traces VALUES (4, NULL);
+            """)
+
+        def containing(needle):
+            return list(self.db_queries.iter_stack_traces_containing(needle))
+
+        self.assertEqual(
+            containing("/proj/a_b.py"), ['File "/proj/a_b.py", line 1, in f']
+        )
+        self.assertEqual(containing("/Proj/a_b.py"), [])
+        self.assertEqual(
+            containing("/proj/100%"), ['File "/proj/100%.py", line 1, in f']
+        )
+        self.assertEqual(containing("/proj/%"), [])
+        self.assertEqual(len(containing("/proj/")), 3)
+        self.assertEqual(containing(""), [])
+
+    def test_iter_stack_traces_containing_without_the_table_finds_none(self):
+        self.connection.execute("DROP TABLE stack_traces")
+        self.assertEqual(list(self.db_queries.iter_stack_traces_containing("/p")), [])
+
+    def test_iter_stack_traces_containing_without_the_trace_column_finds_none(self):
+        self.connection.executescript("""
+            DROP TABLE stack_traces;
+            CREATE TABLE stack_traces (operation_id int, source_file_id int);
+            INSERT INTO stack_traces VALUES (1, 4);
+            """)
+        self.assertEqual(list(self.db_queries.iter_stack_traces_containing("/p")), [])
+
     def test_iter_stack_trace_source_refs_without_the_column_pairs_none(self):
         self.connection.execute("INSERT INTO stack_traces VALUES (1, 'trace_data')")
         self.assertEqual(list(self.db_queries.iter_stack_trace_source_refs()), [])

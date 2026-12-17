@@ -16,7 +16,11 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from ttnn_visualizer.app import CROSS_SITE_WRITE_REFUSAL, STATE_CHANGING_METHODS
+from ttnn_visualizer.app import (
+    CROSS_SITE_WRITE_REFUSAL,
+    OTHER_HOST_REFUSAL,
+    STATE_CHANGING_METHODS,
+)
 from ttnn_visualizer.enums import ConnectionTestStates
 
 # Written out rather than read from the constant under test, so dropping a method from
@@ -74,6 +78,14 @@ def _is_refused(response):
     return (
         response.status_code == HTTPStatus.FORBIDDEN
         and body.get("error") == CROSS_SITE_WRITE_REFUSAL
+    )
+
+
+def _is_refused_for_its_host(response):
+    body = response.get_json(silent=True) or {}
+    return (
+        response.status_code == HTTPStatus.FORBIDDEN
+        and body.get("error") == OTHER_HOST_REFUSAL
     )
 
 
@@ -136,7 +148,11 @@ def test_an_origin_that_names_no_site_is_refused(local_app, client, headers):
 
 
 def test_dns_rebinding_cannot_pass_for_same_origin(local_app, client):
-    """The attacker's name resolves here, so its Origin and Host agree."""
+    """The attacker's name resolves here, so its Origin and Host agree.
+
+    The ``Host`` check refuses it before the write check is asked; its reads are pinned
+    in ``test_local_mode_hosts.py``.
+    """
     response = _post_upload(
         client,
         "/api/local/upload/performance",
@@ -144,7 +160,22 @@ def test_dns_rebinding_cannot_pass_for_same_origin(local_app, client):
         base_url="http://attacker.example:8000",
     )
 
-    assert _is_refused(response)
+    assert _is_refused_for_its_host(response)
+
+
+def test_a_rebound_page_cannot_write_by_claiming_a_forwarded_host(local_app, client):
+    """A same-origin page writes its own headers, ``X-Forwarded-Host`` included."""
+    response = _post_upload(
+        client,
+        "/api/local/upload/performance",
+        headers={
+            "Origin": "http://attacker.example:8000",
+            "X-Forwarded-Host": "localhost:8000",
+        },
+        base_url="http://attacker.example:8000",
+    )
+
+    assert _is_refused_for_its_host(response)
 
 
 @pytest.mark.parametrize(
@@ -206,7 +237,10 @@ def test_listing_a_hostname_lets_it_write(local_app, client, listed):
         base_url=origin,
     )
 
-    assert _is_refused(response) is not listed
+    if listed:
+        _assert_uploaded(response, local_app)
+    else:
+        assert _is_refused_for_its_host(response)
 
 
 def test_every_configured_origin_may_write(local_app, client):
