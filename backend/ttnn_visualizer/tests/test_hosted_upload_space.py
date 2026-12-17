@@ -1222,6 +1222,58 @@ def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_ag
     assert _reservations(hosted_app) == {}
 
 
+def _first_growth_after(monkeypatch, change) -> list:
+    """Run `change(path)` just before an upload's first growth; every growth's answer."""
+    real_grow = hosted_uploads.grow
+    granted: list = []
+
+    def _grow(path, token, total, measure, floor):
+        if not granted:
+            change(path)
+        granted.append(real_grow(path, token, total, measure, floor))
+        return granted[-1]
+
+    monkeypatch.setattr(hosted_uploads, "grow", _grow)
+    return granted
+
+
+def test_a_reservations_file_damaged_mid_upload_refuses_it_and_is_left_alone(
+    hosted_app, volume, monkeypatch, caplog
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    granted = _first_growth_after(monkeypatch, lambda path: path.write_bytes(b"[]"))
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        response = _post(hosted_app.test_client(), "profiler", body)
+
+    # Growing it fails closed, and so does giving it back, which must not raise.
+    assert _refused(response), response.get_data(as_text=True)
+    assert granted == [False]
+    assert reservations_path(hosted_app.config).read_bytes() == b"[]"
+    assert _saved(hosted_app, "profiler") == []
+    assert hosted_uploads._own_tokens == set()
+    assert "Could not release hosted upload reservation" in caplog.text
+
+
+def test_a_volume_that_cannot_be_measured_mid_upload_refuses_it(
+    hosted_app, volume, monkeypatch
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    granted = _first_growth_after(monkeypatch, lambda path: volume.unmeasurable())
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert granted == [False]
+    assert _saved(hosted_app, "profiler") == []
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
+
+
 def test_an_upload_whose_parts_outrun_its_room_is_refused(
     hosted_app, volume, monkeypatch
 ):
