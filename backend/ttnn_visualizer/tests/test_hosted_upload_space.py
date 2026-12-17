@@ -13,6 +13,7 @@ import contextlib
 import errno
 import inspect
 import io
+import logging
 import os
 import re
 import shlex
@@ -743,7 +744,10 @@ def test_a_damaged_reservations_file_refuses_uploads_and_is_left_alone(
 def test_a_reservation_at_the_edge_of_its_ranges_is_read(hosted_app, volume, pid):
     _hold(hosted_app, Reservation(2**63 - 1, 2**63 - 1, pid, 0))
 
-    assert hosted_uploads._read_reservations(reservations_path(hosted_app.config))
+    read = hosted_uploads._read_reservations(reservations_path(hosted_app.config))
+
+    assert read == {"held-0": Reservation(2**63 - 1, 2**63 - 1, pid, 0.0)}
+    assert type(read["held-0"].created) is float
 
 
 def test_a_reservation_whose_write_fails_leaves_no_token(tmp_path, monkeypatch):
@@ -851,18 +855,27 @@ def test_a_rewrite_cut_short_leaves_the_last_full_file_and_refuses(
     path = reservations_path(hosted_app.config)
     before = path.read_bytes()
 
+    real_replace = file_locks.os.replace
+
     def _killed_mid_write(*args):
         raise OSError("the worker died here")
 
-    monkeypatch.setattr(hosted_uploads.os, "replace", _killed_mid_write)
+    monkeypatch.setattr(file_locks.os, "replace", _killed_mid_write)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
 
-    response = _post(
-        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
-    )
+    response = _post(client, "profiler", body)
 
     assert _refused(response), response.get_data(as_text=True)
     assert path.read_bytes() == before
     assert hosted_uploads._own_tokens == set()
+    stale = path.with_name(path.name + ".tmp")
+    assert stale.exists()
+    monkeypatch.setattr(file_locks.os, "replace", real_replace)
+    # The next writer replaces the stale temporary file rather than trip over it.
+    assert _ok(_post(client, "profiler", body))
+    assert _reservations(hosted_app) == {"held-0": list(held)}
+    assert not stale.exists()
 
 
 def test_an_upload_is_refused_when_the_volume_cannot_be_measured(hosted_app, volume):
@@ -922,6 +935,11 @@ def test_an_upload_is_refused_when_its_spool_cannot_be_made(hosted_app, volume):
     _assert_left_nothing(hosted_app, "profiler")
 
 
+# The fake spool file's write buffer, pinned so the writing and flushing cases below
+# stay either side of it whatever `io.DEFAULT_BUFFER_SIZE` is.
+_SPOOL_BUFFER_BYTES = 8192
+
+
 class _FullDisk(io.FileIO):
     """A file on a volume with no room left: every write the OS sees fails."""
 
@@ -949,7 +967,11 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
     def _temporary_file(dir):
         if part_bytes is None:
             raise _no_space()
-        opened.append(io.BufferedRandom(_FullDisk(tmp_path / "spooled", "w+")))
+        opened.append(
+            io.BufferedRandom(
+                _FullDisk(tmp_path / "spooled", "w+"), buffer_size=_SPOOL_BUFFER_BYTES
+            )
+        )
         return opened[-1]
 
     monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
@@ -1428,18 +1450,30 @@ def test_a_hosted_upload_has_a_bounded_number_of_parts_whatever_the_config(
 
 
 @pytest.mark.parametrize(
-    "configured, parts", [(None, 1000), (10, 10), (0, 0)], ids=["unset", "10", "0"]
+    "configured, parts, status",
+    [
+        (None, 1000, HTTPStatus.OK),
+        (10, 10, HTTPStatus.OK),
+        # Werkzeug refuses the first part, and the lease still ends cleanly.
+        (0, 0, HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
+    ],
+    ids=["unset", "10", "0"],
 )
 def test_an_upload_reserves_for_as_many_parts_as_the_request_allows(
-    hosted_app, volume, monkeypatch, configured, parts
+    hosted_app, volume, monkeypatch, configured, parts, status
 ):
     hosted_app.config["MAX_FORM_PARTS"] = configured
     asked = _record_reservations(monkeypatch)
 
-    _post(hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"]))
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
 
+    assert response.status_code == status, response.get_data(as_text=True)
     ((_, fits, _),) = asked
     assert fits.inodes == UPLOAD_COPIES * parts + MAX_HOSTED_UPLOAD_FOLDERS
+    assert _reservations(hosted_app) == {}
+    assert hosted_uploads._own_tokens == set()
 
 
 def _folders_upload(count, depth=1):
@@ -1860,6 +1894,33 @@ def test_refusal_logs_and_sweeps_start_again_after_a_minute(
     assert _upload_after(0) == (True, True)
     assert _upload_after(59) == (False, False)
     assert _upload_after(2) == (True, True)
+
+
+def test_each_kind_of_refusal_is_logged_at_most_once_a_minute_on_its_own(
+    monkeypatch, caplog
+):
+    clock = [1000.0]
+    monkeypatch.setattr(
+        hosted_uploads,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
+    )
+    full, unchecked = (
+        hosted_uploads._RefusalKind.FULL,
+        hosted_uploads._RefusalKind.UNCHECKED,
+    )
+
+    def _logged_after(seconds, kind):
+        clock[0] += seconds
+        caplog.clear()
+        hosted_uploads._log_refusal(kind, logging.WARNING, "refused: %s", kind.name)
+        return [record.getMessage() for record in caplog.records]
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        assert _logged_after(0, full) == ["refused: FULL"]
+        assert _logged_after(0, unchecked) == ["refused: UNCHECKED"]
+        assert _logged_after(59, full) == []
+        assert _logged_after(2, full) == ["refused: FULL"]
 
 
 def _damaged_reservations(app, volume, monkeypatch):
