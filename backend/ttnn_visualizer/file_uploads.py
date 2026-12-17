@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import List, Optional
 
 from flask import current_app
 from ttnn_visualizer.exceptions import (
@@ -245,8 +246,9 @@ def save_uploaded_files(
 
     saved_paths = []
     try:
-        if current_app.config["MALWARE_SCANNER"]:
-            temp_paths = scan_uploaded_files(files)
+        scanner = malware_scanner_command()
+        if scanner is not None:
+            temp_paths = scan_uploaded_files(files, scanner)
             try:
                 for temp_path, dest_path in zip(temp_paths, dest_paths):
                     logger.info(f"Saving uploaded file (clean): {dest_path}")
@@ -338,7 +340,20 @@ def _remove_folders(folders):
             pass  # Not empty: it holds files this upload didn't write.
 
 
-def scan_uploaded_files(files):
+def malware_scanner_command() -> Optional[List[str]]:
+    """The configured malware scanner's arguments, or None when none is configured.
+
+    A value of only whitespace counts as unset, as an empty one does. It splits to no
+    arguments at all, so the copy's path appended after them used to become the
+    program to run, and every upload was refused.
+    """
+    configured = current_app.config.get("MALWARE_SCANNER")
+    if not configured or not configured.strip():
+        return None
+    return shlex.split(configured)
+
+
+def scan_uploaded_files(files, scanner: List[str]):
     """Write each file to a temporary path and run the malware scanner over it.
 
     Returns the temporary paths in the order of *files*. Any refusal or failure removes
@@ -359,9 +374,7 @@ def scan_uploaded_files(files):
             temp_paths.append(temp_path)
             file.save(temp_path)
 
-            cmd_list = shlex.split(current_app.config["MALWARE_SCANNER"])
-            cmd_list.append(temp_path)
-            returncode = _run_scanner(cmd_list, file.filename)
+            returncode = _run_scanner([*scanner, temp_path], file.filename)
             if returncode != 0:
                 logger.warning(f"Malware scanner flagged file: {file.filename}")
                 raise DataFormatError()

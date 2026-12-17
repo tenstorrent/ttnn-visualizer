@@ -980,6 +980,25 @@ def test_a_missing_scanner_refuses_the_upload_cleanly(upload_app, make_report):
     assert not (_profiler_upload_root(upload_app) / "report").exists()
 
 
+@pytest.mark.parametrize("malware_scanner", ["", "   ", "\t\n"])
+def test_a_blank_scanner_counts_as_unset(upload_app, make_report, malware_scanner):
+    """Split, a blank value is no command at all, so the copy's path appended after it
+    became the program to run and every upload was refused."""
+    upload_app.config["MALWARE_SCANNER"] = malware_scanner
+    client = upload_app.test_client()
+
+    instance_id = make_report()
+    temp_before = _temp_files(upload_app)
+
+    response = _upload_folder(client, instance_id, [("report/db.sqlite", b"sqlite")])
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert _temp_files(upload_app) == temp_before
+    assert (
+        _profiler_upload_root(upload_app) / "report" / "db.sqlite"
+    ).read_bytes() == b"sqlite"
+
+
 def test_a_hung_scanner_times_out_and_refuses_the_upload(
     upload_app, make_report, monkeypatch, tmp_path
 ):

@@ -92,7 +92,9 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 logger = logging.getLogger(__name__)
-SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
+# Printed as redacted at startup. ``MALWARE_SCANNER`` is a command line, which can
+# carry a credential for a scanning service.
+SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY", "MALWARE_SCANNER"})
 OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
 OTHER_MACHINE_REMEDY = (
     "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
@@ -346,7 +348,10 @@ def _validate_startup_requirements(config: Mapping[str, Any]) -> None:
 def _print_environment(config: DefaultConfig) -> None:
     print("\nENVIRONMENT:")
     for key, value in config.to_dict().items():
-        rendered_value = "***REDACTED***" if key in SENSITIVE_CONFIG_KEYS else value
+        # An unset value has nothing to hide, and showing it says the setting is off.
+        rendered_value = (
+            "***REDACTED***" if key in SENSITIVE_CONFIG_KEYS and value else value
+        )
         print(f"{key}={rendered_value}")
 
 

@@ -97,6 +97,28 @@ def test_environment_output_redacts_the_secret_key(capsys):
     assert config.SECRET_KEY not in output
 
 
+def test_environment_output_redacts_the_malware_scanner(capsys):
+    """Its command line can carry a credential for a scanning service."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = "scan --api-key a-key-that-must-not-be-printed"
+
+    _print_environment(config)
+
+    output = capsys.readouterr().out
+    assert "MALWARE_SCANNER=***REDACTED***" in output
+    assert "a-key-that-must-not-be-printed" not in output
+
+
+def test_environment_output_shows_an_unset_malware_scanner(capsys):
+    """Nothing to hide, and an operator reading it learns that uploads go unscanned."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = None
+
+    _print_environment(config)
+
+    assert "MALWARE_SCANNER=None" in capsys.readouterr().out
+
+
 def test_create_app_refuses_the_development_secret_in_server_mode(tmp_path):
     with pytest.raises(RuntimeError, match="SERVER_MODE requires SECRET_KEY"):
         create_app(
