@@ -531,11 +531,16 @@ def _stored_reservation(held: Any) -> Reservation:
             for count in (bytes_, inodes)
         )
         and type(pid) is int
-        and _MIN_PID <= pid <= _MAX_PID
+        and _is_pid_t(pid)
         and type(created) in (int, float)
     ):
         raise ValueError("a reservation out of range")
     return Reservation(bytes=bytes_, inodes=inodes, pid=pid, created=float(created))
+
+
+def _is_pid_t(number: int) -> bool:
+    """Whether `number` fits a pid_t, as `os.kill` needs it to."""
+    return _MIN_PID <= number <= _MAX_PID
 
 
 def _write_reservations(path: Path, reservations: Dict[str, Reservation]) -> None:
@@ -549,7 +554,11 @@ def _scanner_copy_worker(name: str) -> Optional[int]:
     if not name.startswith(SCANNER_COPY_PREFIX):
         return None
     worker, _, _ = name[len(SCANNER_COPY_PREFIX) :].partition("-")
-    return int(worker) if worker.isdigit() else None
+    # ASCII digits only: `isdigit` also passes "²", which `int` refuses.
+    if not (worker.isascii() and worker.isdigit()):
+        return None
+    pid = int(worker)
+    return pid if _is_pid_t(pid) else None
 
 
 def _sweep_spool(directory: Path) -> None:

@@ -2016,10 +2016,14 @@ def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
     running = spool / f"scan-{other_worker}-running"
     unknown = spool / "unknown"
     unnumbered = spool / "scan-x-unnumbered"
+    # Neither names a pid, and reading either as one would end the sweep.
+    superscript = spool / "scan-\u00b2-superscript"
+    past_pid_t = spool / f"scan-{2**31}-past-pid-t"
     folder = spool / f"scan-{_GONE_PID}-folder"
     folder.mkdir()
     hours_ago = time.time() - 2 * 60 * 60
-    for path in (abandoned, running, unknown, unnumbered):
+    kept = (running, unknown, unnumbered, superscript, past_pid_t)
+    for path in (abandoned, *kept):
         path.write_bytes(b"x")
         os.utime(path, (hours_ago, hours_ago))
 
@@ -2032,9 +2036,7 @@ def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(
     assert "Could not sweep" not in caplog.text
     assert _ok(response), response.get_data(as_text=True)
     assert not abandoned.exists()
-    assert running.exists()
-    assert unknown.exists()
-    assert unnumbered.exists()
+    assert all(path.exists() for path in kept)
     assert folder.is_dir()
 
 
