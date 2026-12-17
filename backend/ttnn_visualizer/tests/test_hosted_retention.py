@@ -145,6 +145,11 @@ def volume(tmp_path):
     return _Volume(tmp_path)
 
 
+def _recorded_time(volume) -> float:
+    """The time the lock file says the next sweep's interval counts from."""
+    return float(volume.lock.read_text().split()[0])
+
+
 # --- What a hosted upload's name says ---
 
 
@@ -439,7 +444,7 @@ def test_a_sweep_stops_at_its_budget_and_the_next_comes_sooner(volume, monkeypat
     assert volume.sweep() == 0
     monkeypatch.setattr(hosted_retention, "_last_sweep", -float("inf"))
     assert volume.sweep() == 0
-    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
+    due_in = _recorded_time(volume) + SWEEP_INTERVAL_SECONDS - time.time()
     assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
 
     # ...but once the retry has passed, not a whole interval.
@@ -491,12 +496,52 @@ def test_a_sweep_whose_listing_runs_out_of_budget_comes_back_at_the_retry(
 ):
     monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
     monkeypatch.setattr(hosted_retention, "_LISTING_YIELD_EVERY", 1)
+    for age in (100, 200):
+        _make_report(volume.reports, _named(_RETENTION + age, f"r{age}"))
+
+    # One name listed, so at most one removed.
+    assert volume.sweep() == 1
+    assert len(list(volume.reports.iterdir())) == 1
+    due_in = _recorded_time(volume) + SWEEP_INTERVAL_SECONDS - time.time()
+    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+
+def test_listings_cut_short_go_on_where_they_stopped_past_recent_names(
+    volume, monkeypatch
+):
+    """Each sweep lists a single name; restarting from the first would never get past
+    the recent ones, to the second folder above all."""
+    monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(hosted_retention, "_LISTING_YIELD_EVERY", 1)
+    # Every sweep due at once, in this worker and across them.
+    monkeypatch.setattr(hosted_retention, "SWEEP_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(hosted_retention, "SWEEP_RETRY_SECONDS", 0)
+    recent = [_make_report(volume.reports, _named(60, f"r{n}")) for n in range(5)]
+    aged_report = _make_report(volume.reports, _named(_RETENTION + 60, "old"))
+    aged_trace = volume.traces / _named(_RETENTION + 60, "trace.json")
+    aged_trace.write_bytes(b"{}")
+
+    for _ in range(len(recent) + 2):
+        volume.sweep()
+        hosted_retention._last_sweep = -float("inf")
+
+    assert not aged_report.exists() and not aged_trace.exists()
+    assert all(report.exists() for report in recent)
+
+
+@pytest.mark.parametrize(
+    "stored", ["", "1.0", "1.0 x 2", "1.0 -1 2", "1.0 7 2"], ids=repr
+)
+def test_a_listing_place_that_cannot_be_used_starts_from_the_first_folder(
+    volume, stored
+):
+    volume.lock.parent.mkdir(parents=True)
+    volume.lock.write_text(stored)
     report = _make_report(volume.reports, _named(_RETENTION + 60))
 
-    assert volume.sweep() == 0
-    assert report.exists()
-    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
-    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+    assert volume.sweep() == 1
+    assert not report.exists()
+    assert volume.lock.read_text().split()[1:] == ["0", "0"]
 
 
 def test_a_sweep_gathers_only_the_oldest_batch_and_leaves_the_rest_for_the_retry(
@@ -510,7 +555,7 @@ def test_a_sweep_gathers_only_the_oldest_batch_and_leaves_the_rest_for_the_retry
 
     assert volume.sweep() == 2
     assert [report.exists() for report in reports] == [True, False, True, True, False]
-    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
+    due_in = _recorded_time(volume) + SWEEP_INTERVAL_SECONDS - time.time()
     assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
 
 
@@ -519,7 +564,7 @@ def test_a_sweep_that_finishes_within_its_budget_waits_the_whole_interval(volume
 
     assert volume.sweep() == 1
 
-    since = time.time() - float(volume.lock.read_text())
+    since = time.time() - _recorded_time(volume)
     assert 0 <= since < 5
 
 
@@ -554,8 +599,8 @@ def test_a_swept_trace_and_its_index_go_in_either_order(
     real_aged = hosted_retention._aged_uploads
 
     def listed_in_order(*args):
-        aged, more = real_aged(*args)
-        return sorted(aged, reverse=index_listed_first), more
+        aged, more, stopped = real_aged(*args)
+        return sorted(aged, reverse=index_listed_first), more, stopped
 
     monkeypatch.setattr(hosted_retention, "_aged_uploads", listed_in_order)
 

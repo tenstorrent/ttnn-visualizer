@@ -44,8 +44,9 @@ from ttnn_visualizer.file_uploads import hosted_upload_time
 logger = logging.getLogger(__name__)
 
 # Under APP_DATA_DIRECTORY, which every worker shares. It is the sweep's lock, held for
-# as long as one runs, and holds the time the next sweep's interval counts from: when
-# the last one started, or earlier where it left uploads for a retry.
+# as long as one runs, and holds the time the next sweep's interval counts from (when
+# the last one started, or earlier where it left uploads for a retry) and where the
+# next sweep's listing starts.
 SWEEP_LOCK_FILE_NAME = "upload-retention.lock"
 
 # Uploads are swept at most this often, in each worker and across them. An upload only
@@ -64,7 +65,8 @@ SWEEP_RETRY_SECONDS = 30
 # Listing the folders counts against the same budget. It yields to the worker's other
 # requests every `_LISTING_YIELD_EVERY` names, and keeps only the oldest `SWEEP_BATCH`
 # it finds, so a backlog of any size costs a sweep bounded time and memory: the rest
-# are found by the sweeps after.
+# are found by the sweeps after. A listing cut short is taken up where it stopped, by
+# whichever worker sweeps next, so names past a long run of recent ones are reached.
 SWEEP_BATCH = 1000
 _LISTING_YIELD_EVERY = 500
 
@@ -154,12 +156,18 @@ def sweep_aged_uploads(
                 # than a whole interval on, in case it leaves uploads for one.
                 _last_sweep = _due_after_retry(started)
                 return 0
-            aged, more = _aged_uploads(folders, turn.now - retention_seconds, started)
+            aged, more, stopped = _aged_uploads(
+                folders, turn.now - retention_seconds, started, turn.resume
+            )
             removed, left = _remove_within_budget(aged, root, started)
+            more = more or stopped is not None
+            resume = stopped or _LISTING_START
             if left or more:
                 # Sooner than a whole interval, in this worker and the others.
                 _last_sweep = _due_after_retry(time.monotonic())
-                turn.record(_due_after_retry(time.time()))
+                turn.record(_due_after_retry(time.time()), resume)
+            else:
+                turn.record(turn.now, resume)
     except OSError:
         logger.warning("Could not sweep hosted uploads", exc_info=True)
         return 0
@@ -192,33 +200,63 @@ def _due_after_retry(now: float) -> float:
 _AgedUpload = Tuple[int, UploadFolder, str]
 
 
-def _aged_uploads(
-    folders: Iterable[UploadFolder], saved_before: float, started: float
-) -> Tuple[List[_AgedUpload], bool]:
-    """The oldest `SWEEP_BATCH` names saved before `saved_before`, oldest first, with
-    their folders; and whether more may be left, beyond the batch or the names listed
-    before `SWEEP_BUDGET_SECONDS` since `started` ran out.
+class _ListingPlace(NamedTuple):
+    """Where a sweep's listing starts: a folder, by its place among the folders, and
+    how many of its names to pass over first."""
 
-    A folder that can't be listed is left out and the rest still swept.
+    folder: int
+    skip: int
+
+
+_LISTING_START = _ListingPlace(0, 0)
+
+
+def _aged_uploads(
+    folders: Iterable[UploadFolder],
+    saved_before: float,
+    started: float,
+    start: _ListingPlace = _LISTING_START,
+) -> Tuple[List[_AgedUpload], bool, Optional[_ListingPlace]]:
+    """The oldest `SWEEP_BATCH` names saved before `saved_before`, oldest first, with
+    their folders; whether there are more beyond the batch; and where the listing
+    stopped, if `SWEEP_BUDGET_SECONDS` since `started` ran out first.
+
+    Listed from `start`, round to the folder before it, so a listing cut short goes on
+    where it stopped. A name passed over there is listed again only by the next whole
+    round: one removed meanwhile can shift the rest, which only delays them. Each
+    listing gets through `_LISTING_YIELD_EVERY` names before it looks at the budget, so
+    every one makes headway. A folder that can't be listed is left out and the rest
+    still swept.
     """
+    folders = list(folders)
+    if start.folder >= len(folders):
+        start = _LISTING_START
     aged: List[_AgedUpload] = []
     more = False
     listed = 0
-    for folder in folders:
+    for step in range(len(folders)):
+        index = (start.folder + step) % len(folders)
+        folder = folders[index]
+        skip = start.skip if step == 0 else 0
+        position = 0
         try:
             with os.scandir(folder.directory) as entries:
                 for entry in entries:
+                    position += 1
+                    if position <= skip:
+                        if position % _LISTING_YIELD_EVERY == 0:
+                            time.sleep(0)
+                        continue
+                    saved = hosted_upload_time(entry.name)
+                    if saved is not None and saved < saved_before:
+                        aged.append((saved, folder, entry.name))
+                        if len(aged) >= 2 * SWEEP_BATCH:
+                            aged, more = _oldest(aged), True
                     listed += 1
                     if listed % _LISTING_YIELD_EVERY == 0:
                         time.sleep(0)
                         if time.monotonic() - started >= SWEEP_BUDGET_SECONDS:
-                            return _oldest(aged), True
-                    saved = hosted_upload_time(entry.name)
-                    if saved is None or saved >= saved_before:
-                        continue
-                    aged.append((saved, folder, entry.name))
-                    if len(aged) >= 2 * SWEEP_BATCH:
-                        aged, more = _oldest(aged), True
+                            return _oldest(aged), more, _ListingPlace(index, position)
         except FileNotFoundError:
             continue  # Made by its first upload.
         except OSError:
@@ -227,7 +265,7 @@ def _aged_uploads(
             )
             continue
     more = more or len(aged) > SWEEP_BATCH
-    return _oldest(aged), more
+    return _oldest(aged), more, None
 
 
 def _oldest(aged: List[_AgedUpload]) -> List[_AgedUpload]:
@@ -256,15 +294,19 @@ def _remove_within_budget(
 
 
 class _SweepTurn(NamedTuple):
-    """A worker's turn at sweeping: the time it began, and the lock file it holds."""
+    """A worker's turn at sweeping: the time it began, the lock file it holds, and
+    where its listing starts."""
 
     now: float
     descriptor: int
+    resume: _ListingPlace = _LISTING_START
 
-    def record(self, last_sweep: float) -> None:
-        """Store `last_sweep` as the time the next sweep's interval counts from."""
+    def record(self, last_sweep: float, resume: _ListingPlace) -> None:
+        """Store `last_sweep` as the time the next sweep's interval counts from, and
+        `resume` as where its listing starts."""
         os.ftruncate(self.descriptor, 0)
-        os.pwrite(self.descriptor, repr(last_sweep).encode(), 0)
+        contents = f"{last_sweep!r} {resume.folder} {resume.skip}"
+        os.pwrite(self.descriptor, contents.encode(), 0)
 
 
 @contextlib.contextmanager
@@ -282,20 +324,34 @@ def _sweep_turn(lock_path: Path) -> Iterator[Optional[_SweepTurn]]:
         if not try_flock(descriptor):
             yield None
             return
-        turn = _SweepTurn(time.time(), descriptor)
+        turn = _SweepTurn(time.time(), descriptor, _read_listing_place(descriptor))
         last = _read_last_sweep(descriptor)
         # A time ahead of now is a clock that went back: sweep rather than wait for it.
         if last is not None and 0 <= turn.now - last < SWEEP_INTERVAL_SECONDS:
             yield None
             return
-        turn.record(turn.now)
+        turn.record(turn.now, turn.resume)
         yield turn
     finally:
         os.close(descriptor)
 
 
+def _read_lock_file(descriptor: int) -> List[str]:
+    return os.pread(descriptor, 128, 0).decode("ascii", "replace").split()
+
+
 def _read_last_sweep(descriptor: int) -> Optional[float]:
     try:
-        return float(os.pread(descriptor, 64, 0))
-    except ValueError:
+        return float(_read_lock_file(descriptor)[0])
+    except (IndexError, ValueError):
         return None  # Never swept, or not a time: sweep.
+
+
+def _read_listing_place(descriptor: int) -> _ListingPlace:
+    try:
+        folder, skip = (int(field) for field in _read_lock_file(descriptor)[1:3])
+    except ValueError:
+        return _LISTING_START  # Written before listings resumed, or not a place.
+    if folder < 0 or skip < 0:
+        return _LISTING_START
+    return _ListingPlace(folder, skip)
