@@ -278,6 +278,11 @@ api = Blueprint("api", __name__)
 api.teardown_request(release_upload_reservation)
 api.register_error_handler(UploadStorageFull, upload_storage_full_response)
 
+# Every response is already `nosniff` (`_harden_responses`, `app.py`). Stated again on
+# the responses that send a report's raw bytes or strings as JSON, so the guarantee
+# is visible at the route to a reader, or a scanner, that sees only this module.
+_NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
 
 # What one permitted page may write into a privacy-reviewed artefact in a single request.
 # Not inherited: hosted `MAX_CONTENT_LENGTH` defaults to a report-sized cap, while local
@@ -2417,7 +2422,7 @@ def get_npe_timeline(instance: Instance):
         logger.error("Error reading NPE file: %s", error)
         return response_unprocessable_entity()
 
-    return Response(content, mimetype="application/json")
+    return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -3879,11 +3884,15 @@ def get_npe_data(instance: Instance):
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()
 
-    return Response(npe_data, mimetype="application/json")
+    return Response(npe_data, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 def _npe_index_json_response(payload: dict) -> Response:
-    return Response(orjson.dumps(payload), mimetype="application/json")
+    return Response(
+        orjson.dumps(payload),
+        mimetype="application/json",
+        headers=_NOSNIFF_HEADERS,
+    )
 
 
 def _npe_index_folder() -> Path:
