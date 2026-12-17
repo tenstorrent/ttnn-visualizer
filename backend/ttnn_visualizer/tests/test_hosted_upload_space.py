@@ -1617,11 +1617,14 @@ _STALLING_CLIENT = textwrap.dedent("""
 @pytest.mark.skipif(
     not os.path.isdir("/dev/fd"), reason="counts descriptors in /dev/fd"
 )
-def test_uploads_at_the_budget_hold_no_more_descriptors_than_it_allows_for(
+def test_uploads_at_the_budget_stay_within_their_share_of_the_open_file_limit(
     hosted_app, volume, monkeypatch
 ):
-    budget = 4
-    monkeypatch.setattr(hosted_uploads, "_spool_file_budget", lambda: budget)
+    # The budget comes from the soft limit: three quarters of 16, at three each, is 4.
+    soft_limit = 16
+    monkeypatch.setattr(hosted_uploads, "resource", _open_file_limits(soft_limit))
+    budget = hosted_uploads._spool_file_budget()
+    assert budget == 4
     with _serving(hosted_app) as port:
         # From another process, so that what is counted here is the server's alone,
         # and only once its pipes to this one are counted in what was open before.
@@ -1651,6 +1654,7 @@ def test_uploads_at_the_budget_hold_no_more_descriptors_than_it_allows_for(
             assert hosted_uploads._open_spool_files == budget
             added = _open_descriptors() - before
             assert added <= budget * hosted_uploads.DESCRIPTORS_PER_UPLOAD, added
+            assert added <= soft_limit * hosted_uploads.UPLOADS_SHARE_OF_OPEN_FILES
         finally:
             client.stdin.close()
             client.wait(timeout=30)
