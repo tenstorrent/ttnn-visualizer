@@ -423,6 +423,8 @@ const NPEView = ({
     const { transferListSelectionRendering, groupedTransfersByNoCID } = useSelectedTransferGrouping(
         selectedTransferList,
         selectedNode,
+        height,
+        width,
     );
 
     const startAnimation = (speed: number = PLAYBACK_SPEED) => {
