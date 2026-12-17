@@ -164,7 +164,7 @@ def emit_report_generated(report_generated: ReportGenerated):
             data = report_generated.to_dict()
             socketio.emit(Messages.REPORT_GENERATED, data)
             logger.info(
-                f"Report update notification sent: {report_generated.report_name}"
+                "Report update notification sent: %r", report_generated.report_name
             )
     except NameError:
         logger.warning("SocketIO not available - skipping report update notification")
