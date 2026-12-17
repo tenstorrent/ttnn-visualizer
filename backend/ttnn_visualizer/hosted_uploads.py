@@ -775,8 +775,8 @@ class _SpooledPart(io.RawIOBase):
             or self._start + self._length != self._spool.size
         ):
             # Not `io.UnsupportedOperation`: as a ValueError, Werkzeug's parser would
-            # swallow it into an empty form, and as an OSError the spool would turn it
-            # into a 507. A part out of order must fail loudly.
+            # swallow it into an empty form, and as an OSError it would read as a
+            # failing disk. A part out of order is a logic error and must fail loudly.
             raise RuntimeError(
                 "A spooled part only grows at its end, before the next part starts"
             )
@@ -896,6 +896,8 @@ class HostedUploadRequest(flask.Request):
         return self._upload_spool
 
     def close(self) -> None:
+        # Flask calls this only once every teardown has returned; if one raises, the
+        # spool's finalizer is what gives its slot back.
         try:
             super().close()
         finally:

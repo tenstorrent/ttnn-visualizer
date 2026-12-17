@@ -1092,20 +1092,12 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
 ):
     step = 64 * 1024
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    server = make_server("127.0.0.1", 0, hosted_app, threaded=True)
-    serving = threading.Thread(target=server.serve_forever, daemon=True)
-    serving.start()
     declared = _GIB
     sent = 4 * step
-    try:
-        with socket.create_connection(("127.0.0.1", server.server_port)) as stalled:
+    with _serving(hosted_app) as port:
+        with socket.create_connection(("127.0.0.1", port)) as stalled:
             stalled.sendall(
-                (
-                    "POST /api/local/upload/profiler?instanceId=stalled HTTP/1.1\r\n"
-                    "Host: 127.0.0.1\r\n"
-                    f"Content-Type: multipart/form-data; boundary={_BOUNDARY}\r\n"
-                    f"Content-Length: {declared}\r\n\r\n"
-                ).encode()
+                _request_head("profiler", "stalled", declared)
                 + _part_head("report/db.sqlite")
                 + b"x" * sent
             )
@@ -1128,9 +1120,6 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
             _wait_for(lambda: hosted_uploads._open_spool_files, until=lambda n: n == 0)
             == 0
         )
-    finally:
-        server.shutdown()
-        serving.join()
 
 
 def test_an_undeclared_size_reserves_the_request_cap():
