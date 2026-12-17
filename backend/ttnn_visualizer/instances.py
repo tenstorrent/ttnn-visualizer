@@ -30,6 +30,7 @@ from ttnn_visualizer.utils import (
 logger = getLogger(__name__)
 
 from flask import current_app, jsonify
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 # Active report dictionary keys
@@ -566,6 +567,35 @@ def get_instances(instance_ids):
             instances.append(instance)
 
     return instances
+
+
+def any_instance_reads(path_column: str, upload: Path) -> bool:
+    """Whether any instance's `path_column` names `upload` or a path inside it.
+
+    For deciding that nothing reads an upload any more, so it errs towards True: also
+    the answer when the instances can't be read.
+    """
+    column = getattr(InstanceTable, path_column)
+    try:
+        stored_as = {str(upload), str(upload.resolve())}
+        reads = [
+            condition
+            for path in stored_as
+            for condition in (
+                column == path,
+                column.startswith(f"{path}{os.sep}", autoescape=True),
+            )
+        ]
+        return (
+            db.session.query(InstanceTable.id).filter(or_(*reads)).first() is not None
+        )
+    except (SQLAlchemyError, OSError, ValueError):
+        # ValueError: a path no filesystem could hold, such as one with a NUL in it.
+        logger.warning(
+            "Could not tell whether an instance reads an upload", exc_info=True
+        )
+        db.session.rollback()
+        return True
 
 
 def create_random_instance_id():

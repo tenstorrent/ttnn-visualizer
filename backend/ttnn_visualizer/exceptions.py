@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import sqlite3
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Optional
 
@@ -287,6 +288,47 @@ class ReportDatabaseNeedsRecovery(Exception):
         super().__init__(message or self.DEFAULT_MESSAGE)
 
 
+class ReportDatabaseRefused(sqlite3.DatabaseError):
+    """A report's database that holds something other than tables and indexes, or
+    whose pages are damaged.
+
+    Why each is refused is with ``read_only_connection``, which raises it before the
+    database's first read, and ``refuse_a_damaged_database``. A
+    ``sqlite3`` error, so a caller that treats an unreadable database as absent treats
+    this one the same. Names nothing from the database: hosted error bodies reach
+    untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = (
+        "The memory report's database cannot be read: it holds a view, trigger, "
+        "virtual table or generated column, and a report written by TT-NN holds only "
+        "tables and indexes."
+    )
+    DAMAGED_MESSAGE = (
+        "The memory report's database cannot be read: it is damaged. Copy or sync "
+        "the report again, or run it again."
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
+class ReportQueryDeadlineExceeded(sqlite3.OperationalError):
+    """One connection's reads of a report took SQLite longer than they may.
+
+    ``read_only_connection`` interrupts the read, so a database crafted to be slow
+    cannot hold a worker. A ``sqlite3`` error, as ``ReportDatabaseRefused`` is.
+    """
+
+    DEFAULT_MESSAGE = (
+        "Reading the memory report's database took longer than a request may, so "
+        "the read was stopped."
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
 class ReportNotLoadedException(Exception):
     """Instance exists but the requested report kind is not loaded.
 
@@ -313,6 +355,20 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
     """Instance has no performance report directory configured."""
 
     DEFAULT_MESSAGE = "No performance report loaded for this instance"
+
+
+class PerformanceReportFilesNotFoundException(
+    ReportNotLoadedException, FileNotFoundError
+):
+    """The instance's performance report is set but its files are not on disk.
+
+    A hosted upload goes when its retention ends (`hosted_retention.py`), and a tab may
+    still be open on it. Answered with the same 404 as a report that was never loaded;
+    also a `FileNotFoundError`, which callers of the lookups already catch. Carries no
+    path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = "Performance report not found."
 
 
 class DataFormatError(Exception):
@@ -376,13 +432,22 @@ class PerformanceReportBuildFailed(Exception):
         self.reason = reason
 
 
-class NPEManifestTooLarge(Exception):
-    """An NPE manifest past the size the caller allowed, refused before it is parsed."""
+class FileTooLarge(Exception):
+    """A file past the size the caller allowed, refused before it is parsed
+    (``read_capped``)."""
 
-    def __init__(self, size: int, max_bytes: int):
+    def __init__(self, size: int, max_bytes: int) -> None:
         super().__init__(f"{size:,} bytes, past {max_bytes:,}")
         self.size = size
         self.max_bytes = max_bytes
+
+
+class NPEManifestTooLarge(FileTooLarge):
+    """An NPE manifest past the size the caller allowed."""
+
+
+class DescriptorTooLarge(FileTooLarge):
+    """A cluster or mesh descriptor past the size the caller allowed."""
 
 
 class InvalidSignpostRange(ValueError):
