@@ -74,7 +74,12 @@ class Harness:
         self.bin.mkdir()
         self.cache = tmp_path / "cache"
         self.curl_log = tmp_path / "curl.log"
-        self.launcher = LAUNCHER
+        # Run a copy laid out like the repo, so the launcher's .env lookup lands
+        # in tmp_path and never reads the developer's real .env.
+        self.env_file = tmp_path / ".env"
+        self.launcher = tmp_path / "scripts" / "cycode-precommit.sh"
+        self.launcher.parent.mkdir()
+        self.launcher.write_text(LAUNCHER.read_text())
         _write_executable(self.bin / "curl", FAKE_CURL)
 
     @property
@@ -96,9 +101,7 @@ class Harness:
             f'SHA256="{digest}"\n' if line.startswith("SHA256=") else line
             for line in lines
         ]
-        copy = self.root / "cycode-precommit.sh"
-        copy.write_text("".join(rewritten))
-        self.launcher = copy
+        self.launcher.write_text("".join(rewritten))
         body = self.root / "wrapper-body.sh"
         body.write_text(wrapper_body)
         return body
@@ -175,6 +178,45 @@ def test_cli_alone_is_not_an_opt_in(harness):
     assert result.returncode == 0
     assert "CYCODE_PRECOMMIT_URL is not set" in result.stderr
     assert harness.curl_calls() == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"CYCODE_PRECOMMIT_URL={REPO_URL}",
+        f'export CYCODE_PRECOMMIT_URL="{REPO_URL}"\r',
+    ],
+    ids=["plain", "exported_quoted_crlf"],
+)
+def test_repository_url_falls_back_to_the_env_file(harness, line):
+    harness.install_cycode()
+    harness.env_file.write_text(f"# comment\nOTHER=1\n{line}\n")
+
+    result = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert result.returncode == 1
+    [call] = harness.curl_calls()
+    assert f"{REPO_URL}/-/raw/{VERSION}/bin/cycode-precommit.sh -o " in call
+
+
+def test_environment_wins_over_the_env_file(harness):
+    harness.install_cycode()
+    harness.env_file.write_text("CYCODE_PRECOMMIT_URL=https://other.example.invalid\n")
+
+    harness.run()
+
+    [call] = harness.curl_calls()
+    assert REPO_URL in call and "other.example.invalid" not in call
+
+
+def test_env_file_is_read_not_executed(harness):
+    marker = harness.root / "ran"
+    harness.env_file.write_text(f"touch '{marker}'\nX=$(touch '{marker}')\n")
+
+    result = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert result.returncode == 0
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("set_up_by", ["repository_url", "earlier_cache"])

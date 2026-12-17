@@ -15,8 +15,10 @@
 # Setup (Tenstorrent staff, on VPN for the first download):
 #   export CYCODE_PRECOMMIT_URL=<cycode-precommit repository URL from the guide>
 #   brew install cycode && pnpm cycode:auth
-# Keep the export in your shell profile. It is only read when the wrapper isn't
-# cached yet, and stays out of this public repo because the host is internal.
+# Keep the export in your shell profile, or put CYCODE_PRECOMMIT_URL=... in the
+# git-ignored .env at the repo root; the environment wins. It is only used when
+# the wrapper isn't cached yet, and stays out of this public repo because the
+# host is internal.
 # Docker-only (no CLI): export CYCODE_USE_DOCKER=1. Include SAST: --full or
 # CYCODE_SCAN_SAST=1. Upstream messages that say `make cycode-auth` mean
 # `pnpm cycode:auth` here.
@@ -42,6 +44,28 @@ DOCKER_IMAGE="cycodehq/cycode_cli:v3.28.3@sha256:80b890d4db4d1c6dfef6430dd1cf4dc
 CACHE_ROOT="${XDG_CACHE_HOME:-${HOME:-}/.cache}/tt-cycode-precommit"
 CACHE_DIR="${CACHE_ROOT}/${VERSION}"
 SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
+
+# Reads the one variable rather than sourcing the file: .env is not shell, and
+# sourcing would run whatever it contains on every commit.
+url_from_env_file() {
+    local file="$1" line value=""
+    [ -f "${file}" ] || return 0
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line%$'\r'}"
+        line="${line#export }"
+        case "${line}" in
+            CYCODE_PRECOMMIT_URL=*) value="${line#CYCODE_PRECOMMIT_URL=}" ;;
+        esac
+    done <"${file}"
+    value="${value#[\"\']}"
+    value="${value%[\"\']}"
+    printf '%s' "${value}"
+}
+
+if [ -z "${CYCODE_PRECOMMIT_URL:-}" ]; then
+    REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    CYCODE_PRECOMMIT_URL="$(url_from_env_file "${REPO_ROOT}/.env")"
+fi
 
 # Hook mode (no arguments) is opt-in and honours the bypass before any download,
 # so the bypass still works off VPN. Explicit modes such as --auth-only always run.
@@ -92,7 +116,7 @@ sha256_of() {
 
 if [ ! -x "${SCRIPT_PATH}" ] || [ "$(sha256_of "${SCRIPT_PATH}")" != "${SHA256}" ]; then
     if [ -z "${CYCODE_PRECOMMIT_URL:-}" ]; then
-        die "set CYCODE_PRECOMMIT_URL to the cycode-precommit repository URL (see the setup notes in scripts/cycode-precommit.sh)."
+        die "set CYCODE_PRECOMMIT_URL, in your shell or the repo's .env, to the cycode-precommit repository URL (see the setup notes in scripts/cycode-precommit.sh)."
     fi
     mkdir -p "${CACHE_DIR}"
     TMP_FILE="$(mktemp "${CACHE_DIR}/cycode-precommit.XXXXXX")"
