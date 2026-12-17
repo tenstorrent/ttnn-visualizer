@@ -2175,6 +2175,37 @@ def test_a_spooled_write_that_fails_does_so_for_its_own_part(tmp_path):
         spool.close()
 
 
+def test_a_write_whose_growth_is_refused_leaves_the_spool_unchanged(
+    tmp_path, monkeypatch
+):
+    step = 64
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    monkeypatch.setattr(hosted_uploads, "grow", lambda *args: False)
+    lease = hosted_uploads._UploadLease(
+        path=tmp_path / "reservations",
+        spool=tmp_path,
+        configured_min_free_bytes=None,
+        body_limit=10 * step,
+        parts_limit=10,
+    )
+    lease.token = "token"
+    spool = hosted_uploads._UploadSpool(tmp_path)
+    try:
+        part = hosted_uploads._SpooledPart(spool, lease)
+        assert part.write(b"x" * step) == step
+
+        # Every byte spooled is reserved first, so one past the cover is never written.
+        with pytest.raises(UploadStorageFull):
+            part.write(b"y")
+        assert spool.size == step
+        assert os.fstat(spool._file.fileno()).st_size == step
+        assert part.seek(0, io.SEEK_END) == step
+        part.seek(0)
+        assert part.read() == b"x" * step
+    finally:
+        spool.close()
+
+
 def test_a_spooled_part_lends_out_no_descriptor_and_grows_only_while_newest(tmp_path):
     spool = hosted_uploads._UploadSpool(tmp_path)
     try:
