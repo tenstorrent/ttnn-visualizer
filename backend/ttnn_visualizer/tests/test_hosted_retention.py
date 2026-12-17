@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.exc import OperationalError
 from ttnn_visualizer import csv_queries, hosted_retention, report_removal, views
-from ttnn_visualizer.exceptions import PerformanceReportFilesNotFound
+from ttnn_visualizer.exceptions import PerformanceReportFilesNotFoundException
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
 from ttnn_visualizer.hosted_retention import (
@@ -886,9 +886,9 @@ def test_every_upload_kind_is_swept(hosted_app):
         _upload_directory(hosted_app, kind)
         for kind in ("profiler", "performance", "npe")
     ]
-    assert [folder.holds_folders for folder in folders] == [True, True, False]
-    assert folders[0].kept_names == views.DEMO_PROFILER_DIRECTORY_NAMES
-    assert folders[1].kept_names == views.DEMO_PERFORMANCE_DIRECTORY_NAMES
+    assert [folder.is_folder for folder in folders] == [True, True, False]
+    assert folders[0].demo_names == views.DEMO_PROFILER_DIRECTORY_NAMES
+    assert folders[1].demo_names == views.DEMO_PERFORMANCE_DIRECTORY_NAMES
 
 
 # --- A report that goes while a request is reading it ---
@@ -992,5 +992,5 @@ def test_a_device_log_swept_before_a_pass_over_its_zones_is_not_found(
     with csv_queries.DeviceLogProfilerQueries(instance, stream=True) as log:
         shutil.rmtree(performance_report)
 
-        with pytest.raises(PerformanceReportFilesNotFound):
+        with pytest.raises(PerformanceReportFilesNotFoundException):
             list(log._zone_chunks(["zone name"]))

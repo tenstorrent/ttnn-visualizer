@@ -604,9 +604,9 @@ def _trim_session_report_lists():
         lst = session.get(key, [])
         if len(lst) > max_reports:
             session[key] = lst[-max_reports:]
-            for uploads in _UPLOAD_KINDS:
-                if uploads.session_key == key:
-                    _remove_unreachable_hosted_uploads(uploads, lst[:-max_reports])
+            uploads = _UPLOAD_KINDS_BY_SESSION_KEY.get(key)
+            if uploads is not None:
+                _remove_unreachable_hosted_uploads(uploads, lst[:-max_reports])
 
 
 @api.before_request
@@ -618,7 +618,7 @@ def _sweep_aged_hosted_uploads():
     config = current_app.config
     sweep_aged_uploads(
         [_upload_folder(uploads) for uploads in _UPLOAD_KINDS],
-        Path(config["LOCAL_DATA_DIRECTORY"]),
+        _local_data_directory(),
         config["HOSTED_UPLOAD_RETENTION_HOURS"] * 3600,
         Path(config["APP_DATA_DIRECTORY"]) / SWEEP_LOCK_FILE_NAME,
     )
@@ -1689,6 +1689,9 @@ _NPE_UPLOADS = _UploadKind(
 # The upload cap and the cookie trim go by `UPLOAD_SESSION_KEYS`, so a kind added here
 # needs its key there too; a test holds the two together.
 _UPLOAD_KINDS = (_PROFILER_UPLOADS, _PERFORMANCE_UPLOADS, _NPE_UPLOADS)
+_UPLOAD_KINDS_BY_SESSION_KEY = {
+    uploads.session_key: uploads for uploads in _UPLOAD_KINDS
+}
 
 
 def _refused_upload_response(error: DataFormatError):
@@ -1708,10 +1711,13 @@ def _upload_directory(uploads: _UploadKind) -> Path:
     Must match `PathResolver.get_base_report_path`: the hosted listing and selection
     drop a recorded upload whose folder differs from it.
     """
-    return (
-        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
-        / current_app.config[uploads.directory_setting]
-    )
+    return _local_data_directory() / current_app.config[uploads.directory_setting]
+
+
+def _local_data_directory() -> Path:
+    """Where uploads are saved, one folder per kind, and the root hosted retention
+    keeps every removal inside."""
+    return Path(current_app.config["LOCAL_DATA_DIRECTORY"])
 
 
 def _is_bare_upload_name(entry: object) -> bool:
@@ -1744,9 +1750,9 @@ def _upload_folder(uploads: _UploadKind) -> UploadFolder:
     """Where hosted retention finds uploads of this kind, and what it must leave."""
     return UploadFolder(
         directory=_upload_directory(uploads),
-        holds_folders=uploads.is_folder,
+        is_folder=uploads.is_folder,
         remove=uploads.remove,
-        kept_names=uploads.demo_names,
+        demo_names=uploads.demo_names,
     )
 
 
@@ -1762,7 +1768,7 @@ def _remove_unreachable_hosted_uploads(
     """
     kept = session.get(uploads.session_key, [])
     folder = _upload_folder(uploads)
-    root = Path(current_app.config["LOCAL_DATA_DIRECTORY"])
+    root = _local_data_directory()
     for name in dict.fromkeys(entry for entry in dropped if isinstance(entry, str)):
         # Only a bare name is an upload's: nothing else is looked up or resolved.
         if not _is_bare_upload_name(name) or name in kept:

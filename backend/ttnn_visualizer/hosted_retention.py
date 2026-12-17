@@ -64,10 +64,10 @@ class UploadFolder(NamedTuple):
 
     directory: Path
     # A report is a folder; an NPE trace, and the index built beside it, a file.
-    holds_folders: bool
+    is_folder: bool
     remove: Callable[[Path], None]
-    # Never removed whatever they are named: the demo reports.
-    kept_names: FrozenSet[str] = frozenset()
+    # Never removed whatever they are named.
+    demo_names: FrozenSet[str] = frozenset()
 
 
 def removable_upload(folder: UploadFolder, root: Path, name: str) -> Optional[Path]:
@@ -77,7 +77,7 @@ def removable_upload(folder: UploadFolder, root: Path, name: str) -> Optional[Pa
     directory, and the upload a real entry directly in it, so no link or crafted name
     reaches anything else.
     """
-    if hosted_upload_time(name) is None or name in folder.kept_names:
+    if hosted_upload_time(name) is None or name in folder.demo_names:
         return None
     if Path(name).name != name:
         return None
@@ -87,7 +87,7 @@ def removable_upload(folder: UploadFolder, root: Path, name: str) -> Optional[Pa
             return None
         upload = directory / name
         mode = upload.lstat().st_mode
-        is_upload = stat.S_ISDIR(mode) if folder.holds_folders else stat.S_ISREG(mode)
+        is_upload = stat.S_ISDIR(mode) if folder.is_folder else stat.S_ISREG(mode)
         if not is_upload or upload.resolve(strict=True) != upload:
             return None
     except (OSError, RuntimeError, ValueError):

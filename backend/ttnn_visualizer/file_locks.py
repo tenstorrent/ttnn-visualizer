@@ -23,14 +23,11 @@ def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> boo
     """
     assert fcntl is not None
     deadline = time.monotonic() + wait_seconds
-    while True:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() > deadline:
-                return False
-            time.sleep(poll_seconds)
+    while not try_flock(descriptor):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(poll_seconds)
+    return True
 
 
 def try_flock(descriptor: int) -> bool:

@@ -446,7 +446,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
 | `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
-| `performance_path` set but its device log or `ops_perf_results` CSV missing on disk | **404** | `Performance report not found.` (`PerformanceReportFilesNotFound`); the path goes to the server log only. A hosted upload past its retention is the usual cause ([Hosted uploads are removed](#hosted-uploads-are-removed)) |
+| `performance_path` set but its device log or `ops_perf_results` CSV missing on disk | **404** | `Performance report not found.` (`PerformanceReportFilesNotFoundException`); the path goes to the server log only. A hosted upload past its retention is the usual cause ([Hosted uploads are removed](#hosted-uploads-are-removed)) |
 | `db.sqlite` can only be read by writing to it first: a `db.sqlite-journal` sits beside it, or it is in WAL mode with no `-wal` or `-shm` in a folder the server cannot write to | **409** | `The memory report's database cannot be read as it is: …` (`ReportDatabaseNeedsRecovery`). Not 422, which the frontend reads from `/api/report-metadata` as a legacy report that still opens. See [A report's database is opened read-only](#a-reports-database-is-opened-read-only) |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
@@ -1421,7 +1421,7 @@ The floor above stops the volume filling; on its own it also means that once ano
 
 **Deleting goes through `report_removal.py`**, which the local delete routes use too, so a performance report's cached reports and trace indexes, and the index beside an uploaded trace, go with it, and go first: once the folder has gone nothing leads back to them, so a removal cut short between the two would leave them for good. Don't add another `rmtree` of a report. A removal never raises into the request it ran in: one that fails, or meets another worker's, is left for the next sweep.
 
-**An instance may point at an upload that is gone**, since rows outlive uploads. The read answers 404 from the handlers that already cover an unloaded report: `DatabaseFileNotFoundException` for a memory report, `PerformanceReportFilesNotFound` for a performance report, and the NPE routes' own `FileNotFoundError` handling. A request already reading the upload when it goes keeps the files it has open. One that has found a performance report's file but not yet opened it, or reopens the device log for another pass, gets the same 404: every such step in `csv_queries.py` turns a `FileNotFoundError` into `PerformanceReportFilesNotFound` (`_performance_file_gone`). `test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500` walks every GET route that takes only an instance; a new route that opens a report's files by another path needs the same answer.
+**An instance may point at an upload that is gone**, since rows outlive uploads. The read answers 404 from the handlers that already cover an unloaded report: `DatabaseFileNotFoundException` for a memory report, `PerformanceReportFilesNotFoundException` for a performance report, and the NPE routes' own `FileNotFoundError` handling. A request already reading the upload when it goes keeps the files it has open. One that has found a performance report's file but not yet opened it, or reopens the device log for another pass, gets the same 404: every such step in `csv_queries.py` runs inside `_reading_performance_file`, which turns a `FileNotFoundError` into `PerformanceReportFilesNotFoundException`; wrap a new one in it too. `test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500` walks every GET route that takes only an instance; a new route that opens a report's files by another path needs the same answer.
 
 There is no per-session byte quota: a session is a cookie anyone can discard, so a quota on one bounds nothing, and the cap on its list already bounds what one session keeps. Limiting how fast one client can upload belongs to the reverse proxy.
 
@@ -1644,7 +1644,7 @@ When raising or catching application errors, use the dedicated classes:
 
 - `RemoteConnectionException` and `AuthenticationFailedException` for SSH-flavoured failures (they carry HTTP status as a property).
 - `DataFormatError`, `InvalidReportPath`, `InvalidProfilerPath` for content/structure problems.
-- `DatabaseFileNotFoundException`, `PerformanceReportFilesNotFound`, `RemoteFileReadException` for specific not-found cases.
+- `DatabaseFileNotFoundException`, `PerformanceReportFilesNotFoundException`, `RemoteFileReadException` for specific not-found cases.
 - `ReportDatabaseNeedsRecovery` for a report database left part-way through a write (409).
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.

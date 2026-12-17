@@ -6,7 +6,7 @@ import ipaddress
 import logging
 import os
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Set
+from typing import Any, Callable, List, Mapping, Optional, Set, TypeVar, Union
 
 from dotenv import load_dotenv
 from sqlalchemy.pool import NullPool
@@ -285,6 +285,40 @@ def _parse_ssh_port(env_value: Optional[str]) -> int:
     return parse_tcp_port(env_value, default=_DEFAULT_SSH_PORT)
 
 
+_T = TypeVar("_T")
+_D = TypeVar("_D")
+
+
+def _require_whole_number_at_least(env_value: str, minimum: int, unit: str) -> int:
+    """A whole number of `unit` no less than `minimum`, else ``ValueError``: the strict
+    half's check for a count, which the override loop reports before keeping the
+    declared value."""
+    number = int(env_value, 10)
+    if number < minimum:
+        raise ValueError(f"{number} {unit} is below the least allowed, {minimum}")
+
+    return number
+
+
+def _parse_or_default(
+    env_value: Optional[str], require: Callable[[str], _T], default: _D
+) -> Union[_T, _D]:
+    """The lenient half of a setting, for the class body: `require`'s reading of
+    `env_value`, or `default` when it is unset, blank or unusable.
+
+    For settings whose default is the safe guess, since the class body has no declared
+    value to keep. The override loop calls `require` alone, so a bad value is still
+    reported there.
+    """
+    if env_value is None or not env_value.strip():
+        return default
+
+    try:
+        return require(env_value)
+    except ValueError:
+        return default
+
+
 _MIN_SESSION_MAX_UPLOADED_REPORTS = 1
 _DEFAULT_SESSION_MAX_UPLOADED_REPORTS = 10
 
@@ -302,14 +336,9 @@ def _require_session_max_uploaded_reports(env_value: str) -> int:
     rather report a bad one than substitute silently. Same split as
     :func:`require_tcp_port` against :func:`_parse_ssh_port`.
     """
-    cap = int(env_value, 10)
-    if cap < _MIN_SESSION_MAX_UPLOADED_REPORTS:
-        raise ValueError(
-            f"cap {cap} is below the smallest meaningful one, "
-            f"{_MIN_SESSION_MAX_UPLOADED_REPORTS}"
-        )
-
-    return cap
+    return _require_whole_number_at_least(
+        env_value, _MIN_SESSION_MAX_UPLOADED_REPORTS, "reports"
+    )
 
 
 def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
@@ -320,13 +349,11 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
     cannot drop a protection the operator wanted. The override loop still reports the bad
     value, so nobody is left guessing why their setting was ignored.
     """
-    if env_value is None or not env_value.strip():
-        return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
-
-    try:
-        return _require_session_max_uploaded_reports(env_value)
-    except ValueError:
-        return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
+    return _parse_or_default(
+        env_value,
+        _require_session_max_uploaded_reports,
+        _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
+    )
 
 
 # Hosted serves a trace whole and the browser parses it as one string: Chromium stops
@@ -338,23 +365,13 @@ def _require_positive_byte_count(env_value: str) -> int:
     """Strict half of a byte cap, for the override loop: a whole number of bytes above
     zero, else ``ValueError``, which the loop reports before keeping the declared cap.
     """
-    cap = int(env_value, 10)
-    if cap < 1:
-        raise ValueError(f"cap {cap} is not a positive byte count")
-
-    return cap
+    return _require_whole_number_at_least(env_value, 1, "bytes")
 
 
 def _parse_byte_cap(env_value: Optional[str], default: int) -> int:
     """Lenient half of a byte cap, for the class body: anything unusable is `default`,
     which still caps, so a typo can't lift the cap."""
-    if env_value is None or not env_value.strip():
-        return default
-
-    try:
-        return _require_positive_byte_count(env_value)
-    except ValueError:
-        return default
+    return _parse_or_default(env_value, _require_positive_byte_count, default)
 
 
 # Most bytes of NPE trace indexes kept under the app data directory, for the traces of
@@ -390,13 +407,7 @@ def _require_min_hosted_free_bytes(env_value: str) -> int:
 def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:
     """Lenient half, for the class body: anything unusable leaves the floor to the
     volume's size, which still holds one back, so a typo can't remove it."""
-    if env_value is None or not env_value.strip():
-        return None
-
-    try:
-        return _require_min_hosted_free_bytes(env_value)
-    except ValueError:
-        return None
+    return _parse_or_default(env_value, _require_min_hosted_free_bytes, None)
 
 
 # How long a SERVER_MODE upload is kept, counted from when it was saved. A week: long
@@ -411,26 +422,19 @@ _MIN_HOSTED_UPLOAD_RETENTION_HOURS = 1
 def _require_hosted_upload_retention_hours(env_value: str) -> int:
     """Strict half, for the override loop: a whole number of hours, at least one, else
     ``ValueError``, which the loop reports before keeping the declared retention."""
-    hours = int(env_value, 10)
-    if hours < _MIN_HOSTED_UPLOAD_RETENTION_HOURS:
-        raise ValueError(
-            f"retention of {hours} hours is below the shortest allowed, "
-            f"{_MIN_HOSTED_UPLOAD_RETENTION_HOURS}"
-        )
-
-    return hours
+    return _require_whole_number_at_least(
+        env_value, _MIN_HOSTED_UPLOAD_RETENTION_HOURS, "hours"
+    )
 
 
 def _parse_hosted_upload_retention_hours(env_value: Optional[str]) -> int:
     """Lenient half, for the class body: anything unusable is the default, which still
     removes uploads, so a typo can't keep them for good or remove them at once."""
-    if env_value is None or not env_value.strip():
-        return _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS
-
-    try:
-        return _require_hosted_upload_retention_hours(env_value)
-    except ValueError:
-        return _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS
+    return _parse_or_default(
+        env_value,
+        _require_hosted_upload_retention_hours,
+        _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS,
+    )
 
 
 # Settings whose class body parses more richly than their type. Keyed by name because
