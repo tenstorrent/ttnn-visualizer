@@ -417,14 +417,24 @@ def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:
 # and a save takes far less, so none is swept while it is still being written.
 _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS = 7 * 24
 _MIN_HOSTED_UPLOAD_RETENTION_HOURS = 1
+# Over a century: past anything a deployment would keep, and far inside what the
+# sweep's arithmetic on the clock can hold.
+_MAX_HOSTED_UPLOAD_RETENTION_HOURS = 1_000_000
 
 
 def _require_hosted_upload_retention_hours(env_value: str) -> int:
-    """Strict half, for the override loop: a whole number of hours, at least one, else
-    ``ValueError``, which the loop reports before keeping the declared retention."""
-    return _require_whole_number_at_least(
+    """Strict half, for the override loop: a whole number of hours, at least one and at
+    most `_MAX_HOSTED_UPLOAD_RETENTION_HOURS`, else ``ValueError``, which the loop
+    reports before keeping the declared retention."""
+    hours = _require_whole_number_at_least(
         env_value, _MIN_HOSTED_UPLOAD_RETENTION_HOURS, "hours"
     )
+    if hours > _MAX_HOSTED_UPLOAD_RETENTION_HOURS:
+        raise ValueError(
+            f"{hours} hours is above the most allowed, "
+            f"{_MAX_HOSTED_UPLOAD_RETENTION_HOURS}"
+        )
+    return hours
 
 
 def _parse_hosted_upload_retention_hours(env_value: Optional[str]) -> int:

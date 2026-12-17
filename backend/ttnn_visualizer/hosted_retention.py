@@ -26,11 +26,13 @@ import stat
 import time
 from pathlib import Path
 from typing import (
+    Any,
     Callable,
     FrozenSet,
     Iterable,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     Optional,
     Tuple,
@@ -42,7 +44,8 @@ from ttnn_visualizer.file_uploads import hosted_upload_time
 logger = logging.getLogger(__name__)
 
 # Under APP_DATA_DIRECTORY, which every worker shares. It is the sweep's lock, held for
-# as long as one runs, and holds the time the last one started.
+# as long as one runs, and holds the time the next sweep's interval counts from: when
+# the last one started, or earlier where it left uploads for a retry.
 SWEEP_LOCK_FILE_NAME = "upload-retention.lock"
 
 # Uploads are swept at most this often, in each worker and across them. An upload only
@@ -133,13 +136,16 @@ def sweep_aged_uploads(
     Never raises: the request this runs before had nothing to do with it.
     """
     global _last_sweep
-    started = time.monotonic()
-    if started - _last_sweep < SWEEP_INTERVAL_SECONDS:
+    if not sweep_is_due():
         return 0
+    started = time.monotonic()
     _last_sweep = started
     try:
         with _sweep_turn(lock_path) as turn:
             if turn is None:
+                # Another worker swept or is sweeping. Look again at its retry, rather
+                # than a whole interval on, in case it leaves uploads for one.
+                _last_sweep = _due_after_retry(started)
                 return 0
             aged = _aged_uploads(folders, turn.now - retention_seconds)
             removed, left = _remove_within_budget(aged, root, started)
@@ -157,6 +163,17 @@ def sweep_aged_uploads(
             left,
         )
     return removed
+
+
+def sweep_is_due() -> bool:
+    """Whether this worker may try a sweep yet: cheap, so a request can ask before
+    gathering what a sweep needs."""
+    return time.monotonic() - _last_sweep >= SWEEP_INTERVAL_SECONDS
+
+
+def sweep_lock_path(config: Mapping[str, Any]) -> Path:
+    """The lock every worker of an app with `config` sweeps under."""
+    return Path(config["APP_DATA_DIRECTORY"]) / SWEEP_LOCK_FILE_NAME
 
 
 def _due_after_retry(now: float) -> float:

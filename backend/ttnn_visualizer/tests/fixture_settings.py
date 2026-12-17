@@ -123,7 +123,8 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         "MIN_HOSTED_FREE_BYTES": 1,
         # Not the shipped default: tests name hosted uploads by fixed, long-past times,
         # and the first hosted request of a run would sweep them. Over a century, so
-        # the sweep runs and finds nothing; retention's own tests set it.
+        # the sweep runs and finds nothing; retention's own tests set it. The most the
+        # setting allows.
         "HOSTED_UPLOAD_RETENTION_HOURS": 1_000_000,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",

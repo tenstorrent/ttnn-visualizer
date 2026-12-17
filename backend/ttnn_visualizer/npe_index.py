@@ -235,7 +235,7 @@ def _lock_path(db_path: Path) -> Path:
     return Path(f"{db_path}{_LOCK_SUFFIX}")
 
 
-def _index_name_of(name: str) -> Optional[str]:
+def index_name_of(name: str) -> Optional[str]:
     """The name of the index a file of an index folder belongs to: the index itself,
     its lock, or a build's temporary file. None for any other file."""
     if name.endswith(INDEX_SUFFIX):
@@ -276,7 +276,7 @@ def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
-                name = _index_name_of(entry.name)
+                name = index_name_of(entry.name)
                 if name is None:
                     continue
                 try:

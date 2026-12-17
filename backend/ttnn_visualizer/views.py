@@ -27,6 +27,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeGuard,
 )
 
 import orjson
@@ -90,6 +91,7 @@ from ttnn_visualizer.exceptions import (
     InvalidSignpostRange,
     NPEManifestTooLarge,
     PerformanceReportBuildFailed,
+    PerformanceReportFilesNotFoundException,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
@@ -110,10 +112,12 @@ from ttnn_visualizer.file_uploads import (
     validate_files,
 )
 from ttnn_visualizer.hosted_retention import (
-    SWEEP_LOCK_FILE_NAME,
     UploadFolder,
+    removable_upload,
     remove_hosted_upload,
     sweep_aged_uploads,
+    sweep_is_due,
+    sweep_lock_path,
 )
 from ttnn_visualizer.hosted_uploads import (
     UploadStorageFull,
@@ -596,7 +600,8 @@ def _remote_stack_source_read(
 
 @api.before_request
 def _trim_session_report_lists():
-    """Keep session cookie under size limits by capping report lists (FIFO)."""
+    """Keep session cookie under size limits by capping report lists (FIFO), and
+    delete the hosted uploads the cap drops that no instance still reads."""
     if not current_app.config.get("SERVER_MODE"):
         return
     max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
@@ -613,14 +618,15 @@ def _trim_session_report_lists():
 def _sweep_aged_hosted_uploads():
     """Remove hosted uploads past their retention, before the request is handled: an
     upload is then admitted against the room the sweep has just given back."""
-    if not current_app.config.get("SERVER_MODE"):
+    # Due first: most requests are not, and need not gather the folders.
+    if not current_app.config.get("SERVER_MODE") or not sweep_is_due():
         return
     config = current_app.config
     sweep_aged_uploads(
         [_upload_folder(uploads) for uploads in _UPLOAD_KINDS],
         _local_data_directory(),
         config["HOSTED_UPLOAD_RETENTION_HOURS"] * 3600,
-        Path(config["APP_DATA_DIRECTORY"]) / SWEEP_LOCK_FILE_NAME,
+        sweep_lock_path(config),
     )
 
 
@@ -1654,6 +1660,8 @@ class _UploadKind:
     upload_named_by: Callable[[Path], Path]
     # The instance column that stores the path of the upload a tab has open.
     instance_path_attr: str
+    # This and the two fields below also reach hosted retention, through
+    # `_upload_folder`, the one place they are handed over.
     # Removes one upload with what the app derived from it (`report_removal.py`).
     remove: Callable[[Path], None]
     # A report is a folder; an NPE trace is a file.
@@ -1720,7 +1728,7 @@ def _local_data_directory() -> Path:
     return Path(current_app.config["LOCAL_DATA_DIRECTORY"])
 
 
-def _is_bare_upload_name(entry: object) -> bool:
+def _is_bare_upload_name(entry: object) -> TypeGuard[str]:
     """Whether a session list entry is one plain name, never `.` or `..`."""
     return (
         isinstance(entry, str)
@@ -1733,7 +1741,8 @@ def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
     """Record *upload*, which sits directly in its kind's upload folder, by name.
 
     The list keeps its newest `SESSION_MAX_UPLOADED_REPORTS`; an upload that falls off
-    it is removed, unless a tab still has it open.
+    it is removed, unless a tab still has it open. The whole list it had is handed on:
+    what it still holds is skipped there.
     """
     recorded = session.get(uploads.session_key, [])
     append_capped(
@@ -1769,10 +1778,13 @@ def _remove_unreachable_hosted_uploads(
     kept = session.get(uploads.session_key, [])
     folder = _upload_folder(uploads)
     root = _local_data_directory()
-    for name in dict.fromkeys(entry for entry in dropped if isinstance(entry, str)):
-        # Only a bare name is an upload's: nothing else is looked up or resolved.
-        if not _is_bare_upload_name(name) or name in kept:
+    # Only a bare name is an upload's: nothing else is looked up or resolved.
+    for name in dict.fromkeys(
+        entry for entry in dropped if _is_bare_upload_name(entry)
+    ):
+        if name in kept or removable_upload(folder, root, name) is None:
             continue
+        # After the name and the folder: they answer most entries without the database.
         if any_instance_reads(uploads.instance_path_attr, folder.directory / name):
             continue
         remove_hosted_upload(folder, root, name)
@@ -2360,6 +2372,9 @@ def get_performance_device_meta(instance: Instance):
 
     try:
         meta = DeviceLogProfilerQueries.read_device_meta(instance)
+    except PerformanceReportFilesNotFoundException:
+        # Deleted since the report was loaded: the same 404 as the other routes.
+        raise
     except Exception:
         # Logged, not returned: an OS error names the device log's absolute path.
         logger.exception("Failed to parse device meta")
@@ -3934,11 +3949,6 @@ def _npe_index_json_response(payload: dict) -> Response:
     )
 
 
-def _npe_index_folder() -> Path:
-    """Where the indexes of performance reports' `npe_viz` traces go."""
-    return cached_index_directory(current_app.config)
-
-
 def _windowed_npe_trace(
     instance: Instance,
 ) -> tuple[Optional[Path], Optional[Path], Any]:
@@ -3979,7 +3989,11 @@ def _windowed_npe_trace(
     if not looks_like_trace(trace):
         return None, None, response_unprocessable_entity()
 
-    return trace, get_cached_index_path(trace, _npe_index_folder()), None
+    return (
+        trace,
+        get_cached_index_path(trace, cached_index_directory(current_app.config)),
+        None,
+    )
 
 
 def _resolve_npe_index(

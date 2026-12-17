@@ -19,6 +19,7 @@ from ttnn_visualizer.npe_index import (
     cached_index_directory,
     cached_index_paths,
     get_index_path,
+    index_name_of,
     remove_cached_indexes,
 )
 from ttnn_visualizer.perf_report_cache import (
@@ -51,7 +52,16 @@ def remove_performance_report(
 
 
 def remove_npe_upload(trace: Path) -> None:
-    """Remove an uploaded NPE trace and the index built beside it."""
+    """Remove an uploaded NPE trace and the index built beside it.
+
+    Given a file of that index instead, which carries the trace's name and so its age,
+    remove the index as an index's removal does: a lock a reader still holds stays for
+    its holder, and goes at a later sweep once let go.
+    """
+    index_name = index_name_of(trace.name)
+    if index_name is not None:
+        remove_cached_indexes([trace.with_name(index_name)])
+        return
     # The index first, as a report's derived data goes before its folder.
     remove_cached_indexes([get_index_path(str(trace))])
     trace.unlink()

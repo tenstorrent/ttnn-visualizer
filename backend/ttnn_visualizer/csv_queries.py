@@ -943,7 +943,9 @@ def _performance_files_missing(
 ) -> PerformanceReportFilesNotFoundException:
     """What a read raises for a performance report whose file isn't there. The path
     stays in the log: hosted error bodies reach untrusted callers."""
-    logger.warning("Performance report file not found: %s", file_path)
+    # Debug, not a warning: a tab left open on a swept report asks again on each poll,
+    # and the 404 already tells it what happened.
+    logger.debug("Performance report file not found: %s", file_path)
     return PerformanceReportFilesNotFoundException()
 
 
@@ -1546,7 +1548,10 @@ class DeviceLogProfilerQueries:
         path = cls.device_log_path(instance)
         if path is None:
             return None
-        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+        with (
+            _reading_performance_file(path),
+            open(path, "r", encoding="utf-8", errors="ignore") as handle,
+        ):
             return parse_device_meta(handle.readline(_META_LINE_LIMIT).strip())
 
     @classmethod

@@ -19,7 +19,16 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import OperationalError
-from ttnn_visualizer import csv_queries, hosted_retention, report_removal, views
+from ttnn_visualizer import (
+    csv_queries,
+    hosted_retention,
+    hosted_uploads,
+    npe_index,
+    perf_report_cache,
+    report_removal,
+    views,
+)
+from ttnn_visualizer.csv_queries import NPEQueries
 from ttnn_visualizer.exceptions import PerformanceReportFilesNotFoundException
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
@@ -32,10 +41,14 @@ from ttnn_visualizer.hosted_retention import (
     remove_hosted_upload,
     sweep_aged_uploads,
 )
-from ttnn_visualizer.hosted_uploads import upload_spool_directory
+from ttnn_visualizer.hosted_uploads import Volume, upload_spool_directory
 from ttnn_visualizer.instances import any_instance_reads
 from ttnn_visualizer.models import InstanceTable
-from ttnn_visualizer.npe_index import get_index_path
+from ttnn_visualizer.npe_index import (
+    cached_index_directory,
+    get_cached_index_path,
+    get_index_path,
+)
 from ttnn_visualizer.report_removal import remove_npe_upload
 from ttnn_visualizer.tests.test_device_log_columns import (
     MODERN_HEADER,
@@ -430,6 +443,43 @@ def test_a_sweep_stops_at_its_budget_and_the_next_comes_sooner(volume, monkeypat
     assert not older.exists() and old.exists()
 
 
+def test_the_worker_whose_sweep_was_cut_short_sweeps_again_at_the_retry(
+    volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
+    first = _make_report(volume.reports, _named(_RETENTION + 200, "a"))
+    second = _make_report(volume.reports, _named(_RETENTION + 100, "b"))
+    assert volume.sweep() == 1
+    assert not first.exists() and second.exists()
+    started = time.monotonic()
+
+    # Its own clock, not reset: due at the retry, not a whole interval on.
+    monkeypatch.setattr(
+        hosted_retention,
+        "time",
+        SimpleNamespace(
+            time=lambda: time.time() + SWEEP_RETRY_SECONDS + 1,
+            monotonic=lambda: started + SWEEP_RETRY_SECONDS + 1,
+            sleep=time.sleep,
+        ),
+    )
+    assert volume.sweep() == 1
+    assert not second.exists()
+
+
+def test_a_worker_that_stood_aside_looks_again_at_the_retry(volume):
+    volume.lock.parent.mkdir(parents=True)
+    other_worker = os.open(volume.lock, os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(other_worker, fcntl.LOCK_EX)
+        assert volume.sweep() == 0
+    finally:
+        os.close(other_worker)
+
+    due_in = hosted_retention._last_sweep + SWEEP_INTERVAL_SECONDS - time.monotonic()
+    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+
 def test_a_sweep_that_finishes_within_its_budget_waits_the_whole_interval(volume):
     _make_report(volume.reports, _named(_RETENTION + 60))
 
@@ -477,6 +527,33 @@ def test_a_swept_trace_and_its_index_go_in_either_order(
     removed = volume.sweep([UploadFolder(volume.traces, False, remove_npe_upload)])
 
     assert removed in (1, 2)
+    assert list(volume.traces.iterdir()) == []
+
+
+def test_an_index_left_without_its_trace_goes_and_its_held_lock_waits_for_its_holder(
+    volume,
+):
+    trace = volume.traces / _named(_RETENTION + 60, "trace.json")
+    trace.write_bytes(b"{}")
+    index = get_index_path(str(trace))
+    index.write_bytes(b"index")
+    lock = Path(f"{index}.lock")
+    folders = [UploadFolder(volume.traces, False, remove_npe_upload)]
+    # Read as a request reads it.
+    reader = npe_index._take_lock(index, fcntl.LOCK_SH, wait=False)
+    try:
+        trace.unlink()
+
+        volume.sweep(folders)
+
+        # Only the lock's holder unlinks it.
+        assert [path.name for path in volume.traces.iterdir()] == [lock.name]
+    finally:
+        os.close(reader)
+
+    hosted_retention._last_sweep = -float("inf")
+    volume.lock.write_text(repr(time.time() - SWEEP_INTERVAL_SECONDS - 1))
+    volume.sweep(folders)
     assert list(volume.traces.iterdir()) == []
 
 
@@ -737,6 +814,46 @@ def test_a_local_install_removes_nothing(local_app, kind):
     assert len(_saved(app, kind)) == 2
 
 
+def test_a_local_delete_removes_a_memory_report(local_app):
+    directory = _upload_directory(local_app, "profiler")
+    report = _make_report(directory, "my-report")
+
+    response = local_app.test_client().delete(
+        "/api/profiler/my-report", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert not report.exists()
+
+
+def test_a_local_delete_removes_a_performance_report_and_what_was_derived_from_it(
+    local_app,
+):
+    """Through the route, so the cache and index folders are the ones the app uses."""
+    report = _upload_directory(local_app, "performance") / "my-report"
+    traces = report / NPEQueries.NPE_FOLDER
+    traces.mkdir(parents=True)
+    (report / "ops_perf_results_2026.csv").write_text("op,perf\n", encoding="utf-8")
+    trace = traces / "trace.json"
+    trace.write_text("{}", encoding="utf-8")
+    index = get_cached_index_path(trace, cached_index_directory(local_app.config))
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_bytes(b"index")
+    cache = perf_report_cache.performance_report_cache_directory(local_app.config)
+    key = f"{perf_report_cache.report_prefix(report.resolve())}-{'0' * 64}"
+    perf_report_cache.write_entry(cache, key, b"{}")
+    assert list(cache.glob(f"{key}*"))
+
+    response = local_app.test_client().delete(
+        "/api/performance/my-report", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NO_CONTENT
+    assert not report.exists()
+    assert not index.exists()
+    assert list(cache.glob(f"{key}*")) == []
+
+
 def _set_the_sweeps_clock(monkeypatch, now: float) -> None:
     """Have the next request sweep as if it were `now`, as a worker that has not swept
     and a deployment whose last sweep was long before. Only the sweep's clock moves."""
@@ -854,6 +971,7 @@ def test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500(
         "/api/performance/perf-results",
         "/api/performance/perf-results/raw",
         "/api/performance/perf-results/report",
+        "/api/npe",
     ):
         assert statuses[route] == HTTPStatus.NOT_FOUND, route
     gone = client.get(
@@ -874,6 +992,28 @@ def test_a_visitor_whose_upload_was_swept_can_upload_again(hosted_app, monkeypat
 
     listing = client.get("/api/profiler", query_string={"instanceId": "tab"})
     assert [row["path"] for row in listing.get_json()] == [again.name]
+
+
+def test_an_upload_is_admitted_against_the_room_the_sweep_gives_back(
+    hosted_app, monkeypatch
+):
+    """The sweep runs before the request, so before the upload's room is measured."""
+    hosted_app.config["HOSTED_UPLOAD_RETENTION_HOURS"] = 1
+    hosted_app.config["MIN_HOSTED_FREE_BYTES"] = 1 << 30
+    directory = _upload_directory(hosted_app, "profiler")
+    aged = _make_report(directory, _named(_HOUR + 60))
+
+    def measure(path):
+        # Full for as long as the aged upload is there.
+        free_bytes = 0 if aged.exists() else 1 << 39
+        return Volume(1 << 40, free_bytes, 10**9, 10**9, 4096)
+
+    monkeypatch.setattr(hosted_uploads, "measure_volume", measure)
+
+    saved = _upload_in_turn(hosted_app.test_client(), hosted_app, "profiler")
+
+    assert not aged.exists()
+    assert saved.exists()
 
 
 def test_every_upload_kind_is_swept(hosted_app):
@@ -994,3 +1134,27 @@ def test_a_device_log_swept_before_a_pass_over_its_zones_is_not_found(
 
         with pytest.raises(PerformanceReportFilesNotFoundException):
             list(log._zone_chunks(["zone name"]))
+
+
+def test_a_device_log_swept_before_its_first_line_is_read_is_not_found(
+    hosted_app, performance_report, monkeypatch
+):
+    found = csv_queries.DeviceLogProfilerQueries.device_log_path
+
+    def then_delete(instance):
+        path = found(instance)
+        shutil.rmtree(performance_report)
+        return path
+
+    monkeypatch.setattr(
+        csv_queries.DeviceLogProfilerQueries,
+        "device_log_path",
+        staticmethod(then_delete),
+    )
+
+    response = hosted_app.test_client().get(
+        "/api/performance/device-log/meta", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert response.get_json() == _NOT_FOUND

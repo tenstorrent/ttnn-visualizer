@@ -96,9 +96,10 @@ reachable without it. Either:
   cookies are marked Secure, so a browser reaching it over plain HTTP never sends them back,
   loses its session, and is refused the reports it uploaded. Behind a proxy, also set `ALLOWED_ORIGINS` to the
   origin the browser uses (see [running from source](running-from-source.md)). Server mode
-  keeps an uploaded report for a week (`HOSTED_UPLOAD_RETENTION_HOURS`, 168 by default), and
-  only the newest ten of each kind that a browser session uploaded (`SESSION_MAX_UPLOADED_REPORTS`); it then
-  deletes the upload, and a tab still open on it is told the report was not found. Keep a
+  keeps an uploaded report or NPE trace for a week (`HOSTED_UPLOAD_RETENTION_HOURS`, 168 by
+  default), then deletes it, and a tab still open on it is told the report was not found. A
+  browser session also keeps only the newest ten uploads of each kind
+  (`SESSION_MAX_UPLOADED_REPORTS`); an older one is deleted once no tab has it open. Keep a
   local copy of any report you want to come back to; or
 - keep local mode and reach it from the same machine, for example with host networking
   (`docker run --network host`) and an SSH tunnel as above.
