@@ -93,6 +93,7 @@ describe('OperationDetails route id', () => {
             expect(componentOperationIds).toHaveLength(0);
             expect(screen.getByRole('heading', { name: `Operation ${segment} not found` })).toBeInTheDocument();
             expect(lastTitle()).toBe(`Not found Operation ${segment}`);
+            expect(screen.getByRole('link', { name: 'View operations list' })).toHaveAttribute('href', '/operations');
         },
     );
 });
