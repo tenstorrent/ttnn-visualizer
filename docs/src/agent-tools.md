@@ -165,6 +165,19 @@ them. `noc_congestion` is listed when the handle's `npe_path` starts as a trace 
 zstd frame for `.zst` and a JSON object otherwise. The trace is only read whole on its
 first call, which refuses one that is not a readable tt-npe trace.
 
+(agent-report-folder)=
+**A report folder is read only where it holds nothing but its own files.** A folder can
+arrive as an archive or a clone, so `load_report` refuses one that directly holds a link
+to somewhere outside itself, or anything that is neither a regular file nor a folder (a
+FIFO, a device, a socket), naming up to five such entries. Replace each with a copy of the
+file it stands for, or remove it, and load the report again. A link to another file of the
+same folder is fine, and so is naming the folder itself through a link. The folder is
+checked again before each later call, so one changed after loading is refused the same
+way. A trace is named on its own, so its folder may hold anything, but the trace itself
+and the `.npeidx.sqlite` index beside it (with SQLite's side files) are held to the same
+rule: an `npe_path` that is a link out of the folder it sits in is refused, so name the
+trace itself.
+
 (agent-load-report-capture)=
 `load_report` also says what the capture is:
 
@@ -186,9 +199,11 @@ first call, which refuses one that is not a readable tt-npe trace.
   refused, and `load_report` again gives a fresh handle.
 - `arch` and `device_count` are keyed by the file each was read from, since a handle's two
   reports can come from different runs. `arch.device_log` is the `ARCH` field of the device
-  profiler log's header. `capture` returns the header's fields, leaving out any whose name
-  or value runs past 64 characters, which tt-metal never writes, and any after the first 16
-  it keeps. An architecture name longer than 64 characters reads as none everywhere, and
+  profiler log's header. `capture` returns only the header fields tt-metal is known to write
+  — `ARCH`, `CHIP_FREQ[MHz]`, `Max Compute Cores` and `RUN_ID` — and each only where its
+  value has that field's shape, a name or a number, leaving out one whose
+  value runs past 64 characters, which tt-metal never writes. Anything else the line holds
+  is not returned. An architecture name longer than 64 characters reads as none everywhere, and
   so does the end of a longer field name such as `MY_ARCH`.
   `arch.cluster_descriptor` is what the `arch` mapping in rank 0's
   `cluster_descriptor.yaml`, beside the memory report database, names — as written, since
@@ -220,6 +235,18 @@ names, so it is never cut. A refusal that quotes an op code cuts it too. A signp
 the exception: past 256 characters it is counted rather than shown, both in `load_report`'s
 list and in the names a refusal of an unknown signpost lists, since a cut name could not be
 passed back as a range's bound.
+
+Every other text an answer carries is bounded too, whichever tool shows it, since any of
+it can be the report's own: an operation's or an argument's name, a tensor's shape, dtype
+or layout, a stack frame, an error's type, a kernel path. A text past 512 characters is cut
+there with its length beside it as `<field>_full_length` (`name` and `name_full_length`);
+one in a list is cut where it stands and ends `... (N characters)`. Notes, caveats and the
+values a tool cuts to its own, longer bound keep up to 4,096. A real capture reaches none of
+these: the longest text the demo reports give outside a note is 131 characters. An answer
+that would still pass 500,000 bytes is refused whole, naming the limit, rather than cut
+mid-structure: ask again with a lower `limit`, fewer `include` groups or a narrower signpost
+range. A refusal is cut at 16,384 characters, and a library's own error message, which can
+quote the cell it failed on, at 512.
 
 **No rows are hidden from you.** The web application's performance view hides host
 operations by default and can narrow to a signpost range. Those are display choices, and an
@@ -370,7 +397,8 @@ circular buffers and DRAM fallback, and, for `devices`, `l1_pressure` and
 **A total on a partitioned run carries a caveat.** When a report spans more than one
 sub-device, operations on different sub-devices can run concurrently, so summed device
 time, total percentages and op-to-op gaps overstate elapsed time. Responses that include a
-total say so, and name the sub-devices involved — `top_ops`, `op_breakdown` and
+total say so, and name the sub-devices involved (up to 8 of them, and only ids that are
+numbers, as tt-metal writes them; the rest are counted) — `top_ops`, `op_breakdown` and
 `diff_reports` alike, since a share or a delta of an unsound total is unsound the same way,
 and `operation_detail` wherever it returns `report_device_time_total`, since its shares
 divide by that total. The caveat also appears when tt-perf-report measured ops overlapping,

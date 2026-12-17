@@ -21,7 +21,7 @@ import os
 import signal
 import sys
 from types import FrameType
-from typing import Callable, Dict, List, Optional, TextIO
+from typing import Callable, Dict, Iterator, List, Optional, TextIO
 
 from ttnn_visualizer.agent import (
     app_links,
@@ -44,6 +44,10 @@ from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
     MAX_OP_CODE_CHARS,
+    bounded_answer,
+    require_answer_fits,
+    shown_refusal,
+    shown_unexpected_error,
 )
 from ttnn_visualizer.agent.handles import (
     ReportRegistry,
@@ -78,8 +82,8 @@ PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "ttnn-visualizer"
 
 # A frame this long is a client fault or a runaway, not a call: the largest real
-# request is a `tools/call` with ten handles and a few numbers. Read as a cap rather
-# than a buffer, so an unbounded line cannot be accumulated before it is refused.
+# request is a `tools/call` with ten handles and a few numbers. `_frames` reads up to
+# it and no further, so an unbounded line is never accumulated before it is refused.
 MAX_LINE_BYTES = 1_000_000
 
 # What every tool shares, said once: a client puts it in the system prompt, ahead of
@@ -1279,13 +1283,15 @@ def _wire_safe(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _answer_text(payload: Dict) -> str:
-    """A tool's answer as the text the model reads.
+def _answer_text(payload: Dict, tool: str = "this tool") -> str:
+    """A tool's answer as the text the model reads, every text in it cut to its bound
+    (`bounds.bounded_answer`), or `AnswerTooLargeError` past `MAX_ANSWER_BYTES`.
 
     Compact, since indentation was a fifth to a third of a real answer, and with
     non-ASCII left as written: the frame around it escapes it for the wire anyway.
     A figure that overflowed to infinity or NaN reads as null, not invalid JSON.
     """
+    payload = bounded_answer(payload)
     try:
         text = json.dumps(
             payload,
@@ -1298,7 +1304,10 @@ def _answer_text(payload: Dict) -> str:
         text = json.dumps(
             _finite(payload), separators=(",", ":"), ensure_ascii=False, default=str
         )
-    return _wire_safe(text)
+    text = _wire_safe(text)
+    # Refused, never cut: half an answer's JSON is no answer, and nothing says so.
+    require_answer_fits(tool, len(text.encode("utf-8")))
+    return text
 
 
 def _record_tool_call(name: str, outcome: McpToolOutcome) -> None:
@@ -1337,9 +1346,9 @@ def _tool_failure(request_id: object, message: str) -> Dict:
     not exist" is an answer the model should read and act on, so it comes back
     as content with `isError` set.
     """
+    text = _wire_safe(shown_refusal(message))
     return _result(
-        request_id,
-        {"content": [{"type": "text", "text": _wire_safe(message)}], "isError": True},
+        request_id, {"content": [{"type": "text", "text": text}], "isError": True}
     )
 
 
@@ -1422,26 +1431,29 @@ def handle_message(message: object, table: Dict[str, Dict]) -> Optional[Dict]:
             )
         arguments = raw_arguments or {}
         try:
-            payload = entry["handler"](arguments)
+            # Serialised here, so an answer past the ceiling is a refusal like any other.
+            answer = _answer_text(entry["handler"](arguments), name)
         except (UnknownHandleError, ValueError) as error:
             _record_tool_call(name, McpToolOutcome.REFUSED)
             return _tool_failure(request_id, str(error))
         except TypeError as error:
             logger.exception("%s failed", name)
             _record_tool_call(name, McpToolOutcome.REFUSED)
-            return _tool_failure(request_id, f"bad arguments for {name}: {error}")
+            return _tool_failure(
+                request_id,
+                f"bad arguments for {name}: {shown_unexpected_error(error)}",
+            )
         except (
             Exception
         ) as error:  # noqa: BLE001 - the model gets the reason, the log gets the trace
             logger.exception("%s failed", name)
             _record_tool_call(name, McpToolOutcome.ERROR)
-            return _tool_failure(request_id, f"{name} failed: {error}")
+            return _tool_failure(
+                request_id, f"{name} failed: {shown_unexpected_error(error)}"
+            )
 
         _record_tool_call(name, McpToolOutcome.OK)
-        return _result(
-            request_id,
-            {"content": [{"type": "text", "text": _answer_text(payload)}]},
-        )
+        return _result(request_id, {"content": [{"type": "text", "text": answer}]})
 
     return _error(request_id, -32601, f"method not found: {method}")
 
@@ -1451,27 +1463,66 @@ def _write(stdout: TextIO, payload: Dict) -> None:
     stdout.flush()
 
 
+def _frames(stdin: TextIO) -> Iterator[Optional[str]]:
+    """Each line of `stdin`, or None in place of one past `MAX_LINE_BYTES`.
+
+    A line that long is read past a piece at a time and never held: `for line in
+    stdin` would build the whole of it first, however long a client made it.
+    """
+    while True:
+        line = stdin.readline(MAX_LINE_BYTES + 1)
+        if not line:
+            return
+        if line.endswith("\n"):
+            # Counted as the bytes sent: the cap above read characters.
+            fits = len(line.encode("utf-8", "surrogatepass")) <= MAX_LINE_BYTES + 1
+            yield line if fits else None
+            continue
+        if len(line) <= MAX_LINE_BYTES:
+            # The last line, unterminated.
+            yield line
+            return
+        while True:
+            rest = stdin.readline(MAX_LINE_BYTES)
+            if not rest or rest.endswith("\n"):
+                break
+        yield None
+
+
 def serve(
     stdin: TextIO, stdout: TextIO, registry: Optional[ReportRegistry] = None
 ) -> None:
     table = _tool_table(registry or ReportRegistry())
-    for line in stdin:
+    for line in _frames(stdin):
+        if line is None:
+            _write(
+                stdout,
+                _error(
+                    None,
+                    -32600,
+                    f"invalid request: a frame is at most {MAX_LINE_BYTES:,} bytes",
+                ),
+            )
+            continue
         line = line.strip()
         if not line:
             continue
         try:
             message = json.loads(line)
         except json.JSONDecodeError as error:
-            stdout.write(
-                json.dumps(_error(None, -32700, f"parse error: {error}")) + "\n"
+            _write(stdout, _error(None, -32700, f"parse error: {error}"))
+            continue
+        except RecursionError:
+            # A frame of nothing but brackets: refused like any other malformed one,
+            # where it once ended the session.
+            _write(
+                stdout, _error(None, -32700, "parse error: the frame nests too deep")
             )
-            stdout.flush()
             continue
 
         response = handle_message(message, table)
         if response is not None:
-            stdout.write(json.dumps(response) + "\n")
-            stdout.flush()
+            _write(stdout, response)
 
 
 def _start_usage_export() -> Optional[UsageMetricsExporter]:

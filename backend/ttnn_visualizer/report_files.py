@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""Which entries of a report folder may be read as that report's files.
+
+A report folder is untrusted input: it can arrive as an archive or a clone, and either
+can carry a link. A reader that follows `profile_log_device.csv` to wherever it points
+answers with another file's contents, and one that opens a FIFO or a link to a device
+never returns. So a folder is checked whole, here, before anything in it is opened:
+every reader of it then shares one rule, and a file a later reader adds is covered
+without that reader knowing. Whole, not by name, because SQLite also opens the side
+files beside a database, which no reader names.
+"""
+
+import os
+import stat
+from pathlib import Path
+from typing import Iterable, List, NamedTuple, Optional, Tuple
+
+# How many entries a refusal names, and how much of each name: the names are the
+# folder's own text, so they cannot be let fill the refusal.
+MAX_NAMED_ENTRIES = 5
+MAX_ENTRY_NAME_CHARS = 64
+
+LINK_OUT = "a link to somewhere outside the folder"
+LINK_UNRESOLVED = "a link that cannot be resolved"
+NOT_REGULAR = "not a regular file"
+
+
+class UncontainedEntry(NamedTuple):
+    name: str
+    reason: str
+
+
+class ReportFolderRefused(ValueError):
+    """A report folder holds an entry no reader may open."""
+
+
+def _is_openable(mode: int) -> bool:
+    """A regular file, or a directory, which no reader opens as a file."""
+    return stat.S_ISREG(mode) or stat.S_ISDIR(mode)
+
+
+def _link_problem(directory: Path, link: str) -> Optional[str]:
+    try:
+        target = Path(link).resolve(strict=True)
+    except FileNotFoundError:
+        # A link to nothing is no file, and reads as an absent one.
+        return None
+    except (OSError, RuntimeError):
+        return LINK_UNRESOLVED
+    if directory != target and directory not in target.parents:
+        return LINK_OUT
+    try:
+        return None if _is_openable(target.stat().st_mode) else NOT_REGULAR
+    except OSError:
+        return LINK_UNRESOLVED
+
+
+def _entry_problem(directory: Path, path: str, is_link: bool) -> Optional[str]:
+    if is_link:
+        return _link_problem(directory, path)
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        # Absent, or gone since it was listed.
+        return None
+    return None if _is_openable(mode) else NOT_REGULAR
+
+
+def uncontained_entries(directory: Path) -> List[UncontainedEntry]:
+    """The entries directly in `directory`, itself resolved, that a reader must not
+    open: a link that leaves the folder, and anything but a regular file or a directory.
+
+    Not recursive: a report's files sit directly in its folder. A link to another
+    entry of the same folder is that entry. OSError if the folder cannot be listed.
+    """
+    found: List[UncontainedEntry] = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            problem = _entry_problem(directory, entry.path, entry.is_symlink())
+            if problem is not None:
+                found.append(UncontainedEntry(entry.name, problem))
+    return sorted(found)
+
+
+def uncontained_named(directory: Path, names: Iterable[str]) -> List[UncontainedEntry]:
+    """As `uncontained_entries`, of the entries of `directory` called `names` alone:
+    for a file named on its own, whose folder is not a report's and may hold anything,
+    and the files a reader opens beside it."""
+    found: List[UncontainedEntry] = []
+    for name in names:
+        path = os.path.join(directory, name)
+        problem = _entry_problem(directory, path, os.path.islink(path))
+        if problem is not None:
+            found.append(UncontainedEntry(name, problem))
+    return sorted(found)
+
+
+def _shown(name: str) -> str:
+    if len(name) > MAX_ENTRY_NAME_CHARS:
+        return f"{name[:MAX_ENTRY_NAME_CHARS]!r}... ({len(name)} characters)"
+    return repr(name)
+
+
+def refusal(label: str, entries: List[UncontainedEntry]) -> str:
+    """Why the folder an argument `label` named is refused, naming at most
+    `MAX_NAMED_ENTRIES` of `entries`, which must not be empty."""
+    named = "; ".join(
+        f"{_shown(entry.name)} is {entry.reason}"
+        for entry in entries[:MAX_NAMED_ENTRIES]
+    )
+    more = len(entries) - MAX_NAMED_ENTRIES
+    if more > 0:
+        named += f"; and {more} more"
+    return (
+        f"{label} holds what is not a report's own file: {named}. Only regular files "
+        "kept inside a report folder are read. Replace each with a copy of the file "
+        "it stands for, or remove it, then call load_report again"
+    )
+
+
+FolderState = Tuple[int, int, int]
+
+
+def folder_state(directory: Path) -> FolderState:
+    """What changes when an entry of `directory` is added, removed or replaced, so a
+    folder checked once is checked again only when it may answer differently."""
+    found = directory.stat()
+    return found.st_mtime_ns, found.st_ctime_ns, found.st_ino
+
+
+__all__ = [
+    "ReportFolderRefused",
+    "UncontainedEntry",
+    "folder_state",
+    "refusal",
+    "uncontained_entries",
+    "uncontained_named",
+]

@@ -3,13 +3,25 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 """The bounds the tool surface enforces: result caps, the choices an argument takes,
-and how much captured graph a tool reads at once.
+how much captured graph a tool reads at once, and how much text an answer carries.
 
 Shared rather than declared per module: `server` quotes the caps to an agent in every
 limit schema, so a second copy would eventually promise one cap and enforce another.
 #2012 The graph guard is shared because the link and the failure tools read the same
 column. The text cuts are shared so that an op code is cut the same way wherever a tool
-shows one, as are the other texts that go through them; #2290 tracks the rest. #2208
+shows one, as are the other texts that go through them. #2208
+
+A report's text is untrusted, and a tool can show any of it: a name, a tensor's shape,
+a stack frame, an error's type, a library's message quoting a cell. So no tool is
+trusted to have cut what it shows. `bounded_answer` cuts every text of every answer
+as it leaves `server`, whichever tool wrote it: at `MAX_ANSWER_FIELD_CHARS` unless
+the field is one of `LONG_ANSWER_FIELDS`. A tool that cuts a field shorter, tells two
+cut names apart by a digest, or leaves a name out, still does; this is
+the floor under all of them, and it changes nothing in an answer a real capture gives.
+`MAX_ANSWER_BYTES` is the backstop behind it, for many cut texts at once: an answer
+past it is refused whole, never cut mid-structure, and `MAX_REFUSAL_CHARS` cuts a
+refusal, which is plain text. #2290
+
 A bound that leaves out or refuses a name counts its `answer_size`, the bytes an
 answer's budget counts. #2255 Those are the answer's bytes: the stdio wrapper writes
 non-ASCII as escapes, so a name can take up to three times as many on the wire.
@@ -54,6 +66,57 @@ MAX_OPERATION_NAME_CHARS = 100
 MAX_ECHOED_CHARS = 64
 # Ids bound in one read, inside SQLite's oldest bound of 999 parameters.
 IDS_PER_READ = 500
+
+# Any text of an answer, unless its field is named below. The longest a real capture
+# gives outside those fields is a 131-character kernel path, across the demo reports.
+MAX_ANSWER_FIELD_CHARS = 512
+# The fields that hold prose or a long value: what the server writes itself (the
+# longest note is 2,384 characters), and the report texts a tool already cuts to its
+# own, longer bound. A tool's own cut stays the tighter one where it has one.
+MAX_LONG_ANSWER_FIELD_CHARS = 4096
+LONG_ANSWER_FIELDS = frozenset(
+    {
+        "advice",
+        "caveat",
+        "detail",
+        "error_message",
+        "grouping",
+        "note",
+        "performance_csv_problem",
+        "projection",
+        "reason",
+        "signature",
+        "signposts_problem",
+        "stack_trace",
+        "value",
+    }
+)
+# A failed allocation's core range, which `failures` lists whole up to its own bound.
+MAX_CORE_RANGE_ANSWER_CHARS = 32_768
+# What the caller named or the server built, never the report's text: a cut path or
+# link would name another file or open nothing.
+UNCUT_ANSWER_FIELDS = frozenset(
+    {
+        "app_link",
+        "app_link_template",
+        "memory_report_path",
+        "npe_path",
+        "performance_path",
+        "profiler_path",
+    }
+)
+# A key the report names, such as a RISC or a counter label. The longest a tool admits
+# is a 256-byte zone name.
+MAX_ANSWER_KEY_CHARS = 256
+# An answer's bytes as `answer_size` counts them. The largest a demo report gives is
+# 58 KB, and 100 errors cut to their bounds about 230 KB; past this the report holds
+# text no capture writes, and the answer is refused rather than cut mid-structure.
+MAX_ANSWER_BYTES = 500_000
+# A refusal is plain text, so it is cut. The longest the server writes lists 20
+# signpost names of up to 256 bytes each.
+MAX_REFUSAL_CHARS = 16_384
+# A library's message in a failure the server did not expect, which can quote a cell.
+MAX_UNEXPECTED_ERROR_CHARS = 512
 
 
 # The captured graph a tool will read in one go, in bytes. The largest real total across
@@ -186,6 +249,84 @@ def shown_in_text(text: str, limit: int) -> str:
     return f"{text[:limit]}... ({len(text)} characters)"
 
 
+def _field_limit(field: str) -> int:
+    """How many characters the text under `field` keeps."""
+    if field in ("core_range", "core_range_set"):
+        return MAX_CORE_RANGE_ANSWER_CHARS
+    if field in LONG_ANSWER_FIELDS or field.endswith("_note"):
+        return MAX_LONG_ANSWER_FIELD_CHARS
+    return MAX_ANSWER_FIELD_CHARS
+
+
+def _bounded_key(key: Any) -> Any:
+    if not isinstance(key, str) or len(key) <= MAX_ANSWER_KEY_CHARS:
+        return key
+    # The digest keeps two keys cut alike apart, so neither's value is lost.
+    return f"{key[:MAX_ANSWER_KEY_CHARS]}...#{short_digest(key)}"
+
+
+def _bounded_value(field: str, value: object, limit: int) -> object:
+    if isinstance(value, dict):
+        return bounded_answer(value)
+    if isinstance(value, (list, tuple)):
+        return [_bounded_value(field, item, limit) for item in value]
+    if isinstance(value, str):
+        return shown_in_text(value, limit)
+    if isinstance(value, bytes) and len(value) > limit:
+        return value[:limit]
+    return value
+
+
+def bounded_answer(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """`payload` with every text in it cut to its field's bound, at any depth: see the
+    module docstring. A text directly under a field is cut as `cut_text` cuts one,
+    with its full length beside it; one in a list under a field is cut where it
+    stands and says its length, since a list has no place beside an item. A cut a
+    tool made itself is left as it made it."""
+    bounded: Dict[Any, Any] = {}
+    for key, value in payload.items():
+        field = _bounded_key(key)
+        name = key if isinstance(key, str) else ""
+        if name in UNCUT_ANSWER_FIELDS:
+            bounded[field] = value
+            continue
+        limit = _field_limit(name)
+        if isinstance(value, (str, bytes)):
+            cut = cut_text(name, value, limit)
+            bounded[field] = cut.pop(name)
+            # A tool's own count of what it cut is not overwritten by a second cut's.
+            bounded.update({k: v for k, v in cut.items() if k not in payload})
+        else:
+            bounded[field] = _bounded_value(name, value, limit)
+    return bounded
+
+
+def shown_refusal(message: str) -> str:
+    """A refusal as the agent reads it, cut at `MAX_REFUSAL_CHARS`."""
+    return shown_in_text(message, MAX_REFUSAL_CHARS)
+
+
+def shown_unexpected_error(error: BaseException) -> str:
+    """What an error the server did not expect says, cut: it may quote the report."""
+    return shown_in_text(str(error), MAX_UNEXPECTED_ERROR_CHARS)
+
+
+class AnswerTooLargeError(ValueError):
+    """An answer past `MAX_ANSWER_BYTES`, refused whole."""
+
+
+def require_answer_fits(tool: str, size: int) -> None:
+    """Refuse an answer of `size` bytes past `MAX_ANSWER_BYTES`, saying what to ask
+    instead."""
+    if size > MAX_ANSWER_BYTES:
+        raise AnswerTooLargeError(
+            f"{tool}'s answer is {size:,} bytes, past the {MAX_ANSWER_BYTES:,} a "
+            "tool returns, so none of it is returned: this report holds far more "
+            "text than a capture writes. Ask for less: a lower limit, fewer include "
+            "groups, or a narrower signpost range"
+        )
+
+
 def echoed(value: object) -> str:
     """`value` as a refusal names it, cut so an argument cannot fill the answer."""
     return shown_in_text(repr(value), MAX_ECHOED_CHARS)
@@ -234,17 +375,27 @@ def require_choice(kind: str, value: str, allowed: Iterable[str]) -> None:
 
 
 __all__ = [
+    "AnswerTooLargeError",
     "CUT_DIGEST_CHARS",
     "DEFAULT_LIMIT",
     "GraphTooLargeError",
+    "LONG_ANSWER_FIELDS",
+    "MAX_ANSWER_BYTES",
+    "MAX_ANSWER_FIELD_CHARS",
+    "MAX_ANSWER_KEY_CHARS",
     "MAX_CAPTURED_GRAPH_BYTES",
+    "MAX_LONG_ANSWER_FIELD_CHARS",
     "MAX_DETAILED_LIMIT",
     "MAX_ECHOED_CHARS",
     "MAX_LIMIT",
     "MAX_OPERATION_NAME_CHARS",
     "MAX_OP_CODE_CHARS",
+    "MAX_REFUSAL_CHARS",
+    "MAX_UNEXPECTED_ERROR_CHARS",
+    "UNCUT_ANSWER_FIELDS",
     "answer_size",
     "bounded",
+    "bounded_answer",
     "cut_op_code",
     "cut_operation_name",
     "cut_text",
@@ -254,9 +405,12 @@ __all__ = [
     "normalised_choice",
     "page_of",
     "parsed_offset",
+    "require_answer_fits",
     "require_choice",
     "require_name_fits",
     "short_digest",
     "shown_in_text",
     "shown_op_code",
+    "shown_refusal",
+    "shown_unexpected_error",
 ]

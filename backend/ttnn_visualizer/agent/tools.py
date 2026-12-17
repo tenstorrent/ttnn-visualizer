@@ -12,6 +12,7 @@ server-side windowing on the NPE view. #1995
 import contextlib
 import io
 import logging
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -731,7 +732,7 @@ def partitioned_caveat(rows: List[Dict]) -> Optional[str]:
     if len(sub_devices) > 1:
         sentences.append(
             f"This report spans {len(sub_devices)} sub-devices "
-            f"({', '.join(sorted(sub_devices))}). Ops on different sub-devices can run "
+            f"({named_sub_devices(sub_devices)}). Ops on different sub-devices can run "
             "concurrently, so summed device time, total percentages and op-to-op gaps "
             "overstate elapsed time. Compare ops within one sub-device instead."
         )
@@ -761,6 +762,31 @@ def _sub_devices(rows: List[Dict]) -> set:
         for row in rows
         if str(row.get("sub_device_id", "")).strip()
     }
+
+
+# A caveat names at most this many sub-devices. tt-metal's manager holds a handful.
+MAX_NAMED_SUB_DEVICES = 8
+# tt-metal's SubDeviceId is a uint8, which the CSV writes as a number.
+_SUB_DEVICE_ID = re.compile(r"[0-9]{1,3}")
+
+
+def named_sub_devices(sub_devices: Iterable[str]) -> str:
+    """The sub-device ids a caveat names, in order: only ids of the shape tt-metal
+    writes, and at most `MAX_NAMED_SUB_DEVICES` of them, with the rest counted.
+
+    The ids are a CSV column's text and the caveat is the server's own sentence, the
+    one an agent is told to read before acting. Joined whole, a crafted column wrote
+    what it liked there, one cell after another.
+    """
+    distinct = set(sub_devices)
+    numbered = sorted(
+        (name for name in distinct if _SUB_DEVICE_ID.fullmatch(name)), key=int
+    )
+    named = numbered[:MAX_NAMED_SUB_DEVICES]
+    unnamed = len(distinct) - len(named)
+    if not named:
+        return "none with an id tt-metal writes, so none is named"
+    return ", ".join(named) + (f" and {unnamed} more" if unnamed else "")
 
 
 def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
@@ -2359,7 +2385,7 @@ def diff_reports(
     if len(sub_devices) > 1:
         caveats.append(
             f"The reports span {len(sub_devices)} sub-devices "
-            f"({', '.join(sub_devices)}). Ops on different sub-devices "
+            f"({named_sub_devices(sub_devices)}). Ops on different sub-devices "
             "can run concurrently, so these summed totals -- and the delta "
             "between them -- overstate elapsed time."
         )
