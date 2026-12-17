@@ -169,8 +169,9 @@ first call, which refuses one that is not a readable tt-npe trace.
 **A report folder is read only where it holds nothing but its own files.** A folder can
 arrive as an archive or a clone, so `load_report` refuses one that directly holds a link
 to somewhere outside itself, or anything that is neither a regular file nor a folder (a
-FIFO, a device, a socket), naming up to five such entries. Replace each with a copy of the
-file it stands for, or remove it, and load the report again. A link to another file directly
+FIFO, a device, a socket), naming up to five such entries. A report made to reach other
+files looks like this, so do not copy into the folder what a link points to: tell the reader
+what was found, and load the report again once they have removed it or replaced the report. A link to another file directly
 in the same folder is fine, and so is naming the folder itself through a link; a link
 into a folder below it is refused, and so is a folder that cannot be listed. The folder is
 checked again before each later call, so one changed after loading is refused the same
@@ -242,8 +243,13 @@ it can be the report's own: an operation's or an argument's name, a tensor's sha
 or layout, a stack frame, an error's type, a kernel path. A text past 512 characters is cut
 there with its length beside it as `<field>_full_length` (`name` and `name_full_length`);
 one in a list is cut where it stands and ends `... (N characters)`. Notes, caveats and the
-values a tool cuts to its own, longer bound keep up to 4,096. A real capture reaches none of
-these: the longest text the demo reports give outside a note is 131 characters. An answer
+values a tool cuts to its own, longer bound keep up to 4,096 (any field named `note` or
+ending `_note` among them), and a failed allocation's `core_range` up to 32,768. A key the
+report names, such as a RISC or a zone, is cut past 256 characters and then ends
+`...#<digest>`, so two cut alike stay apart. The paths `load_report` returns and every
+`app_link` are never cut: the caller named the one and the server built the other. A real
+capture reaches none of these: the longest text the demo reports give outside a note is 131
+characters. An answer
 that would still pass 500,000 bytes is refused whole, naming the limit, rather than cut
 mid-structure: ask again with a lower `limit`, fewer `include` groups or a narrower signpost
 range. A refusal is cut at 16,384 characters, and a library's own error message, which can

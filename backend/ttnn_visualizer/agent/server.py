@@ -1435,7 +1435,7 @@ def handle_message(message: object, table: Dict[str, Dict]) -> Optional[Dict]:
             answer = _answer_text(entry["handler"](arguments), name)
         except (UnknownHandleError, ValueError) as error:
             _record_tool_call(name, McpToolOutcome.REFUSED)
-            return _tool_failure(request_id, str(error))
+            return _tool_failure(request_id, _refusal_text(error))
         except TypeError as error:
             logger.exception("%s failed", name)
             _record_tool_call(name, McpToolOutcome.REFUSED)
@@ -1456,6 +1456,33 @@ def handle_message(message: object, table: Dict[str, Dict]) -> Optional[Dict]:
         return _result(request_id, {"content": [{"type": "text", "text": answer}]})
 
     return _error(request_id, -32601, f"method not found: {method}")
+
+
+# Where this package's own code sits: a ValueError raised from anywhere else is a
+# library's, not a refusal the server wrote.
+_PACKAGE_DIRECTORY = (
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+)
+
+
+def _refusal_text(error: ValueError) -> str:
+    """A refusal as its tool wrote it, or a library's ValueError cut as an unexpected
+    error is: tt-perf-report and pandas quote the cell they could not read, whole,
+    and a refusal's own bound is sized for the names a tool lists.
+
+    Told apart by where the error was raised. One a builtin raises inside this
+    package's own code, such as `float` of a cell, reads as the package's and keeps
+    the refusal's bound.
+    """
+    raised = error.__traceback__
+    while raised is not None and raised.tb_next is not None:
+        raised = raised.tb_next
+    if raised is None:
+        return str(error)
+    source = os.path.abspath(raised.tb_frame.f_code.co_filename)
+    if source.startswith(_PACKAGE_DIRECTORY):
+        return str(error)
+    return shown_unexpected_error(error)
 
 
 def _write(stdout: TextIO, payload: Dict) -> None:

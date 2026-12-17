@@ -21,12 +21,15 @@ sit where nothing here looks.
 import os
 import stat
 from pathlib import Path
-from typing import Iterable, List, NamedTuple, Optional, Tuple
+from typing import Iterable, List, NamedTuple, Optional
 
 # How many entries a refusal names, and how much of each name: the names are the
 # folder's own text, so they cannot be let fill the refusal.
 MAX_NAMED_ENTRIES = 5
 MAX_ENTRY_NAME_CHARS = 64
+# A listing stops once it has found this many: one is enough to refuse a folder, and a
+# folder made of nothing else would otherwise be resolved and held entry by entry.
+MAX_FOUND_ENTRIES = 64
 
 LINK_OUT = "a link to somewhere outside the folder"
 LINK_BELOW = "a link into a folder below this one"
@@ -67,6 +70,19 @@ def _link_problem(directory: Path, link: str) -> Optional[str]:
         return LINK_UNRESOLVED
 
 
+def _listed_problem(directory: Path, entry: "os.DirEntry[str]") -> Optional[str]:
+    """As `_entry_problem`, of an entry a listing gave, whose kind the listing
+    already holds: a regular file or a folder costs no further call."""
+    if entry.is_symlink():
+        return _link_problem(directory, entry.path)
+    try:
+        if entry.is_file(follow_symlinks=False) or entry.is_dir(follow_symlinks=False):
+            return None
+    except OSError:
+        pass
+    return _entry_problem(directory, entry.path, False)
+
+
 def _entry_problem(directory: Path, path: str, is_link: bool) -> Optional[str]:
     if is_link:
         return _link_problem(directory, path)
@@ -84,14 +100,17 @@ def uncontained_entries(directory: Path) -> List[UncontainedEntry]:
 
     Not recursive: a report's files sit directly in its folder, and a link is let
     stand only for another entry directly in it, which is listed and checked itself.
-    OSError if the folder cannot be listed.
+    OSError if the folder cannot be listed. At most `MAX_FOUND_ENTRIES`, where the
+    listing stops.
     """
     found: List[UncontainedEntry] = []
     with os.scandir(directory) as entries:
         for entry in entries:
-            problem = _entry_problem(directory, entry.path, entry.is_symlink())
+            problem = _listed_problem(directory, entry)
             if problem is not None:
                 found.append(UncontainedEntry(entry.name, problem))
+                if len(found) >= MAX_FOUND_ENTRIES:
+                    break
     return sorted(found)
 
 
@@ -130,28 +149,30 @@ def refusal(label: str, entries: List[UncontainedEntry]) -> str:
     )
     more = len(entries) - MAX_NAMED_ENTRIES
     if more > 0:
-        named += f"; and {more} more"
+        # A listing that stopped at its bound found no fewer than it holds.
+        at_least = "at least " if len(entries) >= MAX_FOUND_ENTRIES else ""
+        named += f"; and {at_least}{more} more"
+    # No advice to copy what a link points to: that would bring into the folder the
+    # very file the check keeps a reader from.
     return (
         f"{label} holds what is not a report's own file: {named}. Only regular files "
-        "kept inside a report folder are read. Replace each with a copy of the file "
-        "it stands for, or remove it, then call load_report again"
+        "kept inside a report folder are read, and a report made to reach other "
+        "files looks like this, so do not copy into the folder what a link points "
+        "to. Tell the reader what was found; once they have removed it or replaced "
+        "the report, call load_report again"
     )
 
 
-FolderState = Tuple[int, int, int]
-
-
-def folder_state(directory: Path) -> FolderState:
-    """What changes when an entry of `directory` is added, removed or replaced, so a
-    folder checked once is checked again only when it may answer differently."""
-    found = directory.stat()
-    return found.st_mtime_ns, found.st_ctime_ns, found.st_ino
-
-
 __all__ = [
+    "LINK_BELOW",
+    "LINK_NAMED",
+    "LINK_OUT",
+    "LINK_UNRESOLVED",
+    "MAX_FOUND_ENTRIES",
+    "MAX_NAMED_ENTRIES",
+    "NOT_REGULAR",
     "ReportFolderRefused",
     "UncontainedEntry",
-    "folder_state",
     "refusal",
     "uncontained_entries",
     "uncontained_named",

@@ -15,7 +15,7 @@ A report's text is untrusted, and a tool can show any of it: a name, a tensor's 
 a stack frame, an error's type, a library's message quoting a cell. So no tool is
 trusted to have cut what it shows. `bounded_answer` cuts every text of every answer
 as it leaves `server`, whichever tool wrote it: at `MAX_ANSWER_FIELD_CHARS` unless
-the field is one of `LONG_ANSWER_FIELDS`. A tool that cuts a field shorter, tells two
+the field is one of `LONG_ANSWER_FIELDS`, ends `_note`, or is a core range. A tool that cuts a field shorter, tells two
 cut names apart by a digest, or leaves a name out, still does; this is
 the floor under all of them, and it changes nothing in an answer a real capture gives.
 `MAX_ANSWER_BYTES` is the backstop behind it, for many cut texts at once: an answer
@@ -72,7 +72,8 @@ IDS_PER_READ = 500
 MAX_ANSWER_FIELD_CHARS = 512
 # The fields that hold prose or a long value: what the server writes itself (the
 # longest note is 2,384 characters), and the report texts a tool already cuts to its
-# own, longer bound. A tool's own cut stays the tighter one where it has one.
+# own, longer bound. A tool's own cut stays the tighter one where it has one. A field
+# whose name ends `_note` is one of these without being listed.
 MAX_LONG_ANSWER_FIELD_CHARS = 4096
 LONG_ANSWER_FIELDS = frozenset(
     {
@@ -91,8 +92,14 @@ LONG_ANSWER_FIELDS = frozenset(
         "value",
     }
 )
-# A failed allocation's core range, which `failures` lists whole up to its own bound.
+# A failed allocation's core range, which `failures` lists whole up to here, past any
+# real message (14,248 characters at most across 141 captures); a crafted one is cut.
+# Declared once, here: `failures` cuts at it and `bounded_answer` must not cut lower.
 MAX_CORE_RANGE_ANSWER_CHARS = 32_768
+CORE_RANGE_ANSWER_FIELDS = frozenset({"core_range", "core_range_set"})
+# A caveat or a refusal names at most this many of a report's ids, such as its devices
+# or sub-devices, and counts the rest: tt-metal's managers hold a handful.
+MAX_NAMED_IDS = 8
 # What the caller named or the server built, never the report's text: a cut path or
 # link would name another file or open nothing.
 UNCUT_ANSWER_FIELDS = frozenset(
@@ -251,7 +258,7 @@ def shown_in_text(text: str, limit: int) -> str:
 
 def _field_limit(field: str) -> int:
     """How many characters the text under `field` keeps."""
-    if field in ("core_range", "core_range_set"):
+    if field in CORE_RANGE_ANSWER_FIELDS:
         return MAX_CORE_RANGE_ANSWER_CHARS
     if field in LONG_ANSWER_FIELDS or field.endswith("_note"):
         return MAX_LONG_ANSWER_FIELD_CHARS
@@ -307,6 +314,28 @@ def bounded_answer(payload: Dict[str, Any]) -> Dict[str, Any]:
         else:
             bounded[field] = _bounded_value(name, value, limit)
     return bounded
+
+
+def named_numbers(values: Iterable[object], limit: int = MAX_NAMED_IDS) -> str:
+    """The whole numbers among `values` for one of the server's own sentences, in
+    order: at most `limit` named, and the rest of `values` counted.
+
+    For ids a report supplies, such as its devices. A database column holds whatever
+    it was given, and a caveat is the sentence an agent is told to read before
+    acting: joined whole, a crafted column writes what it likes there.
+    """
+    distinct = set(values)
+    numbers = sorted(
+        value
+        for value in distinct
+        if isinstance(value, int) and not isinstance(value, bool)
+    )
+    named = numbers[:limit]
+    unnamed = len(distinct) - len(named)
+    if not named:
+        return "none with a whole number for an id, so none is named"
+    listed = ", ".join(str(number) for number in named)
+    return listed + (f" and {unnamed} more" if unnamed else "")
 
 
 def shown_refusal(message: str) -> str:
@@ -391,7 +420,10 @@ __all__ = [
     "MAX_ANSWER_BYTES",
     "MAX_ANSWER_FIELD_CHARS",
     "MAX_ANSWER_KEY_CHARS",
+    "CORE_RANGE_ANSWER_FIELDS",
     "MAX_CAPTURED_GRAPH_BYTES",
+    "MAX_CORE_RANGE_ANSWER_CHARS",
+    "MAX_NAMED_IDS",
     "MAX_LONG_ANSWER_FIELD_CHARS",
     "MAX_DETAILED_LIMIT",
     "MAX_ECHOED_CHARS",
@@ -417,6 +449,7 @@ __all__ = [
     "require_choice",
     "require_name_fits",
     "short_digest",
+    "named_numbers",
     "shown_in_text",
     "shown_op_code",
     "shown_refusal",

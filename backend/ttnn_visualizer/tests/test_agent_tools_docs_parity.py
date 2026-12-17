@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Dict, Set
 
 import pytest
-from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer import hardware_counters, pipeline_stalls, report_files
 from ttnn_visualizer.agent import (
+    bounds,
     failures,
     hw_utilisation,
     layout_round_trips,
@@ -366,6 +367,31 @@ def test_the_capture_field_bounds_the_page_states_are_the_enforced_ones():
         assert f"`{field}`" in page
     assert (
         f"name longer than {MAX_CAPTURE_FIELD_CHARS} characters reads as none" in page
+    )
+
+
+def test_the_answer_bounds_the_page_states_are_the_enforced_ones():
+    """Every text bound and the ceiling, which the page gives as numbers."""
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert f"A text past {bounds.MAX_ANSWER_FIELD_CHARS} characters is cut" in page
+    assert f"keep up to {bounds.MAX_LONG_ANSWER_FIELD_CHARS:,}" in page
+    assert f"`core_range` up to {bounds.MAX_CORE_RANGE_ANSWER_CHARS:,}" in page
+    assert f"is cut past {bounds.MAX_ANSWER_KEY_CHARS} characters" in page
+    assert f"still pass {bounds.MAX_ANSWER_BYTES:,} bytes is refused whole" in page
+    assert f"A refusal is cut at {bounds.MAX_REFUSAL_CHARS:,} characters" in page
+    assert f"at {bounds.MAX_UNEXPECTED_ERROR_CHARS}." in page
+    assert f"(up to {tools.MAX_NAMED_SUB_DEVICES} of them" in page
+
+
+def test_the_report_folder_rule_the_page_states_is_the_enforced_one():
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert report_files.MAX_NAMED_ENTRIES == 5
+    assert "naming up to five such entries" in page
+    assert "do not copy into the folder what a link points to" in page
+    assert "do not copy into the folder what a link points to" in report_files.refusal(
+        "it", [report_files.UncontainedEntry("link", report_files.LINK_OUT)]
     )
 
 

@@ -45,6 +45,7 @@ from ttnn_visualizer.agent import (
 from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
+    MAX_NAMED_IDS,
     bounded,
     cut_op_code,
     echoed,
@@ -765,8 +766,9 @@ def _sub_devices(rows: List[Dict]) -> set:
 
 
 # A caveat names at most this many sub-devices. tt-metal's manager holds a handful.
-MAX_NAMED_SUB_DEVICES = 8
-# tt-metal's SubDeviceId is a uint8, which the CSV writes as a number.
+MAX_NAMED_SUB_DEVICES = MAX_NAMED_IDS
+# tt-metal's SubDeviceId is a uint8, which the CSV writes as a number of up to three
+# digits. The shape is what is checked, not the range.
 _SUB_DEVICE_ID = re.compile(r"[0-9]{1,3}")
 
 

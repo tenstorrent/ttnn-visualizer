@@ -417,25 +417,59 @@ class TestUncontainedEntries:
         assert long_name[:200] not in text
         assert len(text) < 1200
 
-    def test_a_folder_is_listed_again_only_once_it_has_changed(
-        self, performance, monkeypatch
-    ):
-        listings = []
-        listed = report_files.uncontained_entries
+    def test_a_listing_stops_once_it_has_found_enough_to_refuse(self, tmp_path):
+        """A folder made of nothing but links is not resolved and held whole."""
+        outside = tmp_path / "outside"
+        outside.write_text("x")
+        folder = tmp_path / "report"
+        folder.mkdir()
+        for index in range(report_files.MAX_FOUND_ENTRIES + 40):
+            (folder / f"link-{index:03}").symlink_to(outside)
 
-        def counted(directory):
-            listings.append(directory)
-            return listed(directory)
+        found = report_files.uncontained_entries(folder.resolve())
 
-        monkeypatch.setattr(
-            "ttnn_visualizer.agent.handles.uncontained_entries", counted
+        assert len(found) == report_files.MAX_FOUND_ENTRIES
+        more = report_files.MAX_FOUND_ENTRIES - report_files.MAX_NAMED_ENTRIES
+        assert f"and at least {more} more" in report_files.refusal("it", found)
+
+    def test_a_refusal_does_not_advise_copying_what_a_link_points_to(self, tmp_path):
+        """An agent with a shell would follow it, and bring the file into reach."""
+        (tmp_path / "link").symlink_to("/etc/hosts")
+
+        text = report_files.refusal(
+            "it", report_files.uncontained_entries(tmp_path.resolve())
         )
+
+        assert "do not copy into the folder what a link points to" in text
+        assert "Replace each" not in text
+
+    def test_a_swap_is_seen_whatever_the_folders_timestamps_say(self, performance):
+        """Nothing is kept between calls, so a swap within one tick of the clock,
+        which leaves a folder's timestamps as they were, is still refused."""
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(performance))["handle"]
-        for _ in range(5):
+        before = performance.stat()
+        _link(
+            performance, DEVICE_LOG, performance.parent / "outside" / ".git-credentials"
+        )
+        os.utime(performance, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        with pytest.raises(ReportFolderRefused, match="outside the folder"):
             registry.get(handle)
 
-        assert len(listings) == 1
+    def test_a_folder_changed_after_loading_is_refused_to_an_agent(self, performance):
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(performance))["handle"]
+        _link(
+            performance, DEVICE_LOG, performance.parent / "outside" / ".git-credentials"
+        )
+
+        result, outcome = tool_call(registry, "top_ops", {"handle": handle})
+
+        assert result["isError"] is True
+        assert outcome is McpToolOutcome.REFUSED
+        assert "outside the folder" in result["content"][0]["text"]
+        assert SECRET not in result["content"][0]["text"]
 
 
 class TestALinkIntoAFolderBelow:

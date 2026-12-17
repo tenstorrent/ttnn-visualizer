@@ -53,10 +53,7 @@ from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
 )
 from ttnn_visualizer.report_files import (
-    FolderState,
     ReportFolderRefused,
-    UncontainedEntry,
-    folder_state,
     refusal,
     uncontained_entries,
     uncontained_named,
@@ -190,8 +187,6 @@ class ReportRegistry:
         self._scoped_totals: (
             "OrderedDict[Tuple[Hashable, CacheVariant, Hashable], object]"
         ) = OrderedDict()
-        # Each report folder's last check, by what `folder_state` read of it then.
-        self._folder_checks: Dict[str, Tuple[FolderState, List[UncontainedEntry]]] = {}
         self._next_id = 1
 
     def require_contained(self, label: str, directory: Optional[str]) -> None:
@@ -199,7 +194,9 @@ class ReportRegistry:
         out of itself or anything but regular files and folders: see `report_files`.
 
         Asked before every read of a handle, so a folder changed after `load_report`
-        is refused too, and listed again only once it has changed. A folder that is
+        is refused too. Listed afresh each time, which costs one listing and no call
+        per regular file: a kept answer would have to know the folder had not changed,
+        and its timestamps do not say so within one tick of the clock. A folder that is
         gone passes: the read that follows says so its own way. One that is there
         and cannot be listed is refused, since its files can still be opened by name
         and nothing has checked them.
@@ -207,11 +204,7 @@ class ReportRegistry:
         if directory is None:
             return
         try:
-            state = folder_state(Path(directory))
-            kept = self._folder_checks.get(directory)
-            if kept is None or kept[0] != state:
-                kept = (state, uncontained_entries(Path(directory)))
-                self._folder_checks[directory] = kept
+            found = uncontained_entries(Path(directory))
         except (FileNotFoundError, NotADirectoryError):
             return
         except OSError as error:
@@ -220,8 +213,8 @@ class ReportRegistry:
                 "holds cannot be checked. Only a report folder that can be listed "
                 "is read"
             ) from error
-        if kept[1]:
-            raise ReportFolderRefused(refusal(label, kept[1]))
+        if found:
+            raise ReportFolderRefused(refusal(label, found))
 
     @staticmethod
     def require_trace_contained(label: str, npe_path: Optional[str]) -> None:
@@ -367,7 +360,6 @@ class ReportRegistry:
         self._reports.clear()
         self._scoped_reports.clear()
         self._scoped_totals.clear()
-        self._folder_checks.clear()
         self._next_id = 1
 
 
