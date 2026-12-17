@@ -74,3 +74,17 @@ describe('getChartData late deallocation hover', () => {
         expect(bar.hovertemplate).toContain(LATE_DEALLOC_OPPORTUNITY_TEXT);
     });
 });
+
+describe('getChartData hover text from the report', () => {
+    it('shows a tensor field spelt as a template field or markup as written', () => {
+        const chunk: Chunk = { address: 0x4000, size: 1024 };
+        const tensor = { ...makeTensor(7, chunk.address), shape: '%{data.name}', dtype: '<b>%{y}</b>' } as Tensor;
+
+        const [bar] = getChartData([chunk], () => tensor);
+
+        // The square's own markup is the template's; nothing of the report's is left to be read as either.
+        expect(bar.hovertemplate).not.toContain('%{');
+        expect(bar.hovertemplate).not.toMatch(/<\/?b>/);
+        expect(bar.hovertemplate).toContain('%&#123;data.name}');
+    });
+});

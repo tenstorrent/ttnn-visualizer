@@ -91,18 +91,52 @@ const toShortTypeLabel = (input: string) => {
 };
 
 const SHORT_SHA_LENGTH = 7;
-const HTTP_GIT_URL_PATTERN = /^https?:\/\//;
+const GIT_WEB_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
+// An abbreviated or full object name, SHA-1 or SHA-256. It becomes a path segment of the link.
+const GIT_SHA_PATTERN = /^[0-9a-f]{4,64}$/i;
 
 export const formatShortSha = (sha: string): string => sha.slice(0, SHORT_SHA_LENGTH);
 
 export const stripGitRemoteSuffix = (url: string): string => url.replace(/\.git$/, '');
 
-export const buildGitCommitUrl = (gitUrl: string, gitSha: string): string | null => {
-    if (!HTTP_GIT_URL_PATTERN.test(gitUrl)) {
+/**
+ * A report's git remote as a web address, or null when it is not one a commit link can be built on.
+ *
+ * The remote is the report's own claim, so the link it becomes can point anywhere. Only `http(s)`
+ * is a page to open, and a remote carrying credentials is refused: `https://github.com@evil.example/`
+ * reads as GitHub and goes to the host after the `@`.
+ */
+const parseGitWebRemote = (gitUrl: string): URL | null => {
+    let remote: URL;
+    try {
+        remote = new URL(gitUrl);
+    } catch {
         return null;
     }
 
-    return `${stripGitRemoteSuffix(gitUrl)}/commit/${gitSha}`;
+    if (!GIT_WEB_PROTOCOLS.has(remote.protocol) || remote.username !== '' || remote.password !== '') {
+        return null;
+    }
+
+    return remote;
+};
+
+/**
+ * The host a commit link built on this remote opens, as the browser will resolve it (an
+ * internationalised name in its `xn--` form), so it can be shown beside the link.
+ */
+export const getGitRemoteHost = (gitUrl: string): string | null => parseGitWebRemote(gitUrl)?.host ?? null;
+
+export const buildGitCommitUrl = (gitUrl: string, gitSha: string): string | null => {
+    const remote = parseGitWebRemote(gitUrl);
+    if (!remote || !GIT_SHA_PATTERN.test(gitSha)) {
+        return null;
+    }
+
+    // Rebuilt from the origin and path, so a query or fragment on the remote cannot swallow the commit.
+    const repositoryPath = stripGitRemoteSuffix(remote.pathname.replace(/\/+$/, ''));
+
+    return `${remote.origin}${repositoryPath}/commit/${gitSha}`;
 };
 
 /**
@@ -169,6 +203,15 @@ export const formatPowerOfTwoBytesRange = (exponent: number): string =>
  */
 export const escapePlotlyText = (text: string): string =>
     text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/**
+ * Report text written into a Plotly `hovertemplate` itself rather than passed as `customdata`.
+ *
+ * A template also reads `%{…}` as a field of the hovered point, so an op code spelt
+ * `%{data.name}` would show that field instead of itself. A numeric reference for the brace:
+ * Plotly substitutes fields before it decodes references, and decodes only some named ones.
+ */
+export const escapePlotlyTemplateText = (text: string): string => escapePlotlyText(text).replaceAll('{', '&#123;');
 
 /** Remote folder sync timestamps are Unix epoch seconds. */
 export const getUTCFromEpoch = (epoch: number): Date => new Date(epoch * 1000);
