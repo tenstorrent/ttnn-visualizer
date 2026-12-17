@@ -131,6 +131,12 @@ CROSS_SITE_WRITE_REMEDY = (
 FRAME_REFUSAL_POLICY = "frame-ancestors 'none'"
 FRAME_REFUSAL_OPTIONS = "DENY"
 
+CONTENT_TYPE_OPTIONS_HEADER = "X-Content-Type-Options"
+CONTENT_TYPE_OPTIONS = "nosniff"
+# What an API response says when its route chose no caching policy itself.
+API_CACHE_CONTROL = "no-store"
+API_BLUEPRINT_NAME = "api"
+
 
 def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
     """The origin a browser says the request came from, or ``None`` if it says none.
@@ -233,6 +239,27 @@ def _refuse_framing(app: flask.Flask) -> None:
         # and X-Frame-Options overwritten: neither is the route's to loosen.
         response.headers.add("Content-Security-Policy", FRAME_REFUSAL_POLICY)
         response.headers["X-Frame-Options"] = FRAME_REFUSAL_OPTIONS
+        return response
+
+
+def _harden_responses(app: flask.Flask) -> None:
+    """Headers every response carries so a browser or cache cannot repurpose it.
+
+    Reports are other people's bytes: an upload's names and cells come back in JSON, and
+    a response a browser is willing to sniff as HTML is one a crafted report can script.
+    """
+
+    @app.after_request
+    def harden_response(response: flask.Response) -> flask.Response:
+        response.headers[CONTENT_TYPE_OPTIONS_HEADER] = CONTENT_TYPE_OPTIONS
+        # An API answer belongs to the session that asked, while its URL names only the
+        # instance: a cache keyed on the URL would hand it to whoever asks next. Only
+        # where the route set no policy of its own, so the performance report keeps its
+        # revalidated copy and downloads keep theirs.
+        if flask.request.blueprint == API_BLUEPRINT_NAME and (
+            "Cache-Control" not in response.headers
+        ):
+            response.headers["Cache-Control"] = API_CACHE_CONTROL
         return response
 
 
@@ -619,6 +646,7 @@ def middleware(app: flask.Flask):
     """
     _refuse_cross_site_writes(app)
     _refuse_framing(app)
+    _harden_responses(app)
 
     @app.errorhandler(DatabaseFileNotFoundException)
     @app.errorhandler(ReportNotLoadedException)

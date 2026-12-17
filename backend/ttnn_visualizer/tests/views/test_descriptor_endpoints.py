@@ -482,3 +482,25 @@ def test_the_demo_reports_descriptors_are_read(archive_path, tmp_path):
             assert documents == list(
                 yaml.safe_load_all(path.read_text(encoding="utf-8"))
             )
+
+
+@pytest.mark.parametrize(
+    "endpoint, filename, empty",
+    [
+        ("/api/config", "config.json", {}),
+        ("/api/operation-history", "operation_history.json", []),
+    ],
+)
+def test_no_report_does_not_read_the_working_directory(
+    app, client, tmp_path, monkeypatch, endpoint, filename, empty
+):
+    """Without a report the route once read `Path("None").parent`, the working directory."""
+    (tmp_path / filename).write_text('{"planted": true}', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    instance_id = f"test-no-profiler-{Path(filename).stem}"
+    _create_instance_without_profiler(app, instance_id)
+
+    response = client.get(endpoint, query_string={"instanceId": instance_id})
+
+    assert response.status_code == 200
+    assert response.get_json() == empty
