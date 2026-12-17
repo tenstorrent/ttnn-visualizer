@@ -121,13 +121,22 @@ class _QueryBudget:
         self.exceeded = False
 
     def out_of_time(self) -> bool:
-        # Read once: the watchdog asks from its own thread, and the reading thread
-        # clears `entered` the moment its call into SQLite returns.
+        # The watchdog asks from its own thread while the reading thread ends a call
+        # (`end_call`), so each is read once, `spent` first. A call that ends between
+        # the two reads is then missed by this one check, never counted twice: `entered` is cleared before `spent`
+        # grows, so a later `spent` would count it twice, with `running`.
+        spent = self.spent
         entered = self.entered
         running = 0.0 if entered is None else _clock() - entered
-        if self.spent + running > self.limit:
+        if spent + running > self.limit:
             self.exceeded = True
         return self.exceeded
+
+    def end_call(self, entered: float) -> None:
+        """Count the call into SQLite that began at ``entered`` as spent: `entered`
+        is cleared first, for `out_of_time`."""
+        self.entered = None
+        self.spent += _clock() - entered
 
 
 class _BoundedCursor(sqlite3.Cursor):
@@ -170,8 +179,8 @@ class _BoundedCursor(sqlite3.Cursor):
                 raise ReportQueryDeadlineExceeded() from error
             raise
         finally:
+            budget.entered = None  # Before `spent` grows: see `out_of_time`.
             budget.spent += _clock() - entered
-            budget.entered = None
 
 
 class _BoundedConnection(sqlite3.Connection):
@@ -209,8 +218,7 @@ class _BoundedConnection(sqlite3.Connection):
                 raise ReportQueryDeadlineExceeded() from error
             raise
         finally:
-            budget.spent += _clock() - entered
-            budget.entered = None
+            budget.end_call(entered)
 
     def prepare_for_reads(self) -> None:
         """Before the first statement: stop the schema calling out, then refuse one

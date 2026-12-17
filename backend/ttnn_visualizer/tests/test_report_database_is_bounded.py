@@ -519,6 +519,71 @@ def test_a_read_that_returns_while_the_watchdog_asks_is_not_past_its_deadline(
     assert budget.out_of_time() is True
 
 
+# The slots themselves, which the properties below stand in front of.
+_ENTERED = vars(read_only_sqlite._QueryBudget)["entered"]
+_SPENT = vars(read_only_sqlite._QueryBudget)["spent"]
+
+
+class _CallEndsAsEnteredIsRead(read_only_sqlite._QueryBudget):
+    """A budget whose running call ends, on the reading thread, just after the
+    watchdog has read when it began."""
+
+    __slots__ = ()
+
+    @property  # type: ignore[override]
+    def entered(self):
+        began = _ENTERED.__get__(self)
+        if began is not None:
+            self.end_call(began)
+        return began
+
+    @entered.setter
+    def entered(self, value):
+        _ENTERED.__set__(self, value)
+
+
+def test_a_call_that_ends_while_the_watchdog_asks_is_not_counted_twice(monkeypatch):
+    """A 20 s call ends between the watchdog's reads of `spent` and `entered`: counted
+    as running and as spent, it would look like 40 s and stop every later read."""
+    monkeypatch.setattr(read_only_sqlite, "_clock", lambda: 20.0)
+    budget = _CallEndsAsEnteredIsRead()
+    budget.limit = 30.0
+    budget.entered = 0.0
+
+    assert budget.out_of_time() is False
+    assert budget.spent == 20.0
+
+
+class _RecordsEnteredAsSpentGrows(read_only_sqlite._QueryBudget):
+    __slots__ = ("seen",)
+
+    @property  # type: ignore[override]
+    def spent(self):
+        return _SPENT.__get__(self)
+
+    @spent.setter
+    def spent(self, value):
+        if value:
+            self.seen.append(self.entered)
+        _SPENT.__set__(self, value)
+
+
+def test_a_call_leaves_entered_before_it_adds_to_spent(tmp_path):
+    """The order `out_of_time` relies on, for each way a read is timed: a statement,
+    a fetch and a row of an iteration."""
+    connection = read_only_connection(_database(tmp_path, "CREATE TABLE t (x);"))
+    try:
+        budget = connection.budget = _RecordsEnteredAsSpentGrows()
+        budget.seen = []
+        cursor = connection.execute("SELECT 1 UNION ALL SELECT 2")
+        cursor.fetchone()
+        next(cursor)
+    finally:
+        connection.close()
+    assert len(budget.seen) > 3
+    assert set(budget.seen) == {None}
+
+
 def test_the_watchdog_outlives_a_connection_it_cannot_check(monkeypatch):
     """Whatever goes wrong checking one connection, the next is still checked."""
     checked = []

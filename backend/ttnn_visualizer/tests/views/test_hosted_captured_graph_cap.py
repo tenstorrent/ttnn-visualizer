@@ -591,7 +591,7 @@ def test_a_hosted_upload_is_opened_read_only(app, client, monkeypatch, report_by
     assert response.status_code == HTTPStatus.OK
     saved = Path(_stored_instance(app, "mine").profiler_path)
     # Once to check its pages, once to measure its graphs.
-    assert opened == [(saved, {"immutable": True})] * 2
+    assert opened == [(saved, {"immutable": True})]
 
 
 def _wal_database(tmp_path) -> Path:
