@@ -27,6 +27,15 @@ const parseNullableInteger = (value: string | null | undefined): number | null =
     return Number.isNaN(parsed) ? null : parsed;
 };
 
+const parseNullableFloat = (value: string | null | undefined): number | null => {
+    if (value == null || value === '') {
+        return null;
+    }
+
+    const parsed = parseFloat(value);
+    return Number.isNaN(parsed) ? null : parsed;
+};
+
 // Narrows a CSV string to a member of a string enum, so an unrecognised value from a newer
 // tt-perf-report reads as unknown rather than being trusted as a known member.
 const parseEnumValue = <T extends string>(values: readonly T[], value: string | null | undefined): T | null =>
@@ -95,12 +104,7 @@ export const enrichRowData = (
         const l1Pressure = getLinkedValue(linkedOperationData?.l1PressureByOpId, op);
         // Parse the gap as a float once and reuse it for both the value and the high-dispatch flag.
         // parseInt would truncate (e.g. "6.6" -> 6), wrongly clearing the > 6.5µs flag.
-        const parsedGap = parseFloat(row.op_to_op_gap);
-        const opToOpGap = Number.isNaN(parsedGap) ? null : parsedGap;
-        // parseInt and parseFloat yield NaN (not nullish) for a missing value, such as a host op's device
-        // time, so collapse it to null rather than leaking NaN into a `number | null` field. #2523
-        const parsedDevice = parseInt(row.device, 10);
-        const parsedDeviceTime = parseFloat(row.device_time);
+        const opToOpGap = parseNullableFloat(row.op_to_op_gap);
 
         return {
             ...row,
@@ -108,8 +112,8 @@ export const enrichRowData = (
             high_dispatch: isHighDispatchGap(opToOpGap),
             id: parseInt(row.id, 10),
             total_percent: parseFloat(row.total_percent),
-            device: Number.isNaN(parsedDevice) ? null : parsedDevice,
-            device_time: Number.isNaN(parsedDeviceTime) ? null : parsedDeviceTime,
+            device: parseNullableInteger(row.device),
+            device_time: parseNullableFloat(row.device_time),
             op_to_op_gap: opToOpGap,
             cores: parseInt(row.cores, 10),
             available_cores: parseNullableInteger(row.available_cores),
