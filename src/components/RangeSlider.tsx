@@ -224,7 +224,11 @@ function Range() {
                             <InputGroup
                                 value={shownPerformanceRange![0].toString()}
                                 onValueChange={(value) =>
-                                    typePerformanceRange([parseInt(value, 10) || perfMin!, selectedPerformanceRange[1]])
+                                    typePerformanceRange([
+                                        // `perfRange` is null while the view report reloads: keep the current handle
+                                        parseInt(value, 10) || perfMin || selectedPerformanceRange[0],
+                                        selectedPerformanceRange[1],
+                                    ])
                                 }
                                 fill={false}
                                 disabled={!isPerformanceRoute}
@@ -234,7 +238,10 @@ function Range() {
                             <InputGroup
                                 value={shownPerformanceRange![1].toString()}
                                 onValueChange={(value) =>
-                                    typePerformanceRange([selectedPerformanceRange[0], parseInt(value, 10) || perfMax!])
+                                    typePerformanceRange([
+                                        selectedPerformanceRange[0],
+                                        parseInt(value, 10) || perfMax || selectedPerformanceRange[1],
+                                    ])
                                 }
                                 fill={false}
                                 disabled={!isPerformanceRoute}
