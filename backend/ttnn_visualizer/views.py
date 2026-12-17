@@ -311,6 +311,9 @@ _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
 # must still fit inside this.
 MAX_EVENT_LOG_REQUEST_BYTES = 16 * 1024
 
+# A report name and two paths. Not inherited either, for the reason above.
+MAX_NOTIFY_REQUEST_BYTES = 16 * 1024
+
 # Module-private, unlike the cap above: that is part of the contract the tests pin, this
 # is just the envelope's field name. The shape of an event *inside* the envelope belongs
 # to `event_logging.py`, which validates it.
@@ -4097,9 +4100,13 @@ def get_mlir_json(instance: Instance):
 
 
 @api.route("/notify", methods=["POST"])
+@local_only
 def notify_report_update():
-    """
-    Endpoint to receive notifications about report updates and broadcast them via websockets.
+    """Broadcast a "report generated" notice from a local test run to this install's tabs.
+
+    ``@local_only``: the notice goes to every connected socket, and its only sender is
+    the pytest plugin posting to the user's own install. Hosted, anyone could have
+    broadcast to every visitor.
     """
     from ttnn_visualizer.sockets import (
         ExitStatus,
@@ -4107,17 +4114,25 @@ def notify_report_update():
         emit_report_generated,
     )
 
+    # Before anything reads the stream, and outside the ``try`` below, which would turn
+    # the 413 into a 500. See ``MAX_EVENT_LOG_REQUEST_BYTES`` for why it is set here.
+    request.max_content_length = MAX_NOTIFY_REQUEST_BYTES
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return response_bad_request("Expected a JSON object")
+
+    report_name = data.get("report_name")
+    exit_status_str = data.get("exit_status")
+
+    if not isinstance(report_name, str) or not report_name:
+        return response_bad_request("report_name is required")
+
+    # The body is broadcast as it came, so each field is held to the type the client reads.
+    for optional_text in ("exit_status", "profiler_path", "performance_path"):
+        if not isinstance(data.get(optional_text), (str, type(None))):
+            return response_bad_request(f"{optional_text} must be a string")
+
     try:
-        data = request.get_json()
-        if not data:
-            return response_bad_request("No JSON data provided")
-
-        report_name = data.get("report_name")
-        exit_status_str = data.get("exit_status")
-
-        if not report_name:
-            return response_bad_request("report_name is required")
-
         # Validate status
         try:
             exit_status = (
@@ -4135,7 +4150,8 @@ def notify_report_update():
         )
         emit_report_generated(report_generated)
 
-        logger.info(f"Report generated notification processed: {report_name}")
+        # %r escapes control characters, so a crafted name can't forge a log line.
+        logger.info("Report generated notification processed: %r", report_name)
 
         return Response(
             orjson.dumps(
