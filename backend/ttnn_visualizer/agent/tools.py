@@ -25,6 +25,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -98,6 +99,7 @@ from ttnn_visualizer.exceptions import (
     InvalidSignpostRange,
     PerformanceReportNotLoadedException,
 )
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 
 logger = logging.getLogger(__name__)
@@ -367,14 +369,17 @@ def canonical_report(
     scope = None if ignored else signposts
     overrides = scope.as_overrides() if scope is not None else {}
 
+    source = _pin_source(registry, handle)
+
     def build(instance: Instance) -> Dict:
         _require_same_source(registry, handle, instance)
+        # The architecture the check compared, so a miss reads the device log once.
+        pinned = {} if source is None else {"log_architecture": source.log_architecture}
         try:
-            return _generate_canonical_report(instance, **overrides)
+            return _generate_canonical_report(instance, **overrides, **pinned)
         except DegradedPerformanceReport as degraded:
             raise UnsharedSnapshot({**degraded.report, _DEGRADED_KEY: True}) from None
 
-    source = _pin_source(registry, handle)
     report = registry.cached_report(
         handle, build, scope=scope, share_key=source, keep=keep
     )
@@ -427,28 +432,34 @@ def _unknown_signpost(name: str, resolved: ResolvedSignposts) -> str:
     return refusal + too_long_note
 
 
-def _source_now(instance: Instance) -> Optional[object]:
+class _Capture(NamedTuple):
+    """What a report is read from: its CSV, and the architecture its device log names,
+    which a CSV naming none is worked out for (#2528)."""
+
+    csv: FileSource
+    log_architecture: Optional[str]
+
+
+def _source_now(instance: Instance) -> Optional[_Capture]:
     """The capture a report would be read from now, or None when it has no CSV.
 
-    The CSV, and the architecture its device log names: a CSV naming none is worked
-    out for that one (#2528). None leaves nothing to compare, and the read that
-    follows fails on its own.
+    None leaves nothing to compare, and the read that follows fails on its own.
     """
     try:
         source = OpsPerformanceReportQueries.report_source(instance)
     except (FileNotFoundError, PerformanceReportNotLoadedException):
         return None
-    return source, OpsPerformanceReportQueries.log_architecture(
-        instance.performance_path
+    return _Capture(
+        source, OpsPerformanceReportQueries.log_architecture(instance.performance_path)
     )
 
 
-def _pin_source(registry: ReportRegistry, handle: str) -> Optional[object]:
+def _pin_source(registry: ReportRegistry, handle: str) -> Optional[_Capture]:
     """The capture pinned by the handle's first read that finds one, or None until
     then: a None is not kept, so a handle loaded before its CSV was written pins the
     first CSV a read finds."""
 
-    def pin(instance: Instance) -> Optional[object]:
+    def pin(instance: Instance) -> Optional[_Capture]:
         source = _source_now(instance)
         if source is None:
             raise UnkeptSnapshot(None)
@@ -892,8 +903,9 @@ def counters_architecture(
     return device_architecture(registry, handle)
 
 
-def _log_architecture(instance: Instance) -> Optional[str]:
-    """The architecture the device log's first line names, or None."""
+def _raw_log_architecture(instance: Instance) -> Optional[str]:
+    """The architecture the device log's first line names, as it spells it, or None:
+    not tt-perf-report's name for it, which `OpsPerformanceReportQueries` gives."""
     meta = DeviceLogProfilerQueries.read_device_meta(instance)
     return meta.architecture if meta is not None else None
 
@@ -1130,7 +1142,7 @@ def _zone_timings_read(registry: ReportRegistry, handle: str) -> _ZoneTimingsRea
         return _ZoneTimingsRead(
             summary,
             # As `zone_intervals` and `core_spread` read it, so the tools cannot differ.
-            _log_architecture(instance),
+            _raw_log_architecture(instance),
             finite_number(metadata.get("CHIP_FREQ[MHz]")),
         )
 
@@ -1662,7 +1674,7 @@ def _core_spread_index(
             malformed=read.malformed,
             rows_per_run=dict(Counter(request.run for request in requests)),
             clock_mhz=clock_mhz,
-            arch=_log_architecture(instance),
+            arch=_raw_log_architecture(instance),
         )
 
     return registry.cached_report(handle, build, variant=CacheVariant.CORE_SPREAD)
@@ -1911,7 +1923,7 @@ def _zone_intervals_read(registry: ReportRegistry, handle: str) -> _ZoneInterval
         clock_mhz = _require_timed_device_log(handle, instance, "zones to time")
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             zones = queries.query_every_zone_intervals()
-        return _ZoneIntervalsRead(zones, clock_mhz, _log_architecture(instance))
+        return _ZoneIntervalsRead(zones, clock_mhz, _raw_log_architecture(instance))
 
     return _per_handle(registry, handle, CacheVariant.ZONE_INTERVALS, read)
 
@@ -1929,7 +1941,7 @@ def _zone_read(
             return found, kept.clock_mhz, kept.arch
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             read = queries.query_zone_intervals(zone)
-    return read, clock_mhz, _log_architecture(instance)
+    return read, clock_mhz, _raw_log_architecture(instance)
 
 
 def _unreadable_zone(zone: str, read: ZoneIntervals) -> str:

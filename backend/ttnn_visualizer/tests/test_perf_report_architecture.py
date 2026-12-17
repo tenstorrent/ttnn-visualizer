@@ -17,12 +17,14 @@ on, rather than taken from the enum: the values on the wire are what these pin.
 """
 
 import csv
+import dataclasses
 import io
 import json
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Tuple
+from unittest import mock
 
 import pytest
 from tt_perf_report import perf_report
@@ -33,7 +35,9 @@ from ttnn_visualizer.csv_queries import (
     DegradedPerformanceReport,
     DeviceLogProfilerQueries,
     OpsPerformanceReportQueries,
+    resolve_signposts,
 )
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
@@ -45,7 +49,11 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
 )
 from ttnn_visualizer.tests.mcp_calls import tool_call
 from ttnn_visualizer.tests.perf_report_route import REPORT_ENDPOINT, mount_capture
-from ttnn_visualizer.tests.smoke_capture import write_ops_perf
+from ttnn_visualizer.tests.smoke_capture import (
+    signpost,
+    signposted_rows,
+    write_ops_perf,
+)
 from ttnn_visualizer.tests.stall_capture import (
     CB_RESERVE_BACK,
     CB_WAIT_FRONT,
@@ -327,6 +335,34 @@ class TestRoute:
         assert after.headers["ETag"] != before.headers["ETag"]
         assert revalidated.status_code == 200
 
+    def test_a_request_reads_the_device_log_once(self, app, client, tmp_path):
+        """For the key a cached copy is checked against and the build alike, on the
+        304 path too."""
+        directory = tmp_path / "capture"
+        instance_id = mount_capture(
+            app, directory, _left_empty(_matmul_rows()), "pytest-one-read"
+        )
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        reader = OpsPerformanceReportQueries.log_architecture
+
+        with mock.patch.object(
+            OpsPerformanceReportQueries, "log_architecture", wraps=reader
+        ) as built_with:
+            built = _route_report(client, instance_id)
+        with mock.patch.object(
+            OpsPerformanceReportQueries, "log_architecture", wraps=reader
+        ) as revalidated_with:
+            revalidated = client.get(
+                REPORT_ENDPOINT,
+                query_string={"instanceId": instance_id},
+                headers={"If-None-Match": built.headers["ETag"]},
+            )
+
+        assert built.get_json()["architecture"]["name"] == "blackhole"
+        assert built_with.call_count == 1
+        assert revalidated.status_code == 304
+        assert revalidated_with.call_count == 1
+
     @pytest.mark.parametrize(
         "shape, preamble, logged",
         [
@@ -483,6 +519,33 @@ class TestAgentTools:
         assert refused["isError"] is True
         assert "load_report again" in refused["content"][0]["text"]
 
+    def test_a_miss_is_built_for_the_architecture_its_check_compared(self, tmp_path):
+        """One read of the log: one rewritten between the check and the build still
+        gives the snapshot the architecture its share key names."""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        reads: List[Optional[str]] = []
+
+        def _rewritten_after_the_check(performance_path: Optional[str]) -> str:
+            reads.append(performance_path)
+            return "blackhole" if len(reads) <= 2 else "wormhole"
+
+        with mock.patch.object(
+            OpsPerformanceReportQueries,
+            "log_architecture",
+            side_effect=_rewritten_after_the_check,
+        ):
+            answer = tools.top_ops(registry, handle)
+
+        assert answer["tt_perf_report_architecture"] == {
+            "name": "blackhole",
+            "source": "device_log",
+        }
+        # One read pins the capture and one checks it; the build reads none.
+        assert len(reads) == 2
+
     @pytest.mark.parametrize(
         "tool, write_capture",
         [
@@ -544,3 +607,25 @@ def test_the_architectures_passed_on_are_those_tt_perf_report_has_figures_for():
             continue
 
     assert csv_queries._PERF_REPORT_ARCHITECTURES == known
+
+
+@pytest.mark.parametrize("low_memory", [False, True])
+def test_reading_the_architecture_changes_nothing_else_the_signposts_pass_reads(
+    tmp_path, low_memory
+):
+    """Signposts, a numeric name and two devices' ids read alike with the column."""
+    rows = signposted_rows()
+    rows.insert(8, signpost("7", rows[8]))
+    rows = [{**row, ARCH_COLUMN: ""} for row in rows]
+    rows[5][ARCH_COLUMN] = "blackhole"
+    path = write_ops_perf(tmp_path, rows)
+
+    with open_perf_csv(path, newline=None) as csv_file:
+        read = resolve_signposts(
+            csv_file, low_memory=low_memory, read_architecture=True
+        )
+        unread = resolve_signposts(csv_file, low_memory=low_memory)
+
+    assert (read.architecture, unread.architecture) == ("blackhole", None)
+    assert dataclasses.replace(read, architecture=None) == unread
+    assert "7" in unread.positions_by_name and unread.device_count == 2
