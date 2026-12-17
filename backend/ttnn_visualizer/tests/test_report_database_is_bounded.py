@@ -1,0 +1,648 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+"""A memory report's database cannot hold a worker, because a report is untrusted.
+
+`read_only_connection` says what it refuses and why. Each test here is one way a
+crafted database got past that, or one read that must still be answered.
+"""
+
+import sqlite3
+import subprocess
+import sys
+import time
+import zipfile
+from http import HTTPStatus
+from pathlib import Path
+from typing import Callable, Dict, List
+
+import pytest
+from ttnn_visualizer import npe_index, read_only_sqlite
+from ttnn_visualizer.agent.handles import ReportRegistry, load_report
+from ttnn_visualizer.exceptions import (
+    ReportDatabaseRefused,
+    ReportQueryDeadlineExceeded,
+)
+from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import (
+    read_only_connection,
+    refuse_a_damaged_database,
+)
+from ttnn_visualizer.settings import DefaultConfig
+from ttnn_visualizer.tests.damaged_databases import (
+    write_overflow_cycle_database,
+    write_shared_subtree_database,
+)
+from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
+from ttnn_visualizer.tests.test_demo_report_archives import DEMO_REPORT_ARCHIVES
+from ttnn_visualizer.tests.views.test_hosted_captured_graph_cap import (
+    _assert_discarded,
+    _upload,
+)
+
+_ENDLESS = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r)"
+_ENDLESS_QUERY = f"{_ENDLESS} SELECT count(*) FROM r"
+# One row at once, then a second that never comes.
+_ENDLESS_AFTER_A_ROW = (
+    f"SELECT 1 UNION ALL SELECT n FROM ({_ENDLESS} SELECT n FROM r WHERE n < 0)"
+)
+# Far inside a worker's 60 s timeout, and far past what a refusal takes.
+_PROMPT_SECONDS = 5.0
+
+# The ways a caller runs a statement. Since Python 3.11 `Connection.execute` makes its
+# cursor without asking `cursor()`, so the two are separate paths into SQLite.
+_WAYS_TO_EXECUTE: Dict[str, Callable[[sqlite3.Connection, str], sqlite3.Cursor]] = {
+    "connection.execute": lambda connection, sql: connection.execute(sql),
+    "cursor.execute": lambda connection, sql: connection.cursor().execute(sql),
+}
+_each_way_to_execute = pytest.mark.parametrize(
+    "execute", _WAYS_TO_EXECUTE.values(), ids=_WAYS_TO_EXECUTE.keys()
+)
+
+
+def _view_in_place_of(table: str, select: str = f"{_ENDLESS} SELECT n FROM r") -> str:
+    return f"DROP TABLE {table}; CREATE VIEW {table} AS {select};"
+
+
+_ENDLESS_OPERATIONS = SCHEMA_V2 + _view_in_place_of("operations")
+
+
+def _database(tmp_path: Path, script: str) -> Path:
+    path = tmp_path / "db.sqlite"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(script)
+        connection.commit()
+    finally:
+        connection.close()
+    return path
+
+
+def _set_deadline(monkeypatch, seconds: float) -> None:
+    """The deadline of connections opened from here on, hosted or not."""
+    monkeypatch.setattr(read_only_sqlite, "REPORT_QUERY_SECONDS", seconds)
+    monkeypatch.setattr(read_only_sqlite, "HOSTED_REPORT_QUERY_SECONDS", seconds)
+
+
+def _stop_every_read(monkeypatch) -> None:
+    """A deadline already past, asked about at every instruction."""
+    _set_deadline(monkeypatch, -1.0)
+    monkeypatch.setattr(read_only_sqlite, "_PROGRESS_CHECK_INSTRUCTIONS", 1)
+
+
+class _Elapsed:
+    """How long the block took, by the wall clock."""
+
+    def __enter__(self) -> "_Elapsed":
+        self._started = time.monotonic()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.seconds = time.monotonic() - self._started
+
+
+# --- A schema holds tables and indexes only ---
+
+
+def test_the_endless_view_fixture_does_not_end_by_itself(tmp_path):
+    """Pins the fixture: without this, the tests below could pass on a view that ends."""
+    database = _database(tmp_path, _ENDLESS_OPERATIONS)
+    stop_at = time.monotonic() + 0.3
+    connection = sqlite3.connect(database)
+    connection.set_progress_handler(lambda: time.monotonic() > stop_at, 1000)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+            connection.execute("SELECT * FROM operations").fetchall()
+    finally:
+        connection.close()
+
+
+def test_a_route_refuses_an_operations_view_over_an_endless_query_promptly(
+    client, make_report
+):
+    instance_id = make_report(schema_sql=_ENDLESS_OPERATIONS)
+
+    with _Elapsed() as elapsed:
+        response = client.get(
+            "/api/operations", query_string={"instanceId": instance_id}
+        )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert response.get_json()["error"] == ReportDatabaseRefused.DEFAULT_MESSAGE
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+def _load(directory: Path, script: str) -> dict:
+    directory.mkdir()
+    _database(directory, script)
+    return load_report(ReportRegistry(), profiler_path=str(directory))
+
+
+def test_the_agent_loads_a_report_with_an_endless_devices_view_promptly(tmp_path):
+    with _Elapsed() as elapsed:
+        loaded = _load(tmp_path / "crafted", SCHEMA_V2 + _view_in_place_of("devices"))
+
+    # Read as a database that holds nothing: no tool that reads it is offered, as one
+    # is for the same report with `devices` a table.
+    assert "find_operations" not in loaded["answerable"]
+    assert "find_operations" in _load(tmp_path / "honest", SCHEMA_V2)["answerable"]
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+_STAND_INS = {
+    "view": _view_in_place_of("devices", "SELECT 1 AS device_id"),
+    "view-nothing-reads": "CREATE VIEW spare AS SELECT 1;",
+    "trigger": (
+        "CREATE TRIGGER t AFTER INSERT ON devices BEGIN DELETE FROM operations; END;"
+    ),
+    "virtual-table": "DROP TABLE devices; CREATE VIRTUAL TABLE devices USING fts5(a);",
+    "generated-column": (
+        "DROP TABLE report_metadata;"
+        "CREATE TABLE report_metadata (key TEXT, value TEXT AS (hex(zeroblob(9))));"
+    ),
+    "stored-generated-column": (
+        "CREATE TABLE spare (a, b GENERATED ALWAYS AS (a + 1) STORED);"
+    ),
+}
+
+
+@_each_way_to_execute
+@pytest.mark.parametrize("stand_in", _STAND_INS.values(), ids=_STAND_INS.keys())
+def test_a_schema_holding_more_than_tables_and_indexes_is_refused(
+    tmp_path, stand_in, execute
+):
+    connection = read_only_connection(_database(tmp_path, SCHEMA_V2 + stand_in))
+    try:
+        # Every statement, not only the first.
+        for _attempt in range(2):
+            with pytest.raises(ReportDatabaseRefused):
+                execute(connection, "SELECT 1")
+    finally:
+        connection.close()
+
+
+def test_a_generated_column_would_outrun_the_deadline_were_it_read(tmp_path):
+    """Pins why one is refused: its expression is a few instructions that take as long
+    as the uploader likes, and the deadline is asked about between instructions. Counted
+    rather than timed: SQLite asks the handler a handful of times over the whole read,
+    however long that read takes."""
+    terms = " + ".join(["length(hex(zeroblob(20000000)))"] * 8)
+    database = _database(
+        tmp_path,
+        f"CREATE TABLE t (k, v AS ({terms}));" "INSERT INTO t (k) VALUES (1);",
+    )
+    asked = []
+    connection = sqlite3.connect(database)
+    connection.set_progress_handler(lambda: asked.append(1) and 0, 1000)
+    try:
+        assert connection.execute("SELECT v FROM t").fetchall() == [(8 * 40_000_000,)]
+    finally:
+        connection.close()
+    # 320 MB of hex written and measured in fewer asks than there are terms' megabytes.
+    assert len(asked) < 40
+
+
+@pytest.mark.parametrize(
+    "object_type, sql, allowed",
+    [
+        ("table", "CREATE TABLE t (a)", True),
+        ("table", "create table if not exists t (a)", True),
+        ("index", "CREATE UNIQUE INDEX i ON t (a)", True),
+        # One SQLite made for a constraint.
+        ("index", None, True),
+        ("view", "CREATE VIEW v AS SELECT 1", False),
+        ("trigger", "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END", False),
+        # `type` is the uploader's to write; SQLite builds from the SQL.
+        ("table", "CREATE VIEW t AS SELECT 1", False),
+        ("index", "CREATE VIEW i AS SELECT 1", False),
+        ("table", "CREATE VIRTUAL TABLE t USING fts5(a)", False),
+        ("table", "CREATE /* */ VIEW t AS SELECT 1", False),
+        # And neither column need be text.
+        ("table", b"CREATE TABLE t (a)", False),
+        (b"table", "CREATE TABLE t (a)", False),
+        (None, None, False),
+    ],
+)
+def test_only_a_table_or_an_index_is_allowed_in_a_schema(object_type, sql, allowed):
+    assert read_only_sqlite._schema_object_is_allowed(object_type, sql) is allowed
+
+
+def test_a_view_filed_as_a_table_is_refused(tmp_path):
+    database = _database(tmp_path, _ENDLESS_OPERATIONS)
+    writer = sqlite3.connect(database)
+    writer.execute("PRAGMA writable_schema = ON")
+    writer.execute("UPDATE sqlite_master SET type = 'table' WHERE name = 'operations'")
+    writer.commit()
+    writer.close()
+
+    connection = read_only_connection(database)
+    try:
+        # Ours, or a newer SQLite's own "malformed database schema".
+        with pytest.raises(sqlite3.DatabaseError), _Elapsed() as elapsed:
+            connection.execute("SELECT * FROM operations").fetchall()
+    finally:
+        connection.close()
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+def test_tables_and_indexes_however_written_are_read(tmp_path):
+    database = _database(
+        tmp_path,
+        "create table lower_case (id integer primary key, name text unique);"
+        "CREATE TABLE IF NOT EXISTS operations (operation_id INTEGER, name TEXT);"
+        "CREATE UNIQUE INDEX by_id ON operations (operation_id);"
+        "CREATE INDEX by_name ON operations (lower(name)) WHERE name IS NOT NULL;"
+        "INSERT INTO operations VALUES (1, 'ttnn.add');",
+    )
+
+    connection = read_only_connection(database)
+    try:
+        assert connection.execute("SELECT name FROM operations").fetchall() == [
+            ("ttnn.add",)
+        ]
+    finally:
+        connection.close()
+
+
+@_each_way_to_execute
+def test_the_schema_is_not_trusted(tmp_path, execute):
+    connection = read_only_connection(_database(tmp_path, SCHEMA_V2))
+    try:
+        assert execute(connection, "PRAGMA trusted_schema").fetchone() == (0,)
+    finally:
+        connection.close()
+
+
+def test_a_report_is_read_through_no_other_cursor(tmp_path):
+    connection = read_only_connection(_database(tmp_path, SCHEMA_V2))
+    try:
+        with pytest.raises(ValueError):
+            connection.cursor(sqlite3.Cursor)
+    finally:
+        connection.close()
+
+
+# --- The deadline ---
+
+
+@_each_way_to_execute
+def test_a_read_past_the_deadline_is_stopped(tmp_path, monkeypatch, execute):
+    _set_deadline(monkeypatch, 0.2)
+    database = _database(tmp_path, SCHEMA_V2)
+    connection = read_only_connection(database)
+    try:
+        with _Elapsed() as elapsed, pytest.raises(ReportQueryDeadlineExceeded):
+            execute(connection, _ENDLESS_QUERY).fetchall()
+    finally:
+        connection.close()
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+    # Another connection, as the next request opens, starts afresh.
+    afresh = read_only_connection(database)
+    try:
+        assert execute(afresh, "SELECT count(*) FROM operations").fetchone() == (0,)
+    finally:
+        afresh.close()
+
+
+_FETCHES: Dict[str, Callable[[sqlite3.Cursor], object]] = {
+    "fetchone": lambda cursor: (cursor.fetchone(), cursor.fetchone()),
+    "fetchmany": lambda cursor: cursor.fetchmany(5),
+    "fetchmany-by-arraysize": lambda cursor: (cursor.fetchmany(), cursor.fetchmany()),
+    "fetchall": lambda cursor: cursor.fetchall(),
+    "iteration": list,
+    "next": lambda cursor: (next(cursor), next(cursor)),
+}
+
+
+@_each_way_to_execute
+@pytest.mark.parametrize("fetch", _FETCHES.values(), ids=_FETCHES.keys())
+def test_a_fetch_past_the_deadline_is_stopped(tmp_path, monkeypatch, execute, fetch):
+    """The statement returns at once; it is the fetch that never would."""
+    _set_deadline(monkeypatch, 0.2)
+    connection = read_only_connection(_database(tmp_path, SCHEMA_V2))
+    try:
+        cursor = execute(connection, _ENDLESS_AFTER_A_ROW)
+        with _Elapsed() as elapsed, pytest.raises(ReportQueryDeadlineExceeded):
+            fetch(cursor)
+    finally:
+        connection.close()
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+def test_a_slow_read_that_ends_inside_the_deadline_is_answered(tmp_path):
+    connection = read_only_connection(_database(tmp_path, SCHEMA_V2))
+    rows = 3_000_000
+    try:
+        # Dozens of checks of the deadline, none of which stops it.
+        counted = connection.execute(
+            f"WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r "
+            f"WHERE n < {rows}) SELECT count(*) FROM r"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert counted == (rows,)
+
+
+@pytest.fixture
+def stepped_clock(monkeypatch):
+    """A clock that moves only when told to, asked about at every instruction."""
+    now = [0.0]
+    monkeypatch.setattr(read_only_sqlite, "_clock", lambda: now[0])
+    monkeypatch.setattr(read_only_sqlite, "_PROGRESS_CHECK_INSTRUCTIONS", 1)
+    return now
+
+
+_THREE_OPERATIONS = (
+    SCHEMA_V2 + "INSERT INTO operations (operation_id) VALUES (1), (2), (3);"
+)
+
+
+def test_time_spent_outside_sqlite_is_not_counted(tmp_path, stepped_clock):
+    connection = read_only_connection(_database(tmp_path, _THREE_OPERATIONS))
+    read = []
+    try:
+        for (operation_id,) in connection.execute(
+            "SELECT operation_id FROM operations ORDER BY operation_id"
+        ):
+            read.append(operation_id)
+            # The reader takes its time over each row, as a replay parsing a graph does.
+            stepped_clock[0] += 10 * read_only_sqlite.REPORT_QUERY_SECONDS
+    finally:
+        connection.close()
+    assert read == [1, 2, 3]
+
+
+def _connection_whose_statements_cost(
+    database: Path, stepped_clock: List[float], share: float
+) -> sqlite3.Connection:
+    """A connection where SQL's `spend()` takes `share` of the deadline inside SQLite."""
+    connection = read_only_connection(database)
+
+    def spend() -> int:
+        stepped_clock[0] += share * read_only_sqlite.REPORT_QUERY_SECONDS
+        return 1
+
+    connection.create_function("spend", 0, spend)
+    return connection
+
+
+@_each_way_to_execute
+def test_the_deadline_is_one_connections_across_its_statements(
+    tmp_path, stepped_clock, execute
+):
+    database = _database(tmp_path, SCHEMA_V2)
+    connection = _connection_whose_statements_cost(database, stepped_clock, 0.4)
+    try:
+        # Two statements fit; none of them alone is past the deadline.
+        assert execute(connection, "SELECT spend()").fetchall() == [(1,)]
+        assert execute(connection, "SELECT spend()").fetchall() == [(1,)]
+        with pytest.raises(ReportQueryDeadlineExceeded):
+            for _statement in range(2):
+                execute(connection, "SELECT spend()").fetchall()
+    finally:
+        connection.close()
+
+    afresh = _connection_whose_statements_cost(database, stepped_clock, 0.4)
+    try:
+        assert execute(afresh, "SELECT spend()").fetchall() == [(1,)]
+    finally:
+        afresh.close()
+
+
+def test_the_deadline_counts_each_row_of_an_iteration(tmp_path, stepped_clock):
+    database = _database(
+        tmp_path,
+        SCHEMA_V2 + "INSERT INTO operations (operation_id) VALUES (1), (2), (3), (4);",
+    )
+    connection = _connection_whose_statements_cost(database, stepped_clock, 0.4)
+    read = []
+    try:
+        with pytest.raises(ReportQueryDeadlineExceeded):
+            for row in connection.execute("SELECT spend() FROM operations"):
+                read.append(row)
+    finally:
+        connection.close()
+    assert 1 <= len(read) < 4
+
+
+def test_a_database_the_app_wrote_is_read_without_a_deadline(tmp_path, monkeypatch):
+    _stop_every_read(monkeypatch)
+    database = _database(tmp_path, "CREATE TABLE meta (key TEXT, value TEXT);")
+
+    for connection in (
+        read_only_connection(database, deadline=False),
+        # The NPE index: reading a large local trace's timesteps may take longer.
+        npe_index._open_index(database),
+    ):
+        try:
+            assert connection.execute("SELECT count(*) FROM meta").fetchone() == (0,)
+        finally:
+            connection.close()
+
+
+def test_the_hosted_deadline_leaves_a_request_half_its_workers_timeout():
+    assert (
+        read_only_sqlite.HOSTED_REPORT_QUERY_SECONDS
+        <= float(DefaultConfig.GUNICORN_TIMEOUT) / 2
+    )
+    assert (
+        read_only_sqlite.HOSTED_REPORT_QUERY_SECONDS
+        < read_only_sqlite.REPORT_QUERY_SECONDS
+    )
+
+
+@pytest.mark.parametrize(
+    "server_mode, deadline, status",
+    [
+        (True, "HOSTED_REPORT_QUERY_SECONDS", HTTPStatus.SERVICE_UNAVAILABLE),
+        (False, "REPORT_QUERY_SECONDS", HTTPStatus.SERVICE_UNAVAILABLE),
+        # Each has its own: the hosted app's is not a local install's.
+        (False, "HOSTED_REPORT_QUERY_SECONDS", HTTPStatus.OK),
+        (True, "REPORT_QUERY_SECONDS", HTTPStatus.OK),
+    ],
+    ids=["hosted", "local", "local-not-hosted's", "hosted-not-local's"],
+)
+def test_a_route_answers_a_read_stopped_at_its_deadline(
+    app, client, make_report, monkeypatch, server_mode, deadline, status
+):
+    app.config["SERVER_MODE"] = server_mode
+    instance_id = make_report()
+    monkeypatch.setattr(read_only_sqlite, deadline, -1.0)
+    monkeypatch.setattr(read_only_sqlite, "_PROGRESS_CHECK_INSTRUCTIONS", 1)
+
+    response = client.get("/api/operations", query_string={"instanceId": instance_id})
+
+    assert response.status_code == status
+    if status != HTTPStatus.OK:
+        assert (
+            response.get_json()["error"] == ReportQueryDeadlineExceeded.DEFAULT_MESSAGE
+        )
+
+
+# --- One instruction that is most of a read, and a damaged database ---
+
+
+def test_a_count_over_a_shared_subtree_is_stopped(tmp_path, monkeypatch):
+    """`COUNT(*)` is one instruction, so the progress handler is never asked: it is the
+    watchdog that ends this."""
+    database = tmp_path / "db.sqlite"
+    assert write_shared_subtree_database(database) > 10**12
+    assert database.stat().st_size < 32 * 1024
+    _set_deadline(monkeypatch, 0.3)
+
+    connection = read_only_connection(database)
+    try:
+        with _Elapsed() as elapsed, pytest.raises(ReportQueryDeadlineExceeded):
+            connection.execute("SELECT COUNT(*) FROM operations").fetchone()
+    finally:
+        connection.close()
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+def test_the_watchdog_is_not_a_greenlet(tmp_path):
+    """Under the hosted app's gevent worker a greenlet waits for the read it is there
+    to stop. In a process of its own, as patching threads cannot be undone."""
+    database = tmp_path / "db.sqlite"
+    write_shared_subtree_database(database)
+    script = (
+        "from gevent import monkey; monkey.patch_all()\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from ttnn_visualizer import read_only_sqlite\n"
+        "from ttnn_visualizer.exceptions import ReportQueryDeadlineExceeded\n"
+        "read_only_sqlite.REPORT_QUERY_SECONDS = 0.3\n"
+        "connection = read_only_sqlite.read_only_connection(Path(sys.argv[1]))\n"
+        "try:\n"
+        "    connection.execute('SELECT COUNT(*) FROM operations').fetchone()\n"
+        "except ReportQueryDeadlineExceeded:\n"
+        "    print('stopped')\n"
+    )
+
+    finished = subprocess.run(
+        [sys.executable, "-c", script, str(database)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert finished.stdout.strip() == "stopped", finished.stderr
+
+
+def test_the_overflow_fixture_reads_as_far_more_than_its_file_holds(tmp_path):
+    """Pins the fixture: the name is as long as the cell says, from three pages."""
+    database = tmp_path / "db.sqlite"
+    declared = write_overflow_cycle_database(database, declared_bytes=5_000_000)
+    connection = sqlite3.connect(database)
+    try:
+        (name,) = connection.execute("SELECT name FROM operations").fetchone()
+    finally:
+        connection.close()
+    assert len(name) == declared > 300 * database.stat().st_size
+
+
+_DAMAGED = {
+    "shared-subtree": write_shared_subtree_database,
+    "overflow-cycle": write_overflow_cycle_database,
+}
+_each_damaged = pytest.mark.parametrize(
+    "write_damaged", _DAMAGED.values(), ids=_DAMAGED.keys()
+)
+
+
+@_each_damaged
+def test_a_damaged_database_is_refused_without_reading_what_it_claims(
+    tmp_path, write_damaged
+):
+    database = tmp_path / "db.sqlite"
+    write_damaged(database)
+    connection = read_only_connection(database, immutable=True)
+    try:
+        with _Elapsed() as elapsed, pytest.raises(ReportDatabaseRefused) as refused:
+            refuse_a_damaged_database(connection)
+    finally:
+        connection.close()
+    assert str(refused.value) == ReportDatabaseRefused.DAMAGED_MESSAGE
+    assert elapsed.seconds < _PROMPT_SECONDS
+
+
+@_each_damaged
+def test_a_hosted_upload_of_a_damaged_database_is_refused_and_discarded(
+    app, client, tmp_path, write_damaged
+):
+    app.config["SERVER_MODE"] = True
+    database = tmp_path / "db.sqlite"
+    write_damaged(database)
+
+    with _Elapsed() as elapsed:
+        response = _upload(client, "mine", database.read_bytes())
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json()["error"] == ReportDatabaseRefused.DAMAGED_MESSAGE
+    assert elapsed.seconds < _PROMPT_SECONDS
+    _assert_discarded(app, client, "mine")
+
+
+def test_a_hosted_upload_holding_a_view_is_refused_and_discarded(app, client, tmp_path):
+    app.config["SERVER_MODE"] = True
+    database = _database(tmp_path, _ENDLESS_OPERATIONS)
+
+    with _Elapsed() as elapsed:
+        response = _upload(client, "mine", database.read_bytes())
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json()["error"] == ReportDatabaseRefused.DEFAULT_MESSAGE
+    assert elapsed.seconds < _PROMPT_SECONDS
+    _assert_discarded(app, client, "mine")
+
+
+def test_a_hosted_upload_stopped_at_the_deadline_is_refused_and_discarded(
+    app, client, tmp_path, monkeypatch
+):
+    app.config["SERVER_MODE"] = True
+    database = _database(tmp_path, SCHEMA_V2)
+    _stop_every_read(monkeypatch)
+
+    response = _upload(client, "mine", database.read_bytes())
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json()["error"] == ReportQueryDeadlineExceeded.DEFAULT_MESSAGE
+    _assert_discarded(app, client, "mine")
+
+
+def test_a_local_upload_holding_a_view_is_kept_and_its_reads_refused(
+    app, client, tmp_path
+):
+    """Only the hosted app checks an upload; a local one is its user's own to read."""
+    app.config["SERVER_MODE"] = False
+    database = _database(tmp_path, _ENDLESS_OPERATIONS)
+
+    uploaded = _upload(client, "mine", database.read_bytes())
+    read = client.get("/api/operations", query_string={"instanceId": "mine"})
+
+    assert uploaded.status_code == HTTPStatus.OK
+    assert read.status_code == HTTPStatus.CONFLICT
+
+
+# --- What must still be read ---
+
+
+@pytest.mark.parametrize(
+    "archive_path", DEMO_REPORT_ARCHIVES, ids=lambda path: path.name
+)
+def test_the_demo_reports_are_read(archive_path, tmp_path):
+    with zipfile.ZipFile(archive_path) as archive:
+        databases = [name for name in archive.namelist() if name.endswith("/db.sqlite")]
+        assert databases
+        for name in databases:
+            connection = read_only_connection(Path(archive.extract(name, tmp_path)))
+            try:
+                refuse_a_damaged_database(connection)
+                with DatabaseQueries(connection=connection) as db:
+                    assert list(db.query_devices())
+                    assert list(db.query_operations())
+                    assert list(db.query_tensors())
+            finally:
+                connection.close()

@@ -447,6 +447,8 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
 | `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
 | `db.sqlite` can only be read by writing to it first: a `db.sqlite-journal` sits beside it, or it is in WAL mode with no `-wal` or `-shm` in a folder the server cannot write to | **409** | `The memory report's database cannot be read as it is: …` (`ReportDatabaseNeedsRecovery`). Not 422, which the frontend reads from `/api/report-metadata` as a legacy report that still opens. See [A report's database is opened read-only](#a-reports-database-is-opened-read-only) |
+| `db.sqlite` holds a view, trigger, virtual table or generated column | **409** | `The memory report's database cannot be read: it holds a view, trigger, virtual table or generated column, …` (`ReportDatabaseRefused`). A hosted upload of one, or of a damaged database, is refused as a 422 and discarded. See [A report's database is read within bounds](#a-reports-database-is-read-within-bounds) |
+| One request's reads took SQLite longer than `HOSTED_REPORT_QUERY_SECONDS` (30 s) under `SERVER_MODE`, or `REPORT_QUERY_SECONDS` (120 s) elsewhere | **503** | `Reading the memory report's database took longer than a request may, so the read was stopped.` (`ReportQueryDeadlineExceeded`) |
 
 Arbitrary `instanceId` strings are valid tab identifiers — the server creates the row on first request — so `?instanceId=fake-instance-id` without a prior upload/sync gets **404**, not **400**.
 
@@ -1384,6 +1386,34 @@ Read-only is about the database file, not its folder. SQLite still creates `-wal
 
 `test_reports_are_opened_only_through_the_read_only_helper` (`tests/test_report_database_is_read_only.py`) counts the `sqlite3.connect` calls in each backend file, under any import alias, and fails when one is added anywhere.
 
+### A report's database is read within bounds
+
+`read_only_connection` also bounds what a crafted database can make the app's own reads cost. By default the hosted app is one gevent worker and SQLite does not yield while it runs, so a read that does not end holds every user until the worker's timeout (`GUNICORN_TIMEOUT`, 60 s by default) kills it. These live in the connection it returns, so the routes, the upload check and the MCP tools get them from the one place:
+
+- **A schema holds tables and indexes only, and no generated column.** A view answers to a table's name, so a 4 KB upload whose `operations` was a view over an endless recursive query ran inside `fetchall()`. A generated column runs its expression inside the reads that name it, and one instruction of it (`hex(zeroblob(...))`) can take a second. Before a connection's first statement its `sqlite_master` and every table's `table_xinfo` are read once, and a view, trigger, virtual table or generated column raises `ReportDatabaseRefused`, wherever it is and whatever it is named: TT-NN writes none, and a list of the names the app reads would miss the next one added. Both `type` and the SQL are checked, as text, since both are the uploader's to write and SQLite builds from the SQL. Don't check per query; `_check_table_exists` asks whether a table is *there*, not whether a report may be read.
+- **`PRAGMA trusted_schema = OFF`**, so what a schema may still hold (expression indexes, `CHECK`s) cannot call a function with side effects.
+- **A deadline on SQLite's time over the connection's life**, raising `ReportQueryDeadlineExceeded`: `HOSTED_REPORT_QUERY_SECONDS` (30 s, half the worker's default timeout) under `SERVER_MODE`, `REPORT_QUERY_SECONDS` (120 s) elsewhere, so a local install's large report keeps the reads it had. With views gone a read ends, but tables can still be crafted to make the app's joins slow. Routes open a connection per request, so it bounds a request. Only time inside SQLite counts (`execute`, the fetches and each row of an iteration are timed), so a reader that takes long over each row, as the L1 replay does parsing a graph, is not stopped. The constants' comments have the measurements behind the figures; `test_the_hosted_deadline_leaves_a_request_half_its_workers_timeout` holds the hosted one to `GUNICORN_TIMEOUT`. `deadline=False` is only for a database the app wrote itself, the NPE index (`_open_index`), whose reads no upload shapes.
+- **Two clocks end it.** A progress handler is asked every `_PROGRESS_CHECK_INSTRUCTIONS` instructions, but SQLite asks it only between instructions, and one instruction can be most of a read: `COUNT(*)` is one. So a watchdog thread (`_watch`) also calls `interrupt()` on a connection past its deadline. It is the operating system's thread, started through gevent's originals: a greenlet would wait for the very read it is there to stop.
+- **A hosted upload's pages are checked once, whole** (`refuse_a_damaged_database`, `PRAGMA quick_check`). Pages SQLite never writes can point at a shared child, so a 28 KB file counts as trillions of rows, or at themselves, so a 12 KB file returns a 900 MB value and the worker runs out of memory well inside the deadline. `quick_check` follows each page once, about 7 s a GB, so it runs only on the upload, which every hosted report arrives as. A damaged upload is refused as a 422 and discarded. Local reports are their user's own and are not checked.
+
+Statements run through the connection itself are bounded too: since Python 3.11 `Connection.execute` makes its cursor without asking `cursor()`, so the connection writes out `execute`, `executemany` and `executescript`, and its `cursor()` refuses any other factory. The new tests run each case both ways; run them on 3.11 or later after changing the connection.
+
+Both errors are `sqlite3.Error`s, so a caller that treats an unreadable database as absent (`_read_profiler_db`, the report fingerprint) treats these the same, and the MCP tools report them as they report any database error. The routes answer from two handlers on the `api` blueprint (`views.py`): 409 and 503.
+
+The deadline frees the worker with an answer; it does not make a slow read cheap. A legacy report past roughly 400 MB loses its slowest read on the hosted app (every chunk aggregated from `buffer_pages`, 22 s at 301 MB), and the budget is per connection, so a caller repeating a request that reaches it holds the one worker for 30 s each time. Nothing short of moving reads off the event loop, or throttling a report after a 503, changes that.
+
+### Descriptors are parsed without aliases
+
+A report's `cluster_descriptor*.yaml` and `physical_chip_mesh_coordinate_mapping*.yaml` arrive with it and are as untrusted as its database. Parse one only with `load_descriptor` or `load_descriptor_documents` (`backend/ttnn_visualizer/descriptor_yaml.py`), never `yaml.safe_load`.
+
+`safe_load` is safe against code execution, not against cost. Its loader (`_DescriptorLoader`) refuses, as a `yaml.YAMLError` the routes answer with a 400, in every mode:
+
+- **Any alias.** Seven lines of nested aliases (340 bytes) parse in a millisecond into an object that is 39 MB as JSON, and each further line multiplies that by nine. Neither tt-umd nor TT-NN writes one.
+- **A number written in more than 64 characters.** PyYAML reads `1:1:1:…` as one base-60 integer in time that grows with the square of its length: 17 s at 512 KiB. A chip's 64-bit id takes 20.
+- **What JSON cannot hold** (`!!binary`, `!!set`), and **what fails other than as YAML**: nesting past the interpreter's depth (`RecursionError`), bytes that are not UTF-8, a float too large. These are raised as `yaml.YAMLError` without their cause, as a recursion's traceback is a thousand frames a request.
+
+A size cap cannot stop the first two, so the cap is separate and hosted-only, as the NPE manifest's is: past `MAX_HOSTED_DESCRIPTOR_BYTES` (256 KiB, ten times the largest seen) the file is refused unparsed with a 413 (`DescriptorTooLarge`), because the parser manages 0.15 to 0.4 MB a second inside the request. Both caps read through `read_capped` (`capped_read.py`), which refuses a file that grew past its cap since it was measured.
+
 ### Hosted uploads reserve room as their body arrives
 
 Under `SERVER_MODE` an upload can only take space on one volume, the one it is saved to. `HostedUploadRequest` spools every file part there, however small, in `<LOCAL_DATA_DIRECTORY>/.upload-spool`, and a malware scanner's copy waits beside it, named after its worker. All of a request's parts go to one unnamed file, each after the last, so an upload holds one open file however many parts it has. Nothing goes to the worker's memory or the system's temporary directory. A text field is held to `HOSTED_MAX_FORM_MEMORY_SIZE`, which Werkzeug also applies to its 64 KiB reads, so it can't go below 128 KiB. The parts are held to `MAX_FORM_PARTS` or `HOSTED_MAX_FORM_PARTS`, and the new folders to `MAX_HOSTED_UPLOAD_FOLDERS`.
@@ -1622,6 +1652,8 @@ When raising or catching application errors, use the dedicated classes:
 - `DataFormatError`, `InvalidReportPath`, `InvalidProfilerPath` for content/structure problems.
 - `DatabaseFileNotFoundException`, `RemoteFileReadException` for specific not-found cases.
 - `ReportDatabaseNeedsRecovery` for a report database left part-way through a write (409).
+- `ReportDatabaseRefused` (409) and `ReportQueryDeadlineExceeded` (503) for a report database `read_only_connection` will not read; both are raised there, not by callers.
+- `DescriptorTooLarge` for a cluster or mesh descriptor past the hosted cap (413). It and `NPEManifestTooLarge` are `FileTooLarge`s, raised by `read_capped`.
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.
 
@@ -1632,7 +1664,7 @@ Parsing a captured graph takes many times its text in memory, and a route that r
 - It measures the graphs' bytes in one SQL pass (`query_captured_graph_extent`), since SQLite counts a text's characters only up to its first NUL, and answers 413 past `MAX_HOSTED_CAPTURED_GRAPH_BYTES` in all, or past the summaries' `MAX_GRAPH_LENGTH` in any one graph. Where SQLite has `octet_length` (3.43 and later) the measure loads no graph; before that it loads each once.
 - The measure and every graph read scan the table itself (`captured_graph NOT INDEXED`), so the measure counts exactly the rows the read returns.
 - The measure is kept per query for the connection's life, so where the agent's own `MAX_CAPTURED_GRAPH_BYTES` bound (`ensure_graph_readable`) asks with the same filters, as for circular buffers and the L1 peak, it adds no second pass. The allocation failures measure again per batch of operations they read.
-- A `captured_graph` column `PRAGMA table_info` doesn't list, such as a generated one, is never measured: reads take it as empty, and its expression could cost more than any read.
+- A `captured_graph` column `PRAGMA table_info` doesn't list is never measured: reads take it as empty. A generated one, which `table_info` also leaves out, never gets that far: `read_only_connection` refuses any database holding one, as its expression could cost more than any read.
 - The memory report upload measures the saved database by its largest rank, since a read holds one rank, or whole where reads are not scoped to one, and discards a report past either bound. It opens the database read-only and immutable (`read_only_connection`), so nothing is written beside it, unless a `-wal` came with it: then the WAL's rows are read as the reads will read them, and the index SQLite makes beside it is removed.
 - `test_no_other_hosted_route_reads_a_captured_graph` walks the URL map under `SERVER_MODE` and fails on a GET route that reads graphs through `DatabaseQueries` without the guard. A new route that reads graphs calls the guard before its read and joins `_ROUTES` in that test module.
 
