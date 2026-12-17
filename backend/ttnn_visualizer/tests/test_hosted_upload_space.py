@@ -690,29 +690,6 @@ def test_a_release_that_fails_leaves_the_response_alone(
     assert "Could not release hosted upload reservation" in caplog.text
 
 
-def test_releases_that_fail_are_logged_at_most_once_a_minute(
-    hosted_app, volume, monkeypatch, caplog
-):
-    real_held_reservations = hosted_uploads._held_reservations
-    calls = []
-
-    def _failing_every_release(path):
-        calls.append(path)
-        if len(calls) % 2 == 0:
-            raise OSError("the lock file went away")
-        return real_held_reservations(path)
-
-    monkeypatch.setattr(hosted_uploads, "_held_reservations", _failing_every_release)
-    client = hosted_app.test_client()
-    body = _multipart(_UPLOADS["profiler"])
-
-    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
-        assert all(_ok(_post(client, "profiler", body)) for _ in range(3))
-
-    assert len(calls) == 6
-    assert caplog.text.count("Could not release hosted upload reservation") == 1
-
-
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
 def test_a_release_that_never_gets_its_turn_is_logged_before_the_lock_file(
     tmp_path, monkeypatch, caplog
@@ -2762,48 +2739,92 @@ def test_each_kind_of_refusal_is_logged_at_most_once_a_minute_on_its_own(
 
 def _damaged_reservations(app, volume, monkeypatch):
     _write_reservations_file(app, b"[]")
-    return ["can't be read", "can't be checked"]
+    return "can't be read", _refused
 
 
 def _unmeasurable_volume(app, volume, monkeypatch):
     volume.unmeasurable()
-    return ["can't be measured"]
+    return "can't be measured", _refused
 
 
 def _spool_in_the_way(app, volume, monkeypatch):
     _block_the_spool(app)
-    return ["its spool can't be created"]
+    return "its spool can't be created", _refused
 
 
 def _parts_that_cannot_spool(app, volume, monkeypatch):
     _spool_files_on(monkeypatch, _FullDisk)
-    return ["a part can't be spooled"]
+    return "a part can't be spooled", _refused
+
+
+def _no_room(app, volume, monkeypatch):
+    volume(0)
+    return "free on the upload volume", _refused
+
+
+def _reservations_that_cannot_be_held(app, volume, monkeypatch):
+    def _unavailable(path):
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    monkeypatch.setattr(hosted_uploads, "_held_reservations", _unavailable)
+    return "can't be checked", _refused
+
+
+def _no_spool_budget(app, volume, monkeypatch):
+    monkeypatch.setattr(hosted_uploads, "_spool_file_budget", lambda: 0)
+    return "spool files open", _refused
+
+
+def _releases_that_fail(app, volume, monkeypatch):
+    real_held_reservations = hosted_uploads._held_reservations
+    calls = []
+
+    def _failing_every_release(path):
+        # Each upload holds the reservations twice: to reserve, then to release.
+        calls.append(path)
+        if len(calls) % 2 == 0:
+            raise OSError("the lock file went away")
+        return real_held_reservations(path)
+
+    monkeypatch.setattr(hosted_uploads, "_held_reservations", _failing_every_release)
+    return "Could not release hosted upload reservation", _ok
+
+
+# How to bring about each kind `_log_refusal` throttles: each returns what it logs and
+# how every upload then ends.
+_LOGGED_KINDS = {
+    hosted_uploads._RefusalKind.FULL: _no_room,
+    hosted_uploads._RefusalKind.UNCHECKED: _reservations_that_cannot_be_held,
+    hosted_uploads._RefusalKind.UNMEASURABLE: _unmeasurable_volume,
+    hosted_uploads._RefusalKind.UNREADABLE: _damaged_reservations,
+    hosted_uploads._RefusalKind.SPOOL_UNMADE: _spool_in_the_way,
+    hosted_uploads._RefusalKind.UNSPOOLED: _parts_that_cannot_spool,
+    hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: _no_spool_budget,
+    hosted_uploads._RefusalKind.UNRELEASED: _releases_that_fail,
+}
 
 
 @pytest.mark.parametrize(
-    "unsure",
-    [
-        _damaged_reservations,
-        _unmeasurable_volume,
-        _spool_in_the_way,
-        _parts_that_cannot_spool,
-    ],
-    ids=["reservations", "volume", "spool", "part"],
+    "kind", list(hosted_uploads._RefusalKind), ids=lambda kind: kind.name
 )
-def test_refusals_made_when_unsure_are_logged_at_most_once_a_minute(
-    hosted_app, volume, monkeypatch, caplog, unsure
+def test_each_kind_of_refusal_is_logged_once_a_minute_whatever_others_were(
+    hosted_app, volume, monkeypatch, caplog, kind
 ):
-    messages = unsure(hosted_app, volume, monkeypatch)
+    message, ended = _LOGGED_KINDS[kind](hosted_app, volume, monkeypatch)
+    # Every other kind was logged just now, so this one is logged only under its own.
+    now = time.monotonic()
+    hosted_uploads._last_refusal_logged.update(
+        {other: now for other in hosted_uploads._RefusalKind if other is not kind}
+    )
     client = hosted_app.test_client()
     body = _multipart(_UPLOADS["profiler"])
 
     with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
-        statuses = [_post(client, "profiler", body).status_code for _ in range(3)]
+        responses = [_post(client, "profiler", body) for _ in range(3)]
 
-    assert statuses == [HTTPStatus.INSUFFICIENT_STORAGE] * 3
-    for message in messages:
-        logged = [r for r in caplog.records if message in r.getMessage()]
-        assert len(logged) == 1, (message, caplog.text)
+    assert all(map(ended, responses)), [r.get_data(as_text=True) for r in responses]
+    logged = [r for r in caplog.records if message in r.getMessage()]
+    assert len(logged) == 1, caplog.text
 
 
 def test_a_spool_that_cannot_be_made_does_not_silence_a_part_that_cannot_spool(
