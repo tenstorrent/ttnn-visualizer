@@ -343,7 +343,7 @@ def test_a_flood_of_new_peers_warns_up_to_the_cap_then_says_so(
 def test_the_log_helpers_count_only_the_guards_logger(caplog):
     other = logging.getLogger("other")
     with caplog.at_level(logging.DEBUG):
-        other.warning(REFUSAL_CAP_NOTICE, 20, 60)
+        other.warning(REFUSAL_CAP_NOTICE, 20, "peers", 60)
         other.warning("Refused 'GET' '/' from '192.0.2.10': %s", OTHER_MACHINE_REFUSAL)
 
     assert [record.name for record in caplog.records] == ["other", "other"]
@@ -505,6 +505,7 @@ def test_the_guard_warns_of_the_held_back_before_the_next_windows_first_refusal(
     held_back, refusal = [message for _, message in logged]
     assert held_back == REFUSALS_HELD_BACK_NOTICE % (
         2,
+        "peers",
         REFUSAL_WARNING_WINDOW_SECONDS,
         0.0,
     )

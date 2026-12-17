@@ -27,7 +27,12 @@ import json
 import random
 from typing import Dict, List, Optional
 
-from ttnn_visualizer.operation_summaries import call_site, graph_nodes, summarise_graph
+from ttnn_visualizer.operation_summaries import (
+    call_site,
+    frame_files,
+    graph_nodes,
+    summarise_graph,
+)
 from ttnn_visualizer.tests.parity_golden import Golden
 
 GOLDEN = Golden("operationSummariesParity", __file__)
@@ -246,6 +251,24 @@ _CURATED_TRACES: List[Optional[str]] = [
     _FRAME.format(file="/m/sep.py", line=13, function="\x1cforward"),
     _FRAME.format(file="/m/empty.py", line=14, function=""),
     _FRAME.format(file="/m/blank.py", line=15, function="   "),
+    # Past frame 0, where `call_site` stops, `frame_files` still reads every frame:
+    # one on line 0 and one past `2**31` are frames, and an indent outside `[ \t]`
+    # (a form feed, a no-break space, a line tabulation) is not.
+    "\n".join(
+        [_FRAME.format(file="/m/first.py", line=1, function="f")]
+        + [
+            _FRAME.format(file=file, line=line, function="f")
+            for file, line in (("/m/zero.py", 0), ("/m/wide.py", 2**31 + 1))
+        ]
+        + [
+            indent + _FRAME.format(file=file, line=2, function="f").lstrip()
+            for indent, file in (
+                ("\f", "/m/form-feed.py"),
+                ("\u00a0", "/m/no-break.py"),
+                (" \t ", "/m/mixed.py"),
+            )
+        ]
+    ),
 ]
 
 
@@ -264,7 +287,12 @@ def _generate_golden() -> Dict[str, object]:
     return {
         "graphs": [_graph_case(nodes) for nodes in graphs],
         "traces": [
-            {"trace": trace, "call_site": call_site(trace)} for trace in _CURATED_TRACES
+            {
+                "trace": trace,
+                "call_site": call_site(trace),
+                "frame_files": list(frame_files(trace)),
+            }
+            for trace in _CURATED_TRACES
         ],
     }
 
@@ -306,6 +334,22 @@ def test_the_golden_covers_traces_with_and_without_a_call_site():
     sites = [case["call_site"] for case in _generate_golden()["traces"]]
     assert None in sites
     assert any(site is not None for site in sites)
+
+
+def test_the_golden_covers_traces_with_several_frames():
+    # `frame_files` decides which paths a stack-source lookup may take, so the files
+    # past frame 0 are held to the app's `parseStackTraceFrames` too.
+    assert any(len(case["frame_files"]) > 1 for case in _generate_golden()["traces"])
+
+
+def test_the_golden_covers_frames_only_frame_files_reads():
+    # A frame `call_site` would not label, and an indent the frame pattern refuses:
+    # where the two readers of the shared walk could come apart unseen.
+    files = [
+        file for case in _generate_golden()["traces"] for file in case["frame_files"]
+    ]
+    assert "/m/zero.py" in files and "/m/wide.py" in files and "/m/mixed.py" in files
+    assert "/m/form-feed.py" not in files and "/m/no-break.py" not in files
 
 
 def test_the_ts_spec_reads_this_golden():

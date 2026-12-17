@@ -742,6 +742,21 @@ class DatabaseQueries:
         ):
             yield StackTrace(*row)
 
+    def iter_stack_traces_containing(self, needle: str) -> Iterator[object]:
+        """Every stack trace whose text contains *needle* exactly, streamed.
+
+        ``instr`` rather than ``LIKE``: the needle is a path, read literally and with
+        its case. A report without the table, or without the trace column, has none.
+        """
+        if not needle or not self._stack_traces_hold_traces():
+            return
+        for row in self.query_runner.iter_query(
+            "SELECT stack_trace FROM stack_traces "
+            "WHERE stack_trace IS NOT NULL AND instr(stack_trace, ?) > 0",
+            [needle],
+        ):
+            yield row[0]
+
     def iter_stack_trace_source_refs(self) -> Iterator[Tuple[int, object]]:
         """``(source_file_id, stack_trace)`` of every trace the writer paired with a
         source file, streamed: the traces are the largest text in a report.
