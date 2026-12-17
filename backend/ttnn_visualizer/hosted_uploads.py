@@ -9,11 +9,12 @@ are saved to, never to the worker's memory or the system's temporary directory, 
 the space an upload takes is on the one volume this module watches.
 
 An upload is refused before its body is read if it couldn't fit even alone, at its full
-declared size. Otherwise it reserves room in steps as its body arrives: twice the sum of
-what it has received and one step, since its spooled parts and its saved copy both exist
-until the request ends, and a block and an inode for every file and folder it may make.
-So a request that stalls holds little more than it has written. A malware scanner's copy
-of a part waits in the spool and then becomes the saved copy by rename, so it adds none.
+declared size. Otherwise it reserves room in steps as its body arrives: up to twice the
+sum of what it has received and one step, since its spooled parts and its saved copy both
+exist until the request ends, and a block and an inode for every file and folder it may
+make. So a request that stalls holds little more than it has written. A malware
+scanner's copy of a part waits in the spool and then becomes the saved copy by rename,
+so it adds none.
 
 A step that would take the volume below its floor, less every upload in flight, ends
 the upload; so does any step whose room can't be checked, and any part that can't be
