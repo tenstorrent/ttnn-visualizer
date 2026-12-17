@@ -97,9 +97,10 @@ export const enrichRowData = (
         // parseInt would truncate (e.g. "6.6" -> 6), wrongly clearing the > 6.5µs flag.
         const parsedGap = parseFloat(row.op_to_op_gap);
         const opToOpGap = Number.isNaN(parsedGap) ? null : parsedGap;
-        // parseInt yields NaN (not nullish) for missing values, so collapse it to null explicitly
-        // rather than leaking NaN into a `number | null` field.
+        // parseInt and parseFloat yield NaN (not nullish) for a missing value, such as a host op's device
+        // time, so collapse it to null rather than leaking NaN into a `number | null` field. #2523
         const parsedDevice = parseInt(row.device, 10);
+        const parsedDeviceTime = parseFloat(row.device_time);
 
         return {
             ...row,
@@ -108,7 +109,7 @@ export const enrichRowData = (
             id: parseInt(row.id, 10),
             total_percent: parseFloat(row.total_percent),
             device: Number.isNaN(parsedDevice) ? null : parsedDevice,
-            device_time: parseFloat(row.device_time),
+            device_time: Number.isNaN(parsedDeviceTime) ? null : parsedDeviceTime,
             op_to_op_gap: opToOpGap,
             cores: parseInt(row.cores, 10),
             available_cores: parseNullableInteger(row.available_cores),
