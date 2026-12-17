@@ -116,10 +116,17 @@ MIN_FREE_INODES_DIVISOR = 20
 RESERVATIONS_POLL_SECONDS = 0.01
 MAX_RESERVATIONS_WAIT_SECONDS = 10
 
-# A worker's requests take turns at the reservations' lock file, so only one of them at
-# a time holds a descriptor on it. The rest wait here holding none, and an upload's
-# descriptors stay its connection, a database connection and its spool file.
-_reservations_turn = threading.Lock()
+
+@functools.lru_cache(maxsize=None)
+def _reservations_turn() -> threading.Lock:
+    """The lock a worker's requests take turns at before the reservations' lock file, so
+    only one of them at a time holds a descriptor on it and the rest wait holding none.
+
+    Made on first use, not at import, so under gevent it is the patched, cooperative
+    lock: a real one would stall the worker's whole loop while a request waits.
+    """
+    return threading.Lock()
+
 
 # A malware scanner's copy is named after the worker that made it, so a sweep can tell
 # the copies of a worker that has gone from those of a scan still running.
@@ -129,12 +136,15 @@ SCANNER_COPY_PREFIX = "scan-"
 SPOOL_SWEEP_INTERVAL_SECONDS = 60
 _last_spool_sweep = -float("inf")
 
-# A worker holds at most this share of its open-file limit in spool files. An upload holds
-# one from when it is admitted until its request ends, beside its connection and a
-# database connection, so at the budget its uploads hold three quarters of the limit and
-# leave the rest for everything else. An upload past it is refused before its body is
-# read, like one the volume has no room for.
-SPOOL_FILE_BUDGET_DIVISOR = 4
+# What an upload holds open from when it is admitted until its request ends: its
+# connection, a database connection and its spool file. Saving a part opens one more for
+# as long as the copy takes.
+DESCRIPTORS_PER_UPLOAD = 3
+
+# The share of a worker's open-file limit its uploads may hold, which decides how many
+# spool files it may have open; the rest is left for everything else. An upload past the
+# budget is refused before its body is read, like one the volume has no room for.
+UPLOADS_SHARE_OF_OPEN_FILES = 3 / 4
 
 # The spool files this worker holds open. Reentrant: a spool dropped unclosed gives its
 # slot back from a finalizer, which garbage collection may run while a slot is taken.
@@ -440,15 +450,19 @@ def _is_running(pid: int) -> bool:
 
 @contextlib.contextmanager
 def _held_reservations(path: Path) -> Iterator[bool]:
-    """Hold the reservations against every other worker; False without `fcntl`.
+    """Hold the reservations against every other request, in this worker and the others;
+    False without `fcntl`.
 
-    Raises `ReservationsUnavailable` when they can't be held.
+    A request first takes its turn in this worker, then the lock file's `flock`, both
+    within one `MAX_RESERVATIONS_WAIT_SECONDS`. Raises `ReservationsUnavailable` when
+    they can't be held.
     """
     if fcntl is None:
         yield False
         return
     deadline = time.monotonic() + MAX_RESERVATIONS_WAIT_SECONDS
-    if not _reservations_turn.acquire(timeout=MAX_RESERVATIONS_WAIT_SECONDS):
+    turn = _reservations_turn()
+    if not turn.acquire(timeout=MAX_RESERVATIONS_WAIT_SECONDS):
         raise ReservationsUnavailable("another request held them too long")
     try:
         lock_path = path.with_name(f"{path.name}.lock")
@@ -468,7 +482,7 @@ def _held_reservations(path: Path) -> Iterator[bool]:
         finally:
             os.close(descriptor)
     finally:
-        _reservations_turn.release()
+        turn.release()
 
 
 def _read_reservations(path: Path) -> Dict[str, Reservation]:
@@ -545,7 +559,7 @@ def _sweep_spool(directory: Path) -> None:
         logger.warning("Could not sweep the hosted upload spool", exc_info=True)
 
 
-def spool_file_budget() -> Optional[int]:
+def _spool_file_budget() -> Optional[int]:
     """How many hosted uploads this worker may spool at once; None when nothing limits
     the files it may open."""
     if resource is None:
@@ -553,13 +567,16 @@ def spool_file_budget() -> Optional[int]:
     soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft_limit == resource.RLIM_INFINITY:
         return None
-    return max(1, soft_limit // SPOOL_FILE_BUDGET_DIVISOR)
+    share = int(soft_limit * UPLOADS_SHARE_OF_OPEN_FILES) // DESCRIPTORS_PER_UPLOAD
+    # At least one: a limit too small for its share to hold an upload still takes
+    # uploads one at a time, rather than refusing every one.
+    return max(1, share)
 
 
 def _take_spool_slot() -> None:
     """Count one more spool file open in this worker, or refuse the upload at its budget."""
     global _open_spool_files
-    budget = spool_file_budget()
+    budget = _spool_file_budget()
     with _open_spool_files_lock:
         full = budget is not None and _open_spool_files >= budget
         if not full:
@@ -754,6 +771,9 @@ class _SpooledPart(io.RawIOBase):
             self._position != self._length
             or self._start + self._length != self._spool.size
         ):
+            # Not `io.UnsupportedOperation`: as a ValueError, Werkzeug's parser would
+            # swallow it into an empty form, and as an OSError the spool would turn it
+            # into a 507. A part out of order must fail loudly.
             raise RuntimeError(
                 "A spooled part only grows at its end, before the next part starts"
             )
@@ -810,9 +830,9 @@ class HostedUploadRequest(flask.Request):
     """Flask's request, keeping hosted upload parts out of the worker's memory.
 
     Under `SERVER_MODE` every file part spools to the upload volume, however small, and
-    grows its upload's reservation as it arrives. All of a request's parts share one
-    spool file: opened when its upload is admitted, or at the first part of a parse no
-    upload route admitted, and closed with the request. No text field may hold more than
+    grows its upload's reservation as it arrives; reading one with no reservation to
+    grow raises. All of a request's parts share one spool file, opened when its upload
+    is admitted and closed with the request. No text field may hold more than
     `HOSTED_MAX_FORM_MEMORY_SIZE`, and the number of parts is always bounded. Elsewhere
     this is Werkzeug's own behaviour. Decided per request, like every other hosted rule.
     """
@@ -855,8 +875,12 @@ class HostedUploadRequest(flask.Request):
                 total_content_length, content_type, filename, content_length
             )
         lease = g.get(_LEASE_ATTRIBUTE)
-        if lease is not None:
-            lease.part_started()
+        if lease is None:
+            # Its parts would take room nothing reserved: a route missing the decorator.
+            raise RuntimeError(
+                "A hosted upload was read without @hosted_upload_space_required"
+            )
+        lease.part_started()
         return cast(IO[bytes], _SpooledPart(self.open_upload_spool(), lease))
 
     def open_upload_spool(self) -> _UploadSpool:
@@ -916,14 +940,6 @@ def _reserve_for_this_upload() -> Optional[Any]:
         request.max_content_length = body_limit
 
     spool = upload_spool_directory(config)
-    try:
-        spool.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        logger.warning(
-            "Refusing a hosted upload: its spool can't be created", exc_info=True
-        )
-        return upload_storage_full_response()
-    _sweep_spool(spool)
     # Before the reservation, which takes a lock every worker shares: a worker at its
     # budget refuses without it. From here the upload holds its slot until its request
     # ends, even while none of its body has arrived.
@@ -931,6 +947,7 @@ def _reserve_for_this_upload() -> Optional[Any]:
         cast(HostedUploadRequest, request).open_upload_spool()
     except UploadStorageFull:
         return upload_storage_full_response()
+    _sweep_spool(spool)
 
     lease = _UploadLease(
         path=reservations_path(config),
