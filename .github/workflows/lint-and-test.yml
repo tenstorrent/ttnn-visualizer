@@ -39,6 +39,13 @@ jobs:
             # Get changed files, filter for .ts, .tsx, .cjs, and .mjs, exclude deleted files, output as space-separated string
             CHANGED_FILES=$(git diff --name-only --diff-filter=d "origin/$BASE_REF" | awk '/\.(ts|tsx|cjs|mjs)$/ { print }' | tr '\n' ' ' | xargs)
             echo "changed=$CHANGED_FILES" >> $GITHUB_OUTPUT
+            # Lint styles runs over the whole tree, so it only needs to know
+            # whether a stylesheet or the Stylelint config changed, not which.
+            if git diff --name-only "origin/$BASE_REF" | grep -qE '\.scss$|^stylelint\.config\.mjs$'; then
+              echo "styles_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "styles_changed=false" >> "$GITHUB_OUTPUT"
+            fi
 
       - name: Lint changed TypeScript/JavaScript
         if: ${{ steps.pr_changes.outputs.changed != '' }}
@@ -51,7 +58,7 @@ jobs:
         background: true
 
       - name: Lint styles
-        if: ${{ steps.pr_changes.outputs.changed_scss != '' }}
+        if: ${{ steps.pr_changes.outputs.styles_changed == 'true' }}
         run: pnpm lint:scss
         background: true
 
