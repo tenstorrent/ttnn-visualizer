@@ -449,7 +449,9 @@ device log names Wormhole or Blackhole; or `tt_perf_report_default`, Wormhole, w
 tt-perf-report takes when neither names one it has figures for. Captures made with hardware
 counters, with sum or dispatch-core profiling or without runtime analysis leave `DEVICE ARCH`
 empty, and CSVs from tt-metal releases before the column have none. The web application works
-the same rows out the same way.
+the same rows out the same way. `hw_utilisation` and `stall_breakdown` also give
+`architecture`, the device log's, which their counters' groups and fill hints follow; the two
+differ only where the CSV names an architecture the device log does not.
 
 **`include` adds the fields that say why an operation took its time.** A `top_ops` row and
 an `operation_detail` `perf_rows` entry name the operation and its metric unless asked for

@@ -2350,6 +2350,10 @@ def get_performance_results_report(instance: Instance):
         # What the frontend links every device's row of an operation through
         # while devices are unmerged (#2177); only a merged report can carry it.
         device_row_ids=merge_devices,
+        # Read once, for the key a cached copy is checked against and the build alike.
+        log_architecture=OpsPerformanceReportQueries.log_architecture(
+            instance.performance_path
+        ),
     )
 
     def _report() -> ReportFrame:

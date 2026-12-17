@@ -261,7 +261,7 @@ def stall_breakdown(
         "handle": handle,
         **tools.device_time_header(report_total),
         "architecture": architecture.value or None,
-        **tools.report_architecture(report),
+        **tools.report_architecture(report.get("architecture")),
         **_capture(table, architecture, sum_profiling),
         "selection": selection.value,
         **(cut_op_code("op_code", op_code) if op_code is not None else {}),

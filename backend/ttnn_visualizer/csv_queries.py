@@ -881,7 +881,8 @@ class _ReportArchitectureSource(str, Enum):
     TT_PERF_REPORT_DEFAULT = "tt_perf_report_default"
 
 
-# The device log's architectures tt-perf-report has a spec for, by its name for each.
+# The device log's architectures tt-perf-report has a spec for, by its name for each:
+# keep in step with `perf_report.ArchitectureSpec._SPECS`.
 _PERF_REPORT_ARCHITECTURES = {
     DeviceArchitecture.WORMHOLE: "wormhole",
     DeviceArchitecture.BLACKHOLE: "blackhole",
@@ -1627,14 +1628,6 @@ class DeviceLogProfilerQueries:
         except OSError:
             return DeviceArchitecture.UNKNOWN
         return architecture_of(meta.architecture if meta is not None else None)
-
-    @classmethod
-    def architecture_in(cls, performance_path: str) -> DeviceArchitecture:
-        """`architecture` of the report in the folder `performance_path`, which is all
-        of it a report's prebuild has."""
-        return cls.architecture(
-            Instance(instance_id="", performance_path=performance_path)
-        )
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
@@ -2499,10 +2492,7 @@ class OpsPerformanceReportQueries:
         `DegradedPerformanceReport` carries it, so a caller that keeps reports
         beyond one request can keep a partial one apart from a healthy one.
         """
-        source = cls.report_source(instance)
-        return _generate_performance_report(
-            source, cls._report_options(**cls._with_log_architecture(instance, kwargs))
-        )
+        return _generate_performance_report(*cls._source_and_options(instance, kwargs))
 
     @classmethod
     def generate_report_json(cls, instance, **kwargs) -> bytes:
@@ -2510,10 +2500,7 @@ class OpsPerformanceReportQueries:
 
         Uncached: the route serves reports through `generate_report_frame`.
         """
-        return build_report_json(
-            cls.report_source(instance),
-            cls._report_options(**cls._with_log_architecture(instance, kwargs)),
-        )[0]
+        return build_report_json(*cls._source_and_options(instance, kwargs))[0]
 
     @classmethod
     def generate_report_frame(
@@ -2531,10 +2518,7 @@ class OpsPerformanceReportQueries:
 
         A signpost range is checked first; see `_range_checked_options`.
         """
-        source = cls.report_source(instance)
-        options = cls._range_checked_options(
-            source, **cls._with_log_architecture(instance, kwargs)
-        )
+        source, options = cls._source_and_options(instance, kwargs, range_checked=True)
         return report_frame(
             source,
             options,
@@ -2548,13 +2532,7 @@ class OpsPerformanceReportQueries:
         """The key a healthy report of `instance` built with `kwargs` is stored
         under, without building it: what a client's cached copy is validated by.
         Raises as `generate_report_frame` would for a range the report can't honour."""
-        source = cls.report_source(instance)
-        return entry_key(
-            source,
-            cls._range_checked_options(
-                source, **cls._with_log_architecture(instance, kwargs)
-            ),
-        )
+        return entry_key(*cls._source_and_options(instance, kwargs, range_checked=True))
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2568,8 +2546,8 @@ class OpsPerformanceReportQueries:
         source = FileSource.at(csv_path)
         options = replace(
             LINKED_VIEW_OPTIONS,
-            log_architecture=_perf_report_architecture(
-                DeviceLogProfilerQueries.architecture_in(performance_path)
+            log_architecture=OpsPerformanceReportQueries.log_architecture(
+                performance_path
             ),
         )
         return start_prebuild(
@@ -2581,16 +2559,34 @@ class OpsPerformanceReportQueries:
         )
 
     @staticmethod
-    def log_architecture(instance) -> Optional[str]:
-        """tt-perf-report's name for the architecture `instance`'s device log names,
-        which a CSV naming none is worked out for, or None. #2528"""
+    def log_architecture(performance_path: Optional[str]) -> Optional[str]:
+        """tt-perf-report's name for the architecture the device log in the report folder
+        `performance_path` names, which a CSV naming none is worked out for, or None.
+
+        The one reader of it every key of the report is built from: the route's, the
+        prebuild's, which has only the folder, and the agent's. #2528
+        """
+        instance = Instance(instance_id="", performance_path=performance_path)
         return _perf_report_architecture(
             DeviceLogProfilerQueries.architecture(instance)
         )
 
     @classmethod
-    def _with_log_architecture(cls, instance, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        return {**kwargs, "log_architecture": cls.log_architecture(instance)}
+    def _source_and_options(
+        cls, instance, kwargs: Dict[str, Any], range_checked: bool = False
+    ) -> Tuple[FileSource, _PerformanceReportOptions]:
+        """The CSV a report of `instance` is built from, and the options it is built and
+        keyed with: `kwargs`, with the device log's architecture unless they name one.
+        """
+        source = cls.report_source(instance)
+        if "log_architecture" not in kwargs:
+            kwargs = {
+                **kwargs,
+                "log_architecture": cls.log_architecture(instance.performance_path),
+            }
+        if range_checked:
+            return source, cls._range_checked_options(source, **kwargs)
+        return source, cls._report_options(**kwargs)
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -3128,6 +3124,7 @@ def resolve_signposts(
 
     # Before the sort: tt-perf-report takes the first in file order.
     architecture = _first_architecture(rows)
+    rows = rows.drop(columns=[_DEVICE_ARCH_COLUMN], errors="ignore")
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
     if sorted_by_host_time:
         rows = rows.sort_values(by=_HOST_START_COLUMN)
@@ -3350,9 +3347,9 @@ def report_options(fields: Dict[str, Any]) -> _PerformanceReportOptions:
 
 
 # What the Performance route asks for with no filter touched, which is also the
-# view the operations list links to: one prebuild serves both. The route's
-# `hide_host_ops` default differs from the class's, so a test pins this to what the
-# route parses from the SPA's query.
+# view the operations list links to: one prebuild serves both, once it adds the
+# report's `log_architecture`. The route's `hide_host_ops` default differs from the
+# class's, so a test pins this to what the route parses from the SPA's query.
 LINKED_VIEW_OPTIONS = OpsPerformanceReportQueries._report_options(
     hide_host_ops=True,
     group_by="operation",

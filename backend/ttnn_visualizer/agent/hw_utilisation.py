@@ -317,7 +317,7 @@ def hw_utilisation(
         "handle": handle,
         **tools.device_time_header(report_total),
         "architecture": architecture.value or None,
-        **tools.report_architecture(report),
+        **tools.report_architecture(report.get("architecture")),
         "capture_groups": {
             group.value: state.value
             for group, state in hardware_counters.group_states(

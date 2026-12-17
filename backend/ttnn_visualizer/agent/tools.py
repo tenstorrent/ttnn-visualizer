@@ -438,7 +438,9 @@ def _source_now(instance: Instance) -> Optional[object]:
         source = OpsPerformanceReportQueries.report_source(instance)
     except (FileNotFoundError, PerformanceReportNotLoadedException):
         return None
-    return source, OpsPerformanceReportQueries.log_architecture(instance)
+    return source, OpsPerformanceReportQueries.log_architecture(
+        instance.performance_path
+    )
 
 
 def _pin_source(registry: ReportRegistry, handle: str) -> Optional[object]:
@@ -795,10 +797,10 @@ def named_sub_devices(sub_devices: Iterable[str]) -> str:
     return ", ".join(named) + (f" and {unnamed} more" if unnamed else "")
 
 
-def report_architecture(report: Dict) -> Dict[str, object]:
-    """For an answer with `project_row`'s rows: the architecture tt-perf-report worked
-    their bound, cores, FLOPs and DRAM out for, and where it was read. #2528"""
-    return {"tt_perf_report_architecture": report.get("architecture")}
+def report_architecture(architecture: object) -> Dict[str, object]:
+    """For an answer with `project_row`'s rows: the `architecture` their report records,
+    which tt-perf-report worked their bound, cores, FLOPs and DRAM out for. #2528"""
+    return {"tt_perf_report_architecture": architecture}
 
 
 def project_row(row: Dict, metric: str = DEFAULT_METRIC) -> Dict[str, object]:
@@ -967,7 +969,7 @@ def top_ops(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(signposts, ignored),
-        **report_architecture(report),
+        **report_architecture(report.get("architecture")),
         **perf_detail.summary(
             groups, empty, counters_architecture(registry, handle, groups)
         ),
@@ -1747,7 +1749,7 @@ def core_spread(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(None),
-        **report_architecture(report),
+        **report_architecture(report.get("architecture")),
         "note": CORE_SPREAD_NOTE,
     }
     caveats = []

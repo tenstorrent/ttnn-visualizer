@@ -11,6 +11,9 @@ Wormhole's peaks and 64 cores for a Blackhole run. Each shape here is a Blackhol
 first operations, matmuls among them, so FLOPs %, DRAM %, the bound and the available
 cores all differ between the two architectures; the figures it must give are the ones
 tt-perf-report gives the same rows when the CSV names the architecture itself.
+
+An answer's `source` is spelled as the app and an agent read it, `device_log` and so
+on, rather than taken from the enum: the values on the wire are what these pin.
 """
 
 import csv
@@ -22,9 +25,16 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Tuple
 
 import pytest
+from tt_perf_report import perf_report
+from ttnn_visualizer import csv_queries
 from ttnn_visualizer.agent import tools
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
-from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
+from ttnn_visualizer.csv_queries import (
+    DegradedPerformanceReport,
+    DeviceLogProfilerQueries,
+    OpsPerformanceReportQueries,
+)
+from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
@@ -70,10 +80,15 @@ ARCHITECTURES = {
 Rows = List[Dict[str, str]]
 
 
+def _require_archive(archive: Path) -> None:
+    # Tracked, so a missing one is a broken checkout: skipping would drop every case.
+    if not archive.is_file():
+        pytest.fail(f"{archive} is missing; the #2528 cases read it")
+
+
 @lru_cache(maxsize=None)
 def _archived_rows(archive: Path) -> Tuple[Dict[str, str], ...]:
-    if not archive.is_file():
-        pytest.skip(f"{archive} is not present")
+    _require_archive(archive)
     with zipfile.ZipFile(archive) as opened:
         (name,) = [
             member
@@ -199,22 +214,61 @@ class TestReport:
         """As tt-perf-report picks one: past the empty rows, and before it sorts the
         rows by host time, which here puts a row naming another first."""
         rows = _left_empty(_matmul_rows())
-        rows[3][ARCH_COLUMN] = "wormhole_b0"
-        rows[10][ARCH_COLUMN] = "blackhole"
+        rows[3][ARCH_COLUMN] = "blackhole"
+        rows[10][ARCH_COLUMN] = "wormhole_b0"
         rows[10]["HOST START TS"] = str(int(rows[0]["HOST START TS"]) - 1)
 
         report = OpsPerformanceReportQueries.generate_report(
-            _capture(tmp_path / "partly", rows, BLACKHOLE_PREAMBLE)
+            _capture(tmp_path / "partly", rows, WORMHOLE_PREAMBLE)
         )
         named = OpsPerformanceReportQueries.generate_report(
-            _capture(tmp_path / "named", _named(rows, "wormhole_b0"))
+            _capture(tmp_path / "named", _named(rows, "blackhole"))
         )
 
         assert report["architecture"] == {
-            "name": "wormhole",
+            "name": "blackhole",
             "source": "performance_csv",
         }
+        assert {row["available_cores"] for row in report["report"]} == {"110"}
         assert _figures(report) == _figures(named)
+
+    def test_a_device_log_that_cannot_be_read_leaves_the_default(
+        self, tmp_path, monkeypatch
+    ):
+        instance = _capture(
+            tmp_path / "capture", _left_empty(_matmul_rows()), BLACKHOLE_PREAMBLE
+        )
+
+        def _unreadable(instance):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(DeviceLogProfilerQueries, "read_device_meta", _unreadable)
+        report = OpsPerformanceReportQueries.generate_report(instance)
+
+        assert report["architecture"] == {
+            "name": "wormhole",
+            "source": "tt_perf_report_default",
+        }
+        assert {row["available_cores"] for row in report["report"]} == {"64"}
+
+    def test_a_degraded_report_names_its_architecture_too(self, tmp_path, monkeypatch):
+        instance = _capture(
+            tmp_path / "capture", _left_empty(_matmul_rows()), BLACKHOLE_PREAMBLE
+        )
+
+        def _failed_read(*args, **kwargs):
+            raise RuntimeError("raw read failed")
+
+        monkeypatch.setattr(
+            OpsPerformanceReportQueries, "read_raw_cells", staticmethod(_failed_read)
+        )
+        with pytest.raises(DegradedPerformanceReport) as degraded:
+            OpsPerformanceReportQueries.generate_report_strict(instance)
+
+        assert degraded.value.report["architecture"] == {
+            "name": "blackhole",
+            "source": "device_log",
+        }
 
     @pytest.mark.parametrize(
         "preamble",
@@ -273,14 +327,28 @@ class TestRoute:
         assert after.headers["ETag"] != before.headers["ETag"]
         assert revalidated.status_code == 200
 
+    @pytest.mark.parametrize(
+        "shape, preamble, logged",
+        [
+            pytest.param(_left_empty, BLACKHOLE_PREAMBLE, "blackhole", id="blank"),
+            pytest.param(_left_empty, None, None, id="no-device-log"),
+            pytest.param(
+                lambda rows: _named(_left_empty(rows), "wormhole_b0"),
+                BLACKHOLE_PREAMBLE,
+                "blackhole",
+                id="csv-naming-wormhole",
+            ),
+        ],
+    )
     def test_the_prebuild_stores_the_view_the_route_asks_for(
-        self, app, client, tmp_path, monkeypatch
+        self, app, client, tmp_path, monkeypatch, shape, preamble, logged
     ):
         directory = tmp_path / "capture"
         instance_id = mount_capture(
-            app, directory, _left_empty(_matmul_rows()), "pytest-prebuild"
+            app, directory, shape(_matmul_rows()), "pytest-prebuild"
         )
-        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        if preamble is not None:
+            write_device_log(directory, preamble)
         prebuilt = []
 
         def _record(source, options, cache_directory, key, build):
@@ -295,14 +363,13 @@ class TestRoute:
         response = _route_report(client, instance_id, group_by="operation")
 
         ((options, key),) = prebuilt
-        assert options.log_architecture == "blackhole"
+        assert options.log_architecture == logged
         assert response.headers["ETag"] == f'W/"{key}"'
 
 
 def _unpacked(archive: Path, destination: Path) -> Tuple[Path, Path]:
     """A demo's memory report and performance folders."""
-    if not archive.is_file():
-        pytest.skip(f"{archive} is not present")
+    _require_archive(archive)
     with zipfile.ZipFile(archive) as opened:
         opened.extractall(destination)
     (memory,) = (destination / "local" / "profiler-reports").iterdir()
@@ -460,3 +527,20 @@ def test_every_view_of_one_capture_is_worked_out_alike(tmp_path):
     ]
 
     assert architectures == [{"name": "blackhole", "source": "device_log"}] * len(views)
+
+
+def test_the_architectures_passed_on_are_those_tt_perf_report_has_figures_for():
+    """A spec it adds, such as Quasar's (#2502), fails here rather than being left to
+    its Wormhole default, and so does one it renames."""
+    known = {}
+    for architecture in DeviceArchitecture:
+        if architecture is DeviceArchitecture.UNKNOWN:
+            continue
+        try:
+            known[architecture] = perf_report.ArchitectureSpec.from_name(
+                architecture.value
+            ).name
+        except ValueError:
+            continue
+
+    assert csv_queries._PERF_REPORT_ARCHITECTURES == known
