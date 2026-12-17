@@ -2123,6 +2123,11 @@ def test_socketio_is_wired_with_the_origin_check(app):
         "viz.lan",
         "viz.lan:9999",
         "bound.lan:8000",
+        # Werkzeug's test client lowercases its host, so only a direct call pins the
+        # case folding.
+        "LOCALHOST:8000",
+        "VIZ.LAN:9999",
+        "Bound.Lan",
     ],
 )
 def test_a_host_naming_this_app_is_recognised(host):
@@ -2189,8 +2194,9 @@ def test_the_hostname_of_an_allowlist_entry(origin, hostname):
     assert _origin_hostname(origin) == hostname
 
 
-# The Vite proxy passes the browser's Host on, so in development the backend sees the
-# dev server's name, which only the default allowlist vouches for.
+# The Vite proxy passes the browser's Host on for `/socket.io` (`/api` is a string entry,
+# which Vite expands with `changeOrigin`), so in development the socket reaches the
+# backend under the dev server's name, which only the default allowlist vouches for.
 def test_the_default_allowlist_names_the_dev_server_host():
     allowlist = _build_allowed_origins(
         None, "8000", "devbox.lan", "5173", "development"

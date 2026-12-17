@@ -807,6 +807,39 @@ def test_stack_source_read_serves_a_stored_path_the_report_pads(
     assert used_ssh
 
 
+# A stored `source_files.path` is matched exactly too, not folded, prefixed or found
+# inside: the refused paths run against a report that also stores the paths it names.
+@pytest.mark.parametrize(
+    "file_path",
+    UNREFERENCED_PATHS
+    + [
+        "/proj/Model.py",
+        "/PROJ/MODEL.PY",
+        "/proj/model",
+        "/proj/model.py.orig",
+        "/proj",
+    ],
+)
+@pytest.mark.parametrize("endpoint", ["read", "test"])
+def test_stack_source_lookup_refuses_a_near_miss_of_a_stored_path(
+    app, client, make_report, endpoint, file_path
+):
+    trace = _trace_naming(*REFERENCED_PATHS).replace("'", "''")
+    instance_id = make_report(
+        schema_sql=SCHEMA_V2_1,
+        inserts_sql=(
+            "INSERT INTO source_files VALUES (1, '/proj/model.py', '');"
+            "INSERT INTO source_files VALUES (2, '/proj/tt-metal/models/demo.py', '');"
+            f"INSERT INTO stack_traces VALUES (1, '{trace}', NULL);"
+        ),
+    )
+
+    response, used_ssh = _ask_locally(app, client, instance_id, endpoint, file_path)
+
+    assert not used_ssh
+    _assert_not_looked_up(response, endpoint)
+
+
 def test_a_report_can_name_any_safe_path_for_lookup(app, client, make_report):
     """The gate narrows a caller to the report; it does not vouch for the report.
 

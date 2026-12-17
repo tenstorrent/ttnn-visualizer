@@ -90,7 +90,10 @@ your browser uses to `ALLOWED_ORIGINS` and restart, for example:
 ALLOWED_ORIGINS=http://localhost:8000,http://visualizer.internal:8000 ttnn-visualizer
 ```
 
-Only the hostname of each entry is compared, so the port need not match. Listing a name
+List the origin exactly as the browser's address bar shows it: scheme, lowercase name and
+port. The page and its reads accept a listed hostname on any port, but uploads, opening a
+report and the live connection compare the whole origin, so an entry with another port or
+another case leaves the app half-working. Listing a name
 tells the visualizer to trust whatever that name resolves to, so list only a name your own
 machine decides, such as an alias in `/etc/hosts`. Avoid names other machines can answer
 for: anyone on the same network can claim an mDNS name like `mybox.local`, and a page
