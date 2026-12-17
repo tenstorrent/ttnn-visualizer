@@ -75,13 +75,23 @@ for _unwritable in ("binary", "set"):
 def _parsed(path: Path, max_bytes: Optional[int], load: Any) -> Any:
     """``load`` on the descriptor's text, with every way it fails to parse raised as a
     ``yaml.YAMLError``: text nested past the interpreter's depth is a
-    ``RecursionError``, bytes that are not UTF-8 a ``ValueError``, and a float too
-    large an ``OverflowError``. The cause is dropped, as a recursion's traceback is a
-    thousand frames a request."""
+    ``RecursionError``, bytes that are not UTF-8 a ``ValueError``, a float too large
+    an ``OverflowError``, and a scalar tagged as what it cannot be (``!!bool maybe``,
+    ``!!timestamp x``) a ``LookupError`` or an ``AttributeError``. The traceback is
+    dropped, PyYAML's own refusals' included: raised from inside its recursive
+    composer, one is a frame for each level of nesting, a thousand a request."""
     data = read_capped(path, max_bytes, DescriptorTooLarge)
     try:
         return load(data.decode("utf-8"), Loader=_DescriptorLoader)
-    except (RecursionError, ValueError, OverflowError) as error:
+    except yaml.YAMLError as error:
+        raise error.with_traceback(None) from None
+    except (
+        RecursionError,
+        ValueError,
+        OverflowError,
+        LookupError,
+        AttributeError,
+    ) as error:
         raise yaml.YAMLError(
             f"the descriptor does not parse: {type(error).__name__}"
         ) from None

@@ -310,12 +310,20 @@ _REFUSED = {
     "merge-key": "base: &base {a: 1}\nchips:\n  <<: *base\n",
     "base-60-number": _BASE_60_NUMBER,
     "long-number": f"a: {'9' * 5000}\n",
+    "number-one-past-the-limit": f"a: {'9' * 65}\n",
     "base-60-float": "a: " + "1:" * 100_000 + "1.5\n",
     # Past the interpreter's depth: a RecursionError, not a YAML one.
     "deep-nesting": "[" * 5000,
     # What JSON has no way to write.
     "binary": "a: !!binary aGVsbG8=\n",
     "set": "a: !!set {b, c}\n",
+    # PyYAML refuses each from inside its composer, a frame for each level nested.
+    "nested-alias": "a: &x 1\nb: " + "[" * 500 + "*x" + "]" * 500 + "\n",
+    # Tagged as what they cannot be: PyYAML fails on each without a YAML error.
+    "empty-int": 'a: !!int ""\n',
+    "empty-float": 'a: !!float ""\n',
+    "not-a-bool": 'a: !!bool "maybe"\n',
+    "not-a-timestamp": 'a: !!timestamp "x"\n',
 }
 _DESCRIPTOR_ROUTES = {
     "cluster": ("/api/cluster-descriptor", "cluster_descriptor.yaml"),
@@ -408,6 +416,13 @@ def test_the_numbers_a_descriptor_holds_are_read_as_before(tmp_path):
     assert descriptor_yaml.load_descriptor(path) == {
         "ids": [18446744073709551615, -7, 2.5, 90, 31]
     }
+
+
+def test_a_number_as_long_as_a_descriptor_may_hold_is_read(tmp_path):
+    path = tmp_path / "cluster_descriptor.yaml"
+    path.write_text(f"a: {'9' * 64}\n", encoding="utf-8")
+
+    assert descriptor_yaml.load_descriptor(path) == {"a": int("9" * 64)}
 
 
 @_descriptor_routes

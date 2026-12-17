@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 import pytest
+from gunicorn.config import Timeout
 from ttnn_visualizer import npe_index, read_only_sqlite
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
 from ttnn_visualizer.exceptions import (
@@ -451,6 +452,55 @@ def test_the_hosted_deadline_leaves_a_request_half_its_workers_timeout():
         read_only_sqlite.HOSTED_REPORT_QUERY_SECONDS
         < read_only_sqlite.REPORT_QUERY_SECONDS
     )
+
+
+@pytest.mark.parametrize(
+    "argv, env_args, seconds",
+    [
+        # As the `ttnn-visualizer` command starts it.
+        (
+            ["/venv/bin/gunicorn", "-t", "60", "-k", "gevent", "app:create_app()"],
+            "",
+            30.0,
+        ),
+        # Started by hand, on gunicorn's own default.
+        (["gunicorn", "-k", "gevent", "app:create_app()"], "", Timeout.default / 2),
+        (["gunicorn", "--timeout=20", "app"], "", 10.0),
+        (["/venv/lib/gunicorn/__main__.py", "-t", "20", "app"], "", 10.0),
+        (["gunicorn", "app"], "--timeout 40", 20.0),
+        # The command line wins over the environment, as in gunicorn.
+        (["gunicorn", "-t", "24", "app"], "--timeout 100", 12.0),
+        (
+            ["gunicorn", "-t", "0", "app"],
+            "",
+            read_only_sqlite.HOSTED_REPORT_QUERY_SECONDS,
+        ),
+        # Not a gunicorn worker, such as `flask run`.
+        (["flask", "run"], "", read_only_sqlite.HOSTED_REPORT_QUERY_SECONDS),
+    ],
+    ids=[
+        "cli",
+        "gunicorn-default",
+        "argv",
+        "python-m",
+        "env",
+        "argv-over-env",
+        "off",
+        "not-gunicorn",
+    ],
+)
+def test_the_hosted_deadline_is_half_the_timeout_the_worker_runs_with(
+    monkeypatch, argv, env_args, seconds
+):
+    """A worker silent past its timeout is killed, whatever `GUNICORN_TIMEOUT` says:
+    only the `ttnn-visualizer` command passes that on."""
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setenv("GUNICORN_CMD_ARGS", env_args)
+    read_only_sqlite._gunicorn_worker_timeout.cache_clear()
+    try:
+        assert read_only_sqlite._hosted_query_seconds() == seconds
+    finally:
+        read_only_sqlite._gunicorn_worker_timeout.cache_clear()
 
 
 @pytest.mark.parametrize(

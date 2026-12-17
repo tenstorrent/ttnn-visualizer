@@ -13,9 +13,12 @@ import logging
 import math
 import os
 import re
+import shlex
 import sqlite3
+import sys
 import time
 import weakref
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Optional, TypeVar
 
@@ -29,12 +32,14 @@ logger = logging.getLogger(__name__)
 
 Result = TypeVar("Result")
 
-# How long SQLite may work for one connection, across all its statements, under
-# SERVER_MODE. A route opens a connection per request, so this bounds what one request
-# can make SQLite do: by default the hosted app is one worker, SQLite does not yield
-# while it runs, and a worker silent for 60 s (`GUNICORN_TIMEOUT`'s default) is killed
-# with every request it holds. Half of that leaves the request as long again to build
-# its answer. Time outside SQLite, such as parsing the rows read, is not counted.
+# The most SQLite may work for one connection, across all its statements, under
+# SERVER_MODE (`_hosted_query_seconds`). A route opens a connection per request, so
+# this bounds what one request can make SQLite do: by default the hosted app is one
+# worker, SQLite does not yield while it runs, and a worker silent past its timeout is
+# killed with every request it holds. So the deadline is half the timeout the worker
+# runs with, and at most this: the rest is the request's to build its answer, and the
+# worker's to send the heartbeat a read held back. Time outside SQLite, such as
+# parsing the rows read, is not counted.
 #
 # Measured on an M-series laptop, the slowest single read (every chunk of a legacy
 # report, aggregated from `buffer_pages`) and all 21 unfiltered reads together took
@@ -317,9 +322,40 @@ def _interrupt_overdue_reads(sleep: Callable[[float], None]) -> None:
             del connection
 
 
+@lru_cache(maxsize=None)
+def _gunicorn_worker_timeout() -> Optional[float]:
+    """The timeout gunicorn kills this worker after, if gunicorn runs it.
+
+    Read from the command line the worker inherits, then `GUNICORN_CMD_ARGS`, as
+    gunicorn reads them; gunicorn's own default (30 s) without either, not
+    `GUNICORN_TIMEOUT`'s, which only the `ttnn-visualizer` command passes on. A config
+    file that sets it is not read: the CLI warns of one in the working folder.
+    """
+    started_as = Path(sys.argv[0])
+    # `gunicorn`, or `python -m gunicorn`, whose first argument is its `__main__.py`.
+    if "gunicorn" not in started_as.name and started_as.parent.name != "gunicorn":
+        return None
+    from gunicorn.config import Config, Timeout
+
+    parser = Config().parser()
+    for args in (sys.argv[1:], shlex.split(os.environ.get("GUNICORN_CMD_ARGS", ""))):
+        timeout = parser.parse_known_args(args)[0].timeout
+        if timeout is not None:
+            return float(timeout)
+    return float(Timeout.default)
+
+
+def _hosted_query_seconds() -> float:
+    timeout = _gunicorn_worker_timeout()
+    # 0 turns gunicorn's timeout off.
+    if not timeout:
+        return HOSTED_REPORT_QUERY_SECONDS
+    return min(HOSTED_REPORT_QUERY_SECONDS, timeout / 2)
+
+
 def _query_seconds() -> float:
     if has_app_context() and current_app.config.get("SERVER_MODE"):
-        return HOSTED_REPORT_QUERY_SECONDS
+        return _hosted_query_seconds()
     return REPORT_QUERY_SECONDS
 
 
@@ -355,9 +391,10 @@ def read_only_connection(
       query would run inside the app's own reads, and a generated column runs its
       expression inside them. With ``trusted_schema`` off, what remains of the schema
       (expression indexes, ``CHECK``s) cannot call a function with side effects;
-    - more of SQLite's time over the connection's life than a read may take, 30 s
-      under SERVER_MODE and 120 s elsewhere (``ReportQueryDeadlineExceeded``), so
-      tables crafted to make the app's own joins slow cannot hold a worker. Both the
+    - more of SQLite's time over the connection's life than a read may take, under
+      SERVER_MODE half the worker's timeout up to 30 s, and 120 s elsewhere
+      (``ReportQueryDeadlineExceeded``), so tables crafted to make the app's own
+      joins slow cannot hold a worker. Both the
       progress handler and a watchdog thread end it (``_watch``). ``deadline=False``
       is for a database the app wrote itself, whose reads no upload shapes.
 
