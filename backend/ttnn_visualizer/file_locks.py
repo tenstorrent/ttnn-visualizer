@@ -16,10 +16,11 @@ except ImportError:  # Windows, which serves one local user and is never hosted.
 
 def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> bool:
     """Take an exclusive `flock` on `descriptor`; False if another holds it past
-    `wait_seconds`.
+    `wait_seconds`, and after a single attempt when that is 0.
 
     Polled with a non-blocking `flock` and a sleep, both cooperative under gevent: a
     blocking `flock` would stall the worker's whole loop while another worker holds it.
+    Any `OSError` but another holder's, such as `ENOLCK`, is raised.
     """
     assert fcntl is not None
     deadline = time.monotonic() + wait_seconds
@@ -28,7 +29,7 @@ def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> boo
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except BlockingIOError:
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 return False
             time.sleep(poll_seconds)
 
