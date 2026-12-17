@@ -19,7 +19,18 @@ import urllib.request
 from enum import Enum
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeGuard,
+)
 
 import orjson
 import yaml
@@ -85,6 +96,7 @@ from ttnn_visualizer.exceptions import (
     InvalidSignpostRange,
     NPEManifestTooLarge,
     PerformanceReportBuildFailed,
+    PerformanceReportFilesNotFoundException,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
@@ -106,6 +118,14 @@ from ttnn_visualizer.file_uploads import (
     save_uploaded_files,
     validate_files,
 )
+from ttnn_visualizer.hosted_retention import (
+    UploadFolder,
+    removable_upload,
+    remove_hosted_upload,
+    sweep_aged_uploads,
+    sweep_is_due,
+    sweep_lock_path,
+)
 from ttnn_visualizer.hosted_uploads import (
     UploadStorageFull,
     hosted_upload_space_required,
@@ -113,6 +133,7 @@ from ttnn_visualizer.hosted_uploads import (
     upload_storage_full_response,
 )
 from ttnn_visualizer.instances import (
+    any_instance_reads,
     create_instance_from_local_paths,
     get_instances,
     update_instance,
@@ -155,13 +176,12 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
-    CACHED_INDEX_DIRECTORY_NAME,
     NotATrace,
     TraceChanged,
     TraceRefused,
     TraceSizeUnknown,
     TraceTooLarge,
-    cached_index_paths,
+    cached_index_directory,
     check_trace_size,
     get_cached_index_path,
     held_index,
@@ -169,7 +189,6 @@ from ttnn_visualizer.npe_index import (
     read_summary,
     read_trace_json,
     read_window,
-    remove_cached_indexes,
 )
 from ttnn_visualizer.operation_summaries import (
     MAX_GRAPH_LENGTH,
@@ -180,7 +199,6 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
-    remove_report_entries,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
@@ -196,6 +214,11 @@ from ttnn_visualizer.read_only_sqlite import (
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
+)
+from ttnn_visualizer.report_removal import (
+    remove_memory_report,
+    remove_npe_upload,
+    remove_performance_report,
 )
 from ttnn_visualizer.report_source_file import (
     list_report_source_files,
@@ -634,7 +657,8 @@ def _remote_stack_source_read(
 
 @api.before_request
 def _trim_session_report_lists():
-    """Keep session cookie under size limits by capping report lists (FIFO)."""
+    """Keep session cookie under size limits by capping report lists (FIFO), and
+    delete the hosted uploads the cap drops that no instance still reads."""
     if not current_app.config.get("SERVER_MODE"):
         return
     max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
@@ -642,6 +666,25 @@ def _trim_session_report_lists():
         lst = session.get(key, [])
         if len(lst) > max_reports:
             session[key] = lst[-max_reports:]
+            uploads = _UPLOAD_KINDS_BY_SESSION_KEY.get(key)
+            if uploads is not None:
+                _remove_unreachable_hosted_uploads(uploads, lst[:-max_reports])
+
+
+@api.before_request
+def _sweep_aged_hosted_uploads():
+    """Remove hosted uploads past their retention, before the request is handled: an
+    upload is then admitted against the room the sweep has just given back."""
+    # Due first: most requests are not, and need not gather the folders.
+    if not current_app.config.get("SERVER_MODE") or not sweep_is_due():
+        return
+    config = current_app.config
+    sweep_aged_uploads(
+        [_upload_folder(uploads) for uploads in _UPLOAD_KINDS],
+        _local_data_directory(),
+        config["HOSTED_UPLOAD_RETENTION_HOURS"] * 3600,
+        sweep_lock_path(config),
+    )
 
 
 @api.route("/system-capabilities", methods=["GET"])
@@ -1696,26 +1739,48 @@ class _UploadKind:
     # report folder, the others the upload itself. Instances store paths, and so did
     # session cookies issued before #2623.
     upload_named_by: Callable[[Path], Path]
+    # The instance column that stores the path of the upload a tab has open.
+    instance_path_attr: str
+    # This and the two fields below also reach hosted retention, through
+    # `_upload_folder`, the one place they are handed over.
+    # Removes one upload with what the app derived from it (`report_removal.py`).
+    remove: Callable[[Path], None]
+    # A report is a folder; an NPE trace is a file.
+    is_folder: bool = True
+    # The bundled demo reports that sit beside hosted uploads of this kind.
+    demo_names: frozenset[str] = frozenset()
 
 
 _PROFILER_UPLOADS = _UploadKind(
     session_key=PROFILER_UPLOADS_SESSION_KEY,
     directory_setting="PROFILER_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path.parent,
+    instance_path_attr="profiler_path",
+    remove=remove_memory_report,
+    demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
 )
 _PERFORMANCE_UPLOADS = _UploadKind(
     session_key=PERFORMANCE_UPLOADS_SESSION_KEY,
     directory_setting="PERFORMANCE_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path,
+    instance_path_attr="performance_path",
+    remove=lambda report: remove_performance_report(report, current_app.config),
+    demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
 )
 _NPE_UPLOADS = _UploadKind(
     session_key=NPE_UPLOADS_SESSION_KEY,
     directory_setting="NPE_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path,
+    instance_path_attr="npe_path",
+    remove=remove_npe_upload,
+    is_folder=False,
 )
 # The upload cap and the cookie trim go by `UPLOAD_SESSION_KEYS`, so a kind added here
 # needs its key there too; a test holds the two together.
 _UPLOAD_KINDS = (_PROFILER_UPLOADS, _PERFORMANCE_UPLOADS, _NPE_UPLOADS)
+_UPLOAD_KINDS_BY_SESSION_KEY = {
+    uploads.session_key: uploads for uploads in _UPLOAD_KINDS
+}
 
 
 def _refused_upload_response(error: DataFormatError):
@@ -1735,13 +1800,16 @@ def _upload_directory(uploads: _UploadKind) -> Path:
     Must match `PathResolver.get_base_report_path`: the hosted listing and selection
     drop a recorded upload whose folder differs from it.
     """
-    return (
-        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
-        / current_app.config[uploads.directory_setting]
-    )
+    return _local_data_directory() / current_app.config[uploads.directory_setting]
 
 
-def _is_bare_upload_name(entry: object) -> bool:
+def _local_data_directory() -> Path:
+    """Where uploads are saved, one folder per kind, and the root hosted retention
+    keeps every removal inside."""
+    return Path(current_app.config["LOCAL_DATA_DIRECTORY"])
+
+
+def _is_bare_upload_name(entry: object) -> TypeGuard[str]:
     """Whether a session list entry is one plain name, never `.` or `..`."""
     return (
         isinstance(entry, str)
@@ -1770,7 +1838,13 @@ def _attach_upload(
 
 
 def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
-    """Record *upload*, which sits directly in its kind's upload folder, by name."""
+    """Record *upload*, which sits directly in its kind's upload folder, by name.
+
+    The list keeps its newest `SESSION_MAX_UPLOADED_REPORTS`; an upload that falls off
+    it is removed, unless a tab still has it open. The whole list it had is handed on:
+    what it still holds is skipped there.
+    """
+    recorded = session.get(uploads.session_key, [])
     append_capped(
         session,
         uploads.session_key,
@@ -1778,6 +1852,42 @@ def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
         current_app.config["SESSION_MAX_UPLOADED_REPORTS"],
     )
     session.permanent = True
+    _remove_unreachable_hosted_uploads(uploads, recorded)
+
+
+def _upload_folder(uploads: _UploadKind) -> UploadFolder:
+    """Where hosted retention finds uploads of this kind, and what it must leave."""
+    return UploadFolder(
+        directory=_upload_directory(uploads),
+        is_folder=uploads.is_folder,
+        remove=uploads.remove,
+        demo_names=uploads.demo_names,
+    )
+
+
+def _remove_unreachable_hosted_uploads(
+    uploads: _UploadKind, dropped: Iterable[object]
+) -> None:
+    """Remove each upload in *dropped* that this hosted session's list no longer holds.
+
+    The list was the only way to an upload that no tab has open: no other session ever
+    held its name, and the listing and selection go by the list and by the session's
+    instances. One an instance still reads stays for the retention sweep, so a tab
+    left open on it keeps working.
+    """
+    kept = session.get(uploads.session_key, [])
+    folder = _upload_folder(uploads)
+    root = _local_data_directory()
+    # Only a bare name is an upload's: nothing else is looked up or resolved.
+    for name in dict.fromkeys(
+        entry for entry in dropped if _is_bare_upload_name(entry)
+    ):
+        if name in kept or removable_upload(folder, root, name) is None:
+            continue
+        # After the name and the folder: they answer most entries without the database.
+        if any_instance_reads(uploads.instance_path_attr, folder.directory / name):
+            continue
+        remove_hosted_upload(folder, root, name)
 
 
 def _hosted_recorded_uploads(uploads: _UploadKind) -> List[Path]:
@@ -1847,28 +1957,7 @@ def _drop_server_paths_from_hosted_session():
             session[uploads.session_key] = kept
 
 
-@dataclasses.dataclass(frozen=True)
-class _HostedReportKind:
-    """Where a hosted session's reports of one kind are recorded, and its demos."""
-
-    uploads: _UploadKind
-    instance_path_attr: str
-    demo_names: frozenset[str]
-
-
-_HOSTED_PROFILER_REPORTS = _HostedReportKind(
-    uploads=_PROFILER_UPLOADS,
-    instance_path_attr="profiler_path",
-    demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
-)
-_HOSTED_PERFORMANCE_REPORTS = _HostedReportKind(
-    uploads=_PERFORMANCE_UPLOADS,
-    instance_path_attr="performance_path",
-    demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
-)
-
-
-def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set[str]:
+def _hosted_own_directory_names(kind: _UploadKind, base_path: Path) -> Set[str]:
     """Report folders this hosted session uploaded or has open, by name.
 
     `_hosted_recorded_uploads` vets the session's upload names; only its instances'
@@ -1889,10 +1978,10 @@ def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set
         else []
     )
     report_directories = [
-        kind.uploads.upload_named_by(Path(stored_path))
+        kind.upload_named_by(Path(stored_path))
         for stored_path in instance_paths
         if stored_path
-    ] + _hosted_recorded_uploads(kind.uploads)
+    ] + _hosted_recorded_uploads(kind)
     return {
         directory.name
         for directory in report_directories
@@ -1901,7 +1990,7 @@ def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set
 
 
 def _hosted_directory_names(
-    kind: _HostedReportKind, base_path: Path
+    kind: _UploadKind, base_path: Path
 ) -> Tuple[List[str], List[str]]:
     """Report folders this hosted session may list, and the demo ones among them."""
     demo_directory_names = _list_demo_directory_names(base_path, kind.demo_names)
@@ -1909,9 +1998,7 @@ def _hosted_directory_names(
     return list(own_directory_names | set(demo_directory_names)), demo_directory_names
 
 
-def _hosted_report_selectable(
-    kind: _HostedReportKind, base_path: Path, name: str
-) -> bool:
+def _hosted_report_selectable(kind: _UploadKind, base_path: Path, name: str) -> bool:
     """Whether a hosted session may select *name*: exactly what the listing shows it.
 
     The session's own names come first so a selection doesn't scan the shared folder.
@@ -1945,7 +2032,7 @@ def get_profiler_data_list(instance: Instance):
 
     if current_app.config["SERVER_MODE"]:
         directory_names, demo_directory_names = _hosted_directory_names(
-            _HOSTED_PROFILER_REPORTS, path
+            _PROFILER_UPLOADS, path
         )
     else:
         directory_names = [
@@ -2012,7 +2099,7 @@ def delete_profiler_report(profiler_name, instance: Instance):
         update_instance(instance_id=instance_id, profiler_name="")
 
     if path.exists() and path.is_dir():
-        shutil.rmtree(path)
+        remove_memory_report(path)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -2091,7 +2178,7 @@ def get_performance_data_list(instance: Instance):
 
     if current_app.config["SERVER_MODE"]:
         directory_names, demo_directory_names = _hosted_directory_names(
-            _HOSTED_PERFORMANCE_REPORTS, path
+            _PERFORMANCE_UPLOADS, path
         )
     else:
         # PathResolver already handles remote vs local logic
@@ -2198,17 +2285,7 @@ def delete_performance_report(performance_name, instance: Instance):
         update_instance(instance_id=instance_id, performance_name="")
 
     if path.exists() and path.is_dir():
-        # Resolved while it exists, as its report's cache keys were (#2650).
-        report_directory = path.resolve()
-        # Named by their traces' resolved paths, so worked out before the folder goes.
-        trace_indexes = cached_index_paths(
-            report_directory / NPEQueries.NPE_FOLDER, _npe_index_folder()
-        )
-        shutil.rmtree(path)
-        remove_report_entries(
-            performance_report_cache_directory(current_app.config), report_directory
-        )
-        remove_cached_indexes(trace_indexes)
+        remove_performance_report(path, current_app.config)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -2395,6 +2472,9 @@ def get_performance_device_meta(instance: Instance):
 
     try:
         meta = DeviceLogProfilerQueries.read_device_meta(instance)
+    except PerformanceReportFilesNotFoundException:
+        # Deleted since the report was loaded: the same 404 as the other routes.
+        raise
     except Exception:
         # Logged, not returned: an OS error names the device log's absolute path.
         logger.exception("Failed to parse device meta")
@@ -3816,12 +3896,12 @@ def _hosted_instance_update_refusal(
 
     base_paths = create_path_resolver(current_app)
     for name_key, location_key, resolver_kind, report_kind in (
-        ("profiler_name", "profiler_location", "profiler", _HOSTED_PROFILER_REPORTS),
+        ("profiler_name", "profiler_location", "profiler", _PROFILER_UPLOADS),
         (
             "performance_name",
             "performance_location",
             "performance",
-            _HOSTED_PERFORMANCE_REPORTS,
+            _PERFORMANCE_UPLOADS,
         ),
     ):
         name = active_report.get(name_key)
@@ -4000,11 +4080,6 @@ def _npe_index_json_response(payload: dict) -> Response:
     )
 
 
-def _npe_index_folder() -> Path:
-    """Where the indexes of performance reports' `npe_viz` traces go."""
-    return Path(current_app.config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
-
-
 def _windowed_npe_trace(
     instance: Instance,
 ) -> tuple[Optional[Path], Optional[Path], Any]:
@@ -4045,7 +4120,11 @@ def _windowed_npe_trace(
     if not looks_like_trace(trace):
         return None, None, response_unprocessable_entity()
 
-    return trace, get_cached_index_path(trace, _npe_index_folder()), None
+    return (
+        trace,
+        get_cached_index_path(trace, cached_index_directory(current_app.config)),
+        None,
+    )
 
 
 def _resolve_npe_index(

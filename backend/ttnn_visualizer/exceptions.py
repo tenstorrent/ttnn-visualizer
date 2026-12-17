@@ -357,6 +357,20 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
     DEFAULT_MESSAGE = "No performance report loaded for this instance"
 
 
+class PerformanceReportFilesNotFoundException(
+    ReportNotLoadedException, FileNotFoundError
+):
+    """The instance's performance report is set but its files are not on disk.
+
+    A hosted upload goes when its retention ends (`hosted_retention.py`), and a tab may
+    still be open on it. Answered with the same 404 as a report that was never loaded;
+    also a `FileNotFoundError`, which callers of the lookups already catch. Carries no
+    path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = "Performance report not found."
+
+
 class DataFormatError(Exception):
     pass
 
