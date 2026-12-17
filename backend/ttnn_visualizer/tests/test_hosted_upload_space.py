@@ -233,15 +233,42 @@ def _reservations(app) -> dict:
     return orjson.loads(path.read_bytes()) if path.exists() else {}
 
 
-def _hold(app, *reservations) -> None:
-    """Write reservations as if other workers' uploads were in flight."""
+def _write_reservations_file(app, contents: bytes) -> Path:
     path = reservations_path(app.config)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(
+    path.write_bytes(contents)
+    return path
+
+
+def _hold(app, *reservations) -> None:
+    """Write reservations as if other workers' uploads were in flight."""
+    _write_reservations_file(
+        app,
         orjson.dumps(
             {f"held-{index}": list(held) for index, held in enumerate(reservations)}
-        )
+        ),
     )
+
+
+def _block_the_spool(app) -> Path:
+    """Put a file where the upload spool's folder goes."""
+    spool = upload_spool_directory(app.config)
+    if spool.is_dir():
+        spool.rmdir()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.write_bytes(b"not a folder")
+    return spool
+
+
+def _no_space() -> OSError:
+    return OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+def _assert_left_nothing(app, kind) -> None:
+    """An upload that ended saved nothing, and left no reservation or token behind."""
+    assert _saved(app, kind) == []
+    assert _reservations(app) == {}
+    assert hosted_uploads._own_tokens == set()
 
 
 def _ok(response) -> bool:
@@ -323,8 +350,7 @@ def test_an_upload_that_would_cross_the_floor_is_refused_unread(
     response = _post(hosted_app.test_client(), kind, body)
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, kind) == []
-    assert _reservations(hosted_app) == {}
+    _assert_left_nothing(hosted_app, kind)
 
 
 @pytest.mark.parametrize("room, accepted", [(0, True), (-1, False)])
@@ -700,9 +726,7 @@ def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
 def test_a_damaged_reservations_file_refuses_uploads_and_is_left_alone(
     hosted_app, volume, contents
 ):
-    path = reservations_path(hosted_app.config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(contents)
+    path = _write_reservations_file(hosted_app, contents)
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
@@ -791,9 +815,7 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
 
 def test_an_empty_reservations_file_holds_none(hosted_app, volume):
     # What a host crash can leave of the unsynced file: every worker it named is gone.
-    path = reservations_path(hosted_app.config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
+    _write_reservations_file(hosted_app, b"")
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
@@ -851,7 +873,7 @@ def test_an_upload_is_refused_when_the_volume_cannot_be_measured(hosted_app, vol
     )
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
@@ -872,7 +894,7 @@ def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_lo
         os.close(holder)
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 @pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
@@ -890,23 +912,21 @@ def test_an_upload_is_refused_when_the_reservations_cannot_be_locked(
 
 
 def test_an_upload_is_refused_when_its_spool_cannot_be_made(hosted_app, volume):
-    spool = upload_spool_directory(hosted_app.config)
-    spool.parent.mkdir(parents=True, exist_ok=True)
-    spool.write_bytes(b"not a folder")
+    _block_the_spool(hosted_app)
 
     response = _post(
         hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
     )
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 class _FullDisk(io.FileIO):
     """A file on a volume with no room left: every write the OS sees fails."""
 
     def write(self, data):
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        raise _no_space()
 
 
 @pytest.mark.parametrize(
@@ -928,7 +948,7 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
 
     def _temporary_file(dir):
         if part_bytes is None:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            raise _no_space()
         opened.append(io.BufferedRandom(_FullDisk(tmp_path / "spooled", "w+")))
         return opened[-1]
 
@@ -943,9 +963,7 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
         with contextlib.suppress(OSError):
             spooled.close()
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, kind) == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
+    _assert_left_nothing(hosted_app, kind)
 
 
 @pytest.mark.parametrize("kind", sorted(_UPLOADS))
@@ -957,8 +975,7 @@ def test_a_spool_that_cannot_be_remade_for_a_part_refuses_the_upload(
 
     def _spool_replaced_by_a_file(lease):
         if spool.is_dir():
-            spool.rmdir()
-            spool.write_bytes(b"not a folder")
+            _block_the_spool(hosted_app)
         part_started(lease)
 
     monkeypatch.setattr(
@@ -969,9 +986,7 @@ def test_a_spool_that_cannot_be_remade_for_a_part_refuses_the_upload(
 
     assert _refused(response), response.get_data(as_text=True)
     assert spool.read_bytes() == b"not a folder"
-    assert _saved(hosted_app, kind) == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
+    _assert_left_nothing(hosted_app, kind)
 
 
 @pytest.fixture
@@ -1186,9 +1201,7 @@ def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothin
     response = _post(hosted_app.test_client(), kind, body)
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, kind) == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
+    _assert_left_nothing(hosted_app, kind)
 
 
 def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_again(
@@ -1244,7 +1257,9 @@ def test_a_reservations_file_damaged_mid_upload_refuses_it_and_is_left_alone(
 ):
     step = 64 * 1024
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    granted = _first_growth_after(monkeypatch, lambda path: path.write_bytes(b"[]"))
+    granted = _first_growth_after(
+        monkeypatch, lambda path: _write_reservations_file(hosted_app, b"[]")
+    )
     body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
@@ -1271,9 +1286,7 @@ def test_a_volume_that_cannot_be_measured_mid_upload_refuses_it(
 
     assert _refused(response), response.get_data(as_text=True)
     assert granted == [False]
-    assert _saved(hosted_app, "profiler") == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 def test_an_upload_whose_parts_outrun_its_room_is_refused(
@@ -1288,8 +1301,7 @@ def test_an_upload_whose_parts_outrun_its_room_is_refused(
     response = _post(hosted_app.test_client(), "profiler", _multipart(parts))
 
     assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
-    assert _reservations(hosted_app) == {}
+    _assert_left_nothing(hosted_app, "profiler")
 
 
 def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
@@ -1545,9 +1557,7 @@ def test_a_hosted_upload_with_a_sqlite_journal_is_refused_and_leaves_nothing(
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert response.get_json() == {"error": UploadHoldsUnfinishedWrite.DEFAULT_MESSAGE}
-    assert _saved(hosted_app, "profiler") == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._own_tokens == set()
+    _assert_left_nothing(hosted_app, "profiler")
     assert list(upload_spool_directory(hosted_app.config).iterdir()) == []
 
 
@@ -1626,7 +1636,7 @@ def test_a_hosted_upload_that_is_not_multipart_is_refused_unread(
     assert watched.reads == 0
     assert asked == []
     assert volume.measured == []
-    assert _saved(hosted_app, kind) == []
+    _assert_left_nothing(hosted_app, kind)
     assert not reservations_path(hosted_app.config).exists()
 
 
@@ -1853,9 +1863,7 @@ def test_refusal_logs_and_sweeps_start_again_after_a_minute(
 
 
 def _damaged_reservations(app, volume, monkeypatch):
-    path = reservations_path(app.config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"[]")
+    _write_reservations_file(app, b"[]")
     return ["can't be read", "can't be checked"]
 
 
@@ -1865,15 +1873,13 @@ def _unmeasurable_volume(app, volume, monkeypatch):
 
 
 def _spool_in_the_way(app, volume, monkeypatch):
-    spool = upload_spool_directory(app.config)
-    spool.parent.mkdir(parents=True, exist_ok=True)
-    spool.write_bytes(b"not a folder")
+    _block_the_spool(app)
     return ["its spool can't be created"]
 
 
 def _parts_that_cannot_spool(app, volume, monkeypatch):
     def _temporary_file(dir):
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        raise _no_space()
 
     monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _temporary_file)
     return ["a part can't be spooled"]
