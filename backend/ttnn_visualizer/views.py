@@ -1763,8 +1763,9 @@ def _remove_unreachable_hosted_uploads(
     kept = session.get(uploads.session_key, [])
     folder = _upload_folder(uploads)
     root = Path(current_app.config["LOCAL_DATA_DIRECTORY"])
-    for name in dict.fromkeys(dropped):
-        if not isinstance(name, str) or name in kept:
+    for name in dict.fromkeys(entry for entry in dropped if isinstance(entry, str)):
+        # Only a bare name is an upload's: nothing else is looked up or resolved.
+        if not _is_bare_upload_name(name) or name in kept:
             continue
         if any_instance_reads(uploads.instance_path_attr, folder.directory / name):
             continue

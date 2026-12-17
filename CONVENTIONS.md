@@ -1410,6 +1410,7 @@ The floor above stops the volume filling; on its own it also means that once ano
 
 - **When its session's list drops it.** `SESSION_MAX_UPLOADED_REPORTS` keeps a session's newest uploads of each kind; one that falls off (`_record_hosted_upload`, `_trim_session_report_lists`) is deleted at once by `_remove_unreachable_hosted_uploads`, unless an instance still has it open (`any_instance_reads`), which leaves it to the sweep. No other session ever held its name, so the list and the session's instances were the only ways to it. Entries the event log's cookie trim drops are left to the sweep.
 - **When its retention ends.** `_sweep_aged_hosted_uploads` runs before every hosted API request and deletes each upload saved more than `HOSTED_UPLOAD_RETENTION_HOURS` ago (a week by default, never under an hour), whoever uploaded it and whether or not a tab has it open. It runs at most once per `SWEEP_INTERVAL_SECONDS`, in a worker and across them: the time of the last sweep is kept in `<APP_DATA_DIRECTORY>/upload-retention.lock`, which a sweep holds by `flock` while it runs, so a second worker stands aside. Running before the request means an upload is admitted against the room the sweep just gave back.
+- **A sweep is bounded.** It runs inside a request, and its file work holds a gevent worker's whole loop, which gunicorn kills after `GUNICORN_TIMEOUT` of silence. So it removes oldest first, lets the worker's other requests run between uploads, and starts no removal after `SWEEP_BUDGET_SECONDS` (2); what is left, the backlog on a first deploy above all, is taken up `SWEEP_RETRY_SECONDS` (30) later instead of a whole interval. A folder that can't be listed is logged and the others still swept.
 
 **Age is the second in the upload's name**, which `_upload_prefix` wrote and `hosted_upload_time` reads back. Not the folder's times on disk: anything written in a folder moves them, and a visitor who could move them could keep an upload for good. Reading a report therefore never extends its life, by design: sessions cost nothing to make, so an upload that activity kept alive could hold the volume at its floor indefinitely.
 
@@ -1418,7 +1419,7 @@ The floor above stops the volume filling; on its own it also means that once ano
 - its upload folder resolves to inside `LOCAL_DATA_DIRECTORY`, and is not that directory itself;
 - it is a real folder (a report) or a real file (an NPE trace, or the index beside one) directly in that folder, never a link. `shutil.rmtree` removes a link inside a report without following it.
 
-**Deleting goes through `report_removal.py`**, which the local delete routes use too, so a performance report's cached reports and trace indexes, and the index beside an uploaded trace, go with it. Don't add another `rmtree` of a report. A removal never raises into the request it ran in: one that fails, or meets another worker's, is left for the next sweep.
+**Deleting goes through `report_removal.py`**, which the local delete routes use too, so a performance report's cached reports and trace indexes, and the index beside an uploaded trace, go with it, and go first: once the folder has gone nothing leads back to them, so a removal cut short between the two would leave them for good. Don't add another `rmtree` of a report. A removal never raises into the request it ran in: one that fails, or meets another worker's, is left for the next sweep.
 
 **An instance may point at an upload that is gone**, since rows outlive uploads. The read answers 404 from the handlers that already cover an unloaded report: `DatabaseFileNotFoundException` for a memory report, `PerformanceReportFilesNotFound` for a performance report, and the NPE routes' own `FileNotFoundError` handling. A request already reading the upload when it goes keeps the files it has open. One that has found a performance report's file but not yet opened it, or reopens the device log for another pass, gets the same 404: every such step in `csv_queries.py` turns a `FileNotFoundError` into `PerformanceReportFilesNotFound` (`_performance_file_gone`). `test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500` walks every GET route that takes only an instance; a new route that opens a report's files by another path needs the same answer.
 
@@ -1643,7 +1644,7 @@ When raising or catching application errors, use the dedicated classes:
 
 - `RemoteConnectionException` and `AuthenticationFailedException` for SSH-flavoured failures (they carry HTTP status as a property).
 - `DataFormatError`, `InvalidReportPath`, `InvalidProfilerPath` for content/structure problems.
-- `DatabaseFileNotFoundException`, `RemoteFileReadException` for specific not-found cases.
+- `DatabaseFileNotFoundException`, `PerformanceReportFilesNotFound`, `RemoteFileReadException` for specific not-found cases.
 - `ReportDatabaseNeedsRecovery` for a report database left part-way through a write (409).
 
 Don't `raise Exception("...")` — there's an existing class for almost every case.

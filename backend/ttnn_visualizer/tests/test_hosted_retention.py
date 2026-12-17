@@ -18,21 +18,25 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ttnn_visualizer import csv_queries, hosted_retention, views
+from sqlalchemy.exc import OperationalError
+from ttnn_visualizer import csv_queries, hosted_retention, report_removal, views
 from ttnn_visualizer.exceptions import PerformanceReportFilesNotFound
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
 from ttnn_visualizer.hosted_retention import (
     SWEEP_INTERVAL_SECONDS,
     SWEEP_LOCK_FILE_NAME,
+    SWEEP_RETRY_SECONDS,
     UploadFolder,
     removable_upload,
     remove_hosted_upload,
     sweep_aged_uploads,
 )
 from ttnn_visualizer.hosted_uploads import upload_spool_directory
+from ttnn_visualizer.instances import any_instance_reads
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.npe_index import get_index_path
+from ttnn_visualizer.report_removal import remove_npe_upload
 from ttnn_visualizer.tests.test_device_log_columns import (
     MODERN_HEADER,
     MODERN_ROWS,
@@ -401,6 +405,100 @@ def test_a_sweep_that_cannot_remove_an_upload_carries_on(volume, caplog, error):
     assert "Could not remove the hosted upload" in caplog.text
 
 
+def test_a_sweep_stops_at_its_budget_and_the_next_comes_sooner(volume, monkeypatch):
+    """Oldest first, so a backlog goes in the order it was saved."""
+    monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
+    oldest = _make_report(volume.reports, _named(_RETENTION + 300, "c"))
+    older = volume.traces / _named(_RETENTION + 200, "a.json")
+    older.write_bytes(b"{}")
+    old = _make_report(volume.reports, _named(_RETENTION + 100, "b"))
+
+    assert volume.sweep() == 1
+    assert not oldest.exists() and older.exists() and old.exists()
+
+    # Not due at once, in this worker or another...
+    assert volume.sweep() == 0
+    monkeypatch.setattr(hosted_retention, "_last_sweep", -float("inf"))
+    assert volume.sweep() == 0
+    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
+    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+    # ...but once the retry has passed, not a whole interval.
+    volume.lock.write_text(repr(time.time() - SWEEP_INTERVAL_SECONDS))
+    monkeypatch.setattr(hosted_retention, "_last_sweep", -float("inf"))
+    assert volume.sweep() == 1
+    assert not older.exists() and old.exists()
+
+
+def test_a_sweep_that_finishes_within_its_budget_waits_the_whole_interval(volume):
+    _make_report(volume.reports, _named(_RETENTION + 60))
+
+    assert volume.sweep() == 1
+
+    since = time.time() - float(volume.lock.read_text())
+    assert 0 <= since < 5
+
+
+def test_the_sweeps_budget_is_seconds_not_a_whole_worker_timeout():
+    # Literals: gunicorn kills a worker silent for its timeout, 60 seconds by default,
+    # and a sweep holds a gevent worker for as long as it runs.
+    assert hosted_retention.SWEEP_BUDGET_SECONDS == 2
+    assert SWEEP_RETRY_SECONDS == 30
+    assert SWEEP_INTERVAL_SECONDS == 300
+
+
+def test_an_upload_folder_that_cannot_be_listed_leaves_the_others_swept(volume, caplog):
+    not_a_folder = volume.root / "performance-reports"
+    not_a_folder.write_bytes(b"x")
+    report = _make_report(volume.reports, _named(_RETENTION + 60))
+    folders = [UploadFolder(not_a_folder, True, shutil.rmtree), *volume.folders]
+
+    assert volume.sweep(folders) == 1
+    assert not report.exists()
+    assert "Could not list hosted uploads" in caplog.text
+
+
+@pytest.mark.parametrize("index_listed_first", [True, False])
+def test_a_swept_trace_and_its_index_go_in_either_order(
+    volume, monkeypatch, index_listed_first
+):
+    trace = volume.traces / _named(_RETENTION + 60, "trace.json")
+    trace.write_bytes(b"{}")
+    index = get_index_path(str(trace))
+    index.write_bytes(b"index")
+    # Same second, so the name orders them: the index sorts after its trace.
+    real_aged = hosted_retention._aged_uploads
+    monkeypatch.setattr(
+        hosted_retention,
+        "_aged_uploads",
+        lambda *args: sorted(real_aged(*args), reverse=index_listed_first),
+    )
+
+    removed = volume.sweep([UploadFolder(volume.traces, False, remove_npe_upload)])
+
+    assert removed in (1, 2)
+    assert list(volume.traces.iterdir()) == []
+
+
+def test_a_reports_derived_data_goes_before_its_folder(tmp_path, monkeypatch):
+    """A removal cut short after the folder would leave what nothing leads back to."""
+    report = _make_report(tmp_path, "report")
+    order = []
+    monkeypatch.setattr(
+        report_removal, "remove_report_entries", lambda *args: order.append("cache")
+    )
+    monkeypatch.setattr(
+        report_removal, "remove_cached_indexes", lambda paths: order.append("indexes")
+    )
+    monkeypatch.setattr(
+        report_removal.shutil, "rmtree", lambda path: order.append("folder")
+    )
+
+    report_removal.remove_performance_report(report, {"APP_DATA_DIRECTORY": tmp_path})
+
+    assert order == ["cache", "indexes", "folder"]
+
+
 def test_a_sweep_whose_lock_cannot_be_opened_removes_nothing_and_does_not_raise(
     volume, tmp_path
 ):
@@ -528,18 +626,90 @@ def test_a_list_over_the_cap_is_trimmed_and_its_dropped_uploads_removed(hosted_a
     assert _upload_directory(hosted_app, "profiler").parent.exists()
 
 
-def test_an_upload_is_kept_when_the_instances_cannot_be_read(hosted_app, monkeypatch):
+@pytest.mark.parametrize(
+    "error", [OperationalError("select", {}, Exception("locked")), OSError("gone")]
+)
+def test_an_upload_is_kept_when_the_instances_cannot_be_read(
+    hosted_app, monkeypatch, error
+):
     hosted_app.config["SESSION_MAX_UPLOADED_REPORTS"] = 1
     client = hosted_app.test_client()
     first = _upload_in_turn(client, hosted_app, "profiler")
+    real_query = db.session.query
     asked = []
-    monkeypatch.setattr(
-        views, "any_instance_reads", lambda *args: asked.append(args) or True
-    )
 
-    _upload_in_turn(client, hosted_app, "profiler")
+    def query(*entities):
+        # Only the question retention asks; the upload's own queries go through.
+        if entities == (InstanceTable.id,):
+            asked.append(entities)
+            raise error
+        return real_query(*entities)
+
+    monkeypatch.setattr(db.session, "query", query)
+
+    second = _upload_in_turn(client, hosted_app, "profiler")
 
     assert asked and first.exists()
+    listing = client.get("/api/profiler", query_string={"instanceId": "tab"})
+    assert [row["path"] for row in listing.get_json()] == [second.name]
+
+
+@pytest.mark.parametrize(
+    "stored, reads",
+    [
+        pytest.param("{upload}", True, id="the-upload-itself"),
+        pytest.param("{upload}/db.sqlite", True, id="a-file-in-it"),
+        pytest.param("{upload}/nested/db.sqlite", True, id="a-file-below-it"),
+        pytest.param("{resolved}/db.sqlite", True, id="by-its-resolved-path"),
+        pytest.param("{upload}2/db.sqlite", False, id="a-longer-name"),
+        pytest.param("{upload}_x", False, id="a-name-it-begins"),
+        pytest.param("{parent}/db.sqlite", False, id="its-folder"),
+        pytest.param("", False, id="nothing"),
+    ],
+)
+def test_an_instance_reads_an_upload_it_stores_a_path_in(
+    hosted_app, tmp_path, stored, reads
+):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "linked").symlink_to(real)
+    upload = tmp_path / "linked" / "1700000000_cafebabe_100%_report"
+    upload.mkdir()
+    path = stored.format(upload=upload, resolved=upload.resolve(), parent=upload.parent)
+    with hosted_app.app_context():
+        db.session.add(
+            InstanceTable(instance_id="tab", active_report={}, profiler_path=path)
+        )
+        db.session.commit()
+
+        assert any_instance_reads("profiler_path", upload) is reads
+        assert any_instance_reads("performance_path", upload) is False
+
+
+def test_a_session_entry_no_filesystem_could_hold_removes_nothing_and_is_answered(
+    hosted_app,
+):
+    """The trim runs before every hosted request, so a slip here fails every page."""
+    hosted_app.config["SESSION_MAX_UPLOADED_REPORTS"] = 1
+    client = hosted_app.test_client()
+    kept = _upload_in_turn(client, hosted_app, "profiler")
+    with client.session_transaction() as flask_session:
+        flask_session["profiler_paths"] = [
+            "1700000000_cafebabe_a\0b",
+            "/srv/1700000000_cafebabe_report",
+            7,
+            kept.name,
+        ]
+
+    response = client.get("/api/profiler", query_string={"instanceId": "tab"})
+
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    assert kept.exists()
+
+
+def test_a_path_with_a_nul_in_it_counts_as_read(hosted_app, tmp_path):
+    with hosted_app.app_context():
+        assert any_instance_reads("profiler_path", tmp_path / "a\0b") is True
 
 
 @pytest.mark.parametrize("kind", sorted(_UPLOADS))
@@ -556,7 +726,8 @@ def test_a_local_install_removes_nothing(local_app, kind):
     else:
         _make_report(directory, aged.name)
     with client.session_transaction() as flask_session:
-        flask_session[views._UPLOAD_KINDS[0].session_key] = [aged.name, "other"]
+        for uploads in _UPLOAD_KINDS:
+            flask_session[uploads.session_key] = [aged.name, "other"]
 
     _upload(client, kind)
     response = client.get("/api/profiler", query_string={"instanceId": "tab"})
@@ -572,7 +743,7 @@ def _set_the_sweeps_clock(monkeypatch, now: float) -> None:
     monkeypatch.setattr(
         hosted_retention,
         "time",
-        SimpleNamespace(time=lambda: now, monotonic=time.monotonic),
+        SimpleNamespace(time=lambda: now, monotonic=time.monotonic, sleep=time.sleep),
     )
     monkeypatch.setattr(hosted_retention, "_last_sweep", -float("inf"))
     monkeypatch.setattr(hosted_retention, "_read_last_sweep", lambda descriptor: None)

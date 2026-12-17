@@ -589,8 +589,11 @@ def any_instance_reads(path_column: str, upload: Path) -> bool:
         return (
             db.session.query(InstanceTable.id).filter(or_(*reads)).first() is not None
         )
-    except (SQLAlchemyError, OSError):
-        logger.warning("Could not tell whether an instance reads an upload")
+    except (SQLAlchemyError, OSError, ValueError):
+        # ValueError: a path no filesystem could hold, such as one with a NUL in it.
+        logger.warning(
+            "Could not tell whether an instance reads an upload", exc_info=True
+        )
         db.session.rollback()
         return True
 

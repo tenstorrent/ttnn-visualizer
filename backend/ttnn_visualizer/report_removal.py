@@ -43,12 +43,15 @@ def remove_performance_report(
     trace_indexes = cached_index_paths(
         resolved / NPEQueries.NPE_FOLDER, cached_index_directory(config)
     )
-    shutil.rmtree(report_directory)
+    # Before the folder: once it has gone, nothing leads back to them, so a removal
+    # cut short between the two would leave them for good.
     remove_report_entries(performance_report_cache_directory(config), resolved)
     remove_cached_indexes(trace_indexes)
+    shutil.rmtree(report_directory)
 
 
 def remove_npe_upload(trace: Path) -> None:
     """Remove an uploaded NPE trace and the index built beside it."""
-    trace.unlink()
+    # The index first, as a report's derived data goes before its folder.
     remove_cached_indexes([get_index_path(str(trace))])
+    trace.unlink()
