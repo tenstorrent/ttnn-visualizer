@@ -11,8 +11,11 @@ Flask-SocketIO expected to assign to ``ctx.session``, which raised
 ``AttributeError: can't set attribute 'session'`` on every connection.
 """
 
+from http import HTTPStatus
+
 import pytest
-from ttnn_visualizer.extensions import socketio
+from ttnn_visualizer.extensions import db, socketio
+from ttnn_visualizer.models import InstanceTable
 
 
 def test_socketio_connect_runs_handler(app):
@@ -24,6 +27,9 @@ def test_socketio_connect_runs_handler(app):
     same connect path that previously broke under Flask 3.1.
     """
     http = app.test_client()
+    # The shared app is hosted, where a socket joins only its own session's instance.
+    with http.session_transaction() as flask_session:
+        flask_session["instance_owner"] = "pytest-socketio-owner"
     sio = socketio.test_client(
         app,
         query_string="instanceId=pytest-socketio",
@@ -47,3 +53,81 @@ def test_socketio_connect_without_an_instance_id_is_refused(app, server_mode):
     finally:
         if sio.is_connected("/"):
             sio.disconnect()
+
+
+def _connects(app, http, instance_id) -> bool:
+    sio = socketio.test_client(
+        app, query_string=f"instanceId={instance_id}", flask_test_client=http
+    )
+    try:
+        return sio.is_connected("/")
+    finally:
+        if sio.is_connected("/"):
+            sio.disconnect()
+
+
+def _hosted_session(app):
+    """A client whose session has made a request, so it holds an owner token."""
+    http = app.test_client()
+    with http.session_transaction() as flask_session:
+        flask_session["instance_owner"] = f"owner-{id(http)}"
+    return http
+
+
+def test_hosted_socket_joins_the_sessions_own_instance(app):
+    app.config["SERVER_MODE"] = True
+    http = _hosted_session(app)
+    assert (
+        http.get("/api/instance", query_string={"instanceId": "mine"}).status_code
+        == HTTPStatus.OK
+    )
+
+    assert _connects(app, http, "mine") is True
+
+
+def test_hosted_socket_refuses_another_sessions_instance(app):
+    """An instance ID travels in every query string, so holding one proves nothing."""
+    app.config["SERVER_MODE"] = True
+    victim = _hosted_session(app)
+    victim.get("/api/instance", query_string={"instanceId": "theirs"})
+
+    assert _connects(app, _hosted_session(app), "theirs") is False
+    assert _connects(app, victim, "theirs") is True
+
+
+def test_hosted_socket_joined_first_claims_the_instance_for_its_session(app):
+    """A room joined before its instance exists must not be left open to its owner's events."""
+    app.config["SERVER_MODE"] = True
+    early = _hosted_session(app)
+
+    assert _connects(app, early, "fresh") is True
+
+    later = _hosted_session(app).get(
+        "/api/instance", query_string={"instanceId": "fresh"}
+    )
+    assert later.status_code == HTTPStatus.FORBIDDEN
+    assert (
+        early.get("/api/instance", query_string={"instanceId": "fresh"}).status_code
+        == HTTPStatus.OK
+    )
+
+
+def test_hosted_socket_without_an_owner_token_is_refused_and_stores_nothing(app):
+    """A handshake cannot set a cookie, so an owner minted there would strand the instance."""
+    app.config["SERVER_MODE"] = True
+
+    assert _connects(app, app.test_client(), "unclaimed") is False
+
+    with app.app_context():
+        assert (
+            db.session.query(InstanceTable).filter_by(instance_id="unclaimed").first()
+            is None
+        )
+
+
+def test_local_socket_joins_any_instance(app):
+    """Locally there is one user, so every instance is theirs."""
+    app.config["SERVER_MODE"] = False
+    app.test_client().get("/api/instance", query_string={"instanceId": "shared"})
+
+    assert _connects(app, app.test_client(), "shared") is True

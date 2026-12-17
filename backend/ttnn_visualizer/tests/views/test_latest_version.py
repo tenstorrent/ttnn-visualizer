@@ -12,6 +12,21 @@ from http import HTTPStatus
 from unittest.mock import MagicMock, patch
 
 import pytest
+from ttnn_visualizer import views
+
+
+@pytest.fixture(autouse=True)
+def no_cached_answer(monkeypatch):
+    """Each test starts with nothing fetched: the answer is cached per process."""
+    monkeypatch.setattr(views, "_latest_version_answer", None)
+
+
+def _pypi_answering(mock_urlopen, body: bytes) -> None:
+    mock_response = MagicMock()
+    mock_response.read.return_value = body
+    mock_response.__enter__.return_value = mock_response
+    mock_response.__exit__.return_value = None
+    mock_urlopen.return_value = mock_response
 
 
 @pytest.fixture
@@ -205,3 +220,69 @@ class TestLatestVersionEdgeCases:
         # Verify timeout parameter
         call_kwargs = mock_urlopen.call_args[1]
         assert call_kwargs.get("timeout") == 2
+
+
+class TestLatestVersionCache:
+    """An anonymous caller must not be able to drive outbound requests to PyPI."""
+
+    def test_repeated_requests_share_one_fetch(self, client):
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            _pypi_answering(mock_urlopen, b"<title>1.2.3</title>")
+
+            answers = [client.get("/api/latest-version") for _ in range(5)]
+
+        assert [answer.get_json() for answer in answers] == ["1.2.3"] * 5
+        assert mock_urlopen.call_count == 1
+
+    def test_a_failed_fetch_is_not_retried_by_the_next_request(self, client):
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            mock_urlopen.side_effect = OSError("Network error")
+
+            answers = [client.get("/api/latest-version") for _ in range(5)]
+
+        assert {answer.status_code for answer in answers} == {
+            HTTPStatus.INTERNAL_SERVER_ERROR
+        }
+        assert mock_urlopen.call_count == 1
+
+    @pytest.mark.parametrize(
+        "first_fetch, lifetime",
+        [
+            (b"<title>1.2.3</title>", views.LATEST_VERSION_CACHE_SECONDS),
+            (OSError("Network error"), views.LATEST_VERSION_FAILURE_CACHE_SECONDS),
+        ],
+        ids=["answer", "failure"],
+    )
+    def test_the_cached_answer_expires(
+        self, client, monkeypatch, first_fetch, lifetime
+    ):
+        now = [1000.0]
+        monkeypatch.setattr(views.time, "monotonic", lambda: now[0])
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            if isinstance(first_fetch, Exception):
+                mock_urlopen.side_effect = first_fetch
+            else:
+                _pypi_answering(mock_urlopen, first_fetch)
+            client.get("/api/latest-version")
+
+            now[0] += lifetime - 1
+            client.get("/api/latest-version")
+            assert mock_urlopen.call_count == 1
+
+            mock_urlopen.side_effect = None
+            _pypi_answering(mock_urlopen, b"<title>2.0.0</title>")
+            now[0] += 2
+            response = client.get("/api/latest-version")
+
+        assert mock_urlopen.call_count == 2
+        assert response.get_json() == "2.0.0"
+
+    def test_the_feed_read_is_bounded(self, client):
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            _pypi_answering(mock_urlopen, b"<title>1.2.3</title>")
+
+            client.get("/api/latest-version")
+
+        read = mock_urlopen.return_value.read
+        read.assert_called_once_with(views._MAX_RELEASES_FEED_BYTES)

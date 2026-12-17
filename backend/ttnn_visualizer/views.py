@@ -11,6 +11,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib
 import urllib.request
@@ -1210,6 +1211,11 @@ def operation_detail(operation_id, instance: Instance):
 @with_instance
 @timer
 def operation_history(instance: Instance):
+    # `Path("None").parent` is the working directory, so without a report loaded this
+    # would serve whatever `operation_history.json` the process was started beside.
+    if not instance.profiler_path:
+        return jsonify([])
+
     operation_history_filename = "operation_history.json"
     operation_history_file = (
         Path(str(instance.profiler_path)).parent / operation_history_filename
@@ -1335,6 +1341,10 @@ def get_config(instance: Instance):
     logical rank 0 (``config_1_of_<world>.json``). Pass ``?rank=<logical_rank>``
     to read another host's file (debugging).
     """
+    # As `operation_history`: no report must not mean the working directory's config.
+    if not instance.profiler_path:
+        return {}
+
     report_dir = Path(str(instance.profiler_path)).parent
     logical_rank = _rank_query_param()
 
@@ -4076,29 +4086,82 @@ def notify_report_update():
         return response_internal_server_error("Internal server error")
 
 
+# One PyPI answer serves every caller for this long. The route is anonymous and hosted,
+# so fetching per request would let any visitor drive outbound requests from the server.
+LATEST_VERSION_CACHE_SECONDS = 15 * 60
+# Shorter, so a blip is retried soon, but long enough that failing fetches (each waits
+# out the timeout) cannot be driven back to back either.
+LATEST_VERSION_FAILURE_CACHE_SECONDS = 60
+# The feed is a few kilobytes; anything approaching this is not the feed.
+_MAX_RELEASES_FEED_BYTES = 1024 * 1024
+_RELEASES_FEED_URL = "https://pypi.org/rss/project/ttnn-visualizer/releases.xml"
+
+
+@dataclasses.dataclass(frozen=True)
+class _LatestVersionAnswer:
+    expires_at: float
+    fetched: bool
+    version: Optional[str]
+
+
+# Per worker: with several workers each fetches once per window, which is still a
+# fixed ceiling on outbound requests whatever the request rate.
+_latest_version_answer: Optional[_LatestVersionAnswer] = None
+# Held across the fetch so requests arriving together wait for one answer rather than
+# each starting their own.
+_latest_version_lock = threading.Lock()
+
+
+def _fetch_latest_version() -> Optional[str]:
+    releases_request = urllib.request.Request(
+        _RELEASES_FEED_URL,
+        headers={"Content-Type": "application/xml"},
+        method="GET",
+    )
+
+    with urllib.request.urlopen(releases_request, timeout=2) as url_response:
+        response = url_response.read(_MAX_RELEASES_FEED_BYTES).decode("utf-8")
+
+    match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
+    return match.group(1) if match else None
+
+
+def _latest_version() -> _LatestVersionAnswer:
+    global _latest_version_answer
+
+    with _latest_version_lock:
+        answer = _latest_version_answer
+        if answer is not None and time.monotonic() < answer.expires_at:
+            return answer
+
+        try:
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_CACHE_SECONDS,
+                fetched=True,
+                version=_fetch_latest_version(),
+            )
+        except Exception:
+            logger.exception("Error fetching releases XML")
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_FAILURE_CACHE_SECONDS,
+                fetched=False,
+                version=None,
+            )
+
+        _latest_version_answer = answer
+        return answer
+
+
 @api.route("/latest-version", methods=["GET"])
 def get_latest_version():
-    try:
-        headers = {"Content-Type": "application/xml"}
-        releases_request = urllib.request.Request(
-            "https://pypi.org/rss/project/ttnn-visualizer/releases.xml",
-            headers=headers,
-            method="GET",
-        )
-
-        with urllib.request.urlopen(releases_request, timeout=2) as url_response:
-            response = url_response.read().decode("utf-8")
-
-        match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
-        latest_version = match.group(1) if match else None
-
-        return Response(
-            orjson.dumps(latest_version),
-            mimetype="application/json",
-        )
-    except Exception as e:
-        logger.error(f"Error fetching releases XML: {str(e)}")
+    answer = _latest_version()
+    if not answer.fetched:
         return response_internal_server_error("Failed to fetch releases")
+
+    return Response(
+        orjson.dumps(answer.version),
+        mimetype="application/json",
+    )
 
 
 @api.route("/event-log/events", methods=["POST"])

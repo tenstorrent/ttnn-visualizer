@@ -119,6 +119,19 @@ def _owned_hosted_instance(
     return instance, None
 
 
+def session_owns_hosted_instance(instance_id: str) -> bool:
+    """Whether this hosted session may join the socket room *instance_id* names.
+
+    The same decision a request gets, so a tab's room is its own session's. A
+    handshake cannot set a cookie, so an owner token minted here would be lost and the
+    instance left with an owner no request can match: a session that has none yet
+    owns nothing. The page mints one before its socket connects (`app.catch_all`).
+    """
+    if not session.get("instance_owner"):
+        return False
+    return _hosted_instance_for_session(instance_id) is not None
+
+
 def hosted_instance_owner_required(func):
     """Refuse a hosted request naming no instance, or one this session may not use.
 
