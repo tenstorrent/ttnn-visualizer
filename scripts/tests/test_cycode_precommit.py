@@ -59,6 +59,7 @@ cat "$FAKE_CURL_BODY" > "$out"
 FAKE_WRAPPER = """#!/bin/sh
 printf 'args=%s\\n' "$*"
 printf 'image=%s\\n' "$CYCODE_DOCKER_IMAGE"
+printf 'self=%s\\n' "$0"
 """
 
 
@@ -74,6 +75,8 @@ class Harness:
         self.bin.mkdir()
         self.cache = tmp_path / "cache"
         self.curl_log = tmp_path / "curl.log"
+        self.tmp = tmp_path / "tmp"
+        self.tmp.mkdir()
         # Run a copy laid out like the repo, so the launcher's .env lookup lands
         # in tmp_path and never reads the developer's real .env.
         self.env_file = tmp_path / ".env"
@@ -83,8 +86,12 @@ class Harness:
         _write_executable(self.bin / "curl", FAKE_CURL)
 
     @property
+    def cache_root(self) -> Path:
+        return self.cache / "tt-cycode-precommit"
+
+    @property
     def version_dir(self) -> Path:
-        return self.cache / "tt-cycode-precommit" / VERSION
+        return self.cache_root / VERSION
 
     def install_cycode(self) -> None:
         _write_executable(self.bin / "cycode", "#!/bin/sh\nexit 0\n")
@@ -110,6 +117,7 @@ class Harness:
         base_env = {
             "HOME": str(self.root),
             "XDG_CACHE_HOME": str(self.cache),
+            "TMPDIR": str(self.tmp),
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "FAKE_CURL_LOG": str(self.curl_log),
             "FAKE_CURL_MODE": "fail",
@@ -130,9 +138,14 @@ class Harness:
         return self.curl_log.read_text().splitlines()
 
     def leftover_temp_files(self) -> list[Path]:
-        if not self.version_dir.exists():
-            return []
-        return list(self.version_dir.glob("cycode-precommit.??????"))
+        return list(self.tmp.iterdir())
+
+    def seed_cache(self, body: str, version: str = VERSION, mode: int = 0o755) -> Path:
+        wrapper = self.cache_root / version / "cycode-precommit.sh"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text(body)
+        wrapper.chmod(mode)
+        return wrapper
 
 
 @pytest.fixture
@@ -149,13 +162,12 @@ def test_hook_mode_without_opt_in_does_nothing(harness):
     assert not (harness.cache / "tt-cycode-precommit").exists()
 
 
-@pytest.mark.parametrize(
-    "opt_in",
-    ["installed_cli", "docker_env"],
-)
-def test_opting_in_fetches_the_pinned_tag(harness, opt_in):
+@pytest.mark.parametrize("runner", ["cli", "docker"])
+def test_set_up_hook_fetches_the_pinned_tag(harness, runner):
+    # The harness's default repository URL is the opt-in; the runner only gets
+    # the hook past the missing-CLI warning.
     env = {}
-    if opt_in == "installed_cli":
+    if runner == "cli":
         harness.install_cycode()
     else:
         env["CYCODE_USE_DOCKER"] = "1"
@@ -225,7 +237,7 @@ def test_set_up_without_the_cli_warns_that_nothing_was_scanned(harness, set_up_b
     # let staff believe the commit was scanned.
     env = {}
     if set_up_by == "earlier_cache":
-        (harness.cache / "tt-cycode-precommit" / "v0.0.1").mkdir(parents=True)
+        harness.seed_cache(FAKE_WRAPPER, version="v0.0.1")
         env["CYCODE_PRECOMMIT_URL"] = ""
 
     result = harness.run(**env)
@@ -248,7 +260,8 @@ def test_missing_repository_url_fails_before_downloading(harness, args, env):
 
     assert result.returncode == 1
     assert "set CYCODE_PRECOMMIT_URL" in result.stderr
-    assert "CYCODE_SKIP_PRECOMMIT=1" in result.stderr
+    # The bypass only works for the hook, so only the hook's errors offer it.
+    assert ("CYCODE_SKIP_PRECOMMIT=1" in result.stderr) == (not args)
     assert harness.curl_calls() == []
 
 
@@ -282,7 +295,7 @@ def test_checksum_mismatch_never_runs_the_download(harness):
     assert result.returncode == 1
     assert "checksum mismatch" in result.stderr
     assert not marker.exists()
-    assert not (harness.version_dir / "cycode-precommit.sh").exists()
+    assert not harness.cache_root.exists()
     assert harness.leftover_temp_files() == []
 
 
@@ -293,6 +306,19 @@ def test_failed_download_cleans_up_its_temp_file(harness):
 
     assert result.returncode == 1
     assert harness.leftover_temp_files() == []
+    # Nothing verified, so nothing that would count as set up next time.
+    assert not harness.cache_root.exists()
+
+
+def test_empty_cache_directory_is_not_an_opt_in(harness):
+    # What a failed first download used to leave behind.
+    harness.install_cycode()
+    harness.version_dir.mkdir(parents=True)
+
+    result = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert result.returncode == 0
+    assert "CYCODE_PRECOMMIT_URL is not set" in result.stderr
 
 
 def test_verified_download_runs_with_staged_default_and_pinned_image(harness):
@@ -306,7 +332,8 @@ def test_verified_download_runs_with_staged_default_and_pinned_image(harness):
     assert "image=cycodehq/cycode_cli:" in result.stdout
     assert "@sha256:" in result.stdout
     assert "CYCODE_DOCKER_IMAGE" not in result.stderr
-    assert os.access(harness.version_dir / "cycode-precommit.sh", os.X_OK)
+    assert (harness.version_dir / "cycode-precommit.sh").read_text() == FAKE_WRAPPER
+    assert harness.leftover_temp_files() == []
 
 
 def test_failing_scan_blocks_the_commit(harness):
@@ -319,9 +346,9 @@ def test_failing_scan_blocks_the_commit(harness):
 
 
 def test_cached_wrapper_is_reused_and_arguments_forwarded(harness):
-    body = harness.pin_to(FAKE_WRAPPER)
-    harness.version_dir.mkdir(parents=True)
-    _write_executable(harness.version_dir / "cycode-precommit.sh", body.read_text())
+    harness.pin_to(FAKE_WRAPPER)
+    # No execute bit needed: the launcher runs its own private copy.
+    cached = harness.seed_cache(FAKE_WRAPPER, mode=0o644)
 
     # A valid cache needs no repository URL.
     result = harness.run(
@@ -335,15 +362,17 @@ def test_cached_wrapper_is_reused_and_arguments_forwarded(harness):
     # The image gets the repo and ~/.cycode mounted, so replacing the pin is announced.
     assert "overrides the pinned image with custom/image:tag" in result.stderr
     assert "not pinned by digest" in result.stderr
+    # Checked and run from a private copy, so swapping the cached file after
+    # the check can't change what runs.
+    assert f"self={harness.tmp}/" in result.stdout
+    assert f"self={cached}" not in result.stdout
+    assert harness.leftover_temp_files() == []
 
 
 def test_tampered_cache_is_replaced_before_running(harness):
     harness.install_cycode()
     body = harness.pin_to(FAKE_WRAPPER)
-    harness.version_dir.mkdir(parents=True)
-    _write_executable(
-        harness.version_dir / "cycode-precommit.sh", "#!/bin/sh\nexit 3\n"
-    )
+    harness.seed_cache("#!/bin/sh\nexit 3\n")
 
     result = harness.run(FAKE_CURL_MODE="ok", FAKE_CURL_BODY=str(body))
 
@@ -362,5 +391,5 @@ def test_husky_hook_calls_the_executable_launcher():
 
     # Bare and last: arguments would skip the opt-in gate, and `|| true` would
     # stop a failed scan from blocking the commit.
-    assert commands == ["pnpm exec lint-staged", "scripts/cycode-precommit.sh"]
+    assert commands == ["lint-staged", "scripts/cycode-precommit.sh"]
     assert os.access(LAUNCHER, os.X_OK)

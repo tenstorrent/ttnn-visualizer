@@ -7,10 +7,12 @@
 # files are staged) from the Husky pre-commit hook.
 #
 # Opt-in: the hook scan only runs once you have set it up, meaning
-# CYCODE_PRECOMMIT_URL is set, the wrapper has been cached before, or
+# CYCODE_PRECOMMIT_URL is set, a verified wrapper has been cached before, or
 # CYCODE_USE_DOCKER=1 is set. Everyone else's commits go through untouched. If
 # you are set up but the `cycode` CLI can't be found, the commit goes through
 # with a warning that it was not scanned.
+# To stop the scan again: unset CYCODE_PRECOMMIT_URL and CYCODE_USE_DOCKER, and
+# delete ~/.cache/tt-cycode-precommit.
 #
 # Setup (Tenstorrent staff, on VPN for the first download):
 #   export CYCODE_PRECOMMIT_URL=<cycode-precommit repository URL from the guide>
@@ -62,14 +64,32 @@ url_from_env_file() {
     printf '%s' "${value}"
 }
 
-if [ -z "${CYCODE_PRECOMMIT_URL:-}" ]; then
+CYCODE_PRECOMMIT_URL="${CYCODE_PRECOMMIT_URL:-}"
+if [ -z "${CYCODE_PRECOMMIT_URL}" ]; then
     REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     CYCODE_PRECOMMIT_URL="$(url_from_env_file "${REPO_ROOT}/.env")"
 fi
 
 # Hook mode (no arguments) is opt-in and honours the bypass before any download,
 # so the bypass still works off VPN. Explicit modes such as --auth-only always run.
+HOOK_MODE=0
 if [ $# -eq 0 ]; then
+    HOOK_MODE=1
+fi
+
+# An empty version directory doesn't count: only a wrapper that was downloaded
+# and verified shows that someone finished setting up.
+has_cached_wrapper() {
+    local candidate
+    for candidate in "${CACHE_ROOT}"/*/cycode-precommit.sh; do
+        if [ -f "${candidate}" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ "${HOOK_MODE}" = "1" ]; then
     if [ "${CYCODE_SKIP_PRECOMMIT:-0}" = "1" ]; then
         printf '[cycode] WARNING: CYCODE_SKIP_PRECOMMIT=1 is set; skipping the Cycode scan.\n' >&2
         printf '[cycode] Never bypass to commit a real secret; rotate any credential that leaks.\n' >&2
@@ -79,7 +99,7 @@ if [ $# -eq 0 ]; then
     # Having the CLI on PATH isn't the opt-in: people install it for other
     # repos, and hooks run from an IDE often can't see Homebrew's bin directory.
     SET_UP=0
-    if [ -n "${CYCODE_PRECOMMIT_URL:-}" ] || [ -d "${CACHE_ROOT}" ] || [ "${CYCODE_USE_DOCKER:-0}" = "1" ]; then
+    if [ -n "${CYCODE_PRECOMMIT_URL}" ] || [ "${CYCODE_USE_DOCKER:-0}" = "1" ] || has_cached_wrapper; then
         SET_UP=1
     fi
     HAS_CLI=0
@@ -102,7 +122,10 @@ fi
 
 die() {
     printf '[cycode] ERROR: %s\n' "$1" >&2
-    printf '[cycode] Bypass this commit only with: CYCODE_SKIP_PRECOMMIT=1 git commit ...\n' >&2
+    # The bypass only exists in hook mode, so don't offer it to `pnpm cycode:*`.
+    if [ "${HOOK_MODE}" = "1" ]; then
+        printf '[cycode] Bypass this commit only with: CYCODE_SKIP_PRECOMMIT=1 git commit ...\n' >&2
+    fi
     exit 1
 }
 
@@ -114,24 +137,36 @@ sha256_of() {
     fi
 }
 
-if [ ! -x "${SCRIPT_PATH}" ] || [ "$(sha256_of "${SCRIPT_PATH}")" != "${SHA256}" ]; then
-    if [ -z "${CYCODE_PRECOMMIT_URL:-}" ]; then
+# The wrapper is checked and run from a private directory, never from the cache
+# path: a file checked in place could be swapped before it runs if the cache
+# directory is somewhere other users can write (XDG_CACHE_HOME can point there).
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tt-cycode-precommit.XXXXXX")"
+trap 'rm -rf "${RUN_DIR}"' EXIT
+RUN_COPY="${RUN_DIR}/cycode-precommit.sh"
+
+if [ -f "${SCRIPT_PATH}" ]; then
+    cp "${SCRIPT_PATH}" "${RUN_COPY}"
+fi
+
+if [ ! -f "${RUN_COPY}" ] || [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; then
+    if [ -z "${CYCODE_PRECOMMIT_URL}" ]; then
         die "set CYCODE_PRECOMMIT_URL, in your shell or the repo's .env, to the cycode-precommit repository URL (see the setup notes in scripts/cycode-precommit.sh)."
     fi
-    mkdir -p "${CACHE_DIR}"
-    TMP_FILE="$(mktemp "${CACHE_DIR}/cycode-precommit.XXXXXX")"
-    trap 'rm -f "${TMP_FILE}"' EXIT
     if ! curl -fsSL --connect-timeout 5 --max-time 30 \
-        "${CYCODE_PRECOMMIT_URL%/}/-/raw/${VERSION}/bin/cycode-precommit.sh" -o "${TMP_FILE}"; then
+        "${CYCODE_PRECOMMIT_URL%/}/-/raw/${VERSION}/bin/cycode-precommit.sh" -o "${RUN_COPY}"; then
         die "could not download cycode-precommit ${VERSION} (VPN needed once)."
     fi
-    if [ "$(sha256_of "${TMP_FILE}")" != "${SHA256}" ]; then
+    if [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; then
         die "cycode-precommit ${VERSION} checksum mismatch; refusing to run it."
     fi
-    chmod +x "${TMP_FILE}"
-    mv "${TMP_FILE}" "${SCRIPT_PATH}"
-    trap - EXIT
+    # Cache only what has been verified, so a failed download leaves nothing
+    # behind that looks like a finished setup. Losing the cache isn't fatal.
+    if ! { mkdir -p "${CACHE_DIR}" && chmod 700 "${CACHE_DIR}" &&
+        cp "${RUN_COPY}" "${SCRIPT_PATH}.new" && mv "${SCRIPT_PATH}.new" "${SCRIPT_PATH}"; } 2>/dev/null; then
+        printf '[cycode] WARNING: could not cache the wrapper in %s; it will be downloaded again next time.\n' "${CACHE_DIR}" >&2
+    fi
 fi
+chmod 700 "${RUN_COPY}"
 
 export CYCODE_DOCKER_IMAGE="${CYCODE_DOCKER_IMAGE:-${DOCKER_IMAGE}}"
 if [ "${CYCODE_DOCKER_IMAGE}" != "${DOCKER_IMAGE}" ]; then
@@ -141,4 +176,8 @@ if [ "${CYCODE_DOCKER_IMAGE}" != "${DOCKER_IMAGE}" ]; then
         *) printf '[cycode] WARNING: that image is not pinned by digest.\n' >&2 ;;
     esac
 fi
-exec "${SCRIPT_PATH}" "${@:---staged}"
+
+# Not exec: the private copy has to be removed once the wrapper finishes.
+STATUS=0
+"${RUN_COPY}" "${@:---staged}" || STATUS=$?
+exit "${STATUS}"
