@@ -67,6 +67,31 @@ with a larger timeout value than the default. For example:
 python -m tracy -r -v -m pytest --timeout 900 /path/to/demo.py
 ```
 
+(local-mode-host-refused)=
+## "Local mode answers only to this machine's own names"
+
+Without `--server`, the visualizer answers a request only when its address names the
+machine itself: `localhost`, an IP address such as `127.0.0.1` or `[::1]`, or the address
+passed to `--host`. Under any other hostname every request gets a 403 with this message,
+the page itself included. This stops a web page that points its own domain name at your
+machine from reading your reports and SSH configuration.
+
+You will see it when you open a local install through:
+
+- an alias in `/etc/hosts`, an mDNS name such as `mybox.local`, or a `*.localhost` name;
+- a tunnel or forwarder that gives it a public hostname, such as ngrok or cloudflared.
+
+Either open it as `http://localhost:8000` (or by IP address) instead, or add the origin
+your browser uses to `ALLOWED_ORIGINS` and restart, for example:
+
+```shell
+ALLOWED_ORIGINS=http://localhost:8000,http://mybox.local:8000 ttnn-visualizer
+```
+
+Only the hostname of each entry is compared, so the port need not match. See
+`ALLOWED_ORIGINS` in [running from source](running-from-source.md) for what listing an origin
+allows. To serve other machines, use `--server` instead.
+
 (report-left-mid-write)=
 ## A report was left part-way through a write
 

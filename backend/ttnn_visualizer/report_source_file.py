@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
 
+from ttnn_visualizer.operation_summaries import frame_files
 from ttnn_visualizer.stack_trace_source import _validate_stack_trace_raw_path
 
 if TYPE_CHECKING:
@@ -142,6 +143,33 @@ def read_report_source_file(
     if validated_path is None:
         return None
     return source_file.contents, validated_path
+
+
+def report_references_source_path(
+    db: "DatabaseQueries", file_path: Optional[str]
+) -> bool:
+    """
+    Whether the report itself names ``file_path``: as a stored ``source_files.path``
+    or as the file of a frame in one of its stack traces.
+
+    ``GET /api/remote/stack-trace/read`` and ``/test`` take ``?filePath=`` from the
+    caller and, past the report's own copies, look it up on this machine or over the
+    instance's SSH connection. The app only ever asks for a frame's file, so a path the
+    report names nowhere is not the app asking, and is not looked up at all.
+
+    Frames are read as the app reads them (``frame_files``), and both sides pass the
+    same validation, so a path the app can send is one this accepts.
+    """
+    validated_file_path = _validated_report_source_path(file_path)
+    if validated_file_path is None:
+        return False
+    if validated_file_path in db.query_source_file_paths():
+        return True
+    return any(
+        _validated_report_source_path(frame_file) == validated_file_path
+        for trace in db.iter_stack_traces_containing(validated_file_path)
+        for frame_file in frame_files(trace)
+    )
 
 
 def _source_file_aliases(db: "DatabaseQueries") -> Dict[int, List[str]]:

@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Set
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy.pool import NullPool
@@ -166,6 +167,45 @@ def build_socketio_origin_check(
         return origin in _request_own_origins(environ, bind_host)
 
     return is_allowed_origin
+
+
+def _origin_hostname(origin: str) -> str:
+    """Hostname of an ``ALLOWED_ORIGINS`` entry, or ``""`` where it names none."""
+    try:
+        return urlsplit(origin).hostname or ""
+    except ValueError:
+        # A bracketed authority that is not an IPv6 address raises.
+        return ""
+
+
+def host_names_this_app(
+    host: Optional[str], allowed_origins: List[str], bind_host: str = ""
+) -> bool:
+    """Whether a request's ``Host`` header is one a local install answers to.
+
+    DNS rebinding makes a page on ``attacker.example`` same-origin with a local install,
+    so no origin check ever sees its reads; the ``Host`` it sends still says
+    ``attacker.example``, which is the one thing left to refuse it by. Served are the
+    hosts :func:`_names_this_machine` accepts and the hostname of each
+    ``ALLOWED_ORIGINS`` entry, which the operator has already vouched for. The port is
+    not compared: the name is what a rebinding page cannot choose.
+
+    ``X-Forwarded-Host`` is deliberately not read. A same-origin page sets any header it
+    likes on its own requests, so only the ``Host`` the browser itself writes counts.
+
+    A missing or empty ``Host`` is served: every browser sends one, so only a
+    non-browser client, which rebinding cannot drive, arrives without it.
+    """
+    if not host:
+        return True
+
+    if _names_this_machine(host, bind_host):
+        return True
+
+    hostname = _hostname_of(host)
+    return bool(hostname) and any(
+        hostname == _origin_hostname(origin) for origin in allowed_origins
+    )
 
 
 class _AllowedOrigins:

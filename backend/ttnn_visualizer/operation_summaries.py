@@ -16,7 +16,7 @@ functions' answers, and `tests/operationSummariesParity.spec.ts` holds the app's
 """
 
 import re
-from typing import Dict, Hashable, List, Optional
+from typing import Dict, Hashable, Iterator, List, Optional
 
 from ttnn_visualizer.agent.captured_graph import (
     GraphNotAListError,
@@ -202,11 +202,29 @@ def call_site(trace: object) -> Optional[Dict[str, object]]:
         start = line_break.end()
 
 
+def frame_files(trace: object) -> Iterator[str]:
+    """The file of every frame in *trace*, as `parseStackTraceFrames` finds them: the
+    paths the app can ask a frame's source by. Text that is not a string has none."""
+    if not isinstance(trace, str):
+        return
+    start = 0
+    while True:
+        line_break = _LINE_BREAK.search(trace, start)
+        end = line_break.start() if line_break else len(trace)
+        match = _TRACE_FRAME.fullmatch(trace, start, end)
+        if match is not None:
+            yield match.group(1)
+        if line_break is None:
+            return
+        start = line_break.end()
+
+
 __all__ = [
     "EMPTY_GRAPH_SUMMARY",
     "MAX_GRAPH_LENGTH",
     "GraphSummary",
     "call_site",
+    "frame_files",
     "graph_device_operation_count",
     "graph_nodes",
     "linkable_device_operations",

@@ -192,6 +192,7 @@ from ttnn_visualizer.report_fingerprint import (
 from ttnn_visualizer.report_source_file import (
     list_report_source_files,
     read_report_source_file,
+    report_references_source_path,
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
@@ -481,6 +482,24 @@ def _read_remote_stack_source(
     return read_stack_source_remote(SSHClient(remote_connection), file_path)
 
 
+STACK_SOURCE_NOT_IN_REPORT = "The loaded report does not reference this file path."
+
+
+def _may_look_up_stack_source(db: DatabaseQueries, file_path: Optional[str]) -> bool:
+    """Whether ``?filePath=`` may be looked up outside the report, on this machine or
+    over the instance's SSH connection.
+
+    Only a path the report itself names. The remote read runs ``cat`` on whatever
+    absolute path it is given, as the user who owns the SSH keys, so a caller that
+    reached this route could otherwise read any file on the remote host; the local read
+    is held to the tt-metal checkouts, and to the same rule. Never under ``SERVER_MODE``,
+    where neither lookup runs and the traces need not be searched.
+    """
+    if not file_path or current_app.config.get("SERVER_MODE"):
+        return False
+    return report_references_source_path(db, file_path)
+
+
 def _remote_stack_source_path_availability(
     instance: Instance,
     file_path: Optional[str],
@@ -494,10 +513,13 @@ def _remote_stack_source_path_availability(
             return _stack_source_availability_response(
                 True, source=StackSourceOrigin.DATABASE
             )
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
-    if not file_path:
+    # A path the report names nowhere is not probed, or the answer would say which
+    # files exist on this machine or the remote host.
+    if not file_path or not may_look_up:
         return _stack_source_availability_response(False)
 
     # `remapped` is None when the file is unavailable, False on a literal-path hit,
@@ -537,6 +559,7 @@ def _remote_stack_source_read(
         if report_result is not None:
             content, resolved_path = report_result
             return stack_source_response(content, resolved_path)
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
@@ -552,6 +575,9 @@ def _remote_stack_source_read(
         return response_forbidden(
             "Stack source reads are not available in server mode.",
         )
+
+    if not may_look_up:
+        return response_forbidden(STACK_SOURCE_NOT_IN_REPORT)
 
     if remote_connection:
         try:

@@ -57,6 +57,7 @@ from ttnn_visualizer.settings import (
     _parse_max_content_length,
     build_socketio_origin_check,
     get_min_hosted_free_bytes,
+    host_names_this_app,
 )
 from ttnn_visualizer.tests.fixture_settings import (
     PINNED_ENV_SETTINGS,
@@ -2104,6 +2105,42 @@ def test_socketio_is_wired_with_the_origin_check(app):
     assert callable(origin_check)
     assert origin_check("http://localhost:8000", _wsgi_environ("localhost:8000"))
     assert not origin_check("http://evil.example", _wsgi_environ("localhost:8000"))
+
+
+# The Host a request arrives under, which is all that tells a rebound page's reads from
+# the app's own. The wiring is pinned in `test_local_mode_hosts.py`.
+@pytest.mark.parametrize(
+    "host",
+    [
+        None,
+        "",
+        "localhost",
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "[::1]:8000",
+        "10.0.0.5:8000",
+        "viz.lan",
+        "viz.lan:9999",
+        "bound.lan:8000",
+    ],
+)
+def test_a_host_naming_this_app_is_recognised(host):
+    assert host_names_this_app(host, ["https://viz.lan:8443"], bind_host="bound.lan")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "attacker.example:8000",
+        "localhost.attacker.example",
+        "viz.lan.attacker.example",
+        "notviz.lan",
+        ":8000",
+        "[",
+    ],
+)
+def test_a_host_naming_anything_else_is_not(host):
+    assert not host_names_this_app(host, ["https://viz.lan:8443", "*", "viz.lan."])
 
 
 # The HTTP half of the same boundary: flask_cors withholds the header rather than

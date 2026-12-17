@@ -19,6 +19,7 @@ from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2_1
+from ttnn_visualizer.views import STACK_SOURCE_NOT_IN_REPORT
 
 HOST = "worker-01.internal"
 STORED_CONNECTION = {
@@ -41,6 +42,24 @@ def _store_remote_connection(app, instance_id):
         instance = InstanceTable.query.filter_by(instance_id=instance_id).first()
         instance.remote_connection = STORED_CONNECTION
         db.session.commit()
+
+
+def _trace_naming(*file_paths):
+    """A stack trace with one frame per path, innermost first, as the capture writes."""
+    return "\n".join(
+        f'  File "{file_path}", line {line}, in forward\n    x = ttnn.add(a, b)'
+        for line, file_path in enumerate(file_paths, start=1)
+    )
+
+
+def _make_report_naming(make_report, *file_paths):
+    """A report whose one stack trace names *file_paths*, and bundles none of them.
+
+    Past the report's own copies, a path is looked up on this machine or over SSH only
+    when the report names it, so a test of either lookup needs a report that does.
+    """
+    trace = _trace_naming(*file_paths).replace("'", "''")
+    return make_report(inserts_sql=f"INSERT INTO stack_traces VALUES (1, '{trace}');")
 
 
 def test_stack_source_availability_requires_instance(client):
@@ -123,7 +142,7 @@ def test_stack_source_read_still_uses_a_stored_connection_locally(
 ):
     # The gate is SERVER_MODE, not the stored connection: a local install must still read
     # the file over SSH, or gating the hosted case would have removed the feature.
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, "/any/path")
     _store_remote_connection(app, instance_id)
     app.config["SERVER_MODE"] = False
 
@@ -175,7 +194,7 @@ def test_stack_source_read_from_report_db_wins_over_a_stored_connection(
 
 
 def test_stack_source_content_local_read_sets_no_store(app, client, make_report):
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, "/any/path")
     app.config["SERVER_MODE"] = False
     # read_stack_source_local still returns (content, resolved, remapped); remap is
     # reported on /stack-trace/test's JSON `source` field, not on /read's JSON body.
@@ -277,7 +296,7 @@ def test_stack_source_read_from_report_db_in_server_mode(client, make_report):
 def test_stack_source_availability_reports_path_origin_on_literal_match(
     app, client, make_report
 ):
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, "/any/path")
     app.config["SERVER_MODE"] = False
     # Returning False from *_with_origin means the file resolved at the literal path
     # (no /tt-metal/ remap), which the API surfaces as source="path".
@@ -294,7 +313,7 @@ def test_stack_source_availability_reports_path_origin_on_literal_match(
 
 
 def test_stack_source_availability_reports_remapped_origin(app, client, make_report):
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, "/any/path")
     app.config["SERVER_MODE"] = False
     with patch(
         "ttnn_visualizer.views.check_stack_source_local_with_origin",
@@ -311,7 +330,7 @@ def test_stack_source_availability_reports_remapped_origin(app, client, make_rep
 def test_stack_source_availability_reports_unavailable_when_origin_none(
     app, client, make_report
 ):
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, "/any/path")
     app.config["SERVER_MODE"] = False
     with patch(
         "ttnn_visualizer.views.check_stack_source_local_with_origin",
@@ -326,7 +345,7 @@ def test_stack_source_availability_reports_unavailable_when_origin_none(
 
 
 def _ask_over_ssh(app, client, make_report, endpoint, file_path, execute_command):
-    instance_id = make_report()
+    instance_id = _make_report_naming(make_report, file_path)
     _store_remote_connection(app, instance_id)
     app.config["SERVER_MODE"] = False
 
@@ -554,3 +573,148 @@ def test_stack_source_read_is_a_failed_read_when_cat_exits_non_zero(
         "error": "Permission denied when reading remote file.",
         "detail": str(failed),
     }
+
+
+# A caller names the file, so past the report's own copies only a path the report itself
+# names is looked up: over SSH the read is `cat` on any absolute path, as the user who
+# owns the keys.
+def _ask_locally(app, client, instance_id, endpoint, file_path):
+    """Ask a local install with a stored connection, and say whether it used SSH."""
+    _store_remote_connection(app, instance_id)
+    app.config["SERVER_MODE"] = False
+
+    with (
+        patch("ttnn_visualizer.views.SSHClient") as ssh_client,
+        patch(
+            "ttnn_visualizer.views.read_stack_source_remote",
+            return_value=("print('remote')\n", file_path, False),
+        ),
+        patch(
+            "ttnn_visualizer.views.check_stack_source_remote_with_origin",
+            return_value=False,
+        ),
+    ):
+        response = client.get(
+            f"/api/remote/stack-trace/{endpoint}",
+            query_string={"instanceId": instance_id, "filePath": file_path},
+        )
+    return response, ssh_client.called
+
+
+UNREFERENCED_PATHS = [
+    "/etc/passwd",
+    "/home/tt/.ssh/id_ed25519",
+    # Part of a path the report names, and a path that contains one.
+    "/proj/tt-metal",
+    "/proj/tt-metal/models/demo.py.bak",
+    # Named in the trace's text, but as no frame's file.
+    "/proj/notes.txt",
+]
+REFERENCED_PATHS = ["/proj/tt-metal/models/demo.py", "/proj/tt-metal/ttnn/run.py"]
+
+
+def _report_naming_two_frames(make_report):
+    trace = (
+        _trace_naming(*REFERENCED_PATHS) + "\n    # see /proj/notes.txt\n"
+    ).replace("'", "''")
+    return make_report(inserts_sql=f"INSERT INTO stack_traces VALUES (1, '{trace}');")
+
+
+@pytest.mark.parametrize("file_path", UNREFERENCED_PATHS)
+def test_stack_source_read_refuses_a_path_the_report_does_not_name(
+    app, client, make_report, file_path
+):
+    response, used_ssh = _ask_locally(
+        app, client, _report_naming_two_frames(make_report), "read", file_path
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.get_json()["error"] == STACK_SOURCE_NOT_IN_REPORT
+    assert not used_ssh
+
+
+@pytest.mark.parametrize("file_path", UNREFERENCED_PATHS)
+def test_stack_source_availability_does_not_probe_a_path_the_report_does_not_name(
+    app, client, make_report, file_path
+):
+    response, used_ssh = _ask_locally(
+        app, client, _report_naming_two_frames(make_report), "test", file_path
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {"available": False, "source": None}
+    assert not used_ssh
+
+
+# Every frame's file, not only the call site's: the details panel links each frame.
+@pytest.mark.parametrize("file_path", REFERENCED_PATHS)
+def test_stack_source_read_serves_a_path_the_report_names(
+    app, client, make_report, file_path
+):
+    response, used_ssh = _ask_locally(
+        app, client, _report_naming_two_frames(make_report), "read", file_path
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.get_json() == {
+        "content": "print('remote')\n",
+        "resolved_path": file_path,
+    }
+    assert used_ssh
+
+
+@pytest.mark.parametrize("file_path", REFERENCED_PATHS)
+def test_stack_source_availability_probes_a_path_the_report_names(
+    app, client, make_report, file_path
+):
+    response, used_ssh = _ask_locally(
+        app, client, _report_naming_two_frames(make_report), "test", file_path
+    )
+
+    assert response.get_json() == {"available": True, "source": "path"}
+    assert used_ssh
+
+
+def test_stack_source_read_serves_a_stored_path_the_report_holds_no_contents_for(
+    app, client, make_report
+):
+    # The report names the file even where it bundled none of it.
+    instance_id = make_report(
+        schema_sql=SCHEMA_V2_1,
+        inserts_sql="INSERT INTO source_files VALUES (1, '/proj/model.py', '');",
+    )
+
+    response, used_ssh = _ask_locally(
+        app, client, instance_id, "read", "/proj/model.py"
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert used_ssh
+
+
+@pytest.mark.parametrize("endpoint", ["read", "test"])
+def test_stack_source_local_lookup_refuses_a_path_the_report_does_not_name(
+    app, client, make_report, endpoint
+):
+    # No stored connection: the lookup would be on this machine's tt-metal checkouts.
+    instance_id = _report_naming_two_frames(make_report)
+    app.config["SERVER_MODE"] = False
+
+    with (
+        patch("ttnn_visualizer.views.read_stack_source_local") as read_local,
+        patch(
+            "ttnn_visualizer.views.check_stack_source_local_with_origin"
+        ) as check_local,
+    ):
+        response = client.get(
+            f"/api/remote/stack-trace/{endpoint}",
+            query_string={"instanceId": instance_id, "filePath": "/etc/passwd"},
+        )
+
+    read_local.assert_not_called()
+    check_local.assert_not_called()
+    if endpoint == "read":
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert response.get_json()["error"] == STACK_SOURCE_NOT_IN_REPORT
+    else:
+        assert response.get_json() == {"available": False, "source": None}
