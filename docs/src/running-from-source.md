@@ -58,7 +58,7 @@ The application should run out of the box, but should you need to you can adjust
 
 ### `MALWARE_SCANNER`
 
-A command the backend runs over every file uploaded from the browser before saving it, for example `MALWARE_SCANNER="clamscan --no-summary"`. It is unset by default. Set it on any deployment that runs with `SERVER_MODE`, since a hosted instance accepts uploads from anyone.
+A command the backend runs over each memory report, performance report and NPE trace file uploaded from the browser before saving it, for example `MALWARE_SCANNER="clamscan --no-summary"`. It is unset by default. Set it on any deployment that runs with `SERVER_MODE`, since a hosted instance accepts uploads from anyone.
 
 How the command is run:
 
@@ -79,7 +79,7 @@ The copy the scanner sees:
 * It is the file that gets saved: a clean copy is moved into the report folder. The scanner must leave the file where it is, unchanged.
 * Under `SERVER_MODE` it is written to `<REPORT_DATA_DIRECTORY>/local/.upload-spool`, on the volume whose free space uploads reserve (`MIN_HOSTED_FREE_BYTES`). Otherwise it goes to the system's temporary directory.
 
-What is covered: memory report folders, performance report folders and NPE traces uploaded from the browser, in local and server mode alike. Reports synced over SSH, opened from a local path or read from `TT_METAL_HOME` are never scanned.
+What is covered: memory report folders, performance report folders and NPE traces uploaded from the browser, in local and server mode alike. Reports synced over SSH, opened from a local path or read from `TT_METAL_HOME` are never scanned, and neither are MLIR files uploaded through `/api/remote/mlir/upload` (local mode only), which go straight to the converter.
 
 When it is unset or empty, uploads are saved unscanned with no warning, under `SERVER_MODE` as well. Neither startup nor `--check-config` requires it. The value appears in the environment the app prints at startup, so do not put a credential on the command line. Have the scanner read it from its own configuration instead.
 
