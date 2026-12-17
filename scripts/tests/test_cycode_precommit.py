@@ -25,7 +25,18 @@ pytestmark = pytest.mark.skipif(
 )
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "cycode-precommit.sh"
-VERSION = "v1.0.1"
+
+
+def _launcher_pin(name: str) -> str:
+    prefix = f'{name}="'
+    for line in LAUNCHER.read_text().splitlines():
+        if line.startswith(prefix):
+            return line[len(prefix) :].rstrip('"')
+    raise AssertionError(f"{name} not found in {LAUNCHER}")
+
+
+# Read from the launcher so an upgrade only has to bump it there.
+VERSION = _launcher_pin("VERSION")
 # The real host is internal and kept out of this repo; any URL works with the stub curl.
 REPO_URL = "https://gitlab.example.invalid/cycode-precommit"
 
@@ -127,9 +138,10 @@ def harness(tmp_path):
 
 
 def test_hook_mode_without_opt_in_does_nothing(harness):
-    result = harness.run()
+    result = harness.run(CYCODE_PRECOMMIT_URL="")
 
     assert result.returncode == 0
+    assert result.stderr == ""
     assert harness.curl_calls() == []
     assert not (harness.cache / "tt-cycode-precommit").exists()
 
@@ -154,10 +166,43 @@ def test_opting_in_fetches_the_pinned_tag(harness, opt_in):
     assert "--connect-timeout" in call and "--max-time" in call
 
 
-def test_missing_repository_url_fails_before_downloading(harness):
+def test_cli_alone_is_not_an_opt_in(harness):
+    # People install the CLI for other repos; that must not block their commits here.
     harness.install_cycode()
 
     result = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert result.returncode == 0
+    assert "CYCODE_PRECOMMIT_URL is not set" in result.stderr
+    assert harness.curl_calls() == []
+
+
+@pytest.mark.parametrize("set_up_by", ["repository_url", "earlier_cache"])
+def test_set_up_without_the_cli_warns_that_nothing_was_scanned(harness, set_up_by):
+    # A hook run from an IDE may not see Homebrew's bin; skipping silently would
+    # let staff believe the commit was scanned.
+    env = {}
+    if set_up_by == "earlier_cache":
+        (harness.cache / "tt-cycode-precommit" / "v0.0.1").mkdir(parents=True)
+        env["CYCODE_PRECOMMIT_URL"] = ""
+
+    result = harness.run(**env)
+
+    assert result.returncode == 0
+    assert "NOT scanned" in result.stderr
+    assert harness.curl_calls() == []
+
+
+@pytest.mark.parametrize(
+    ("args", "env"),
+    [
+        (("--auth-only",), {}),
+        ((), {"CYCODE_USE_DOCKER": "1"}),
+    ],
+    ids=["explicit_mode", "docker_hook"],
+)
+def test_missing_repository_url_fails_before_downloading(harness, args, env):
+    result = harness.run(*args, CYCODE_PRECOMMIT_URL="", **env)
 
     assert result.returncode == 1
     assert "set CYCODE_PRECOMMIT_URL" in result.stderr
@@ -218,7 +263,17 @@ def test_verified_download_runs_with_staged_default_and_pinned_image(harness):
     assert "args=--staged" in result.stdout
     assert "image=cycodehq/cycode_cli:" in result.stdout
     assert "@sha256:" in result.stdout
+    assert "CYCODE_DOCKER_IMAGE" not in result.stderr
     assert os.access(harness.version_dir / "cycode-precommit.sh", os.X_OK)
+
+
+def test_failing_scan_blocks_the_commit(harness):
+    harness.install_cycode()
+    body = harness.pin_to("#!/bin/sh\nexit 7\n")
+
+    result = harness.run(FAKE_CURL_MODE="ok", FAKE_CURL_BODY=str(body))
+
+    assert result.returncode == 7
 
 
 def test_cached_wrapper_is_reused_and_arguments_forwarded(harness):
@@ -235,6 +290,9 @@ def test_cached_wrapper_is_reused_and_arguments_forwarded(harness):
     assert harness.curl_calls() == []
     assert "args=--repo" in result.stdout
     assert "image=custom/image:tag" in result.stdout
+    # The image gets the repo and ~/.cycode mounted, so replacing the pin is announced.
+    assert "overrides the pinned image with custom/image:tag" in result.stderr
+    assert "not pinned by digest" in result.stderr
 
 
 def test_tampered_cache_is_replaced_before_running(harness):
@@ -254,6 +312,13 @@ def test_tampered_cache_is_replaced_before_running(harness):
 
 def test_husky_hook_calls_the_executable_launcher():
     hook = LAUNCHER.parents[1] / ".husky" / "pre-commit"
+    commands = [
+        line.strip()
+        for line in hook.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
 
-    assert "scripts/cycode-precommit.sh" in hook.read_text()
+    # Bare and last: arguments would skip the opt-in gate, and `|| true` would
+    # stop a failed scan from blocking the commit.
+    assert commands == ["pnpm exec lint-staged", "scripts/cycode-precommit.sh"]
     assert os.access(LAUNCHER, os.X_OK)
