@@ -340,7 +340,8 @@ class UploadHoldsUnfinishedWrite(DataFormatError):
 
 class UploadStorageFull(HTTPException):
     """A hosted upload whose room ran out, or couldn't be checked, as its body arrived,
-    or one of whose parts couldn't be spooled."""
+    one of whose parts couldn't be spooled, or that would take its worker past its
+    budget of spool files."""
 
     DEFAULT_MESSAGE = (
         "The hosted visualizer has no room for new uploads right now. Try again later, "

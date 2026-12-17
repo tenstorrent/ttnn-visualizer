@@ -2674,7 +2674,7 @@ wheels = [
 
 [[package]]
 name = "ttnn-visualizer"
-version = "0.115.2"
+version = "0.116.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
