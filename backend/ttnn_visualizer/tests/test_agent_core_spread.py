@@ -1336,6 +1336,20 @@ def test_a_crafted_architecture_reads_as_none_in_every_tool(tmp_path, line):
     assert meta is not None and meta.architecture is None
 
 
+def test_a_last_field_the_read_cut_short_is_dropped(tmp_path):
+    """The first line is read up to a limit; a clock cut there would still look
+    like a clock, and turn every cycle count into the wrong duration."""
+    kept = "CHIP_FREQ[MHz]: 10"
+    filler = "F: x, " * csv_queries._META_LINE_LIMIT
+    prefix = filler[: csv_queries._META_LINE_LIMIT - len(kept) - 2] + ", "
+    (tmp_path / DeviceLogProfilerQueries.DEVICE_LOG_FILE).write_text(
+        f"{prefix}CHIP_FREQ[MHz]: 1000, ARCH: blackhole\n"
+    )
+    instance = Instance(instance_id="pytest", performance_path=str(tmp_path))
+
+    assert DeviceLogProfilerQueries.read_capture_metadata(instance) == {}
+
+
 def test_a_clock_after_many_unknown_fields_reads_alike_in_every_tool(tmp_path):
     """Unknown fields are ignored however many lead the line, so every tool reads
     the clock after them. There was once a cap on fields read, past which

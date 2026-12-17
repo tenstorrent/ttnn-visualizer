@@ -221,8 +221,7 @@ class ReportRegistry:
     @staticmethod
     def require_trace_contained(label: str, npe_path: Optional[str]) -> None:
         """Refuse a tt-npe trace that is, or has beside it as its index or one of
-        that index's SQLite side files, a link out of its folder or anything but a
-        regular file. By name, since a trace is named on its own: its folder is not a
+        that index's SQLite side files, a link or anything but a regular file. By name, since a trace is named on its own: its folder is not a
         report's, and may hold what it likes."""
         if npe_path is None:
             return
@@ -230,7 +229,9 @@ class ReportRegistry:
         _require_where_it_was(label, str(trace.parent))
         index = npe_index.get_index_path(trace.name).name
         names = [trace.name, index, *(f"{index}{s}" for s in SQLITE_SIDE_FILE_SUFFIXES)]
-        entries = uncontained_named(trace.parent, names)
+        # A trace that is a folder is refused where it is read, by name: as "not a
+        # file" at load, and as "no longer a readable file" after it.
+        entries = uncontained_named(trace.parent, names, (trace.name,))
         if entries:
             raise ReportFolderRefused(refusal(label, entries))
 

@@ -278,41 +278,71 @@ def _as_shown(value: object) -> object:
     return str(value) if isinstance(value, (bytes, bytearray)) else value
 
 
-def _bounded_value(field: str, value: object, limit: int) -> object:
+class _Budget:
+    """What an answer has cost so far, counted as it is bounded, so one with many
+    short texts is refused before it is copied and serialised whole. Counted in
+    characters, with a few for each key and item: a floor under the bytes it will
+    take, which `require_answer_fits` counts exactly once it is written."""
+
+    # A number, a null, a separator or a pair of quotes, as JSON writes them.
+    SCALAR_CHARS = 8
+
+    def __init__(self, tool: str) -> None:
+        self.tool = tool
+        self.spent = 0
+
+    def spend(self, chars: int) -> None:
+        self.spent += chars
+        if self.spent > MAX_ANSWER_BYTES:
+            raise AnswerTooLargeError(
+                _too_large(self.tool, f"more than {MAX_ANSWER_BYTES:,}")
+            )
+
+
+def _bounded_value(field: str, value: object, limit: int, budget: _Budget) -> object:
     if isinstance(value, dict):
-        return _bounded(value, root=False)
+        return _bounded(value, False, budget)
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [_bounded_value(field, item, limit) for item in value]
+        return [_bounded_value(field, item, limit, budget) for item in value]
     value = _as_shown(value)
     if isinstance(value, str):
-        return shown_in_text(value, limit)
+        shown = shown_in_text(value, limit)
+        budget.spend(len(shown) + 3)
+        return shown
+    budget.spend(_Budget.SCALAR_CHARS)
     return value
 
 
-def bounded_answer(payload: Dict[str, Any]) -> Dict[str, Any]:
+def bounded_answer(payload: Dict[str, Any], tool: str = "this tool") -> Dict[str, Any]:
     """`payload` with every text in it cut to its field's bound, at any depth: see the
     module docstring. A text directly under a field is cut as `cut_text` cuts one,
     with its full length beside it; one in a list under a field is cut where it
     stands and says its length, since a list has no place beside an item. A cut a
-    tool made itself is left as it made it."""
-    return _bounded(payload, root=True)
+    tool made itself is left as it made it.
+
+    `AnswerTooLargeError`, naming `tool`, as soon as what it has kept passes
+    `MAX_ANSWER_BYTES`, rather than once the whole has been copied."""
+    return _bounded(payload, True, _Budget(tool))
 
 
-def _bounded(payload: Dict[str, Any], root: bool) -> Dict[str, Any]:
+def _bounded(payload: Dict[str, Any], root: bool, budget: _Budget) -> Dict[str, Any]:
     bounded: Dict[Any, Any] = {}
     for key, value in payload.items():
         field = _bounded_key(key)
+        budget.spend(len(field) + 4 if isinstance(field, str) else _Budget.SCALAR_CHARS)
         name = key if isinstance(key, str) else ""
         value = _as_shown(value)
         # Only where the server puts them, and only a text: deeper down, the same
         # name can be a key the report chose.
         if root and name in UNCUT_ANSWER_FIELDS and isinstance(value, str):
+            budget.spend(len(value) + 3)
             bounded[field] = value
             continue
         limit = _field_limit(name)
         if isinstance(value, str):
             cut = cut_text(name, value, limit)
             bounded[field] = cut.pop(name)
+            budget.spend(len(bounded[field]) + 3)
             # A tool's own count of what it cut is not overwritten by a second cut's.
             # Beside the field as it is returned: a key cut above is not put back
             # whole in the name of its full length.
@@ -324,7 +354,7 @@ def _bounded(payload: Dict[str, Any], root: bool) -> Dict[str, Any]:
                 }
             )
         else:
-            bounded[field] = _bounded_value(name, value, limit)
+            bounded[field] = _bounded_value(name, value, limit, budget)
     return bounded
 
 
@@ -368,12 +398,16 @@ def require_answer_fits(tool: str, size: int) -> None:
     """Refuse an answer of `size` bytes past `MAX_ANSWER_BYTES`, saying what to ask
     instead."""
     if size > MAX_ANSWER_BYTES:
-        raise AnswerTooLargeError(
-            f"{tool}'s answer is {size:,} bytes, past the {MAX_ANSWER_BYTES:,} a "
-            "tool returns, so none of it is returned: this report holds far more "
-            "text than a capture writes. Ask for less: a lower limit, fewer include "
-            "groups, or a narrower signpost range"
-        )
+        raise AnswerTooLargeError(_too_large(tool, f"{size:,}"))
+
+
+def _too_large(tool: str, size: str) -> str:
+    return (
+        f"{tool}'s answer is {size} bytes, past the {MAX_ANSWER_BYTES:,} a "
+        "tool returns, so none of it is returned: this report holds far more "
+        "text than a capture writes. Ask for less: a lower limit, fewer include "
+        "groups, or a narrower signpost range"
+    )
 
 
 def echoed(value: object) -> str:

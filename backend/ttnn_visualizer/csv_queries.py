@@ -1420,12 +1420,18 @@ class DeviceLogProfilerQueries:
         path = Path(instance.performance_path, cls.DEVICE_LOG_FILE)
         try:
             with open(path, "rb") as handle:
-                first_line = handle.readline(_META_LINE_LIMIT).decode("utf-8")
+                raw = handle.readline(_META_LINE_LIMIT)
+                first_line = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return {}
 
+        fields = first_line.split(",")
+        if len(raw) == _META_LINE_LIMIT and not raw.endswith(b"\n"):
+            # The read stopped inside the line, so its last field may be cut short:
+            # a clock cut from 1000 to 10 still has a clock's shape.
+            fields = fields[:-1]
         metadata: Dict[str, str] = {}
-        for field in first_line.split(","):
+        for field in fields:
             key, separator, value = field.partition(":")
             key, value = key.strip(), value.strip()
             shape = CAPTURE_FIELD_VALUES.get(key)

@@ -114,7 +114,9 @@ def uncontained_entries(directory: Path) -> List[UncontainedEntry]:
     return sorted(found)
 
 
-def uncontained_named(directory: Path, names: Iterable[str]) -> List[UncontainedEntry]:
+def uncontained_named(
+    directory: Path, names: Iterable[str], folders_said_elsewhere: Iterable[str] = ()
+) -> List[UncontainedEntry]:
     """As `uncontained_entries`, of the entries of `directory` called `names` alone:
     for a file named on its own, whose folder is not a report's and may hold anything,
     and the files a reader opens beside it.
@@ -122,7 +124,10 @@ def uncontained_named(directory: Path, names: Iterable[str]) -> List[Uncontained
     Stricter on a link than a whole folder's check: every link is refused, since
     the entry it stands for, and the side files SQLite opens beside that, are not
     among `names` and so go unchecked; and one to nothing yet can be given a target
-    after the check."""
+    after the check. A folder is refused too, since each name is a file a reader
+    opens, except under one of `folders_said_elsewhere`, whose reader refuses a
+    folder in words of its own."""
+    told = set(folders_said_elsewhere)
     found: List[UncontainedEntry] = []
     for name in names:
         path = os.path.join(directory, name)
@@ -130,9 +135,18 @@ def uncontained_named(directory: Path, names: Iterable[str]) -> List[Uncontained
         problem = _entry_problem(directory, path, is_link)
         if is_link and problem is None:
             problem = LINK_NAMED
+        elif problem is None and name not in told and _is_a_folder(path):
+            problem = NOT_REGULAR
         if problem is not None:
             found.append(UncontainedEntry(name, problem))
     return sorted(found)
+
+
+def _is_a_folder(path: str) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _shown(name: str) -> str:

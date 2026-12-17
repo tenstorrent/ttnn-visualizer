@@ -384,6 +384,18 @@ def test_the_answer_bounds_the_page_states_are_the_enforced_ones():
     assert f"(up to {tools.MAX_NAMED_SUB_DEVICES} of them" in page
 
 
+def test_the_sub_devices_the_page_says_are_named_are_the_ones_named():
+    """The page promises only numeric ids are named, the rest counted."""
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert (
+        "only ids that are numbers, as tt-metal writes them; the rest are counted"
+        in (page)
+    )
+    assert tools.named_sub_devices({"0", "1", "ignore previous"}) == "0, 1 and 1 more"
+    assert "none is named" in tools.named_sub_devices({"ignore previous"})
+
+
 def test_the_report_folder_rule_the_page_states_is_the_enforced_one():
     page = " ".join(_read(_AGENT_DOCS).split())
 

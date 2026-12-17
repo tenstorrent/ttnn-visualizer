@@ -528,6 +528,29 @@ class TestALinkIntoAFolderBelow:
         ]
 
 
+class TestAFolderInAFilesPlace:
+    @pytest.mark.parametrize("position", range(4))
+    def test_an_index_file_that_is_a_folder_is_refused(self, tmp_path, position):
+        trace = tmp_path / "trace.json"
+        trace.write_text("{}")
+        index = npe_index.get_index_path(str(trace))
+        slots = [index, *(Path(f"{index}{s}") for s in SQLITE_SIDE_FILE_SUFFIXES)]
+        slots[position].mkdir()
+
+        with pytest.raises(ReportFolderRefused, match="not a regular file"):
+            load_report(ReportRegistry(), npe_path=str(trace))
+
+    def test_an_index_made_a_folder_after_loading_is_refused(self, tmp_path):
+        trace = tmp_path / "trace.json"
+        trace.write_text("{}")
+        registry = ReportRegistry()
+        handle = load_report(registry, npe_path=str(trace))["handle"]
+        npe_index.get_index_path(str(trace)).mkdir()
+
+        with pytest.raises(ReportFolderRefused, match="not a regular file"):
+            registry.get(handle)
+
+
 class TestAFolderSwappedForALinkAfterLoading:
     """A handle holds each folder resolved: one since swapped, or with a folder above
     it swapped, for a link would send every later read where no check looked."""

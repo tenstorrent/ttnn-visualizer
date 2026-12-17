@@ -21,7 +21,7 @@ import os
 import signal
 import sys
 from types import FrameType
-from typing import Callable, Dict, Iterator, List, Optional, TextIO
+from typing import Callable, Dict, Iterator, List, Optional, TextIO, Union
 
 from ttnn_visualizer.agent import (
     app_links,
@@ -1291,7 +1291,7 @@ def _answer_text(payload: Dict, tool: str = "this tool") -> str:
     non-ASCII left as written: the frame around it escapes it for the wire anyway.
     A figure that overflowed to infinity or NaN reads as null, not invalid JSON.
     """
-    payload = bounded_answer(payload)
+    payload = bounded_answer(payload, tool)
     try:
         text = json.dumps(
             payload,
@@ -1490,29 +1490,46 @@ def _write(stdout: TextIO, payload: Dict) -> None:
     stdout.flush()
 
 
-def _frames(stdin: TextIO) -> Iterator[Optional[str]]:
+Frame = Union[str, bytes]
+
+
+def _sent_bytes(line: Frame) -> int:
+    if isinstance(line, bytes):
+        return len(line)
+    return len(line.encode("utf-8", "surrogatepass"))
+
+
+def _ends_a_line(line: Frame) -> bool:
+    return line.endswith(b"\n") if isinstance(line, bytes) else line.endswith("\n")
+
+
+def _frames(stdin: TextIO) -> Iterator[Optional[Frame]]:
     """Each line of `stdin`, or None in place of one past `MAX_LINE_BYTES`.
+
+    Read from the bytes beneath it where it has them, as `sys.stdin` does: the cap
+    is then the bytes sent, whatever the stream's encoding, and a line that is not
+    UTF-8 is decoded with the rest of the parse, where a failure is a parse error
+    rather than the end of the session. A stream of text alone, as a test gives,
+    is counted in the bytes its text encodes to.
 
     A line that long is read past a piece at a time and never held: `for line in
     stdin` would build the whole of it first, however long a client made it.
     """
+    source = getattr(stdin, "buffer", stdin)
     while True:
-        line = stdin.readline(MAX_LINE_BYTES + 1)
+        line = source.readline(MAX_LINE_BYTES + 1)
         if not line:
             return
-        if line.endswith("\n"):
-            # Counted as the bytes sent: the cap above read characters.
-            fits = len(line.encode("utf-8", "surrogatepass")) <= MAX_LINE_BYTES + 1
-            yield line if fits else None
+        if _ends_a_line(line):
+            yield line if _sent_bytes(line) <= MAX_LINE_BYTES + 1 else None
             continue
         if len(line) <= MAX_LINE_BYTES:
             # The last line, unterminated, counted as the bytes sent like any other.
-            fits = len(line.encode("utf-8", "surrogatepass")) <= MAX_LINE_BYTES
-            yield line if fits else None
+            yield line if _sent_bytes(line) <= MAX_LINE_BYTES else None
             return
         while True:
-            rest = stdin.readline(MAX_LINE_BYTES)
-            if not rest or rest.endswith("\n"):
+            rest = source.readline(MAX_LINE_BYTES)
+            if not rest or _ends_a_line(rest):
                 break
         yield None
 
@@ -1532,14 +1549,15 @@ def serve(
                 ),
             )
             continue
-        line = line.strip()
-        if not line:
-            continue
         try:
-            message = json.loads(line)
+            text = line.decode("utf-8") if isinstance(line, bytes) else line
+            text = text.strip()
+            if not text:
+                continue
+            message = json.loads(text)
         except ValueError as error:
-            # JSONDecodeError, and the plain ValueError of an integer past Python's
-            # digit limit, which once ended the session.
+            # JSONDecodeError, a frame that is not UTF-8, and the plain ValueError of
+            # an integer past Python's digit limit: each once ended the session.
             _write(
                 stdout,
                 _error(None, -32700, f"parse error: {shown_unexpected_error(error)}"),

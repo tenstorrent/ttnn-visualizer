@@ -772,6 +772,26 @@ class TestTheAnswerCeiling:
 
         assert len(result["content"][0]["text"]) == 5000
 
+    def test_many_short_texts_are_refused_before_the_answer_is_copied_whole(
+        self, monkeypatch
+    ):
+        """Each text within its bound, as a `core_range_set` of many short ranges:
+        refused once the running count passes the ceiling, not after the copy."""
+        copied = []
+        real = bounds.shown_in_text
+
+        def counted(text, limit):
+            copied.append(text)
+            return real(text, limit)
+
+        monkeypatch.setattr(bounds, "shown_in_text", counted)
+        ranges = ["(0,0)-(7,7)"] * 1_000_000
+
+        with pytest.raises(bounds.AnswerTooLargeError, match="probe's answer is more"):
+            bounded_answer({"core_range_set": {"ranges": ranges}}, "probe")
+
+        assert len(copied) < MAX_ANSWER_BYTES / 10
+
     def test_an_answer_up_to_the_ceiling_is_returned(self):
         payload = {"field": "x" * 100}
         size = len(server._answer_text(payload).encode())
@@ -997,6 +1017,35 @@ class TestAFrameTheServerWillNotRead:
 
         assert responses[0]["error"]["code"] == -32700
         assert len(responses[0]["error"]["message"]) < MAX_UNEXPECTED_ERROR_CHARS + 64
+        assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+
+    def test_frames_are_counted_and_decoded_as_the_bytes_sent(self):
+        """`sys.stdin` has bytes beneath its text: a frame that is not UTF-8 is a
+        parse error, where a strict stream's decode once ended the session."""
+        sent = b"\xff\xfe{}\n" + PING.encode() + b"\n"
+        stdin = io.TextIOWrapper(io.BytesIO(sent), encoding="utf-8", errors="strict")
+        out = io.StringIO()
+
+        with patch.object(server, "record_event"):
+            server.serve(stdin, out, ReportRegistry())
+
+        responses = [json.loads(line) for line in out.getvalue().splitlines()]
+        assert responses[0]["error"]["code"] == -32700
+        assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
+
+    def test_a_frame_of_wide_bytes_beneath_text_is_counted_in_bytes(self):
+        frame = json.dumps(
+            {"jsonrpc": "2.0", "id": 7, "method": "ping", "pad": "€" * 400_000},
+            ensure_ascii=False,
+        )
+        stdin = io.TextIOWrapper(io.BytesIO((frame + "\n" + PING + "\n").encode()))
+        out = io.StringIO()
+
+        with patch.object(server, "record_event"):
+            server.serve(stdin, out, ReportRegistry())
+
+        responses = [json.loads(line) for line in out.getvalue().splitlines()]
+        assert responses[0]["error"]["code"] == -32600
         assert responses[1] == {"jsonrpc": "2.0", "id": 7, "result": {}}
 
     def test_a_last_frame_with_no_newline_is_still_answered(self):
