@@ -51,6 +51,7 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer.capped_read import read_capped
 
 # Importing `csv_rows` also sets the `csv` field limit every read here relies on.
 from ttnn_visualizer.csv_rows import open_perf_csv, readable_csv
@@ -1132,17 +1133,7 @@ class NPEQueries:
             NPEQueries.NPE_FOLDER,
             NPEQueries.MANIFEST_FILE,
         )
-        if max_bytes is None:
-            with open(file_path, "r") as f:
-                return json.load(f)
-        with open(file_path, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
-            if size > max_bytes:
-                raise NPEManifestTooLarge(size, max_bytes)
-            data = f.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise NPEManifestTooLarge(len(data), max_bytes)
-        return json.loads(data)
+        return json.loads(read_capped(file_path, max_bytes, NPEManifestTooLarge))
 
     @staticmethod
     def get_npe_timeline(
