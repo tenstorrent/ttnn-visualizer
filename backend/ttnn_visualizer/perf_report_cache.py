@@ -497,10 +497,10 @@ def write_gzip(directory: Path, key: str, body: bytes) -> None:
 def remove_report_entries(directory: Path, report_directory: Path) -> None:
     """Remove every entry of the report that was in `report_directory`, resolved.
 
-    Its entries can never be served again, since every key covers its CSV, so they
-    would only hold space until evicted. Its failure records go too, as they
-    name its signposts (#2651). Never raises: a delete that removed the report has
-    succeeded whatever happens to its entries. Temporary files are left to the
+    Called as the report is removed, before its folder goes: its entries can never be
+    served again, since every key covers its CSV, so they would only hold space until
+    evicted. Its failure records go too, as they name its signposts (#2651). Never
+    raises: an entry left behind only holds space, and must not stop the report going. Temporary files are left to the
     stale sweep, as a write may still be swapping one in. #2650
     """
     prefix = report_prefix(report_directory)

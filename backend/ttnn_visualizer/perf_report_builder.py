@@ -54,6 +54,7 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     PerformanceReportBuildFailed,
+    PerformanceReportFilesNotFoundException,
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
@@ -175,6 +176,8 @@ class _Outcome:
     INVALID_SIGNPOST_RANGE = "invalid_signpost_range"
     DATA_FORMAT = "data_format"
     OTHER_CODE = "other_code"
+    # The CSV went before the child read it: a hosted upload's retention ended.
+    NOT_FOUND = "not_found"
 
 
 @dataclasses.dataclass
@@ -930,6 +933,9 @@ def _child_report(
     if outcome == _Outcome.DATA_FORMAT:
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
+    if outcome == _Outcome.NOT_FOUND:
+        logger.info("Performance report %s was removed during its build", source.path)
+        raise PerformanceReportFilesNotFoundException()
     # Not always the key asked for: a range the CSV ignores is under the one all
     # share, and a degraded report, never stored, has none. It names cache files.
     stored_under = result["key"]
@@ -1081,6 +1087,8 @@ def _build(args: argparse.Namespace) -> int:
         result = {"outcome": _Outcome.INVALID_SIGNPOST_RANGE, "message": str(error)}
     except DataFormatError as error:
         result = {"outcome": _Outcome.DATA_FORMAT, "message": str(error)}
+    except PerformanceReportFilesNotFoundException:
+        result = {"outcome": _Outcome.NOT_FOUND}
     else:
         (args.workspace / _FRAME_FILE_NAME).write_bytes(report.frame)
         result = {"outcome": _Outcome.OK, "key": report.key}
