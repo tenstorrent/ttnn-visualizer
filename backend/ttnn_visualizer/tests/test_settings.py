@@ -53,6 +53,7 @@ from ttnn_visualizer.settings import (
     TestingConfig,
     _build_allowed_origins,
     _coerce_env_value,
+    _origin_hostname,
     _parse_env_bool,
     _parse_max_content_length,
     build_socketio_origin_check,
@@ -2137,10 +2138,71 @@ def test_a_host_naming_this_app_is_recognised(host):
         "notviz.lan",
         ":8000",
         "[",
+        # What a server builds from two Host headers, and other forms no browser
+        # writes: each starts as this machine's name and goes on as another's.
+        "localhost:8000,attacker.example",
+        "localhost:8000, attacker.example",
+        "localhost:8000@attacker.example",
+        "attacker.example@localhost",
+        "localhost:evil.example",
+        "localhost:",
+        "localhost:800000",
+        "[::1].attacker.example",
+        "[::1]attacker.example",
+        "[localhost]",
+        "[viz.lan]",
+        # Hex and dots alone pass for the inside of brackets until read as an address.
+        "[abc]",
+        "[cafe]:8000",
+        "[1.2.3.4]",
+        "[:::]",
+        "[::1",
+        "::1",
+        " localhost",
+        "localhost ",
+        "localhost/",
+        "localhost:8000\n",
+        "localhost\t",
+        "viz.lan.",
     ],
 )
 def test_a_host_naming_anything_else_is_not(host):
-    assert not host_names_this_app(host, ["https://viz.lan:8443", "*", "viz.lan."])
+    assert not host_names_this_app(
+        host, ["https://viz.lan:8443", "*", "viz.lan.", "http://cafe", "http://abc"]
+    )
+
+
+@pytest.mark.parametrize(
+    "origin, hostname",
+    [
+        ("https://viz.lan:8443", "viz.lan"),
+        ("HTTP://VIZ.LAN:1", "viz.lan"),
+        ("http://[2001:DB8::1]:9000", "2001:db8::1"),
+        # No origin, so no hostname: a wildcard, a bare name and a broken authority.
+        ("*", ""),
+        ("viz.lan", ""),
+        ("http://[viz.lan", ""),
+        ("", ""),
+    ],
+)
+def test_the_hostname_of_an_allowlist_entry(origin, hostname):
+    assert _origin_hostname(origin) == hostname
+
+
+# The Vite proxy passes the browser's Host on, so in development the backend sees the
+# dev server's name, which only the default allowlist vouches for.
+def test_the_default_allowlist_names_the_dev_server_host():
+    allowlist = _build_allowed_origins(
+        None, "8000", "devbox.lan", "5173", "development"
+    )
+
+    assert host_names_this_app("devbox.lan:5173", allowlist)
+
+
+def test_the_production_allowlist_does_not_name_the_dev_server_host():
+    allowlist = _build_allowed_origins(None, "8000", "devbox.lan", "5173", "production")
+
+    assert not host_names_this_app("devbox.lan:5173", allowlist)
 
 
 # The HTTP half of the same boundary: flask_cors withholds the header rather than

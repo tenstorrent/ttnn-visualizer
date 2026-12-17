@@ -27,7 +27,12 @@ import json
 import random
 from typing import Dict, List, Optional
 
-from ttnn_visualizer.operation_summaries import call_site, graph_nodes, summarise_graph
+from ttnn_visualizer.operation_summaries import (
+    call_site,
+    frame_files,
+    graph_nodes,
+    summarise_graph,
+)
 from ttnn_visualizer.tests.parity_golden import Golden
 
 GOLDEN = Golden("operationSummariesParity", __file__)
@@ -264,7 +269,12 @@ def _generate_golden() -> Dict[str, object]:
     return {
         "graphs": [_graph_case(nodes) for nodes in graphs],
         "traces": [
-            {"trace": trace, "call_site": call_site(trace)} for trace in _CURATED_TRACES
+            {
+                "trace": trace,
+                "call_site": call_site(trace),
+                "frame_files": list(frame_files(trace)),
+            }
+            for trace in _CURATED_TRACES
         ],
     }
 
@@ -306,6 +316,12 @@ def test_the_golden_covers_traces_with_and_without_a_call_site():
     sites = [case["call_site"] for case in _generate_golden()["traces"]]
     assert None in sites
     assert any(site is not None for site in sites)
+
+
+def test_the_golden_covers_traces_with_several_frames():
+    # `frame_files` decides which paths a stack-source lookup may take, so the files
+    # past frame 0 are held to the app's `parseStackTraceFrames` too.
+    assert any(len(case["frame_files"]) > 1 for case in _generate_golden()["traces"])
 
 
 def test_the_ts_spec_reads_this_golden():

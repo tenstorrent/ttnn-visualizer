@@ -11,16 +11,23 @@ The test client sends ``base_url``'s authority as ``Host``, as a browser does.
 """
 
 import logging
-import shutil
-import tempfile
 from http import HTTPStatus
 
 import pytest
-from ttnn_visualizer.app import OTHER_HOST_REFUSAL, OTHER_HOST_REMEDY, create_app
+from ttnn_visualizer.app import (
+    OTHER_HOST_REFUSAL,
+    OTHER_HOST_REMEDY,
+    OTHER_MACHINE_REFUSAL,
+    REFUSAL_CAP_NOTICE,
+    REFUSAL_WARNINGS_PER_WINDOW,
+    REFUSED_HOSTS_NOUN,
+    create_app,
+)
 from ttnn_visualizer.exceptions import error_payload
 from ttnn_visualizer.ssh_config import load_ssh_config_hosts
 from ttnn_visualizer.tests.fixture_settings import base_test_settings
 from werkzeug.test import EnvironBuilder, run_wsgi_app
+from werkzeug.wrappers import Response
 
 REBOUND_HOSTS = [
     "attacker.example:8000",
@@ -77,6 +84,12 @@ def _loopback_environ(path):
     return EnvironBuilder(
         path=path, environ_base={"REMOTE_ADDR": "127.0.0.1"}
     ).get_environ()
+
+
+def _ask_raw(app, environ):
+    """A response to *environ* as given, for a ``Host`` the test client cannot send."""
+    body, status, headers = run_wsgi_app(app.wsgi_app, environ)
+    return Response(b"".join(body), status=status, headers=headers)
 
 
 def _is_refused(response):
@@ -157,9 +170,7 @@ def test_local_mode_serves_a_request_with_no_host(local_app):
     environ = _loopback_environ(API_READ)
     del environ["HTTP_HOST"]
 
-    _, status, _ = run_wsgi_app(local_app.wsgi_app, environ)
-
-    assert status.startswith(str(HTTPStatus.OK.value))
+    assert _ask_raw(local_app, environ).status_code == HTTPStatus.OK
 
 
 @pytest.mark.parametrize(
@@ -193,12 +204,6 @@ def test_local_mode_refuses_a_host_allowed_origins_does_not_list(
     assert _is_refused(_get_as(client, "viz.lan:8000", API_READ))
 
 
-def test_local_mode_serves_the_loopback_address_it_was_bound_to(local_app, client):
-    local_app.config["HOST"] = "127.0.0.2"
-
-    assert _get_as(client, "127.0.0.2:8000", API_READ).status_code == HTTPStatus.OK
-
-
 @pytest.mark.parametrize("path", READS)
 def test_a_forwarded_host_cannot_stand_in_for_the_host(local_app, client, path):
     """A same-origin page writes its own headers, ``X-Forwarded-Host`` included."""
@@ -212,23 +217,19 @@ def test_a_forwarded_host_cannot_stand_in_for_the_host(local_app, client, path):
     assert _is_refused(response)
 
 
-def test_a_forwarded_host_cannot_stand_in_for_the_host_behind_proxy_fix():
+def test_a_forwarded_host_cannot_stand_in_for_the_host_behind_proxy_fix(tmp_path):
     """Without websockets ``create_app`` installs ``ProxyFix``, inside the guard."""
-    tmpdir = tempfile.mkdtemp()
-    try:
-        app = create_app(
-            settings_override=base_test_settings(
-                tmpdir, SERVER_MODE=False, USE_WEBSOCKETS=False
-            )
+    app = create_app(
+        settings_override=base_test_settings(
+            str(tmp_path), SERVER_MODE=False, USE_WEBSOCKETS=False
         )
-        response = _get_as(
-            app.test_client(),
-            "attacker.example:8000",
-            API_READ,
-            headers={"X-Forwarded-Host": "localhost:8000"},
-        )
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+    )
+    response = _get_as(
+        app.test_client(),
+        "attacker.example:8000",
+        API_READ,
+        headers={"X-Forwarded-Host": "localhost:8000"},
+    )
 
     assert _is_refused(response)
 
@@ -269,8 +270,100 @@ def test_a_newline_in_the_host_cannot_forge_a_log_line(local_app, caplog):
     environ["HTTP_HOST"] = f"attacker.example\n{forged}"
 
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
-        _, status, _ = run_wsgi_app(local_app.wsgi_app, environ)
+        response = _ask_raw(local_app, environ)
 
-    assert status.startswith(str(HTTPStatus.FORBIDDEN.value))
+    assert _is_refused(response)
     ((_, message),) = _host_refusals(caplog)
     assert "\n" not in message
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # What a server builds from two Host headers, which no browser sends.
+        "localhost:8000,attacker.example",
+        "localhost:8000@attacker.example",
+        "[::1].attacker.example",
+    ],
+)
+def test_local_mode_refuses_a_host_no_browser_writes(local_app, host):
+    environ = _loopback_environ(API_READ)
+    environ["HTTP_HOST"] = host
+
+    assert _is_refused(_ask_raw(local_app, environ))
+
+
+def test_another_machine_is_refused_as_one_whatever_host_it_names(local_app, client):
+    response = client.get(
+        API_READ,
+        base_url="http://attacker.example:8000",
+        environ_base={"REMOTE_ADDR": "192.0.2.10"},
+    )
+
+    assert response.get_json()["error"] == OTHER_MACHINE_REFUSAL
+
+
+def test_local_mode_serves_the_name_it_was_bound_to(local_app, client):
+    local_app.config["HOST"] = "bound.lan"
+
+    assert _get_as(client, "bound.lan:8000", API_READ).status_code == HTTPStatus.OK
+    assert _is_refused(_get_as(client, "other.lan:8000", API_READ))
+
+
+def test_a_wildcard_bind_names_no_host(local_app, client):
+    # Refused under any HOST today; here so that reading a wildcard bind as "any name"
+    # fails a test.
+    local_app.config["HOST"] = "0.0.0.0"
+
+    assert _is_refused(_get_as(client, "attacker.example:8000", API_READ))
+
+
+def test_each_refused_host_is_warned_of_once(local_app, client, caplog):
+    # Every one arrives from loopback, so the peer could not tell them apart.
+    hosts = ["a.attacker.example", "b.attacker.example", "a.attacker.example"]
+
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for host in hosts:
+            assert _is_refused(_get_as(client, host, API_READ))
+
+    levels = [level for level, _ in _host_refusals(caplog)]
+    assert levels == [logging.WARNING, logging.WARNING, logging.DEBUG]
+
+
+def test_refused_peers_do_not_use_up_the_warnings_for_refused_hosts(
+    local_app, client, caplog
+):
+    with caplog.at_level(logging.DEBUG, logger="ttnn_visualizer.app"):
+        for index in range(REFUSAL_WARNINGS_PER_WINDOW + 1):
+            client.get(API_READ, environ_base={"REMOTE_ADDR": f"192.0.2.{index + 1}"})
+        assert _is_refused(_get_as(client, "attacker.example:8000", API_READ))
+
+    assert [level for level, _ in _host_refusals(caplog)] == [logging.WARNING]
+
+
+def test_a_websocket_upgrade_under_another_name_is_refused(local_app):
+    # The transport a rebound page would read an instance's socket traffic over.
+    environ = EnvironBuilder(
+        path="/socket.io/",
+        query_string={"EIO": "4", "transport": "websocket"},
+        base_url="http://attacker.example:8000",
+        headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+        environ_base={"REMOTE_ADDR": "127.0.0.1"},
+    ).get_environ()
+
+    assert _is_refused(_ask_raw(local_app, environ))
+
+
+def test_the_cap_on_host_warnings_says_what_it_counted(local_app, client, caplog):
+    # A page that varies its subdomain makes every refusal a first, all from loopback.
+    with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.app"):
+        for index in range(REFUSAL_WARNINGS_PER_WINDOW + 1):
+            _get_as(client, f"h{index}.attacker.example", API_READ)
+
+    (notice,) = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "ttnn_visualizer.app" and record.msg == REFUSAL_CAP_NOTICE
+    ]
+    assert f"new {REFUSED_HOSTS_NOUN}" in notice
+    assert "peers" not in notice

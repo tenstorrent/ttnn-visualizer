@@ -145,6 +145,16 @@ def read_report_source_file(
     return source_file.contents, validated_path
 
 
+def _names_path(named: object, validated_file_path: str) -> bool:
+    """Whether a path the report holds is *validated_file_path*.
+
+    Validation only trims a path it accepts, so a held path that would validate to the
+    caller's is one that trims to it, and one validation refuses can never equal a path
+    that passed. Compared this way a frame's file costs no second validation.
+    """
+    return isinstance(named, str) and named.strip() == validated_file_path
+
+
 def report_references_source_path(
     db: "DatabaseQueries", file_path: Optional[str]
 ) -> bool:
@@ -157,16 +167,24 @@ def report_references_source_path(
     instance's SSH connection. The app only ever asks for a frame's file, so a path the
     report names nowhere is not the app asking, and is not looked up at all.
 
-    Frames are read as the app reads them (``frame_files``), and both sides pass the
-    same validation, so a path the app can send is one this accepts.
+    The caller's path is validated first, so one validation refuses is refused even
+    where the report names it. Frames are read as the app reads them (``frame_files``),
+    and a held path is matched as validation would leave it, so a path the app can send
+    is one this accepts.
+
+    This narrows a caller to the report; it does not vouch for the report, which can
+    name any path that passes validation.
     """
     validated_file_path = _validated_report_source_path(file_path)
     if validated_file_path is None:
         return False
-    if validated_file_path in db.query_source_file_paths():
+    if any(
+        _names_path(stored_path, validated_file_path)
+        for stored_path in db.query_source_file_paths()
+    ):
         return True
     return any(
-        _validated_report_source_path(frame_file) == validated_file_path
+        _names_path(frame_file, validated_file_path)
         for trace in db.iter_stack_traces_containing(validated_file_path)
         for frame_file in frame_files(trace)
     )

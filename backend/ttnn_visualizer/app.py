@@ -103,15 +103,19 @@ REFUSED_PEERS_REMEMBERED = 1024
 # How much of each remembered peer is kept: an IPv6 address with its scope id fits,
 # and a peer a server took from a header can't grow the memory past the bound.
 REFUSED_PEER_KEY_CHARS = 64
+# What each check's limiter counts, as its window notices name it: a refused Host comes
+# from this machine, so calling it a peer would point the reader at the wrong thing.
+REFUSED_PEERS_NOUN = "peers"
+REFUSED_HOSTS_NOUN = "Host headers"
 # First refusals each worker logs as warnings per window; the rest log at debug level.
 REFUSAL_WARNINGS_PER_WINDOW = 20
 REFUSAL_WARNING_WINDOW_SECONDS = 60
 REFUSAL_CAP_NOTICE = (
-    "Refused %d new peers within %g s; further refusals log at debug level until that "
+    "Refused %d new %s within %g s; further refusals log at debug level until that "
     "window ends"
 )
 REFUSALS_HELD_BACK_NOTICE = (
-    "Refused %d more new peers in a %g s window that ended %.1f s ago; those refusals "
+    "Refused %d more new %s in a %g s window that ended %.1f s ago; those refusals "
     "logged at debug level"
 )
 
@@ -131,9 +135,9 @@ CROSS_SITE_WRITE_REMEDY = (
 # Host header is the only thing that tells its reads from the app's own.
 OTHER_HOST_REFUSAL = "Local mode answers only to this machine's own names"
 OTHER_HOST_REMEDY = (
-    "The request's Host header names neither this machine (localhost or an IP "
-    f"address) nor a host in {ALLOWED_ORIGINS_SETTING}; add the origin the browser "
-    f"uses to {ALLOWED_ORIGINS_SETTING} if it should be served."
+    "The request's Host header names neither this machine (localhost, an IP address "
+    f"or the --host address) nor a host in {ALLOWED_ORIGINS_SETTING}; add the origin "
+    f"the browser uses to {ALLOWED_ORIGINS_SETTING} if it should be served."
 )
 # Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
 # write check. server.headers in vite.config.ts must send the same values.
@@ -376,6 +380,8 @@ class _RefusalLimiter:
     """Limits how refusals are logged: a warning for a peer's first, within a cap.
 
     A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+    The key need not be a peer: the ``Host`` check remembers the refused ``Host`` in
+    its place, and *what* is the plural the window notices call the things counted.
 
     *lock* guards the window and its count; it is a new ``threading.Lock`` unless given.
     """
@@ -387,7 +393,9 @@ class _RefusalLimiter:
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
         lock: Optional[AbstractContextManager[Any]] = None,
+        what: str = REFUSED_PEERS_NOUN,
     ) -> None:
+        self._what = what
         self._recent_peers = _RecentPeers(peers_remembered)
         self._warnings_per_window = warnings_per_window
         self._window_seconds = window_seconds
@@ -420,12 +428,16 @@ class _RefusalLimiter:
             logger.warning(
                 REFUSALS_HELD_BACK_NOTICE,
                 held_back,
+                self._what,
                 self._window_seconds,
                 ended_ago,
             )
         if past_cap == 1:
             logger.warning(
-                REFUSAL_CAP_NOTICE, self._warnings_per_window, self._window_seconds
+                REFUSAL_CAP_NOTICE,
+                self._warnings_per_window,
+                self._what,
+                self._window_seconds,
             )
         return logging.WARNING if past_cap <= 0 else logging.DEBUG
 
@@ -442,17 +454,18 @@ def _refuse_other_machines(app: flask.Flask) -> None:
     """
     wsgi_app = app.wsgi_app
 
-    def new_limiter() -> _RefusalLimiter:
+    def new_limiter(what: str) -> _RefusalLimiter:
         return _RefusalLimiter(
             REFUSED_PEERS_REMEMBERED,
             REFUSAL_WARNINGS_PER_WINDOW,
             REFUSAL_WARNING_WINDOW_SECONDS,
+            what=what,
         )
 
     # One per check: a refused Host arrives from loopback, so its limiter remembers
     # the Host in the peer's place, and neither check's refusals use up the other's cap.
-    peer_refusals = new_limiter()
-    host_refusals = new_limiter()
+    peer_refusals = new_limiter(REFUSED_PEERS_NOUN)
+    host_refusals = new_limiter(REFUSED_HOSTS_NOUN)
 
     # jsonify, and so response_forbidden, needs an app context, which WSGI
     # middleware runs outside of.

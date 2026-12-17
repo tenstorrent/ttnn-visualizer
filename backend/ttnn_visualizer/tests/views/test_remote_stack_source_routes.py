@@ -579,7 +579,11 @@ def test_stack_source_read_is_a_failed_read_when_cat_exits_non_zero(
 # names is looked up: over SSH the read is `cat` on any absolute path, as the user who
 # owns the keys.
 def _ask_locally(app, client, instance_id, endpoint, file_path):
-    """Ask a local install with a stored connection, and say whether it used SSH."""
+    """Ask a local install with a stored connection, and say whether it used SSH.
+
+    A lookup that runs must be for the path asked for, less the whitespace validation
+    trims, and no other.
+    """
     _store_remote_connection(app, instance_id)
     app.config["SERVER_MODE"] = False
 
@@ -587,18 +591,31 @@ def _ask_locally(app, client, instance_id, endpoint, file_path):
         patch("ttnn_visualizer.views.SSHClient") as ssh_client,
         patch(
             "ttnn_visualizer.views.read_stack_source_remote",
-            return_value=("print('remote')\n", file_path, False),
-        ),
+            return_value=("print('remote')\n", file_path.strip(), False),
+        ) as read_remote,
         patch(
             "ttnn_visualizer.views.check_stack_source_remote_with_origin",
             return_value=False,
-        ),
+        ) as check_remote,
     ):
         response = client.get(
             f"/api/remote/stack-trace/{endpoint}",
             query_string={"instanceId": instance_id, "filePath": file_path},
         )
+    for lookup in (read_remote, check_remote):
+        for call in lookup.call_args_list:
+            assert call.args[1].strip() == file_path.strip()
     return response, ssh_client.called
+
+
+def _assert_not_looked_up(response, endpoint):
+    """The answer a path the report does not name gets, from the gate and no other."""
+    if endpoint == "read":
+        assert response.status_code == HTTPStatus.FORBIDDEN
+        assert response.get_json()["error"] == STACK_SOURCE_NOT_IN_REPORT
+    else:
+        assert response.status_code == HTTPStatus.OK
+        assert response.get_json() == {"available": False, "source": None}
 
 
 UNREFERENCED_PATHS = [
@@ -628,8 +645,7 @@ def test_stack_source_read_refuses_a_path_the_report_does_not_name(
         app, client, _report_naming_two_frames(make_report), "read", file_path
     )
 
-    assert response.status_code == HTTPStatus.FORBIDDEN
-    assert response.get_json()["error"] == STACK_SOURCE_NOT_IN_REPORT
+    _assert_not_looked_up(response, "read")
     assert not used_ssh
 
 
@@ -641,8 +657,7 @@ def test_stack_source_availability_does_not_probe_a_path_the_report_does_not_nam
         app, client, _report_naming_two_frames(make_report), "test", file_path
     )
 
-    assert response.status_code == HTTPStatus.OK
-    assert response.get_json() == {"available": False, "source": None}
+    _assert_not_looked_up(response, "test")
     assert not used_ssh
 
 
@@ -713,8 +728,135 @@ def test_stack_source_local_lookup_refuses_a_path_the_report_does_not_name(
 
     read_local.assert_not_called()
     check_local.assert_not_called()
-    if endpoint == "read":
-        assert response.status_code == HTTPStatus.FORBIDDEN
-        assert response.get_json()["error"] == STACK_SOURCE_NOT_IN_REPORT
-    else:
-        assert response.get_json() == {"available": False, "source": None}
+    _assert_not_looked_up(response, endpoint)
+
+
+def test_stack_source_read_serves_a_named_path_sent_with_whitespace(
+    app, client, make_report
+):
+    padded = f"  {REFERENCED_PATHS[0]}  "
+
+    response, used_ssh = _ask_locally(
+        app, client, _report_naming_two_frames(make_report), "read", padded
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert used_ssh
+
+
+# The caller's path is validated before the report is read, so an unsafe one is refused
+# whatever the report names: a trace can name any path at all.
+@pytest.mark.parametrize(
+    "file_path", ["/proj/../etc/passwd", "/proj/a\x7fb.py", "relative/../secret.py"]
+)
+@pytest.mark.parametrize("endpoint", ["read", "test"])
+def test_stack_source_lookup_refuses_an_unsafe_path_even_where_the_report_names_it(
+    app, client, make_report, endpoint, file_path
+):
+    instance_id = _make_report_naming(make_report, file_path)
+
+    response, used_ssh = _ask_locally(app, client, instance_id, endpoint, file_path)
+
+    assert not used_ssh
+    _assert_not_looked_up(response, endpoint)
+
+
+def test_stack_source_lookup_refuses_an_unsafe_path_even_where_the_report_stores_it(
+    app, client, make_report
+):
+    instance_id = make_report(
+        schema_sql=SCHEMA_V2_1,
+        inserts_sql="INSERT INTO source_files VALUES (1, '/proj/../etc/passwd', '');",
+    )
+
+    response, used_ssh = _ask_locally(
+        app, client, instance_id, "read", "/proj/../etc/passwd"
+    )
+
+    assert not used_ssh
+    _assert_not_looked_up(response, "read")
+
+
+# A path the report holds is matched as validation would leave it: trimmed. The app
+# sends a frame's file as the trace spells it, so a padded one must still be served.
+@pytest.mark.parametrize("asked", ["/proj/pad.py", "  /proj/pad.py  "])
+def test_stack_source_read_serves_a_frame_file_the_trace_pads(
+    app, client, make_report, asked
+):
+    instance_id = _make_report_naming(make_report, "  /proj/pad.py  ")
+
+    response, used_ssh = _ask_locally(app, client, instance_id, "read", asked)
+
+    assert response.status_code == HTTPStatus.OK
+    assert used_ssh
+
+
+def test_stack_source_read_serves_a_stored_path_the_report_pads(
+    app, client, make_report
+):
+    instance_id = make_report(
+        schema_sql=SCHEMA_V2_1,
+        inserts_sql="INSERT INTO source_files VALUES (1, '  /proj/model.py  ', '');",
+    )
+
+    response, used_ssh = _ask_locally(
+        app, client, instance_id, "read", "/proj/model.py"
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert used_ssh
+
+
+def test_a_report_can_name_any_safe_path_for_lookup(app, client, make_report):
+    """The gate narrows a caller to the report; it does not vouch for the report.
+
+    A report whose trace names ``/etc/passwd`` has that path read over SSH, so a report
+    from somewhere untrusted is not made safe to open by this check. Recorded here so a
+    change to that is a decision.
+    """
+    instance_id = _make_report_naming(make_report, "/etc/passwd")
+
+    response, used_ssh = _ask_locally(app, client, instance_id, "read", "/etc/passwd")
+
+    assert response.status_code == HTTPStatus.OK
+    assert used_ssh
+
+
+# Reports from before the traces or the bundled sources name nothing, and must answer
+# so rather than fail on a table or column they lack.
+@pytest.mark.parametrize(
+    "inserts_sql",
+    [
+        "",
+        "DROP TABLE stack_traces;",
+        "DROP TABLE stack_traces; CREATE TABLE stack_traces (operation_id int);",
+        # A BLOB where text belongs holds the path's bytes and names no frame.
+        """INSERT INTO stack_traces VALUES
+            (1, CAST('  File "/any/path", line 1, in f' AS BLOB));""",
+    ],
+    ids=["no-traces", "no-table", "no-trace-column", "blob-trace"],
+)
+@pytest.mark.parametrize("endpoint", ["read", "test"])
+def test_stack_source_lookup_on_a_report_that_names_nothing(
+    app, client, make_report, endpoint, inserts_sql
+):
+    instance_id = make_report(inserts_sql=inserts_sql)
+
+    response, used_ssh = _ask_locally(app, client, instance_id, endpoint, "/any/path")
+
+    assert not used_ssh
+    _assert_not_looked_up(response, endpoint)
+
+
+@pytest.mark.parametrize("endpoint", ["read", "test"])
+def test_hosted_mode_does_not_search_the_traces(client, make_report, endpoint):
+    # The search reads the largest text in a report, and hosted looks nothing up.
+    instance_id = _report_naming_two_frames(make_report)
+
+    with patch("ttnn_visualizer.views.report_references_source_path") as references:
+        client.get(
+            f"/api/remote/stack-trace/{endpoint}",
+            query_string={"instanceId": instance_id, "filePath": REFERENCED_PATHS[0]},
+        )
+
+    references.assert_not_called()

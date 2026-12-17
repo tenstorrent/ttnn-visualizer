@@ -79,16 +79,22 @@ machine from reading your reports and SSH configuration.
 You will see it when you open a local install through:
 
 - an alias in `/etc/hosts`, an mDNS name such as `mybox.local`, or a `*.localhost` name;
+- a proxy or forwarder that rewrites or duplicates the `Host` header, since only a plain
+  name or address with an optional port is accepted;
 - a tunnel or forwarder that gives it a public hostname, such as ngrok or cloudflared.
 
 Either open it as `http://localhost:8000` (or by IP address) instead, or add the origin
 your browser uses to `ALLOWED_ORIGINS` and restart, for example:
 
 ```shell
-ALLOWED_ORIGINS=http://localhost:8000,http://mybox.local:8000 ttnn-visualizer
+ALLOWED_ORIGINS=http://localhost:8000,http://visualizer.internal:8000 ttnn-visualizer
 ```
 
-Only the hostname of each entry is compared, so the port need not match. See
+Only the hostname of each entry is compared, so the port need not match. Listing a name
+tells the visualizer to trust whatever that name resolves to, so list only a name your own
+machine decides, such as an alias in `/etc/hosts`. Avoid names other machines can answer
+for: anyone on the same network can claim an mDNS name like `mybox.local`, and a page
+served under it could then read your local install. See
 `ALLOWED_ORIGINS` in [running from source](running-from-source.md) for what listing an origin
 allows. To serve other machines, use `--server` instead.
 

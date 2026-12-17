@@ -5,6 +5,7 @@
 import ipaddress
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Set
 from urllib.parse import urlsplit
@@ -94,7 +95,11 @@ def _names_this_machine(host: str, bind_host: str) -> bool:
     operator chose for this machine; every other name — a proxy's, notably — has to go
     in ``ALLOWED_ORIGINS``.
     """
-    hostname = _hostname_of(host)
+    return _hostname_names_this_machine(_hostname_of(host), bind_host)
+
+
+def _hostname_names_this_machine(hostname: str, bind_host: str) -> bool:
+    """:func:`_names_this_machine` for a hostname already taken from its header."""
     if not hostname:
         return False
 
@@ -178,6 +183,31 @@ def _origin_hostname(origin: str) -> str:
         return ""
 
 
+# The forms a browser writes a ``Host`` header in: a name or IPv4 address, or a bracketed
+# IPv6 address, each with an optional port. ``_hostname_of`` reads the text before the
+# first colon and ignores the rest, so it would take ``localhost:8000,x`` or
+# ``localhost:8000@x`` for ``localhost``; a request's ``Host`` is read by this instead.
+_HOST_HEADER = re.compile(
+    r"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<name>[A-Za-z0-9._-]+))(?::[0-9]{1,5})?"
+)
+
+
+def _parsed_host(host: str) -> Optional[str]:
+    """The hostname of a ``Host`` header a browser could have written, lowercased and
+    without port or brackets, or ``None`` for any other text."""
+    match = _HOST_HEADER.fullmatch(host)
+    if match is None:
+        return None
+    bracketed = match.group("ipv6")
+    if bracketed is None:
+        return match.group("name").lower()
+    try:
+        ipaddress.IPv6Address(bracketed)
+    except ValueError:
+        return None
+    return bracketed.lower()
+
+
 def host_names_this_app(
     host: Optional[str], allowed_origins: List[str], bind_host: str = ""
 ) -> bool:
@@ -194,18 +224,28 @@ def host_names_this_app(
     likes on its own requests, so only the ``Host`` the browser itself writes counts.
 
     A missing or empty ``Host`` is served: every browser sends one, so only a
-    non-browser client, which rebinding cannot drive, arrives without it.
+    non-browser client, which rebinding cannot drive, arrives without it. One that is
+    not in a form a browser writes is refused whatever it starts with, so a relay that
+    joins two ``Host`` headers, or passes a malformed one on, cannot lend an attacker's
+    name this machine's.
+
+    An ``ALLOWED_ORIGINS`` entry is trusted by name alone, so it is only as good as that
+    name's resolution: one anybody on the network can answer for, as with mDNS, can be
+    rebound like any other.
     """
     if not host:
         return True
 
-    if _names_this_machine(host, bind_host):
+    # Parsed once, here: the hostname every comparison below reads is the one the
+    # strict parse found, never a laxer second reading of the same header.
+    hostname = _parsed_host(host)
+    if hostname is None:
+        return False
+
+    if _hostname_names_this_machine(hostname, bind_host):
         return True
 
-    hostname = _hostname_of(host)
-    return bool(hostname) and any(
-        hostname == _origin_hostname(origin) for origin in allowed_origins
-    )
+    return any(hostname == _origin_hostname(origin) for origin in allowed_origins)
 
 
 class _AllowedOrigins:

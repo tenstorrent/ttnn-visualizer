@@ -237,8 +237,10 @@ def test_listing_a_hostname_lets_it_write(local_app, client, listed):
         base_url=origin,
     )
 
-    assert _is_refused_for_its_host(response) is not listed
-    assert not _is_refused(response)
+    if listed:
+        _assert_uploaded(response, local_app)
+    else:
+        assert _is_refused_for_its_host(response)
 
 
 def test_every_configured_origin_may_write(local_app, client):
