@@ -1397,6 +1397,32 @@ def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
     assert max(leads) == step
 
 
+@pytest.mark.parametrize("past", [0, 1], ids=["on the cover", "a byte past it"])
+def test_a_reservation_grows_only_once_what_has_arrived_passes_what_it_covers(
+    hosted_app, volume, monkeypatch, past
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    grown = _record_growth(monkeypatch)
+    # The volume fills once the upload is admitted, so any growth is refused.
+    volume(_PLENTY)
+    volume.then(_FLOOR)
+
+    response = _post(
+        hosted_app.test_client(),
+        "profiler",
+        _multipart([("report/db.sqlite", b"x" * (step + past))]),
+    )
+
+    if past:
+        assert _refused(response), response.get_data(as_text=True)
+        assert [granted for _, granted in grown] == [False]
+        _assert_left_nothing(hosted_app, "profiler")
+    else:
+        assert _ok(response), response.get_data(as_text=True)
+        assert grown == []
+
+
 def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
     hosted_app, volume, monkeypatch
 ):
