@@ -1373,6 +1373,14 @@ def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
     step = 256 * 1024
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
     grown = _record_growth(monkeypatch)
+    leads = []
+    real_received = hosted_uploads._UploadLease.received
+
+    def _recording_received(lease, size):
+        real_received(lease, size)
+        leads.append(lease.covered_bytes - lease.received_bytes)
+
+    monkeypatch.setattr(hosted_uploads._UploadLease, "received", _recording_received)
     part = 4 * step
 
     response = _post(
@@ -1381,9 +1389,12 @@ def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
         _multipart([("report/db.sqlite", b"x" * part)]),
     )
 
-    # Each step takes the reservations' lock once.
+    # Each step takes the reservations' lock once, and covers what has arrived and a
+    # step more, never further ahead.
     assert _ok(response), response.get_data(as_text=True)
     assert 1 <= len(grown) <= part // step
+    assert min(leads) >= 0
+    assert max(leads) == step
 
 
 def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
