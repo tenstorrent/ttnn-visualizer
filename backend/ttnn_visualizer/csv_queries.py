@@ -3158,7 +3158,10 @@ def _generate_performance_report(
     csv_path = Path(source.path)
     # With universal newlines, as `read_text` read it, so a cell's line breaks read as
     # they did when the whole text was held. #2333
-    with open_perf_csv(csv_path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(csv_path),
+        open_perf_csv(csv_path, newline=None) as csv_file,
+    ):
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3234,7 +3237,10 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
 
     Opened as the build opens it, so names read alike, and read in chunks.
     """
-    with open_perf_csv(source.path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(source.path),
+        open_perf_csv(source.path, newline=None) as csv_file,
+    ):
         _require_unchanged(source, csv_file)
         try:
             signposts = read_signposts(csv_file, tracing_mode, low_memory=True)

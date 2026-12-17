@@ -61,6 +61,13 @@ _last_sweep = -float("inf")
 SWEEP_BUDGET_SECONDS = 2
 SWEEP_RETRY_SECONDS = 30
 
+# Listing the folders counts against the same budget. It yields to the worker's other
+# requests every `_LISTING_YIELD_EVERY` names, and keeps only the oldest `SWEEP_BATCH`
+# it finds, so a backlog of any size costs a sweep bounded time and memory: the rest
+# are found by the sweeps after.
+SWEEP_BATCH = 1000
+_LISTING_YIELD_EVERY = 500
+
 
 class UploadFolder(NamedTuple):
     """One folder hosted uploads are saved in, and how one of its uploads is removed."""
@@ -147,9 +154,9 @@ def sweep_aged_uploads(
                 # than a whole interval on, in case it leaves uploads for one.
                 _last_sweep = _due_after_retry(started)
                 return 0
-            aged = _aged_uploads(folders, turn.now - retention_seconds)
+            aged, more = _aged_uploads(folders, turn.now - retention_seconds, started)
             removed, left = _remove_within_budget(aged, root, started)
-            if left:
+            if left or more:
                 # Sooner than a whole interval, in this worker and the others.
                 _last_sweep = _due_after_retry(time.monotonic())
                 turn.record(_due_after_retry(time.time()))
@@ -158,9 +165,9 @@ def sweep_aged_uploads(
         return 0
     if removed:
         logger.info(
-            "Removed %d hosted uploads past their retention; %d left for the next sweep",
+            "Removed %d hosted uploads past their retention; %s left for the next sweep",
             removed,
-            left,
+            f"{left} or more" if more else left,
         )
     return removed
 
@@ -182,18 +189,36 @@ def _due_after_retry(now: float) -> float:
     return now - SWEEP_INTERVAL_SECONDS + SWEEP_RETRY_SECONDS
 
 
+_AgedUpload = Tuple[int, UploadFolder, str]
+
+
 def _aged_uploads(
-    folders: Iterable[UploadFolder], saved_before: float
-) -> List[Tuple[int, UploadFolder, str]]:
-    """Every name saved before `saved_before`, oldest first, with its folder.
+    folders: Iterable[UploadFolder], saved_before: float, started: float
+) -> Tuple[List[_AgedUpload], bool]:
+    """The oldest `SWEEP_BATCH` names saved before `saved_before`, oldest first, with
+    their folders; and whether more may be left, beyond the batch or the names listed
+    before `SWEEP_BUDGET_SECONDS` since `started` ran out.
 
     A folder that can't be listed is left out and the rest still swept.
     """
-    aged = []
+    aged: List[_AgedUpload] = []
+    more = False
+    listed = 0
     for folder in folders:
         try:
             with os.scandir(folder.directory) as entries:
-                names = [entry.name for entry in entries]
+                for entry in entries:
+                    listed += 1
+                    if listed % _LISTING_YIELD_EVERY == 0:
+                        time.sleep(0)
+                        if time.monotonic() - started >= SWEEP_BUDGET_SECONDS:
+                            return _oldest(aged), True
+                    saved = hosted_upload_time(entry.name)
+                    if saved is None or saved >= saved_before:
+                        continue
+                    aged.append((saved, folder, entry.name))
+                    if len(aged) >= 2 * SWEEP_BATCH:
+                        aged, more = _oldest(aged), True
         except FileNotFoundError:
             continue  # Made by its first upload.
         except OSError:
@@ -201,16 +226,17 @@ def _aged_uploads(
                 "Could not list hosted uploads in %s", folder.directory, exc_info=True
             )
             continue
-        for name in names:
-            saved = hosted_upload_time(name)
-            if saved is not None and saved < saved_before:
-                aged.append((saved, folder, name))
-    aged.sort(key=lambda upload: (upload[0], upload[2]))
-    return aged
+    more = more or len(aged) > SWEEP_BATCH
+    return _oldest(aged), more
+
+
+def _oldest(aged: List[_AgedUpload]) -> List[_AgedUpload]:
+    """The first `SWEEP_BATCH` of `aged`, oldest first."""
+    return sorted(aged, key=lambda upload: (upload[0], upload[2]))[:SWEEP_BATCH]
 
 
 def _remove_within_budget(
-    aged: List[Tuple[int, UploadFolder, str]], root: Path, started: float
+    aged: List[_AgedUpload], root: Path, started: float
 ) -> Tuple[int, int]:
     """Remove `aged` in order until `SWEEP_BUDGET_SECONDS` have passed since `started`;
     how many went, and how many were not reached.

@@ -9,14 +9,17 @@ recent upload, a demo report, the spool, anything not named as a hosted upload, 
 anything a link or a crafted name points at outside the upload folders.
 """
 
+import dataclasses
 import os
 import shutil
+import sqlite3
 import threading
 import time
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 
+import orjson
 import pytest
 from sqlalchemy.exc import OperationalError
 from ttnn_visualizer import (
@@ -24,13 +27,16 @@ from ttnn_visualizer import (
     hosted_retention,
     hosted_uploads,
     npe_index,
+    perf_report_builder,
     perf_report_cache,
+    queries,
     report_removal,
     views,
 )
 from ttnn_visualizer.csv_queries import NPEQueries
 from ttnn_visualizer.exceptions import PerformanceReportFilesNotFoundException
 from ttnn_visualizer.extensions import db
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
 from ttnn_visualizer.hosted_retention import (
     SWEEP_INTERVAL_SECONDS,
@@ -480,6 +486,34 @@ def test_a_worker_that_stood_aside_looks_again_at_the_retry(volume):
     assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
 
 
+def test_a_sweep_whose_listing_runs_out_of_budget_comes_back_at_the_retry(
+    volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(hosted_retention, "_LISTING_YIELD_EVERY", 1)
+    report = _make_report(volume.reports, _named(_RETENTION + 60))
+
+    assert volume.sweep() == 0
+    assert report.exists()
+    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
+    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+
+def test_a_sweep_gathers_only_the_oldest_batch_and_leaves_the_rest_for_the_retry(
+    volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_retention, "SWEEP_BATCH", 2)
+    reports = [
+        _make_report(volume.reports, _named(_RETENTION + age, f"r{age}"))
+        for age in (100, 500, 300, 200, 400)
+    ]
+
+    assert volume.sweep() == 2
+    assert [report.exists() for report in reports] == [True, False, True, True, False]
+    due_in = float(volume.lock.read_text()) + SWEEP_INTERVAL_SECONDS - time.time()
+    assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+
 def test_a_sweep_that_finishes_within_its_budget_waits_the_whole_interval(volume):
     _make_report(volume.reports, _named(_RETENTION + 60))
 
@@ -518,11 +552,12 @@ def test_a_swept_trace_and_its_index_go_in_either_order(
     index.write_bytes(b"index")
     # Same second, so the name orders them: the index sorts after its trace.
     real_aged = hosted_retention._aged_uploads
-    monkeypatch.setattr(
-        hosted_retention,
-        "_aged_uploads",
-        lambda *args: sorted(real_aged(*args), reverse=index_listed_first),
-    )
+
+    def listed_in_order(*args):
+        aged, more = real_aged(*args)
+        return sorted(aged, reverse=index_listed_first), more
+
+    monkeypatch.setattr(hosted_retention, "_aged_uploads", listed_in_order)
 
     removed = volume.sweep([UploadFolder(volume.traces, False, remove_npe_upload)])
 
@@ -1158,3 +1193,101 @@ def test_a_device_log_swept_before_its_first_line_is_read_is_not_found(
 
     assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
     assert response.get_json() == _NOT_FOUND
+
+
+def test_a_results_file_swept_once_its_report_is_asked_for_is_not_found(
+    hosted_app, performance_report, monkeypatch
+):
+    """After `report_source` has found and stat'ed it. The route as a whole; the
+    build's own opens, here and in a child, are held to it below."""
+    found = csv_queries.OpsPerformanceReportQueries.report_source
+
+    def then_delete(instance):
+        source = found(instance)
+        shutil.rmtree(performance_report)
+        return source
+
+    monkeypatch.setattr(
+        csv_queries.OpsPerformanceReportQueries,
+        "report_source",
+        staticmethod(then_delete),
+    )
+
+    response = hosted_app.test_client().get(
+        "/api/performance/perf-results/report", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert response.get_json() == _NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda source: csv_queries._generate_performance_report(
+            source, csv_queries.LINKED_VIEW_OPTIONS
+        ),
+        lambda source: csv_queries.signposts_record(source, tracing_mode=False),
+    ],
+    ids=["report", "signposts"],
+)
+def test_a_results_file_gone_before_it_is_opened_is_not_found(tmp_path, read):
+    csv = tmp_path / "ops_perf_results_2026.csv"
+    csv.write_text("op,perf\n", encoding="utf-8")
+    source = FileSource.at(csv)
+    csv.unlink()
+
+    with pytest.raises(PerformanceReportFilesNotFoundException):
+        read(source)
+
+
+def test_a_build_child_whose_results_file_went_answers_not_found(tmp_path):
+    csv = tmp_path / "ops_perf_results_2026.csv"
+    csv.write_text("op,perf\n", encoding="utf-8")
+    source = FileSource.at(csv)
+    csv.unlink()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    options = csv_queries.LINKED_VIEW_OPTIONS
+    key = perf_report_cache.entry_key(source, options)
+    args = SimpleNamespace(
+        source=orjson.dumps(dataclasses.asdict(source)),
+        options=orjson.dumps(dataclasses.asdict(options)),
+        cache_directory=tmp_path / "cache",
+        key=key,
+        workspace=workspace,
+    )
+
+    assert perf_report_builder._build(args) == 0
+    with pytest.raises(PerformanceReportFilesNotFoundException):
+        perf_report_builder._child_report(source, key, options, workspace, 0)
+
+
+def test_a_memory_report_swept_before_its_database_is_opened_is_not_found(
+    hosted_app, tmp_path, monkeypatch
+):
+    report = tmp_path / "memory"
+    report.mkdir()
+    database = report / "db.sqlite"
+    sqlite3.connect(database).close()
+    with hosted_app.app_context():
+        db.session.add(
+            InstanceTable(
+                instance_id="tab", active_report={}, profiler_path=str(database)
+            )
+        )
+        db.session.commit()
+    real_open = queries.read_only_connection
+
+    def swept_then_opened(path, **kwargs):
+        shutil.rmtree(report)
+        return real_open(path, **kwargs)
+
+    monkeypatch.setattr(queries, "read_only_connection", swept_then_opened)
+
+    response = hosted_app.test_client().get(
+        "/api/operations", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert "Memory report database not found." in response.get_data(as_text=True)
