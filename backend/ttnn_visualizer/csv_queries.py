@@ -963,6 +963,12 @@ def _reading_performance_file(file_path: Union[str, Path]) -> Iterator[None]:
         raise
     except FileNotFoundError as error:
         raise _performance_files_missing(file_path) from error
+    except PerformanceSourceChanged as error:
+        # Removing a file changes its ctime, so one deleted while open reads as
+        # changed; with nothing left at its path, it is gone, not rewritten.
+        if os.path.exists(file_path):
+            raise
+        raise _performance_files_missing(file_path) from error
 
 
 class LocalCSVQueryRunner:

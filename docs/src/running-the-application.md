@@ -104,7 +104,8 @@ reachable without it. Either:
   keeps an uploaded report or NPE trace for a week (`HOSTED_UPLOAD_RETENTION_HOURS`, 168 by
   default), then deletes it, and a tab still open on it is told the report was not found. A
   browser session also keeps only the newest ten uploads of each kind
-  (`SESSION_MAX_UPLOADED_REPORTS`); an older one is deleted once no tab has it open. Keep a
+  (`SESSION_MAX_UPLOADED_REPORTS`); an older one is deleted when it drops off that list,
+  unless a tab has it open then, in which case it stays until its week is up. Keep a
   local copy of any report you want to come back to; or
 - keep local mode and reach it from the same machine, for example with host networking
   (`docker run --network host`) and an SSH tunnel as above.

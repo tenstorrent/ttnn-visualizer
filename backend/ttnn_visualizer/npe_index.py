@@ -203,10 +203,10 @@ def cached_index_paths(trace_folder: Path, cache_directory: Path) -> List[Path]:
 
 def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
     """Remove these cached indexes with their build locks and temporary files. Never
-    raises: the report they belonged to is already gone, and a file left behind only
-    holds space.
+    raises: called as the report they belong to is removed, before it goes, and a file
+    left behind only holds space.
 
-    One still being read or built goes too, as its trace is gone, though its lock stays
+    One still being read or built goes too, as its trace is going, though its lock stays
     for an eviction to sweep once released (see `_unlink_index_files`). A build still
     running for one of them fails to swap its index in.
     """

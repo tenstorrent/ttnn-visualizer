@@ -34,7 +34,10 @@ from ttnn_visualizer import (
     views,
 )
 from ttnn_visualizer.csv_queries import NPEQueries
-from ttnn_visualizer.exceptions import PerformanceReportFilesNotFoundException
+from ttnn_visualizer.exceptions import (
+    PerformanceReportFilesNotFoundException,
+    PerformanceSourceChanged,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
@@ -89,6 +92,7 @@ _DIRECTORY_SETTINGS = {
 def _sweep_is_due(monkeypatch):
     """Each test starts as a worker that has never swept."""
     monkeypatch.setattr(hosted_retention, "_last_sweep", -float("inf"))
+    monkeypatch.setattr(hosted_retention, "_listing", None)
 
 
 @pytest.fixture
@@ -147,7 +151,23 @@ def volume(tmp_path):
 
 def _recorded_time(volume) -> float:
     """The time the lock file says the next sweep's interval counts from."""
-    return float(volume.lock.read_text().split()[0])
+    return float(volume.lock.read_text())
+
+
+def _listed_by_name(monkeypatch) -> None:
+    """Have sweeps list each upload folder's names in order, so the oldest come first."""
+    listed = hosted_retention._listed_names
+
+    def by_name(folders, root):
+        return iter(sorted(listed(folders, root), key=lambda found: found[1].name))
+
+    monkeypatch.setattr(hosted_retention, "_listed_names", by_name)
+
+
+def _due_again(monkeypatch) -> None:
+    """Every sweep due at once, in this worker and across them."""
+    monkeypatch.setattr(hosted_retention, "SWEEP_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(hosted_retention, "SWEEP_RETRY_SECONDS", 0)
 
 
 # --- What a hosted upload's name says ---
@@ -513,9 +533,7 @@ def test_listings_cut_short_go_on_where_they_stopped_past_recent_names(
     the recent ones, to the second folder above all."""
     monkeypatch.setattr(hosted_retention, "SWEEP_BUDGET_SECONDS", 0)
     monkeypatch.setattr(hosted_retention, "_LISTING_YIELD_EVERY", 1)
-    # Every sweep due at once, in this worker and across them.
-    monkeypatch.setattr(hosted_retention, "SWEEP_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(hosted_retention, "SWEEP_RETRY_SECONDS", 0)
+    _due_again(monkeypatch)
     recent = [_make_report(volume.reports, _named(60, f"r{n}")) for n in range(5)]
     aged_report = _make_report(volume.reports, _named(_RETENTION + 60, "old"))
     aged_trace = volume.traces / _named(_RETENTION + 60, "trace.json")
@@ -529,22 +547,7 @@ def test_listings_cut_short_go_on_where_they_stopped_past_recent_names(
     assert all(report.exists() for report in recent)
 
 
-@pytest.mark.parametrize(
-    "stored", ["", "1.0", "1.0 x 2", "1.0 -1 2", "1.0 7 2"], ids=repr
-)
-def test_a_listing_place_that_cannot_be_used_starts_from_the_first_folder(
-    volume, stored
-):
-    volume.lock.parent.mkdir(parents=True)
-    volume.lock.write_text(stored)
-    report = _make_report(volume.reports, _named(_RETENTION + 60))
-
-    assert volume.sweep() == 1
-    assert not report.exists()
-    assert volume.lock.read_text().split()[1:] == ["0", "0"]
-
-
-def test_a_sweep_gathers_only_the_oldest_batch_and_leaves_the_rest_for_the_retry(
+def test_a_sweep_holds_at_most_a_batch_and_leaves_the_rest_for_the_retry(
     volume, monkeypatch
 ):
     monkeypatch.setattr(hosted_retention, "SWEEP_BATCH", 2)
@@ -554,9 +557,56 @@ def test_a_sweep_gathers_only_the_oldest_batch_and_leaves_the_rest_for_the_retry
     ]
 
     assert volume.sweep() == 2
-    assert [report.exists() for report in reports] == [True, False, True, True, False]
+    assert sum(report.exists() for report in reports) == 3
     due_in = _recorded_time(volume) + SWEEP_INTERVAL_SECONDS - time.time()
     assert SWEEP_RETRY_SECONDS - 5 < due_in <= SWEEP_RETRY_SECONDS
+
+    _due_again(monkeypatch)
+    hosted_retention._last_sweep = -float("inf")
+    assert volume.sweep() + volume.sweep() == 3
+    assert not any(report.exists() for report in reports)
+
+
+def test_what_a_sweep_could_never_remove_does_not_fill_its_batch(volume, monkeypatch):
+    """A batch of one, and older than the upload behind them all."""
+    monkeypatch.setattr(hosted_retention, "SWEEP_BATCH", 1)
+    _listed_by_name(monkeypatch)
+    demo = _make_report(volume.reports, _named(_RETENTION + 500, "demo"))
+    (volume.reports / _named(_RETENTION + 400, "a-file")).write_bytes(b"x")
+    elsewhere = _make_report(volume.root.parent, "elsewhere")
+    (volume.reports / _named(_RETENTION + 300, "a-link")).symlink_to(elsewhere)
+    report = _make_report(volume.reports, _named(_RETENTION + 100))
+    folders = [
+        volume.folders[0]._replace(demo_names=frozenset({demo.name})),
+        volume.folders[1],
+    ]
+
+    assert volume.sweep(folders) == 1
+    assert not report.exists()
+    assert demo.exists() and elsewhere.exists()
+
+
+def test_an_upload_that_cannot_be_removed_does_not_hold_up_those_behind_it(
+    volume, monkeypatch
+):
+    monkeypatch.setattr(hosted_retention, "SWEEP_BATCH", 1)
+    _listed_by_name(monkeypatch)
+    _due_again(monkeypatch)
+    stuck = _make_report(volume.reports, _named(_RETENTION + 200, "stuck"))
+    other = _make_report(volume.reports, _named(_RETENTION + 100, "other"))
+
+    def remove(path):
+        if path.name == stuck.name:
+            raise PermissionError("held")
+        shutil.rmtree(path)
+
+    folders = [UploadFolder(volume.reports, True, remove)]
+    for _ in range(2):
+        volume.sweep(folders)
+        hosted_retention._last_sweep = -float("inf")
+
+    assert stuck.exists()
+    assert not other.exists()
 
 
 def test_a_sweep_that_finishes_within_its_budget_waits_the_whole_interval(volume):
@@ -574,6 +624,8 @@ def test_the_sweeps_budget_is_seconds_not_a_whole_worker_timeout():
     assert hosted_retention.SWEEP_BUDGET_SECONDS == 2
     assert SWEEP_RETRY_SECONDS == 30
     assert SWEEP_INTERVAL_SECONDS == 300
+    # Under gevent, `sleep(0)` lets no waiting request in.
+    assert hosted_retention._YIELD_SECONDS > 0
 
 
 def test_an_upload_folder_that_cannot_be_listed_leaves_the_others_swept(volume, caplog):
@@ -587,22 +639,25 @@ def test_an_upload_folder_that_cannot_be_listed_leaves_the_others_swept(volume, 
     assert "Could not list hosted uploads" in caplog.text
 
 
-@pytest.mark.parametrize("index_listed_first", [True, False])
-def test_a_swept_trace_and_its_index_go_in_either_order(
-    volume, monkeypatch, index_listed_first
-):
+@pytest.mark.parametrize("index_first", [True, False])
+def test_a_swept_trace_and_its_index_go_in_either_order(volume, index_first):
     trace = volume.traces / _named(_RETENTION + 60, "trace.json")
     trace.write_bytes(b"{}")
     index = get_index_path(str(trace))
     index.write_bytes(b"index")
-    # Same second, so the name orders them: the index sorts after its trace.
-    real_aged = hosted_retention._aged_uploads
+    folder = UploadFolder(volume.traces, False, remove_npe_upload)
+    names = [index.name, trace.name] if index_first else [trace.name, index.name]
 
-    def listed_in_order(*args):
-        aged, more, stopped = real_aged(*args)
-        return sorted(aged, reverse=index_listed_first), more, stopped
+    for name in names:
+        remove_hosted_upload(folder, volume.root, name)
 
-    monkeypatch.setattr(hosted_retention, "_aged_uploads", listed_in_order)
+    assert list(volume.traces.iterdir()) == []
+
+
+def test_a_swept_trace_goes_with_its_index(volume):
+    trace = volume.traces / _named(_RETENTION + 60, "trace.json")
+    trace.write_bytes(b"{}")
+    get_index_path(str(trace)).write_bytes(b"index")
 
     removed = volume.sweep([UploadFolder(volume.traces, False, remove_npe_upload)])
 
@@ -1284,6 +1339,53 @@ def test_a_results_file_gone_before_it_is_opened_is_not_found(tmp_path, read):
 
     with pytest.raises(PerformanceReportFilesNotFoundException):
         read(source)
+
+
+def test_a_results_file_swept_while_its_report_is_built_is_not_found(
+    tmp_path, monkeypatch
+):
+    """Removed with the file open, it first reads as changed, which is a 422."""
+    csv = tmp_path / "ops_perf_results_2026.csv"
+    csv.write_text("op,perf\n", encoding="utf-8")
+    source = FileSource.at(csv)
+
+    def swept_mid_read(csv_file, options):
+        csv.unlink()
+        return {}
+
+    monkeypatch.setattr(
+        csv_queries.OpsPerformanceReportQueries,
+        "_generate_report_uncached",
+        staticmethod(swept_mid_read),
+    )
+
+    with pytest.raises(PerformanceReportFilesNotFoundException):
+        csv_queries._generate_performance_report(
+            source, csv_queries.LINKED_VIEW_OPTIONS
+        )
+
+
+def test_a_results_file_rewritten_while_its_report_is_built_still_says_so(
+    tmp_path, monkeypatch
+):
+    csv = tmp_path / "ops_perf_results_2026.csv"
+    csv.write_text("op,perf\n", encoding="utf-8")
+    source = FileSource.at(csv)
+
+    def rewritten_mid_read(csv_file, options):
+        csv.write_text("op,perf,more\n", encoding="utf-8")
+        return {}
+
+    monkeypatch.setattr(
+        csv_queries.OpsPerformanceReportQueries,
+        "_generate_report_uncached",
+        staticmethod(rewritten_mid_read),
+    )
+
+    with pytest.raises(PerformanceSourceChanged):
+        csv_queries._generate_performance_report(
+            source, csv_queries.LINKED_VIEW_OPTIONS
+        )
 
 
 def test_a_build_child_whose_results_file_went_answers_not_found(tmp_path):
