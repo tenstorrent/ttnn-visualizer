@@ -177,6 +177,7 @@ class _RefusalKind(enum.Enum):
     UNREADABLE = enum.auto()
     SPOOL_UNMADE = enum.auto()
     UNSPOOLED = enum.auto()
+    AT_SPOOL_BUDGET = enum.auto()
     UNRELEASED = enum.auto()
 
 
@@ -184,7 +185,6 @@ class _RefusalKind(enum.Enum):
 # flood the log, and when it was last logged.
 REFUSAL_LOG_INTERVAL_SECONDS = 60
 _last_refusal_logged: Dict[_RefusalKind, float] = {}
-_last_spool_budget_warning = -float("inf")
 
 _T = TypeVar("_T")
 
@@ -678,12 +678,9 @@ def _give_back_spool_slot() -> None:
 
 
 def _warn_spool_budget(budget: Optional[int]) -> None:
-    global _last_spool_budget_warning
-    now = time.monotonic()
-    if now - _last_spool_budget_warning < REFUSAL_LOG_INTERVAL_SECONDS:
-        return
-    _last_spool_budget_warning = now
-    logger.warning(
+    _log_refusal(
+        _RefusalKind.AT_SPOOL_BUDGET,
+        logging.WARNING,
         "Refusing hosted uploads: this worker has %s upload spool files open, the "
         "budget its soft open-file limit (RLIMIT_NOFILE) allows",
         budget,

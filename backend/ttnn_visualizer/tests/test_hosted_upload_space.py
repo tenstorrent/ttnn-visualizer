@@ -110,7 +110,6 @@ def _fresh_worker_state(monkeypatch):
     monkeypatch.setattr(hosted_uploads, "_open_spool_files", 0)
     monkeypatch.setattr(hosted_uploads, "_last_spool_sweep", -float("inf"))
     monkeypatch.setattr(hosted_uploads, "_last_refusal_logged", {})
-    monkeypatch.setattr(hosted_uploads, "_last_spool_budget_warning", -float("inf"))
     real_is_running = hosted_uploads._is_running
     monkeypatch.setattr(
         hosted_uploads,
@@ -2390,6 +2389,27 @@ def test_an_upload_past_the_workers_spool_budget_is_refused_until_one_closes(
         for spooled in held:
             spooled.close()
     assert hosted_uploads._open_spool_files == 0
+
+
+def test_a_refusal_at_the_spool_budget_does_not_silence_one_for_room(
+    hosted_app, volume, monkeypatch, caplog
+):
+    monkeypatch.setattr(hosted_uploads, "_spool_file_budget", lambda: 1)
+    held = hosted_uploads._UploadSpool(upload_spool_directory(hosted_app.config))
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+    try:
+        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+            assert _refused(_post(client, "profiler", body))
+            held.close()
+            volume(0)
+            assert _refused(_post(client, "profiler", body))
+    finally:
+        held.close()
+
+    for message in ("spool files open", "free on the upload volume"):
+        logged = [r for r in caplog.records if message in r.getMessage()]
+        assert len(logged) == 1, (message, caplog.text)
 
 
 def test_an_upload_holds_its_spool_slot_before_any_of_its_body_arrives(
