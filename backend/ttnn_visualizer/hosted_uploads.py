@@ -115,7 +115,8 @@ UPLOAD_STORAGE_FULL = "upload_storage_full"
 
 
 class _RefusalKind(enum.Enum):
-    """What a logged refusal was for. Each kind is throttled on its own."""
+    """What a logged refusal, or a release that failed, was for. Each kind is throttled
+    on its own."""
 
     FULL = enum.auto()
     UNCHECKED = enum.auto()
@@ -123,6 +124,7 @@ class _RefusalKind(enum.Enum):
     UNREADABLE = enum.auto()
     SPOOL_UNMADE = enum.auto()
     UNSPOOLED = enum.auto()
+    UNRELEASED = enum.auto()
 
 
 # Each kind of refusal is logged at most this often per worker, so a run of them can't
@@ -315,7 +317,12 @@ def release(path: Path, token: str) -> None:
                 del reservations[token]
                 _write_reservations(path, _live_reservations(reservations))
     except (_ReservationsUnavailable, OSError):
-        logger.warning("Could not release hosted upload reservation", exc_info=True)
+        _log_refusal(
+            _RefusalKind.UNRELEASED,
+            logging.WARNING,
+            "Could not release hosted upload reservation",
+            exc_info=True,
+        )
 
 
 def _warn_unchecked() -> None:
@@ -330,8 +337,8 @@ def _warn_unchecked() -> None:
 def _log_refusal(
     kind: _RefusalKind, level: int, message: str, *args: Any, exc_info: bool = False
 ) -> None:
-    """Log a refusal, unless one of the same `kind` was logged in this worker within
-    `REFUSAL_LOG_INTERVAL_SECONDS`."""
+    """Log a refusal, or a release that failed, unless one of the same `kind` was logged
+    in this worker within `REFUSAL_LOG_INTERVAL_SECONDS`."""
     now = time.monotonic()
     if now - _last_refusal_logged.get(kind, -math.inf) < REFUSAL_LOG_INTERVAL_SECONDS:
         return

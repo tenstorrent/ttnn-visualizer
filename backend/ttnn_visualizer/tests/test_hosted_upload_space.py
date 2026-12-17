@@ -623,6 +623,29 @@ def test_a_release_that_fails_leaves_the_response_alone(
     assert "Could not release hosted upload reservation" in caplog.text
 
 
+def test_releases_that_fail_are_logged_at_most_once_a_minute(
+    hosted_app, volume, monkeypatch, caplog
+):
+    real_held_reservations = hosted_uploads._held_reservations
+    calls = []
+
+    def _failing_every_release(path):
+        calls.append(path)
+        if len(calls) % 2 == 0:
+            raise OSError("the lock file went away")
+        return real_held_reservations(path)
+
+    monkeypatch.setattr(hosted_uploads, "_held_reservations", _failing_every_release)
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        assert all(_ok(_post(client, "profiler", body)) for _ in range(3))
+
+    assert len(calls) == 6
+    assert caplog.text.count("Could not release hosted upload reservation") == 1
+
+
 def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
     hosted_app, volume, caplog
 ):
