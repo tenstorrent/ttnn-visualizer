@@ -5,21 +5,24 @@ on:
     branches: [ "dev" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-test:
     name: Lint and Test (Frontend)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         name: Install pnpm
         with:
           run_install: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -29,15 +32,22 @@ jobs:
 
       - name: Get changed files in PR
         id: pr_changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-            git fetch origin ${{ github.base_ref }} --depth=1
+            git fetch origin "$BASE_REF" --depth=1
             # Get changed files, filter for .ts, .tsx, .cjs, and .mjs, exclude deleted files, output as space-separated string
-            CHANGED_FILES=$(git diff --name-only --diff-filter=d origin/${{ github.base_ref }} | awk '/\.(ts|tsx|cjs|mjs)$/ { print }' | tr '\n' ' ' | xargs)
+            CHANGED_FILES=$(git diff --name-only --diff-filter=d "origin/$BASE_REF" | awk '/\.(ts|tsx|cjs|mjs)$/ { print }' | tr '\n' ' ' | xargs)
             echo "changed=$CHANGED_FILES" >> $GITHUB_OUTPUT
 
       - name: Lint changed TypeScript/JavaScript
         if: ${{ steps.pr_changes.outputs.changed != '' }}
-        run: pnpm lint ${{ steps.pr_changes.outputs.changed }} --report-unused-disable-directives --max-warnings 0 --no-warn-ignored
+        # File names come from the pull request, so they reach the shell as data
+        # in a variable rather than as text in the script. Unquoted on purpose:
+        # the list is space-separated.
+        env:
+          CHANGED_FILES: ${{ steps.pr_changes.outputs.changed }}
+        run: pnpm lint $CHANGED_FILES --report-unused-disable-directives --max-warnings 0 --no-warn-ignored
         background: true
 
       - name: Lint styles
@@ -60,14 +70,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read .python-version
         id: python
         run: echo "PYTHON_VERSION=$(cat .python-version)" >> $GITHUB_OUTPUT
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ steps.python.outputs.PYTHON_VERSION }}
           enable-cache: true
