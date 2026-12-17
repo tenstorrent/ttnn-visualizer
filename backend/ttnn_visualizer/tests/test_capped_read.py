@@ -24,13 +24,34 @@ def test_a_file_within_its_cap_is_read_whole(ten_bytes, max_bytes):
     assert read_capped(ten_bytes, max_bytes, DescriptorTooLarge) == b"0123456789"
 
 
+class _UnreadFile:
+    """A file opened for `read_capped` that fails the test if it is read."""
+
+    def __init__(self, opened):
+        self._opened = opened
+        self.closed = False
+
+    def fileno(self):
+        return self._opened.fileno()
+
+    def read(self, *_args):
+        raise AssertionError("a file past its cap was read")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self._opened.close()
+        self.closed = True
+
+
 @pytest.mark.parametrize("refusal", [DescriptorTooLarge, NPEManifestTooLarge])
 def test_a_file_past_its_cap_is_refused_unread(ten_bytes, monkeypatch, refusal):
     opened = []
     real_open = open
 
     def _open(*args, **kwargs):
-        opened.append(real_open(*args, **kwargs))
+        opened.append(_UnreadFile(real_open(*args, **kwargs)))
         return opened[-1]
 
     monkeypatch.setattr(capped_read, "open", _open, raising=False)
@@ -43,14 +64,16 @@ def test_a_file_past_its_cap_is_refused_unread(ten_bytes, monkeypatch, refusal):
 
 
 def test_a_file_that_grew_past_its_cap_since_it_was_measured_is_refused(
-    ten_bytes, monkeypatch
+    tmp_path, monkeypatch
 ):
+    path = tmp_path / "file"
+    path.write_bytes(b"0" * 1000)
     monkeypatch.setattr(
         capped_read.os, "fstat", lambda _descriptor: SimpleNamespace(st_size=0)
     )
 
     with pytest.raises(DescriptorTooLarge) as refused:
-        read_capped(ten_bytes, 9, DescriptorTooLarge)
+        read_capped(path, 9, DescriptorTooLarge)
 
-    # Only as far as it takes to know.
+    # Only as far as it takes to know, however far it grew.
     assert refused.value.size == 10

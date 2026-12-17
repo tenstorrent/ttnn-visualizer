@@ -738,7 +738,12 @@ def _uploaded_graph_refusal(
     to answer inside its own timeout."""
     with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
     try:
-        connection = read_only_connection(profiler_path, immutable=not with_wal)
+        connection = read_only_connection(
+            # The page check runs on another thread under gevent.
+            profiler_path,
+            immutable=not with_wal,
+            check_same_thread=False,
+        )
         with DatabaseQueries(connection=connection) as db:
             refuse_a_damaged_database(connection)
             extent = db.query_largest_rank_graph_extent()

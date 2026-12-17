@@ -8,9 +8,11 @@
 crafted database got past that, or one read that must still be answered.
 """
 
+import faulthandler
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from http import HTTPStatus
@@ -18,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 import pytest
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 from gunicorn.config import Timeout
 from ttnn_visualizer import npe_index, read_only_sqlite
 from ttnn_visualizer.agent.handles import ReportRegistry, load_report
@@ -25,7 +28,7 @@ from ttnn_visualizer.exceptions import (
     ReportDatabaseRefused,
     ReportQueryDeadlineExceeded,
 )
-from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.queries import DatabaseQueries, LocalQueryRunner
 from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
     refuse_a_damaged_database,
@@ -101,6 +104,28 @@ class _Elapsed:
 
     def __exit__(self, *_exc) -> None:
         self.seconds = time.monotonic() - self._started
+
+
+# Far past any test here. A read the bounds fail to stop never returns, and SQLite
+# holds the thread, so nothing inside the process can fail the test.
+_HANG_SECONDS = 120
+
+
+@pytest.fixture(autouse=True)
+def _a_hang_fails(pytestconfig):
+    """A test here that hangs ends the run, its stack written out, where it would
+    otherwise wait for CI's own timeout: a broken bound hangs rather than fails.
+
+    Written where pytest's own `faulthandler` plugin writes, the stderr it kept
+    before capturing: the captured one is lost with the process."""
+    stderr = pytestconfig.stash.get(fault_handler_stderr_fd_key, None)
+    faulthandler.dump_traceback_later(
+        _HANG_SECONDS, exit=True, file=sys.stderr if stderr is None else stderr
+    )
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 # --- A schema holds tables and indexes only ---
@@ -275,6 +300,44 @@ def test_the_schema_is_not_trusted(tmp_path, execute):
         connection.close()
 
 
+# A statement run any other way than `execute`: DML, as `executemany` takes no other
+# before Python 3.12. Neither runs, as the schema is refused before it.
+_OTHER_WAYS_TO_RUN: Dict[str, Callable[[sqlite3.Connection], object]] = {
+    "connection.executemany": lambda connection: connection.executemany(
+        "DELETE FROM operations WHERE operation_id = ?", [(1,)]
+    ),
+    "cursor.executemany": lambda connection: connection.cursor().executemany(
+        "DELETE FROM operations WHERE operation_id = ?", [(1,)]
+    ),
+    "connection.executescript": lambda connection: connection.executescript(
+        "SELECT 1;"
+    ),
+    "cursor.executescript": lambda connection: connection.cursor().executescript(
+        "SELECT 1;"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "run", _OTHER_WAYS_TO_RUN.values(), ids=_OTHER_WAYS_TO_RUN.keys()
+)
+def test_a_schema_is_refused_however_a_statement_is_run(tmp_path, run):
+    connection = read_only_connection(_database(tmp_path, _ENDLESS_OPERATIONS))
+    try:
+        with pytest.raises(ReportDatabaseRefused):
+            run(connection)
+    finally:
+        connection.close()
+
+
+def test_the_connection_runs_its_own_statements_on_every_python():
+    """Pinned by name, not by behaviour: up to Python 3.10, which CI runs, the
+    inherited three go through `cursor()`, so removing one fails nothing there. From
+    3.11 they make a plain cursor of their own, past every bound."""
+    written_out = vars(read_only_sqlite._BoundedConnection)
+    assert {"execute", "executemany", "executescript"} <= written_out.keys()
+
+
 def test_a_report_is_read_through_no_other_cursor(tmp_path):
     connection = read_only_connection(_database(tmp_path, SCHEMA_V2))
     try:
@@ -370,6 +433,8 @@ def test_time_spent_outside_sqlite_is_not_counted(tmp_path, stepped_clock):
             read.append(operation_id)
             # The reader takes its time over each row, as a replay parsing a graph does.
             stepped_clock[0] += 10 * read_only_sqlite.REPORT_QUERY_SECONDS
+            # As the watchdog would see it, between rows: no call into SQLite running.
+            assert connection.budget.out_of_time() is False
     finally:
         connection.close()
     assert read == [1, 2, 3]
@@ -426,6 +491,29 @@ def test_the_deadline_counts_each_row_of_an_iteration(tmp_path, stepped_clock):
     finally:
         connection.close()
     assert 1 <= len(read) < 4
+
+
+@pytest.mark.parametrize("batch_rows", [1, 1000], ids=["row-by-row", "in-batches"])
+def test_a_streamed_read_yields_every_row_in_order(tmp_path, batch_rows):
+    """Two and a half batches: a stream that stopped at its first `fetchmany`, or
+    lost the last short one, would show."""
+    inserted = list(range(2500))
+    database = _database(
+        tmp_path,
+        SCHEMA_V2
+        + "INSERT INTO operations (operation_id) VALUES "
+        + ", ".join(f"({operation_id})" for operation_id in inserted)
+        + ";",
+    )
+    runner = LocalQueryRunner(connection=read_only_connection(database))
+    try:
+        rows = runner.iter_query(
+            "SELECT operation_id FROM operations ORDER BY operation_id",
+            batch_rows=batch_rows,
+        )
+        assert [operation_id for (operation_id,) in rows] == inserted
+    finally:
+        runner.connection.close()
 
 
 def test_a_database_the_app_wrote_is_read_without_a_deadline(tmp_path, monkeypatch):
@@ -765,6 +853,58 @@ def test_a_hosted_upload_of_a_damaged_database_is_refused_and_discarded(
     assert response.get_json()["error"] == ReportDatabaseRefused.DAMAGED_MESSAGE
     assert elapsed.seconds < _PROMPT_SECONDS
     _assert_discarded(app, client, "mine")
+
+
+def _check_uploads_as_under_gevent(monkeypatch) -> List[int]:
+    """The threads each upload's page check runs on, with gevent taken as running."""
+    from gevent import monkey
+
+    monkeypatch.setattr(monkey, "is_module_patched", lambda name: name == "threading")
+    checked_on = []
+    execute = read_only_sqlite._BoundedConnection.execute
+
+    def _recording(self, sql, *args):
+        if "quick_check" in sql:
+            checked_on.append(threading.get_ident())
+        return execute(self, sql, *args)
+
+    monkeypatch.setattr(read_only_sqlite._BoundedConnection, "execute", _recording)
+    return checked_on
+
+
+@_each_damaged
+def test_under_gevent_a_hosted_upload_is_checked_on_another_thread(
+    app, client, tmp_path, monkeypatch, write_damaged
+):
+    """The pass over the whole file leaves the worker's hub free to serve the rest,
+    and the connection it shares with the measure can be used there."""
+    checked_on = _check_uploads_as_under_gevent(monkeypatch)
+    app.config["SERVER_MODE"] = True
+    database = tmp_path / "db.sqlite"
+    write_damaged(database)
+
+    response = _upload(client, "mine", database.read_bytes())
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.get_json()["error"] == ReportDatabaseRefused.DAMAGED_MESSAGE
+    assert len(checked_on) == 1
+    assert checked_on[0] != threading.get_ident()
+    _assert_discarded(app, client, "mine")
+
+
+def test_under_gevent_a_sound_hosted_upload_is_measured_after_its_check(
+    app, client, tmp_path, monkeypatch
+):
+    """The measure reads on the request's thread through the connection the check
+    used on another."""
+    checked_on = _check_uploads_as_under_gevent(monkeypatch)
+    app.config["SERVER_MODE"] = True
+
+    response = _upload(client, "mine", _database(tmp_path, SCHEMA_V2).read_bytes())
+
+    assert response.status_code == HTTPStatus.OK
+    assert len(checked_on) == 1
+    assert checked_on[0] != threading.get_ident()
 
 
 def test_a_hosted_upload_holding_a_view_is_refused_and_discarded(app, client, tmp_path):
