@@ -1223,6 +1223,16 @@ That sets the bar. What is owed is an accurate row and an accurate caveat, not m
 
 ---
 
+### A report is untrusted input to the tools
+
+A report folder can arrive as an archive or a clone, and whatever a tool returns from it goes into an agent's context, which is a trust boundary of its own: the text can leave the machine, and it can try to steer the agent. Three rules follow.
+
+- **A tool opens a report's files only through a handle.** `ReportRegistry.get` checks the folder first (`require_contained`, over `report_files.uncontained_entries`): a link out of the folder or into a folder below it, or anything but a regular file or a folder, is refused before any reader opens it, as is a folder that cannot be listed. A link may stand only for an entry directly in the folder, because SQLite opens side files beside whatever a database link resolves to. A tt-npe trace and its index are checked by name (`require_trace_contained`), where any link that resolves is refused. A linked `profile_log_device.csv` once returned another file's first line, and a FIFO never returned. Do not build a path from `Instance.profiler_path` or `performance_path` in a tool that has not resolved its handle through the registry in the same call.
+- **Report text is cut before it is returned, and never interpolated into the server's own sentences unbounded.** `server` passes every answer through `bounds.bounded_answer` and refuses one past `MAX_ANSWER_BYTES`, so a new field is bounded by default; give it a tighter cut where it has a natural one, and name it in `LONG_ANSWER_FIELDS` (or end its name `_note`) only if it holds prose. `caveat`, `note` and `projection` are the fields the server instructions tell an agent to read before acting: a value from the report goes into one only with its count capped and its shape checked, as `tools.named_sub_devices` does for sub-device ids and `bounds.named_numbers` for a report's devices and ranks. A refusal never advises copying what a link points to into the folder, and a library's `ValueError` that leaves a tool is cut as an unexpected error (`server._refusal_text`), since it can quote a cell whole.
+- **A report's first line is read by field, not echoed.** `read_capture_metadata` returns only the fields in `CAPTURE_FIELD_VALUES`, each in its own shape. Add a field there when tt-metal starts writing one.
+
+The web routes read the same files without the folder check, on purpose: in local mode the reader is the person who chose the folder, on their own machine, and under `SERVER_MODE` a report arrives only as uploaded bytes the server writes into files of its own, so it cannot carry a link or a special file, and local paths are not accepted at all.
+
 ## Trust boundaries
 
 ### `@local_only` and `ALLOWED_ORIGINS` are two separate boundaries
