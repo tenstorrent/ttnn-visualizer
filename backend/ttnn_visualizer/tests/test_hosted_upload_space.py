@@ -1888,11 +1888,16 @@ class _WatchedBody(io.BytesIO):
         return super().readline(*args)
 
 
+# Bodies that aren't multipart/form-data, as the browser's `FormData` always is.
 _NOT_MULTIPART = {
     "urlencoded": ("application/x-www-form-urlencoded", b"files=" + b"x" * 4096),
     "json": ("application/json", b'{"files": []}'),
     "text": ("text/plain", b"files"),
     "no type": (None, b"files"),
+    "mixed multipart": (
+        f"multipart/mixed; boundary={_BOUNDARY}",
+        _multipart(_UPLOADS["profiler"]),
+    ),
 }
 
 
