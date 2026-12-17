@@ -1581,8 +1581,10 @@ def test_a_hosted_upload_may_make_a_bounded_number_of_folders(
         assert response.get_json() == {
             "error": "An upload may make at most 128 folders."
         }
-        assert _saved(hosted_app, "profiler") == []
-    assert _reservations(hosted_app) == {}
+        _assert_left_nothing(hosted_app, "profiler")
+    else:
+        assert _reservations(hosted_app) == {}
+        assert hosted_uploads._own_tokens == set()
 
 
 def _failed_save(error):
