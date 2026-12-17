@@ -42,6 +42,7 @@ from typing import (
     NamedTuple,
     Optional,
     Set,
+    TypeVar,
 )
 
 import flask
@@ -131,6 +132,8 @@ class _RefusalKind(enum.Enum):
 # flood the log, and when it was last logged.
 REFUSAL_LOG_INTERVAL_SECONDS = 60
 _last_refusal_logged: Dict[_RefusalKind, float] = {}
+
+_T = TypeVar("_T")
 
 # Where the request's lease lives, for its spooled parts and `release_upload_reservation`.
 _LEASE_ATTRIBUTE = "hosted_upload_lease"
@@ -244,28 +247,27 @@ def reserve(
     upload is checked against the volume alone.
     """
     token = secrets.token_hex(8)
+
+    def take(reservations: Dict[str, Reservation]) -> Optional[str]:
+        if not _has_room(
+            measure, fits or need, reservations, configured_min_free_bytes
+        ):
+            return None
+        reservations[token] = need
+        if need.pid == os.getpid():
+            # Under the lock, so no other request of this worker finds it written but
+            # not yet its own, and drops it as ended.
+            _own_tokens.add(token)
+        return token
+
+    granted: Optional[str] = None
     try:
-        with _held_reservations(path) as shared:
-            stored = _read_reservations(path) if shared else {}
-            reservations = _live_reservations(stored)
-            if not _has_room(
-                measure, fits or need, reservations, configured_min_free_bytes
-            ):
-                if shared and reservations != stored:
-                    # Rewritten on a refusal only to drop the ended ones it found.
-                    _write_reservations(path, reservations)
-                return None
-            reservations[token] = need
-            if shared:
-                _write_reservations(path, reservations)
-            # Only once written, so a write that fails leaves no token behind.
-            if need.pid == os.getpid():
-                _own_tokens.add(token)
-            return token
-    except (_ReservationsUnavailable, OSError):
-        _own_tokens.discard(token)
-        _warn_unchecked()
-        return None
+        granted = _change_reservations(path, take, refused=None)
+    finally:
+        # Whatever kept it from being written, it leaves no token behind.
+        if granted is None:
+            _own_tokens.discard(token)
+    return granted
 
 
 def grow(
@@ -277,28 +279,45 @@ def grow(
 ) -> bool:
     """Grow the reservation `token` to `total`; False if the volume has no room for the
     difference, or it can't be checked."""
+
+    def take(reservations: Dict[str, Reservation]) -> bool:
+        held = reservations.get(token)
+        difference = total._replace(
+            bytes=total.bytes - (held.bytes if held else 0),
+            inodes=total.inodes - (held.inodes if held else 0),
+        )
+        if not _has_room(measure, difference, reservations, configured_min_free_bytes):
+            # Its upload ends now, and its release gives the reservation back.
+            return False
+        reservations[token] = total
+        return True
+
+    return _change_reservations(path, take, refused=False)
+
+
+def _change_reservations(
+    path: Path, change: Callable[[Dict[str, Reservation]], _T], refused: _T
+) -> _T:
+    """What `change` makes of the reservations of requests that may still be running,
+    while no other worker can change them. They are written back if it changed them, or
+    if any had ended.
+
+    `refused` when they can't be held, read or written: the room can't be checked.
+    Without `fcntl` there is no other worker to share with, so `change` starts from none
+    and nothing is written.
+    """
     try:
         with _held_reservations(path) as shared:
-            reservations = (
-                _live_reservations(_read_reservations(path)) if shared else {}
-            )
-            held = reservations.get(token)
-            difference = total._replace(
-                bytes=total.bytes - (held.bytes if held else 0),
-                inodes=total.inodes - (held.inodes if held else 0),
-            )
-            if not _has_room(
-                measure, difference, reservations, configured_min_free_bytes
-            ):
-                # Its upload ends now, and its release rewrites the reservations.
-                return False
-            reservations[token] = total
-            if shared:
+            stored = _read_reservations(path) if shared else {}
+            reservations = _live_reservations(stored)
+            outcome = change(reservations)
+            # Unchanged by most refusals, so a run of them doesn't rewrite it each time.
+            if shared and reservations != stored:
                 _write_reservations(path, reservations)
-            return True
+            return outcome
     except (_ReservationsUnavailable, OSError):
         _warn_unchecked()
-        return False
+        return refused
 
 
 def release(path: Path, token: str) -> None:
