@@ -713,6 +713,28 @@ def test_releases_that_fail_are_logged_at_most_once_a_minute(
     assert caplog.text.count("Could not release hosted upload reservation") == 1
 
 
+@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_a_release_that_never_gets_its_turn_is_logged_before_the_lock_file(
+    tmp_path, monkeypatch, caplog
+):
+    monkeypatch.setattr(hosted_uploads, "MAX_RESERVATIONS_WAIT_SECONDS", 0)
+    path = tmp_path / "upload-reservations.json"
+    turn = hosted_uploads._reservations_turn()
+    # Another request in this worker holds the reservations past the wait.
+    assert turn.acquire(timeout=1)
+    try:
+        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+            for token in ("first", "second"):
+                hosted_uploads._own_tokens.add(token)
+                hosted_uploads.release(path, token)
+    finally:
+        turn.release()
+
+    assert hosted_uploads._own_tokens == set()
+    assert not path.with_name(path.name + ".lock").exists()
+    assert caplog.text.count("Could not release hosted upload reservation") == 1
+
+
 def test_an_unreadable_reservations_file_refuses_uploads_until_it_is_removed(
     hosted_app, volume, caplog
 ):

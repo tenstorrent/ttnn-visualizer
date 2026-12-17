@@ -352,8 +352,8 @@ def _change_reservations(
     path: Path, change: Callable[[Dict[str, Reservation]], _T], refused: _T
 ) -> _T:
     """What `change` makes of the reservations of requests that may still be running,
-    while no other worker can change them. They are written back if it changed them, or
-    if any had ended.
+    while no other request, in this worker or another, can change them. They are
+    written back if it changed them, or if any had ended.
 
     `refused` when they can't be held, read or written: the room can't be checked.
     Without `fcntl` there is no other worker to share with, so `change` starts from none
