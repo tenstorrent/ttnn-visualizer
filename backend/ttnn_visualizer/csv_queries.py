@@ -938,6 +938,21 @@ def _physical_line_count(text_file: IO[str]) -> int:
     return newlines + 1
 
 
+def _performance_file_gone(
+    file_path: Union[str, Path], error: FileNotFoundError
+) -> PerformanceReportFilesNotFound:
+    """What a read of a performance report's file raises once the file has gone.
+
+    A hosted upload is deleted when its retention ends, and that can land between any
+    two steps of a read: finding the file, opening it, opening it again for the next
+    pass. The path stays in the log: hosted error bodies reach untrusted callers.
+    """
+    if isinstance(error, PerformanceReportFilesNotFound):
+        return error
+    logger.warning("Performance report file not found: %s", file_path)
+    return PerformanceReportFilesNotFound()
+
+
 class LocalCSVQueryRunner:
     def __init__(
         self,
@@ -969,6 +984,8 @@ class LocalCSVQueryRunner:
                 skiprows=self.offset,
                 nrows=0 if self.stream else self.max_rows,
             )
+        except FileNotFoundError as error:
+            raise _performance_file_gone(self.file_path, error) from error
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1075,6 +1092,9 @@ class LocalCSVQueryRunner:
 
                 if limit is not None and collected >= limit:
                     break
+        except FileNotFoundError as error:
+            # Reopened here after `__enter__` read its header.
+            raise _performance_file_gone(self.file_path, error) from error
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1302,10 +1322,7 @@ class DeviceLogProfilerQueries:
             strip_columns=True,
         )
 
-        try:
-            self.runner.__enter__()
-        except FileNotFoundError as error:
-            raise _device_log_not_found(self.runner.file_path) from error
+        self.runner.__enter__()
 
         self._require_columns(self.runner.df)
 
@@ -1494,6 +1511,9 @@ class DeviceLogProfilerQueries:
                 for chunk in chunks:
                     chunk.columns = chunk.columns.str.strip()
                     yield chunk
+        except FileNotFoundError as error:
+            # Reopened for each pass, after `__enter__` read its header.
+            raise _performance_file_gone(runner.file_path, error) from error
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise runner._unparseable(error) from error
 
@@ -1967,15 +1987,7 @@ class DeviceLogProfilerQueries:
             with open(file_path, "r") as f:
                 return f.read()
         except FileNotFoundError as error:
-            raise _device_log_not_found(file_path) from error
-
-
-def _device_log_not_found(
-    file_path: Union[str, Path],
-) -> PerformanceReportFilesNotFound:
-    # The path stays in the log: hosted error bodies reach untrusted callers.
-    logger.warning("Device log not found: %s", file_path)
-    return PerformanceReportFilesNotFound()
+            raise _performance_file_gone(file_path, error) from error
 
 
 class OpsPerformanceQueries:
@@ -2006,7 +2018,11 @@ class OpsPerformanceQueries:
             raise PerformanceReportNotLoadedException()
         performance_path = Path(instance.performance_path)
 
-        latest_file = newest_ops_perf_file(performance_path)
+        try:
+            latest_file = newest_ops_perf_file(performance_path)
+        except FileNotFoundError as error:
+            # Listed, then gone before its time was read.
+            raise _performance_file_gone(performance_path, error) from error
         if latest_file is None:
             # The path stays in the log: hosted error bodies reach untrusted callers.
             logger.warning("No performance results file found at %s", performance_path)
@@ -2025,10 +2041,12 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open_perf_csv(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
-        ) as f:
-            return f.read()
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        try:
+            with open_perf_csv(file_path, newline=None) as f:
+                return f.read()
+        except FileNotFoundError as error:
+            raise _performance_file_gone(file_path, error) from error
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """
@@ -2362,9 +2380,11 @@ class OpsPerformanceReportQueries:
         The newest `ops_perf_results` file, so a capture written later is a
         different source, and so is the same file rewritten in place.
         """
-        return FileSource.at(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-        )
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        try:
+            return FileSource.at(file_path)
+        except FileNotFoundError as error:
+            raise _performance_file_gone(file_path, error) from error
 
     @staticmethod
     def read_sum_profiled(path: str) -> bool:

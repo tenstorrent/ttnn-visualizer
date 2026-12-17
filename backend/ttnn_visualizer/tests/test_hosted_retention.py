@@ -18,7 +18,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ttnn_visualizer import hosted_retention, views
+from ttnn_visualizer import csv_queries, hosted_retention, views
+from ttnn_visualizer.exceptions import PerformanceReportFilesNotFound
+from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_uploads import _upload_prefix, hosted_upload_time
 from ttnn_visualizer.hosted_retention import (
     SWEEP_INTERVAL_SECONDS,
@@ -29,7 +31,13 @@ from ttnn_visualizer.hosted_retention import (
     sweep_aged_uploads,
 )
 from ttnn_visualizer.hosted_uploads import upload_spool_directory
+from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.npe_index import get_index_path
+from ttnn_visualizer.tests.test_device_log_columns import (
+    MODERN_HEADER,
+    MODERN_ROWS,
+    write_device_log,
+)
 from ttnn_visualizer.views import _UPLOAD_KINDS
 
 # Only a hosted deployment sweeps, and it runs where `flock` exists.
@@ -710,3 +718,108 @@ def test_every_upload_kind_is_swept(hosted_app):
     assert [folder.holds_folders for folder in folders] == [True, True, False]
     assert folders[0].kept_names == views.DEMO_PROFILER_DIRECTORY_NAMES
     assert folders[1].kept_names == views.DEMO_PERFORMANCE_DIRECTORY_NAMES
+
+
+# --- A report that goes while a request is reading it ---
+
+
+@pytest.fixture
+def performance_report(hosted_app, tmp_path):
+    """A performance report with both its files, open in the instance "tab"."""
+    report = tmp_path / "perf"
+    report.mkdir()
+    write_device_log(report, MODERN_HEADER, MODERN_ROWS)
+    (report / "ops_perf_results_2026.csv").write_text("op,perf\n", encoding="utf-8")
+    with hosted_app.app_context():
+        db.session.add(
+            InstanceTable(
+                instance_id="tab", active_report={}, performance_path=str(report)
+            )
+        )
+        db.session.commit()
+    return report
+
+
+def _sweep_after(monkeypatch, owner, name: str, report: Path) -> None:
+    """Have the report deleted, as a sweep in another worker would, as soon as
+    `owner.name` has returned."""
+    original = getattr(owner, name)
+
+    def then_delete(*args, **kwargs):
+        result = original(*args, **kwargs)
+        shutil.rmtree(report, ignore_errors=True)
+        return result
+
+    monkeypatch.setattr(owner, name, then_delete)
+
+
+_NOT_FOUND = {"error": "Performance report not found."}
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "/api/performance/perf-results",
+        "/api/performance/perf-results/raw",
+        "/api/performance/perf-results/report",
+    ],
+)
+def test_a_results_file_swept_between_being_found_and_read_is_not_found(
+    hosted_app, performance_report, monkeypatch, route
+):
+    _sweep_after(
+        monkeypatch,
+        csv_queries,
+        "newest_ops_perf_file",
+        performance_report,
+    )
+
+    response = hosted_app.test_client().get(route, query_string={"instanceId": "tab"})
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert response.get_json() == _NOT_FOUND
+
+
+def test_a_results_file_swept_while_the_folder_is_listed_is_not_found(
+    hosted_app, performance_report, monkeypatch
+):
+    def gone(path):
+        raise FileNotFoundError(path)
+
+    # What `max(..., key=os.path.getctime)` raises for a file listed and then removed.
+    monkeypatch.setattr(csv_queries, "newest_ops_perf_file", gone)
+
+    response = hosted_app.test_client().get(
+        "/api/performance/perf-results", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert response.get_json() == _NOT_FOUND
+
+
+def test_a_device_log_swept_between_its_two_reads_is_not_found(
+    hosted_app, performance_report, monkeypatch
+):
+    """The zone route reads the header, then opens the log again for its rows."""
+    _sweep_after(
+        monkeypatch, csv_queries.LocalCSVQueryRunner, "__enter__", performance_report
+    )
+
+    response = hosted_app.test_client().get(
+        "/api/performance/device-log/zone/BRISC-FW", query_string={"instanceId": "tab"}
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.get_data(as_text=True)
+    assert response.get_json() == _NOT_FOUND
+
+
+def test_a_device_log_swept_before_a_pass_over_its_zones_is_not_found(
+    hosted_app, performance_report
+):
+    with hosted_app.app_context():
+        instance = InstanceTable.query.filter_by(instance_id="tab").one().to_pydantic()
+    with csv_queries.DeviceLogProfilerQueries(instance, stream=True) as log:
+        shutil.rmtree(performance_report)
+
+        with pytest.raises(PerformanceReportFilesNotFound):
+            list(log._zone_chunks(["zone name"]))
