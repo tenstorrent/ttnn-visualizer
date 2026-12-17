@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import dataclasses
+import functools
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib
 import urllib.request
@@ -277,9 +279,11 @@ api = Blueprint("api", __name__)
 api.teardown_request(release_upload_reservation)
 api.register_error_handler(UploadStorageFull, upload_storage_full_response)
 
-# Sent on JSON endpoints that stream report-derived content so browsers can't
-# MIME-sniff the response as HTML and execute embedded markup.
+# Every response is already `nosniff` (`_harden_responses`, `app.py`). Stated again on
+# the responses that send a report's raw bytes or strings as JSON, so the guarantee
+# is visible at the route to a reader, or a scanner, that sees only this module.
 _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
 
 # What one permitted page may write into a privacy-reviewed artefact in a single request.
 # Not inherited: hosted `MAX_CONTENT_LENGTH` defaults to a report-sized cap, while local
@@ -1239,6 +1243,11 @@ def operation_detail(operation_id, instance: Instance):
 @with_instance
 @timer
 def operation_history(instance: Instance):
+    # `Path("None").parent` is the working directory, so without a report loaded this
+    # would serve whatever `operation_history.json` the process was started beside.
+    if not instance.profiler_path:
+        return Response(orjson.dumps([]), mimetype="application/json")
+
     operation_history_filename = "operation_history.json"
     operation_history_file = (
         Path(str(instance.profiler_path)).parent / operation_history_filename
@@ -1364,6 +1373,10 @@ def get_config(instance: Instance):
     logical rank 0 (``config_1_of_<world>.json``). Pass ``?rank=<logical_rank>``
     to read another host's file (debugging).
     """
+    # As `operation_history`: no report must not mean the working directory's config.
+    if not instance.profiler_path:
+        return {}
+
     report_dir = Path(str(instance.profiler_path)).parent
     logical_rank = _rank_query_param()
 
@@ -3806,6 +3819,16 @@ def update_current_instance(instance: Instance):
         )
 
 
+def _is_network_share_path(path: str) -> bool:
+    """Whether *path* names a share by host (`\\\\host\\share`, `//host/share`).
+
+    Looking at one makes Windows sign in to whichever host it names, and the path here
+    is a link's choice, not the reader's: checked on the text, before anything resolves
+    or stats it. A share mounted at a drive letter or a directory is an ordinary path.
+    """
+    return len(path) >= 2 and path[0] in "\\/" and path[1] in "\\/"
+
+
 @api.route("/instance/local-paths", methods=["POST"])
 @local_only
 def open_local_report_paths():
@@ -3836,6 +3859,8 @@ def open_local_report_paths():
             continue
         if not isinstance(path, str) or not Path(path).is_absolute():
             return response_bad_request(f"{key} must be an absolute path.")
+        if _is_network_share_path(path):
+            return response_bad_request(f"{key} must not be a network share.")
         try:
             directory = Path(path).resolve()
             is_report = is_valid(directory)
@@ -3889,8 +3914,6 @@ def get_npe_data(instance: Instance):
 
 
 def _npe_index_json_response(payload: dict) -> Response:
-    # nosniff: the body echoes report-derived strings; pinning the type stops a
-    # browser from content-sniffing this JSON as HTML (defence-in-depth XSS).
     return Response(
         orjson.dumps(payload),
         mimetype="application/json",
@@ -4118,29 +4141,92 @@ def notify_report_update():
         return response_internal_server_error("Internal server error")
 
 
+# One PyPI answer serves every caller for this long. The route is anonymous and hosted,
+# so fetching per request would let any visitor drive outbound requests from the server.
+LATEST_VERSION_CACHE_SECONDS = 15 * 60
+# Shorter, so a blip is retried soon, but long enough that failing fetches (each waits
+# out the timeout) cannot be driven back to back either.
+LATEST_VERSION_FAILURE_CACHE_SECONDS = 60
+# The feed is a few kilobytes; anything approaching this is not the feed.
+_MAX_RELEASES_FEED_BYTES = 1024 * 1024
+_RELEASES_FEED_URL = "https://pypi.org/rss/project/ttnn-visualizer/releases.xml"
+
+
+@dataclasses.dataclass(frozen=True)
+class _LatestVersionAnswer:
+    expires_at: float
+    fetched: bool
+    version: Optional[str]
+
+
+# Per worker: with several workers each fetches once per window, which is still a
+# fixed ceiling on outbound requests whatever the request rate.
+_latest_version_answer: Optional[_LatestVersionAnswer] = None
+
+
+@functools.lru_cache(maxsize=None)
+def _latest_version_lock() -> threading.Lock:
+    """Held across the fetch, so requests arriving together wait for one answer rather
+    than each starting their own.
+
+    Made on first use, not at import, so under gevent it is the patched, cooperative
+    lock: a real one would stall the worker's whole loop for as long as the fetch takes.
+    """
+    return threading.Lock()
+
+
+def _fetch_latest_version() -> Optional[str]:
+    releases_request = urllib.request.Request(
+        _RELEASES_FEED_URL,
+        headers={"Content-Type": "application/xml"},
+        method="GET",
+    )
+
+    with urllib.request.urlopen(releases_request, timeout=2) as url_response:
+        response = url_response.read(_MAX_RELEASES_FEED_BYTES).decode("utf-8")
+
+    match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
+    return match.group(1) if match else None
+
+
+def _latest_version() -> _LatestVersionAnswer:
+    global _latest_version_answer
+
+    with _latest_version_lock():
+        previous = _latest_version_answer
+        if previous is not None and time.monotonic() < previous.expires_at:
+            return previous
+
+        try:
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_CACHE_SECONDS,
+                fetched=True,
+                version=_fetch_latest_version(),
+            )
+        except Exception:
+            logger.exception("Error fetching releases XML")
+            # A version already known outlives a failed refresh: the feed being
+            # unreachable for a moment says nothing about what the latest release is.
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_FAILURE_CACHE_SECONDS,
+                fetched=previous is not None and previous.fetched,
+                version=previous.version if previous is not None else None,
+            )
+
+        _latest_version_answer = answer
+        return answer
+
+
 @api.route("/latest-version", methods=["GET"])
 def get_latest_version():
-    try:
-        headers = {"Content-Type": "application/xml"}
-        releases_request = urllib.request.Request(
-            "https://pypi.org/rss/project/ttnn-visualizer/releases.xml",
-            headers=headers,
-            method="GET",
-        )
-
-        with urllib.request.urlopen(releases_request, timeout=2) as url_response:
-            response = url_response.read().decode("utf-8")
-
-        match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
-        latest_version = match.group(1) if match else None
-
-        return Response(
-            orjson.dumps(latest_version),
-            mimetype="application/json",
-        )
-    except Exception as e:
-        logger.error(f"Error fetching releases XML: {str(e)}")
+    answer = _latest_version()
+    if not answer.fetched:
         return response_internal_server_error("Failed to fetch releases")
+
+    return Response(
+        orjson.dumps(answer.version),
+        mimetype="application/json",
+    )
 
 
 @api.route("/event-log/events", methods=["POST"])

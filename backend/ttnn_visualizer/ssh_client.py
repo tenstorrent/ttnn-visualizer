@@ -9,6 +9,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import List, NoReturn, Optional, Union
 
+from ttnn_visualizer.bounded_subprocess import OutputLimitExceeded, run_bounded
 from ttnn_visualizer.enums import ConnectionTestStates, HostKeyIssue
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
@@ -40,6 +41,13 @@ SSH_AUTH_FAILURE_MESSAGE = (
     "Password authentication is not supported. "
     "If your key has a passphrase, add it to ssh-agent once (e.g. ssh-add) so you are not prompted."
 )
+
+
+# The most one remote command's output may be before it is cut off. The remote host
+# decides how much it writes, and the output is held in memory until the command ends.
+# Far above what any caller reads (a source file, a listing, an MLIR conversion's
+# graph), so reaching it means the output is not what was asked for.
+MAX_REMOTE_COMMAND_OUTPUT_BYTES = 256 * 1024 * 1024
 
 
 # stderr fragments (lowercase) that classify an SSH/SFTP subprocess failure.
@@ -244,10 +252,20 @@ class SSHClient:
         logger.debug(f"Executing SSH command on {self.connection.host}: {command}")
 
         try:
-            result = subprocess.run(
-                ssh_cmd, capture_output=True, text=True, check=True, timeout=timeout
+            result = run_bounded(
+                ssh_cmd,
+                timeout=timeout,
+                max_output_bytes=MAX_REMOTE_COMMAND_OUTPUT_BYTES,
             )
             return result.stdout
+        except OutputLimitExceeded:
+            logger.warning(
+                f"SSH command output exceeded the limit for {self.connection.username}@{self.connection.host}: {command}"
+            )
+            raise SSHException(
+                "SSH command wrote more than "
+                f"{MAX_REMOTE_COMMAND_OUTPUT_BYTES // (1024 * 1024)} MiB of output: {command}"
+            )
         except subprocess.CalledProcessError as e:
             if e.returncode == 255:  # SSH protocol errors
                 self._handle_subprocess_error(e)

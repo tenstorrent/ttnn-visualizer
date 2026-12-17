@@ -12,6 +12,7 @@ from typing import Any
 
 from flask import current_app
 from flask_socketio import join_room, leave_room
+from ttnn_visualizer.decorators import session_owns_hosted_instance
 from ttnn_visualizer.utils import SerializeableDataclass, is_valid_hosted_instance_id
 
 logger = logging.getLogger(__name__)
@@ -191,6 +192,15 @@ def register_handlers(socketio_instance):
             instance_id
         ):
             logger.warning("Malformed instanceId provided, refusing the connection.")
+            return False
+        # A room receives its instance's events, and an instance ID travels in every
+        # query string, so holding one must not be enough to listen in.
+        if current_app.config["SERVER_MODE"] and not session_owns_hosted_instance(
+            instance_id
+        ):
+            logger.warning(
+                "Refusing a hosted socket for an instance this session does not own."
+            )
             return False
 
         logger.info(f"Received instanceId: {instance_id}, socket ID: {sid}")

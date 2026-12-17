@@ -413,9 +413,34 @@ def reject_ssh_option_like(value: object) -> str:
     return value
 
 
+# The longest name DNS allows; an `~/.ssh/config` alias has no reason to be longer.
+MAX_REMOTE_HOST_LENGTH = 253
+
+# What a hostname, an `~/.ssh/config` alias or an IP literal is made of: `:` for IPv6
+# and `%` for its zone ID. Everything else is left out for what it means further on:
+# whitespace and `,` separate names in a `known_hosts` entry, a newline starts another
+# entry, and `@` would let the host field carry a second username.
+_REMOTE_HOST_PATTERN = re.compile(r"[A-Za-z0-9_:][A-Za-z0-9._:%-]*", re.ASCII)
+
+REMOTE_HOST_SHAPE_REFUSAL = (
+    "must be a hostname, an SSH config alias or an IP address: letters, digits, "
+    "'.', '-', '_' and ':' only, plus '%' for an IPv6 zone"
+)
+
+
 def sanitise_remote_host_segment(value: object) -> str:
-    """Normalise a user-provided host to a single safe path segment."""
-    return reject_ssh_option_like(sanitise_path_segment(value))
+    """Normalise a user-provided host to a single safe path segment.
+
+    The host reaches `ssh` and `ssh-keyscan` argv, names a `known_hosts` entry and a
+    local folder, so it is held to the shape of a host rather than to whatever each of
+    those happens to tolerate.
+    """
+    host = reject_ssh_option_like(sanitise_path_segment(value))
+    if len(host) > MAX_REMOTE_HOST_LENGTH:
+        raise ValueError(f"must be at most {MAX_REMOTE_HOST_LENGTH} characters")
+    if not _REMOTE_HOST_PATTERN.fullmatch(host):
+        raise ValueError(REMOTE_HOST_SHAPE_REFUSAL)
+    return host
 
 
 def sanitise_ssh_username(value: object) -> str:
