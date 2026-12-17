@@ -22,6 +22,7 @@ under a lock file's `flock`.
 """
 
 import contextlib
+import enum
 import functools
 import logging
 import math
@@ -112,10 +113,21 @@ _last_spool_sweep = -float("inf")
 # The `reason` of a refusal, for clients that branch on it.
 UPLOAD_STORAGE_FULL = "upload_storage_full"
 
+
+class _RefusalKind(enum.Enum):
+    """What a logged refusal was for. Each kind is throttled on its own."""
+
+    FULL = enum.auto()
+    UNCHECKED = enum.auto()
+    UNMEASURABLE = enum.auto()
+    UNREADABLE = enum.auto()
+    UNSPOOLED = enum.auto()
+
+
 # Each kind of refusal is logged at most this often per worker, so a run of them can't
 # flood the log, and when it was last logged.
 REFUSAL_LOG_INTERVAL_SECONDS = 60
-_last_refusal_logged: Dict[str, float] = {}
+_last_refusal_logged: Dict[_RefusalKind, float] = {}
 
 # Where the request's lease lives, for its spooled parts and `release_upload_reservation`.
 _LEASE_ATTRIBUTE = "hosted_upload_lease"
@@ -307,7 +319,7 @@ def release(path: Path, token: str) -> None:
 
 def _warn_unchecked() -> None:
     _log_refusal(
-        "unchecked",
+        _RefusalKind.UNCHECKED,
         logging.WARNING,
         "Refusing a hosted upload: its room on the upload volume can't be checked",
         exc_info=True,
@@ -315,7 +327,7 @@ def _warn_unchecked() -> None:
 
 
 def _log_refusal(
-    kind: str, level: int, message: str, *args: Any, exc_info: bool = False
+    kind: _RefusalKind, level: int, message: str, *args: Any, exc_info: bool = False
 ) -> None:
     """Log a refusal, unless one of the same `kind` was logged in this worker within
     `REFUSAL_LOG_INTERVAL_SECONDS`."""
@@ -342,7 +354,7 @@ def _has_room(
         volume = measure()
     except OSError:
         _log_refusal(
-            "unmeasurable",
+            _RefusalKind.UNMEASURABLE,
             logging.WARNING,
             "Refusing a hosted upload: the upload volume can't be measured",
             exc_info=True,
@@ -374,7 +386,7 @@ def _has_room(
 
 def _warn_refusal(unit: str, free: int, needed: int, floor: int) -> None:
     _log_refusal(
-        "full",
+        _RefusalKind.FULL,
         logging.WARNING,
         "Refusing hosted uploads: %d %s free on the upload volume after those in "
         "flight, %d needed, and %d must stay free",
@@ -462,7 +474,7 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
         return {token: _stored_reservation(held) for token, held in stored.items()}
     except ValueError:
         _log_refusal(
-            "unreadable",
+            _RefusalKind.UNREADABLE,
             logging.ERROR,
             "Hosted upload reservations in %s can't be read; uploads are refused "
             "until the file is removed",
@@ -546,7 +558,7 @@ def _spool_failure_refuses() -> Iterator[None]:
         yield
     except OSError as error:
         _log_refusal(
-            "unspooled",
+            _RefusalKind.UNSPOOLED,
             logging.WARNING,
             "Refusing a hosted upload: a part can't be spooled",
             exc_info=True,
@@ -753,7 +765,7 @@ def _reserve_for_this_upload() -> Optional[Any]:
         spool.mkdir(parents=True, exist_ok=True)
     except OSError:
         _log_refusal(
-            "unspooled",
+            _RefusalKind.UNSPOOLED,
             logging.WARNING,
             "Refusing a hosted upload: its spool can't be created",
             exc_info=True,
