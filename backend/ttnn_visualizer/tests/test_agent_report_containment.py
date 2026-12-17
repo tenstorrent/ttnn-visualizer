@@ -436,3 +436,97 @@ class TestUncontainedEntries:
             registry.get(handle)
 
         assert len(listings) == 1
+
+
+class TestALinkIntoAFolderBelow:
+    """A link may stand for an entry directly in the folder and nothing deeper: the
+    folder below is never listed, and SQLite opens side files beside a link's target."""
+
+    def test_a_log_linked_into_a_folder_below_is_refused(self, performance):
+        below = performance / "below"
+        below.mkdir()
+        (performance / DEVICE_LOG).rename(below / "kept.csv")
+        _link(performance, DEVICE_LOG, Path("below") / "kept.csv")
+
+        with pytest.raises(ReportFolderRefused, match="a folder below this one"):
+            load_report(ReportRegistry(), performance_path=str(performance))
+
+    @needs_fifo
+    def test_a_database_linked_below_beside_a_fifo_journal_is_refused_unopened(
+        self, memory
+    ):
+        below = memory / "below"
+        below.mkdir()
+        (memory / PROFILER_DB_FILE).rename(below / "real.sqlite")
+        os.mkfifo(below / "real.sqlite-journal")
+        _link(memory, PROFILER_DB_FILE, Path("below") / "real.sqlite")
+
+        with pytest.raises(ReportFolderRefused, match="a folder below this one"):
+            _within_the_bound(
+                lambda: load_report(ReportRegistry(), memory_report_path=str(memory))
+            )
+
+    def test_a_link_to_a_folder_directly_inside_is_no_file_and_passes(self, tmp_path):
+        (tmp_path / "below").mkdir()
+        (tmp_path / "alias").symlink_to("below", target_is_directory=True)
+
+        assert report_files.uncontained_entries(tmp_path.resolve()) == []
+
+    def test_an_index_linked_to_a_file_beside_it_is_refused(self, performance):
+        """The side files SQLite would open beside the target are not ones the
+        trace's check names."""
+        trace = performance / "trace.json"
+        trace.write_text("{}")
+        index = npe_index.get_index_path(trace.name).name
+        (performance / "other.sqlite").write_bytes(b"")
+        _link(performance, index, Path("other.sqlite"))
+
+        with pytest.raises(ReportFolderRefused, match="only the file itself is read"):
+            load_report(ReportRegistry(), npe_path=str(trace))
+
+    def test_a_named_link_to_nothing_reads_as_an_absent_file(self, tmp_path):
+        (tmp_path / "gone").symlink_to("nowhere")
+
+        assert report_files.uncontained_named(tmp_path.resolve(), ["gone"]) == []
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="a folder's mode does not stop this user listing it",
+)
+class TestAFolderThatCannotBeListed:
+    """Its files still open by name, so an unlisted folder is an unchecked one."""
+
+    @pytest.fixture
+    def unlistable(self, performance):
+        _link(
+            performance, DEVICE_LOG, performance.parent / "outside" / ".git-credentials"
+        )
+        performance.chmod(0o300)
+        yield performance
+        performance.chmod(0o700)
+
+    def test_it_is_refused_rather_than_read(self, unlistable):
+        with pytest.raises(ReportFolderRefused, match="cannot be listed") as refused:
+            load_report(ReportRegistry(), performance_path=str(unlistable))
+
+        assert SECRET not in str(refused.value)
+
+    def test_it_is_refused_after_loading_too(self, performance):
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(performance))["handle"]
+        performance.chmod(0o300)
+        try:
+            with pytest.raises(ReportFolderRefused, match="cannot be listed"):
+                registry.get(handle)
+        finally:
+            performance.chmod(0o700)
+
+    def test_a_folder_that_is_gone_is_left_to_the_read_that_follows(self, performance):
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(performance))["handle"]
+        for entry in performance.iterdir():
+            entry.unlink()
+        performance.rmdir()
+
+        registry.get(handle)

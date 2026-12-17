@@ -11,6 +11,11 @@ never returns. So a folder is checked whole, here, before anything in it is open
 every reader of it then shares one rule, and a file a later reader adds is covered
 without that reader knowing. Whole, not by name, because SQLite also opens the side
 files beside a database, which no reader names.
+
+A link may stand for another entry of the same folder and nothing else. One into a
+folder below would pass a check of this folder and still take a reader out of it:
+SQLite opens the side files beside the database a link resolves to, and those would
+sit where nothing here looks.
 """
 
 import os
@@ -24,6 +29,8 @@ MAX_NAMED_ENTRIES = 5
 MAX_ENTRY_NAME_CHARS = 64
 
 LINK_OUT = "a link to somewhere outside the folder"
+LINK_BELOW = "a link into a folder below this one"
+LINK_NAMED = "a link, where only the file itself is read"
 LINK_UNRESOLVED = "a link that cannot be resolved"
 NOT_REGULAR = "not a regular file"
 
@@ -52,6 +59,8 @@ def _link_problem(directory: Path, link: str) -> Optional[str]:
         return LINK_UNRESOLVED
     if directory != target and directory not in target.parents:
         return LINK_OUT
+    if directory not in (target, target.parent):
+        return LINK_BELOW
     try:
         return None if _is_openable(target.stat().st_mode) else NOT_REGULAR
     except OSError:
@@ -73,8 +82,9 @@ def uncontained_entries(directory: Path) -> List[UncontainedEntry]:
     """The entries directly in `directory`, itself resolved, that a reader must not
     open: a link that leaves the folder, and anything but a regular file or a directory.
 
-    Not recursive: a report's files sit directly in its folder. A link to another
-    entry of the same folder is that entry. OSError if the folder cannot be listed.
+    Not recursive: a report's files sit directly in its folder, and a link is let
+    stand only for another entry directly in it, which is listed and checked itself.
+    OSError if the folder cannot be listed.
     """
     found: List[UncontainedEntry] = []
     with os.scandir(directory) as entries:
@@ -88,11 +98,18 @@ def uncontained_entries(directory: Path) -> List[UncontainedEntry]:
 def uncontained_named(directory: Path, names: Iterable[str]) -> List[UncontainedEntry]:
     """As `uncontained_entries`, of the entries of `directory` called `names` alone:
     for a file named on its own, whose folder is not a report's and may hold anything,
-    and the files a reader opens beside it."""
+    and the files a reader opens beside it.
+
+    Stricter on a link than a whole folder's check: one that resolves at all is
+    refused, since the entry it stands for, and the side files SQLite opens beside
+    that, are not among `names` and so go unchecked."""
     found: List[UncontainedEntry] = []
     for name in names:
         path = os.path.join(directory, name)
-        problem = _entry_problem(directory, path, os.path.islink(path))
+        is_link = os.path.islink(path)
+        problem = _entry_problem(directory, path, is_link)
+        if is_link and problem is None and os.path.exists(path):
+            problem = LINK_NAMED
         if problem is not None:
             found.append(UncontainedEntry(name, problem))
     return sorted(found)

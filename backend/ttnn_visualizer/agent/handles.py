@@ -200,7 +200,9 @@ class ReportRegistry:
 
         Asked before every read of a handle, so a folder changed after `load_report`
         is refused too, and listed again only once it has changed. A folder that is
-        gone or cannot be listed passes: the read that follows says so its own way.
+        gone passes: the read that follows says so its own way. One that is there
+        and cannot be listed is refused, since its files can still be opened by name
+        and nothing has checked them.
         """
         if directory is None:
             return
@@ -210,8 +212,14 @@ class ReportRegistry:
             if kept is None or kept[0] != state:
                 kept = (state, uncontained_entries(Path(directory)))
                 self._folder_checks[directory] = kept
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return
+        except OSError as error:
+            raise ReportFolderRefused(
+                f"{label} cannot be listed ({type(error).__name__}), so what it "
+                "holds cannot be checked. Only a report folder that can be listed "
+                "is read"
+            ) from error
         if kept[1]:
             raise ReportFolderRefused(refusal(label, kept[1]))
 

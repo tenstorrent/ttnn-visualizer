@@ -170,13 +170,14 @@ first call, which refuses one that is not a readable tt-npe trace.
 arrive as an archive or a clone, so `load_report` refuses one that directly holds a link
 to somewhere outside itself, or anything that is neither a regular file nor a folder (a
 FIFO, a device, a socket), naming up to five such entries. Replace each with a copy of the
-file it stands for, or remove it, and load the report again. A link to another file of the
-same folder is fine, and so is naming the folder itself through a link. The folder is
+file it stands for, or remove it, and load the report again. A link to another file directly
+in the same folder is fine, and so is naming the folder itself through a link; a link
+into a folder below it is refused, and so is a folder that cannot be listed. The folder is
 checked again before each later call, so one changed after loading is refused the same
 way. A trace is named on its own, so its folder may hold anything, but the trace itself
 and the `.npeidx.sqlite` index beside it (with SQLite's side files) are held to the same
-rule: an `npe_path` that is a link out of the folder it sits in is refused, so name the
-trace itself.
+rule, and none of them may be a link at all: an `npe_path` that is a link is refused, so
+name the trace itself.
 
 (agent-load-report-capture)=
 `load_report` also says what the capture is:

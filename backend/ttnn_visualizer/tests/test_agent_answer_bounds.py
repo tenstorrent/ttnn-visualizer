@@ -593,6 +593,16 @@ class TestBoundedAnswer:
         assert len(set(keys)) == 3
         assert all(len(key) < MAX_ANSWER_KEY_CHARS + 32 for key in keys)
 
+    @pytest.mark.parametrize("value", ["v" * 5000, b"v" * 5000])
+    def test_a_cut_key_is_not_returned_whole_beside_its_cut_value(self, value):
+        answer = bounded_answer({"by": {"k" * 5000: value}})
+
+        keys = sorted(answer["by"], key=len)
+        assert len(keys) == 2
+        assert keys[1] == f"{keys[0]}_full_length"
+        assert len(keys[1]) < MAX_ANSWER_KEY_CHARS + 48
+        assert answer["by"][keys[1]] == 5000
+
     @pytest.mark.parametrize("field", sorted(bounds.UNCUT_ANSWER_FIELDS))
     def test_a_path_or_a_link_is_never_cut(self, field):
         """Cut, a path names another file and a link opens nothing."""

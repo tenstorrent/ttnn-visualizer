@@ -295,7 +295,15 @@ def bounded_answer(payload: Dict[str, Any]) -> Dict[str, Any]:
             cut = cut_text(name, value, limit)
             bounded[field] = cut.pop(name)
             # A tool's own count of what it cut is not overwritten by a second cut's.
-            bounded.update({k: v for k, v in cut.items() if k not in payload})
+            # Beside the field as it is returned: a key cut above is not put back
+            # whole in the name of its full length.
+            bounded.update(
+                {
+                    f"{field}{k[len(name):]}": v
+                    for k, v in cut.items()
+                    if k not in payload
+                }
+            )
         else:
             bounded[field] = _bounded_value(name, value, limit)
     return bounded
