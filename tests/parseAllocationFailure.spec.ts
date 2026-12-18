@@ -230,8 +230,8 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
-// Deliberately unlike the timing harnesses of tests/parseMemoryConfigDevice.spec.ts and the backend's
-// allocation_failure_messages.py, this one reads its short message more often, so both samples last as long.
+// Deliberately unlike the other linear-time harnesses, in tests/parseMemoryConfigDevice.spec.ts and the backend's
+// test_memory_config_parsing.py and allocation_failure_messages.py, this one reads its short message more often.
 
 // Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
 // Lowering it loosens the bound: the fixed cost of the short message's extra calls weighs more as messages shrink.
@@ -239,11 +239,13 @@ const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
 // The short message is this many times shorter and is read this many times as often, so both samples parse as much.
 const SHORT_MESSAGE_DIVISOR = 8;
 // Reads of the whole message: few enough that a sample often runs within one time slice on a busy runner. That makes
-// a sample last well under a millisecond: fine for Node's performance.now(), too short for a browser's clamped timer.
+// a sample last well under a millisecond: fine for Node's performance.now(), which vitest keeps under jsdom, but too
+// short for a browser's clamped timer.
 const READS_PER_SAMPLE = 5;
 const TIMED_SAMPLES = 25;
-// A sample of the whole takes as long as the short message's in linear time, SHORT_MESSAGE_DIVISOR times as long in
-// quadratic: keep this well below SHORT_MESSAGE_DIVISOR, or it can no longer tell the two apart.
+// A sample of the whole takes as long as the short message's in linear time, up to SHORT_MESSAGE_DIVISOR times as long
+// in quadratic (about 5.8 for the self-check's quadratic read), so keep this well below that. At 2 it fails a parse
+// once its quadratic part outgrows about 4/3 of its linear part; milder growth passes.
 const MAX_SAMPLE_RATIO = 2;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
@@ -304,7 +306,7 @@ type TimedRead = (error: ReturnType<typeof operationError>) => unknown;
 const getSampleMs = (read: TimedRead, error: ReturnType<typeof operationError>, reads: number): number => {
     const start = performance.now();
 
-    for (let index = 0; index < reads; index += 1) {
+    for (let index = 0; index < reads; index++) {
         read(error);
     }
 
@@ -320,7 +322,7 @@ const expectLinearTime = (getMessage: (length: number) => string, read: TimedRea
 
     // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. As
     // both samples parse as many characters, load is as likely to delay either.
-    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
+    for (let sample = 0; sample < TIMED_SAMPLES; sample++) {
         shortMs = Math.min(shortMs, getSampleMs(read, short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
         wholeMs = Math.min(wholeMs, getSampleMs(read, whole, READS_PER_SAMPLE));
     }
