@@ -1236,7 +1236,7 @@ class _LockDescriptors:
 
     def __init__(self, lock_path):
         self._lock_path = lock_path
-        self._open = set()
+        self.held = set()
         self._guard = threading.Lock()
         self.most = 0
 
@@ -1244,13 +1244,13 @@ class _LockDescriptors:
         descriptor = os.open(path, flags, mode)
         if Path(path) == self._lock_path:
             with self._guard:
-                self._open.add(descriptor)
-                self.most = max(self.most, len(self._open))
+                self.held.add(descriptor)
+                self.most = max(self.most, len(self.held))
         return descriptor
 
     def close(self, descriptor):
         with self._guard:
-            self._open.discard(descriptor)
+            self.held.discard(descriptor)
         os.close(descriptor)
 
     def __getattr__(self, name):
@@ -1366,6 +1366,43 @@ def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
     assert _reservations(hosted_app) == {}
     assert hosted_uploads._own_tokens == set()
     assert hosted_uploads._open_spool_files == 0
+
+
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
+@pytest.mark.parametrize("failing", [1, 2], ids=["reserving", "growing"])
+def test_an_upload_whose_flock_fails_is_refused_and_lets_the_lock_go(
+    hosted_app, volume, monkeypatch, caplog, failing
+):
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    path = reservations_path(hosted_app.config)
+    counting = _LockDescriptors(path.with_name(f"{path.name}.lock"))
+    real_take_flock = hosted_uploads.take_flock
+    calls = []
+
+    def _take_flock(descriptor, wait_seconds, poll_seconds):
+        # Not another holder but a lock that can't be taken, as on NFS without lockd.
+        calls.append(descriptor)
+        if len(calls) == failing:
+            raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+        return real_take_flock(descriptor, wait_seconds, poll_seconds)
+
+    client = hosted_app.test_client()
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+    with monkeypatch.context() as patch:
+        patch.setattr(hosted_uploads, "os", counting)
+        patch.setattr(hosted_uploads, "take_flock", _take_flock)
+        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+            response = _post(client, "profiler", body)
+
+    assert _refused(response), response.get_data(as_text=True)
+    unchecked = [r for r in caplog.records if "can't be checked" in r.getMessage()]
+    assert len(unchecked) == 1, caplog.text
+    # The turn and the lock file's descriptor went back as the failure was raised.
+    assert not hosted_uploads._reservations_turn().locked()
+    assert counting.held == set()
+    _assert_left_nothing(hosted_app, "profiler")
+    assert _ok(_post(client, "profiler", body))
 
 
 @pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
