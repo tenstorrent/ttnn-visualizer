@@ -21,9 +21,15 @@ import sys
 
 sys.path.insert(0, os.path.abspath("."))
 
-SphinxConfig = collections.namedtuple("SphinxConfig", ["fullname", "shortname"])
+SphinxConfig = collections.namedtuple("SphinxConfig", ["fullname", "slug"])
 
-sphinx_config = SphinxConfig(fullname="TT-NN Visualizer&trade;", shortname="ttnn_visualizer")
+# `fullname` is the display name for titles; `slug` is the path the site is served
+# under on docs.tenstorrent.com, and must match DOC_SITE_BASE_URL in
+# .github/workflows/build-docs.yml.
+sphinx_config = SphinxConfig(fullname="TT-NN Visualizer&trade;", slug="ttnn-visualizer")
+
+# Trailing slash required: sphinx-sitemap appends each page's path to it as-is.
+docs_base_url = f"https://docs.tenstorrent.com/{sphinx_config.slug}/"
 
 # -- Project information -----------------------------------------------------
 
@@ -98,10 +104,10 @@ html_static_path = ["shared/_static"]
 templates_path = ["shared/_templates"]
 html_last_updated_fmt = "%b %d, %Y"
 html_css_files = ["https://docs.tenstorrent.com/_static/tt_theme.css"]
-html_baseurl = f"https://docs.tenstorrent.com/{project}"
+html_baseurl = docs_base_url
 html_context = {
     "logo_link_url": "https://docs.tenstorrent.com/",
-    "search_site_base_url": f"https://docs.tenstorrent.com/{project}/",
+    "search_site_base_url": docs_base_url,
 }
 
 
