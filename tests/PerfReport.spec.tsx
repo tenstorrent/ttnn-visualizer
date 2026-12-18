@@ -108,6 +108,9 @@ interface RenderOptions {
     withSelectionsProbe?: boolean;
 }
 
+const CHIP_FILTER_SELECTIONS_TEST_ID = 'chip-filter-selections';
+const DURATION_BUCKET_SELECTIONS_TEST_ID = 'duration-bucket-selections';
+
 // The fields tag only values the rows offer, so a selection held while rows load shows only in the store.
 function SelectionsProbe() {
     const chipSelections = useAtomValue(perfChipFilterSelectionsAtom);
@@ -115,17 +118,17 @@ function SelectionsProbe() {
 
     return (
         <>
-            <span data-testid='chip-filter-selections'>{JSON.stringify(chipSelections)}</span>
-            <span data-testid='duration-bucket-selections'>{JSON.stringify(durationBuckets)}</span>
+            <span data-testid={CHIP_FILTER_SELECTIONS_TEST_ID}>{JSON.stringify(chipSelections)}</span>
+            <span data-testid={DURATION_BUCKET_SELECTIONS_TEST_ID}>{JSON.stringify(durationBuckets)}</span>
         </>
     );
 }
 
 const readSelections = (): PerfChipFilterSelections =>
-    JSON.parse(screen.getByTestId('chip-filter-selections').textContent ?? '{}');
+    JSON.parse(screen.getByTestId(CHIP_FILTER_SELECTIONS_TEST_ID).textContent ?? '{}');
 
 const readDurationBuckets = (): number[] =>
-    JSON.parse(screen.getByTestId('duration-bucket-selections').textContent ?? '[]');
+    JSON.parse(screen.getByTestId(DURATION_BUCKET_SELECTIONS_TEST_ID).textContent ?? '[]');
 
 function reportUnderTest({
     isLoading = false,
@@ -389,6 +392,10 @@ describe('PerformanceReport chip filter registry', () => {
     const renderWithSelection = (key: PerfChipFilterKey, rows: TypedPerfTableRow[]) =>
         renderReport({ data: rows, chipFilters: { [key]: [STALE_VALUE_BY_KEY[key]] }, withSelectionsProbe: true });
 
+    // The settled row's 5 µs falls in the 1 µs bucket; nothing reaches the 1000 µs one.
+    const HELD_BUCKET = 1;
+    const STALE_BUCKET = 1000;
+
     // Rows still being read arrive as an empty list, which offers no value to keep (#2498).
     it.each(PERF_CHIP_FILTER_KEYS)(
         'holds a %s selection until the rows are read, then prunes what they lack',
@@ -398,14 +405,17 @@ describe('PerformanceReport chip filter registry', () => {
                 data: [],
                 isAwaitingRows: true,
                 chipFilters: { [key]: selected },
+                durationBucketFilterList: [HELD_BUCKET, STALE_BUCKET],
                 withSelectionsProbe: true,
             });
 
             expect(readSelections()[key]).toEqual(selected);
+            expect(readDurationBuckets()).toEqual([HELD_BUCKET, STALE_BUCKET]);
 
             rerenderWith({ data: [{ ...row('Matmul', 1, 5), [key]: HELD_VALUE_BY_KEY[key] }], isAwaitingRows: false });
 
             expect(readSelections()[key]).toEqual([HELD_VALUE_BY_KEY[key]]);
+            expect(readDurationBuckets()).toEqual([HELD_BUCKET]);
         },
     );
 
@@ -533,6 +543,17 @@ describe('PerformanceReport filters across a report reload', () => {
         });
 
         expectOnlyDroppedValuesPruned();
+    });
+
+    // The route sets isAwaitingRows with isLoading, but the report holds the filters on isLoading alone too.
+    it('holds the filters while only isLoading is set, then prunes what the rows lack', () => {
+        const { rerenderWith } = renderWithFilters({ data: [], isLoading: true });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({ data: AFTER_RELOAD.active, isLoading: false });
+
+        expectSelections([OperationCategories.COMPUTE], [1]);
     });
 });
 

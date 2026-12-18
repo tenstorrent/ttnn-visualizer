@@ -141,7 +141,6 @@ const DRAM_PERF_ROW = {
     cache_hit: null,
 } as unknown as PerfTableRow;
 
-const PERF_REPORT = { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] };
 const REPORT_A = { path: '/reports/a', reportName: 'report-a' };
 const REPORT_B = { path: '/reports/b', reportName: 'report-b' };
 const SELECTED_ROW_ID = 100;
@@ -389,15 +388,24 @@ describe('Performance route', () => {
             range: null,
             expected: true,
         },
+        // Only this row needs the isTableLoading half of isAwaitingRows: 'loading' passes with either half removed.
         {
             state: 'rows with no range yet',
-            report: { data: PERF_REPORT, isLoading: false, error: null },
+            report: {
+                data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
+                isLoading: false,
+                error: null,
+            },
             range: null,
             expected: true,
         },
         {
             state: 'loaded rows',
-            report: { data: PERF_REPORT, isLoading: false, error: null },
+            report: {
+                data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
+                isLoading: false,
+                error: null,
+            },
             range: [1, 1],
             expected: false,
         },
