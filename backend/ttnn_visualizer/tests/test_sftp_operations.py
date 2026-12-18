@@ -25,6 +25,7 @@ from ttnn_visualizer.enums import ConnectionTestStates, SyncMethod
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
     AuthenticationFailedException,
+    ConnectionDroppedError,
     HostKeyVerificationException,
     HostKeyVerificationFailedException,
     NoValidConnectionsError,
@@ -927,6 +928,8 @@ class TestSyncFilesAndDirectoriesPartialFailure:
             AuthenticationException("Permission denied (publickey)"),
             HostKeyVerificationException("Host key verification failed."),
             NoValidConnectionsError("SSH connection failed: Connection refused"),
+            # The usual way a sync dies partway: the connection drops mid-transfer.
+            ConnectionDroppedError("SSH connection lost: Connection reset by peer"),
             SSHException("SSH command failed: Connection reset by peer"),
         ],
         ids=lambda error: type(error).__name__,
@@ -934,8 +937,8 @@ class TestSyncFilesAndDirectoriesPartialFailure:
     def test_a_fatal_ssh_error_mid_sync_emits_failed_before_it_propagates(
         self, app, tmp_path, connection, fatal
     ):
-        """The overlay must close, and the debounce forget the instance, when the
-        connection dies mid-sync: FINISHED never comes, so only FAILED ends it."""
+        """FINISHED never comes when the connection dies mid-sync, so only FAILED
+        stops a queued DOWNLOADING reopening the overlay the client has cleared."""
         files = [("/remote/reports/a.txt", 10), ("/remote/reports/b.txt", 20)]
 
         def download_side_effect(_conn, remote_file, _local_file):
@@ -959,9 +962,10 @@ class TestSyncFilesAndDirectoriesPartialFailure:
             patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
             patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
         ):
-            # The decorator maps some of these to its own exceptions; any raise will do.
-            with pytest.raises(Exception):
-                sync_files_and_directories(
+            # Undecorated, so the error itself must come out: a swallowed one would
+            # reach the incomplete-sync path, which also emits FAILED and raises.
+            with pytest.raises(type(fatal)) as excinfo:
+                sync_files_and_directories.__wrapped__(
                     connection,
                     "/remote/reports",
                     tmp_path,
@@ -969,6 +973,7 @@ class TestSyncFilesAndDirectoriesPartialFailure:
                     sid="tab-1",
                 )
 
+        assert excinfo.value is fatal
         last_synced.assert_not_called()
         terminal, sid = emit_status.call_args_list[-1].args
         assert sid == "tab-1"

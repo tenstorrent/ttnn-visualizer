@@ -577,8 +577,9 @@ def sync_files_and_directories(
             # Fatal SSH errors must not be swallowed — the decorator maps host-key
             # and auth failures to actionable 422 responses; connectivity
             # (NoValidConnectionsError) surfaces as a 500. FAILED goes out first:
-            # FINISHED will never come, so without it the overlay stays open and a
-            # queued DOWNLOADING can still land after the request has failed.
+            # without a terminal status, a DOWNLOADING the debounce has queued can
+            # land after the client has cleared the overlay on the failed response,
+            # reopening it, and the instance's debounce entry is never dropped.
             if should_emit_progress:
                 emit_file_status(
                     FileProgress(
