@@ -547,9 +547,9 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
     """Every reservation the file holds; none if there is no file yet, or an empty one,
     which is logged.
 
-    The file is only ever replaced whole, so one that can't be read was damaged from
-    outside: it raises `_ReservationsUnavailable` until someone removes it, rather than
-    forget the uploads in flight.
+    The file is only ever replaced whole, so one that can't be read was damaged, from
+    outside or by a crash: it raises `_ReservationsUnavailable` until someone removes
+    it, rather than forget the uploads in flight.
     """
     try:
         contents = path.read_bytes()
@@ -567,6 +567,7 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
             path,
         )
         return {}
+    # Any other unparsable file, NUL-filled by a crash too, deliberately fails closed.
     try:
         stored = orjson.loads(contents)
         if not isinstance(stored, dict):

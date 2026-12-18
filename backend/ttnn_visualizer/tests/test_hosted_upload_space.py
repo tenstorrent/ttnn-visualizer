@@ -915,6 +915,30 @@ def test_an_empty_reservations_file_holds_none_and_is_logged(
     assert str(path) in logged.getMessage()
 
 
+@pytest.mark.parametrize("filler", [b"\x00", b" \t\r\n"], ids=["NULs", "whitespace"])
+def test_a_reservations_file_of_nuls_or_whitespace_fails_closed(
+    hosted_app, volume, caplog, filler
+):
+    # A crash on some filesystems keeps a renamed file's length but not its bytes.
+    length = len(orjson.dumps({"held-0": list(Reservation(1, 0, _GONE_PID, 0.0))}))
+    contents = (filler * length)[:length]
+    path = _write_reservations_file(hosted_app, contents)
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        response = _post(
+            hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+        )
+
+    assert _refused(response), response.get_data(as_text=True)
+    assert path.read_bytes() == contents
+    assert _saved(hosted_app, "profiler") == []
+    assert hosted_uploads._own_tokens == set()
+    (logged,) = [r for r in caplog.records if "can't be read" in r.getMessage()]
+    assert logged.levelno == logging.ERROR and str(path) in logged.getMessage()
+    assert hosted_uploads._LoggedKind.UNREADABLE in hosted_uploads._last_logged
+    assert hosted_uploads._LoggedKind.EMPTIED not in hosted_uploads._last_logged
+
+
 def test_a_refusal_that_drops_nothing_leaves_the_reservations_file_alone(
     hosted_app, volume, other_worker
 ):
