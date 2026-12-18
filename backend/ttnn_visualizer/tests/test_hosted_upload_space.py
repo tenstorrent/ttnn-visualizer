@@ -166,6 +166,26 @@ def volume(monkeypatch):
     return _FakeVolume(monkeypatch)
 
 
+class _FakeClock:
+    """`hosted_uploads`' monotonic clock, which stands still until `advance` moves it."""
+
+    def __init__(self, monkeypatch):
+        self.now = 1000.0
+        monkeypatch.setattr(
+            hosted_uploads,
+            "time",
+            SimpleNamespace(monotonic=lambda: self.now, time=time.time),
+        )
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    return _FakeClock(monkeypatch)
+
+
 @pytest.fixture
 def other_worker():
     """The pid of another process that runs throughout the test, like another worker."""
@@ -1522,8 +1542,11 @@ def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_ag
     assert _reservations(hosted_app) == {}
 
 
-def _first_growth_after(monkeypatch, change) -> list:
-    """Run `change(path)` just before an upload's first growth; every growth's answer."""
+def _mid_upload(monkeypatch, change):
+    """The body of an upload five 64 KiB steps long that runs `change(path)` just before
+    its first growth, and a list of every growth's answer."""
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
     real_grow = hosted_uploads.grow
     granted: list = []
 
@@ -1534,18 +1557,15 @@ def _first_growth_after(monkeypatch, change) -> list:
         return granted[-1]
 
     monkeypatch.setattr(hosted_uploads, "grow", _grow)
-    return granted
+    return _multipart([("report/db.sqlite", b"x" * (5 * step))]), granted
 
 
 def test_a_reservations_file_damaged_mid_upload_refuses_it_and_is_left_alone(
     hosted_app, volume, monkeypatch, caplog
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    granted = _first_growth_after(
+    body, granted = _mid_upload(
         monkeypatch, lambda path: _write_reservations_file(hosted_app, b"[]")
     )
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
         response = _post(hosted_app.test_client(), "profiler", body)
@@ -1562,10 +1582,7 @@ def test_a_reservations_file_damaged_mid_upload_refuses_it_and_is_left_alone(
 def test_a_volume_that_cannot_be_measured_mid_upload_refuses_it(
     hosted_app, volume, monkeypatch
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    granted = _first_growth_after(monkeypatch, lambda path: volume.unmeasurable())
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+    body, granted = _mid_upload(monkeypatch, lambda path: volume.unmeasurable())
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -2504,27 +2521,6 @@ def test_an_upload_past_the_workers_spool_budget_is_refused_until_one_closes(
     assert hosted_uploads._open_spool_files == 0
 
 
-def test_a_refusal_at_the_spool_budget_does_not_silence_one_for_room(
-    hosted_app, volume, monkeypatch, caplog
-):
-    monkeypatch.setattr(hosted_uploads, "_spool_file_budget", lambda: 1)
-    held = hosted_uploads._UploadSpool(upload_spool_directory(hosted_app.config))
-    client = hosted_app.test_client()
-    body = _multipart(_UPLOADS["profiler"])
-    try:
-        with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
-            assert _refused(_post(client, "profiler", body))
-            held.close()
-            volume(0)
-            assert _refused(_post(client, "profiler", body))
-    finally:
-        held.close()
-
-    for message in ("spool files open", "free on the upload volume"):
-        logged = [r for r in caplog.records if message in r.getMessage()]
-        assert len(logged) == 1, (message, caplog.text)
-
-
 def test_an_upload_holds_its_spool_slot_before_any_of_its_body_arrives(
     hosted_app, volume, monkeypatch
 ):
@@ -2793,21 +2789,15 @@ def test_refusals_are_logged_at_most_once_a_minute(hosted_app, volume, caplog):
 
 
 def test_refusal_logs_and_sweeps_start_again_after_a_minute(
-    hosted_app, volume, monkeypatch, caplog
+    hosted_app, volume, fake_clock, caplog
 ):
-    clock = [1000.0]
-    monkeypatch.setattr(
-        hosted_uploads,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
-    )
     volume(0)
     spool = upload_spool_directory(hosted_app.config)
     client = hosted_app.test_client()
     body = _multipart(_UPLOADS["profiler"])
 
     def _upload_after(seconds):
-        clock[0] += seconds
+        fake_clock.advance(seconds)
         abandoned = spool / f"scan-{_GONE_PID}-abandoned"
         abandoned.parent.mkdir(parents=True, exist_ok=True)
         abandoned.write_bytes(b"x")
@@ -2823,21 +2813,15 @@ def test_refusal_logs_and_sweeps_start_again_after_a_minute(
 
 
 def test_each_kind_of_refusal_is_logged_at_most_once_a_minute_on_its_own(
-    monkeypatch, caplog
+    fake_clock, caplog
 ):
-    clock = [1000.0]
-    monkeypatch.setattr(
-        hosted_uploads,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
-    )
     full, unchecked = (
         hosted_uploads._RefusalKind.FULL,
         hosted_uploads._RefusalKind.UNCHECKED,
     )
 
     def _logged_after(seconds, kind):
-        clock[0] += seconds
+        fake_clock.advance(seconds)
         caplog.clear()
         hosted_uploads._log_refusal(kind, logging.WARNING, "refused: %s", kind.name)
         return [record.getMessage() for record in caplog.records]
@@ -2963,24 +2947,6 @@ def test_each_kind_of_refusal_is_logged_once_a_minute_whatever_others_were(
     assert all(map(ended, responses)), [r.get_data(as_text=True) for r in responses]
     logged = [r for r in caplog.records if message in r.getMessage()]
     assert len(logged) == 1, caplog.text
-
-
-def test_a_spool_that_cannot_be_made_does_not_silence_a_part_that_cannot_spool(
-    hosted_app, volume, monkeypatch, caplog
-):
-    client = hosted_app.test_client()
-    body = _multipart(_UPLOADS["profiler"])
-
-    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
-        _spool_in_the_way(hosted_app, volume, monkeypatch)
-        assert _refused(_post(client, "profiler", body))
-        upload_spool_directory(hosted_app.config).unlink()
-        _parts_that_cannot_spool(hosted_app, volume, monkeypatch)
-        assert _refused(_post(client, "profiler", body))
-
-    for message in ("its spool can't be created", "a part can't be spooled"):
-        logged = [r for r in caplog.records if message in r.getMessage()]
-        assert len(logged) == 1, (message, caplog.text)
 
 
 def test_a_part_that_cannot_be_written_does_not_silence_one_that_cannot_be_read_back(
