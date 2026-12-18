@@ -87,7 +87,13 @@ const rangeTree = (route: string = ROUTES.PERFORMANCE) => (
     </TestProviders>
 );
 
-const renderRange = (route: string = ROUTES.PERFORMANCE) => render(rangeTree(route));
+const renderRange = (route?: string) => render(rangeTree(route));
+
+const mockLinkedReports = (mapping: typeof mocks.opToPerfIds = mocks.linkedOpToPerfIds) => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mapping;
+    mocks.opToPerfIds = mapping;
+};
 
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
 const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operation min range handle' });
@@ -156,9 +162,7 @@ it('shows the new track’s selection, not the stale drag copy, when the track c
 });
 
 it('carries a performance drag onto a linked memory report’s operation range', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     renderRange();
 
@@ -220,9 +224,7 @@ it('applies a typed value after a drag to the handle and the views', async () =>
 });
 
 it('carries an operation drag onto the linked performance range', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     renderRange(ROUTES.OPERATIONS);
 
@@ -239,9 +241,7 @@ it('snaps a linked operation with no exact match to the nearest mapped op', asyn
     // Ops 11 and 12 have no perf row
     const mapping = buildMapping([10, 13, 14, 15, 16, 17, 18, 19]);
 
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mapping;
-    mocks.opToPerfIds = mapping;
+    mockLinkedReports(mapping);
 
     renderRange(ROUTES.OPERATIONS);
 
@@ -260,9 +260,7 @@ it('snaps a linked operation with no exact match to the nearest mapped op', asyn
 it('uses the first perf id when an op appears more than once in the mapping', async () => {
     const mapping = [{ opId: 10, perfId: '3' }, { opId: 10, perfId: '5' }, ...buildMapping([11, 12, 13, 19])];
 
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mapping;
-    mocks.opToPerfIds = mapping;
+    mockLinkedReports(mapping);
 
     renderRange(ROUTES.OPERATIONS);
 
@@ -278,9 +276,7 @@ it('uses the first perf id when an op appears more than once in the mapping', as
 });
 
 it('carries a typed performance value onto the linked operation range', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     renderRange();
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
@@ -293,9 +289,7 @@ it('carries a typed performance value onto the linked operation range', async ()
 });
 
 it('carries a typed operation value onto the linked performance range', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     renderRange(ROUTES.OPERATIONS);
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
@@ -308,9 +302,7 @@ it('carries a typed operation value onto the linked performance range', async ()
 });
 
 it('leaves the linked operation range alone when a view outside the slider writes the performance range', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     renderRange();
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
@@ -338,9 +330,7 @@ it('keeps the linked range object when a drag step maps to the same linked value
     // Perf ids 2 and 3 have no op, and are nearest perf id 1, which belongs to op 10
     const mapping = buildMapping([10, 13, 14, 15, 16, 17, 18, 19]);
 
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mapping;
-    mocks.opToPerfIds = mapping;
+    mockLinkedReports(mapping);
 
     renderRange();
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
@@ -355,9 +345,7 @@ it('keeps the linked range object when a drag step maps to the same linked value
 });
 
 it('leaves the operation range alone for a performance value typed while the view report reloads', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     const { rerender } = renderRange();
 
@@ -400,9 +388,7 @@ it.each([
 );
 
 it('takes the reloaded report’s range after both performance values are cleared mid-reload', async () => {
-    mocks.operationRange = [10, 19];
-    mocks.deviceOperations = mocks.linkedOpToPerfIds;
-    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+    mockLinkedReports();
 
     const { rerender } = renderRange();
 
