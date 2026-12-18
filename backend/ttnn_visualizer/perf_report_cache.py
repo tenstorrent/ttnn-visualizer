@@ -73,6 +73,7 @@ CACHE_FORMAT_VERSION = 1
 # An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
 # compresses ~13.8x), with a gzip body of similar size beside it, so this keeps
 # roughly 75 large reports or far more small ones.
+# .env.sample's MIN_HOSTED_FREE_BYTES and CONVENTIONS.md's hosted uploads quote it.
 MAX_PERFORMANCE_REPORT_CACHE_BYTES = 1 << 30
 
 # Entries are written once per build and read on every hit, so a fast level: the

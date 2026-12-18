@@ -470,6 +470,7 @@ def _parse_byte_cap(
 # Most bytes of NPE trace indexes kept under the app data directory, for the traces of
 # performance reports (#2461). An index is about the size of its trace's JSON, so this
 # keeps several of the largest traces: an 845 MiB trace's index is about 0.9 GB.
+# .env.sample's MIN_HOSTED_FREE_BYTES and CONVENTIONS.md's hosted uploads quote it.
 _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
