@@ -332,22 +332,30 @@ const expectLinearTime = (getMessage: (length: number) => string, read: TimedRea
     );
 };
 
-// Keeps the bound able to catch a quadratic parse should its constants be retuned.
+// Keeps the bound able to tell a linear read from a quadratic one should its constants be retuned. Neither read is the
+// parse, so when these fail, the bound is at fault.
 describe('expectLinearTime', () => {
     // The searches add up what they find here, or V8 drops them as unused.
     const searches = { found: 0 };
 
-    // Searches the rest of the message from every 16th character, so its cost grows with the square of the length.
-    const readQuadratically = ({ error }: ReturnType<typeof operationError>): void => {
-        const message = error?.error_message ?? '';
+    // Searches for the character from every 16th position on: in a message of nothing else each search ends at once,
+    // and in one without it each runs to the end, so the cost then grows with the square of the length.
+    const getReadSearchingFor =
+        (character: string): TimedRead =>
+        ({ error }) => {
+            const message = error?.error_message ?? '';
 
-        for (let start = 0; start < message.length; start += 16) {
-            searches.found += message.indexOf('\0', start);
-        }
-    };
+            for (let start = 0; start < message.length; start += 16) {
+                searches.found += message.indexOf(character, start);
+            }
+        };
+
+    it('passes a read whose cost grows with the length', () => {
+        expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('x'));
+    });
 
     it('fails a read whose cost grows with the square of the length', () => {
-        expect(() => expectLinearTime((length) => 'x'.repeat(length), readQuadratically)).toThrow(
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('\0'))).toThrow(
             "the short message's sample in",
         );
     });
