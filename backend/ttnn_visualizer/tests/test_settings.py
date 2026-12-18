@@ -687,9 +687,9 @@ def test_the_npe_index_cache_cap_defaults_to_4_gib():
     assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
 
 
-# Byte caps parsed by `_parse_byte_cap` and `_require_positive_byte_count`. The hosted
-# floor's default is None: it is derived from the volume's size when used.
-_BYTE_CAPS = pytest.mark.parametrize(
+# Byte counts parsed by `_parse_byte_count` and `_require_positive_byte_count`: two
+# caps, and the hosted floor, whose None default is derived from the volume's size.
+_BYTE_COUNTS = pytest.mark.parametrize(
     "name, default",
     [
         ("MAX_NPE_TRACE_BYTES", _DEFAULT_MAX_NPE_TRACE_BYTES),
@@ -699,9 +699,9 @@ _BYTE_CAPS = pytest.mark.parametrize(
 )
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
+def test_env_override_sets_a_byte_count(name, default, env_value, monkeypatch):
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
@@ -710,13 +710,13 @@ def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
     assert getattr(config, name) == 1048576
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_an_unusable_byte_cap_keeps_the_declared_one(
+def test_an_unusable_byte_count_keeps_the_declared_one(
     name, default, env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace, evict all but the newest index or
-    # remove the hosted floor. An empty one is reported here too, unlike at import.
+    # Zero or a negative value would refuse every trace, evict all but the newest index
+    # or remove the hosted floor. An empty one is reported here too, unlike at import.
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
@@ -727,9 +727,11 @@ def test_an_unusable_byte_cap_keeps_the_declared_one(
     assert name in caplog.text
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_importing_settings_substitutes_the_default_byte_cap(name, default, env_value):
+def test_importing_settings_substitutes_the_default_byte_count(
+    name, default, env_value
+):
     result = _import_settings_with(
         f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
         **{name: env_value},
@@ -739,9 +741,9 @@ def test_importing_settings_substitutes_the_default_byte_cap(name, default, env_
     assert result.stdout.strip() == str(default)
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_importing_settings_reads_a_byte_cap(name, default, env_value):
+def test_importing_settings_reads_a_byte_count(name, default, env_value):
     result = _import_settings_with(
         f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
         **{name: env_value},
