@@ -45,6 +45,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DatabaseFileNotFoundException,
+    InstanceUpdateFailed,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
@@ -52,6 +53,7 @@ from ttnn_visualizer.exceptions import (
     ReportNotLoadedException,
     error_payload,
     response_forbidden,
+    response_internal_server_error,
 )
 from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
@@ -723,6 +725,12 @@ def middleware(app: flask.Flask):
     @app.errorhandler(ReportDatabaseNeedsRecovery)
     def handle_report_database_needs_recovery(error: ReportDatabaseNeedsRecovery):
         return jsonify({"error": str(error)}), HTTPStatus.CONFLICT
+
+    # Its own handler so the JSON error body holds in debug mode too, where the
+    # catch-all below is not registered.
+    @app.errorhandler(InstanceUpdateFailed)
+    def handle_instance_update_failed(error: InstanceUpdateFailed):
+        return response_internal_server_error(str(error))
 
     @app.errorhandler(InvalidRequestPayload)
     def handle_invalid_request_payload(error: InvalidRequestPayload):
