@@ -148,6 +148,13 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
             expect(row.high_dispatch).toBe(false);
         });
 
+        it('reads a non-numeric gap as null and does not flag it', () => {
+            const [row] = enrichRowData([makeRawPerfRow({ op_to_op_gap: 'N/A' })], [], null);
+
+            expect(row.op_to_op_gap).toBeNull();
+            expect(row.high_dispatch).toBe(false);
+        });
+
         // Pins the decimal boundary: parsing with parseInt would truncate "6.6" to 6 and miss it.
         it('flags a fractional gap just over 6.5µs', () => {
             const [row] = enrichRowData([makeRawPerfRow({ op_to_op_gap: '6.6' })], [], null);
