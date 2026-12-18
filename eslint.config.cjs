@@ -84,11 +84,10 @@ module.exports = defineConfig([
             },
 
             'import/resolver': {
+                // Also resolves the `styles/` alias, from tsconfig.json's `paths`.
                 typescript: {
                     alwaysTryTypes: true,
                 },
-
-                alias: [['styles/*', './src/scss/*']],
             },
         },
 
