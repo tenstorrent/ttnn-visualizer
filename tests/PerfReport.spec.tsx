@@ -93,6 +93,7 @@ const stackedRow = (opCode: string, deviceTimeUs: number, percent: number): Type
 
 interface RenderOptions {
     isLoading?: boolean;
+    isAwaitingRows?: boolean;
     isComparisonLoading?: boolean;
     comparisonPending?: boolean[];
     comparisonData?: TypedPerfTableRow[][];
@@ -104,10 +105,34 @@ interface RenderOptions {
     durationBucketFilterList?: number[];
     stackedGroupBy?: StackedGroupBy | null;
     hasLinkedOperations?: boolean;
+    withSelectionsProbe?: boolean;
 }
 
-function renderReport({
+const CHIP_FILTER_SELECTIONS_TEST_ID = 'chip-filter-selections';
+const DURATION_BUCKET_SELECTIONS_TEST_ID = 'duration-bucket-selections';
+
+// The fields tag only values the rows offer, so a selection held while rows load shows only in the store.
+function SelectionsProbe() {
+    const chipSelections = useAtomValue(perfChipFilterSelectionsAtom);
+    const durationBuckets = useAtomValue(durationBucketFilterListAtom);
+
+    return (
+        <>
+            <span data-testid={CHIP_FILTER_SELECTIONS_TEST_ID}>{JSON.stringify(chipSelections)}</span>
+            <span data-testid={DURATION_BUCKET_SELECTIONS_TEST_ID}>{JSON.stringify(durationBuckets)}</span>
+        </>
+    );
+}
+
+const readSelections = (): PerfChipFilterSelections =>
+    JSON.parse(screen.getByTestId(CHIP_FILTER_SELECTIONS_TEST_ID).textContent ?? '{}');
+
+const readDurationBuckets = (): number[] =>
+    JSON.parse(screen.getByTestId(DURATION_BUCKET_SELECTIONS_TEST_ID).textContent ?? '[]');
+
+function reportUnderTest({
     isLoading = false,
+    isAwaitingRows = false,
     isComparisonLoading = false,
     comparisonPending = [],
     comparisonData = [],
@@ -120,6 +145,7 @@ function renderReport({
     stackedGroupBy = null,
     // The route derives this from the whole report's links; the rows passed stand in for it.
     hasLinkedOperations = data.some((dataRow) => dataRow.op !== undefined),
+    withSelectionsProbe = false,
 }: RenderOptions = {}) {
     const initialAtomValues: AtomProviderInitialValues = [];
 
@@ -143,7 +169,7 @@ function renderReport({
         initialAtomValues.push([durationBucketFilterListAtom, durationBucketFilterList]);
     }
 
-    return render(
+    return (
         <TestProviders initialAtomValues={initialAtomValues}>
             <PerformanceReport
                 data={data}
@@ -151,13 +177,29 @@ function renderReport({
                 stackedData={stackedData}
                 comparisonStackedData={comparisonStackedData}
                 isLoading={isLoading}
+                isAwaitingRows={isAwaitingRows}
                 isComparisonLoading={isComparisonLoading}
                 comparisonPending={comparisonPending}
                 maxCores={DEFAULT_MAX_CORES}
                 hasLinkedOperations={hasLinkedOperations}
             />
-        </TestProviders>,
+            {withSelectionsProbe && <SelectionsProbe />}
+        </TestProviders>
     );
+}
+
+function renderReport(options: RenderOptions = {}) {
+    let currentOptions = options;
+    const view = render(reportUnderTest(currentOptions));
+
+    return {
+        ...view,
+        // A step names only what changed. The store hydrates once, so a step never undoes the report's own pruning.
+        rerenderWith: (changes: RenderOptions) => {
+            currentOptions = { ...currentOptions, ...changes };
+            view.rerender(reportUnderTest(currentOptions));
+        },
+    };
 }
 
 afterEach(cleanup);
@@ -338,29 +380,44 @@ describe('PerformanceReport chip filter registry', () => {
         op_category: OperationCategories.CCL,
     };
 
-    function SelectionsProbe() {
-        const selections = useAtomValue(perfChipFilterSelectionsAtom);
-
-        return <span data-testid='chip-filter-selections'>{JSON.stringify(selections)}</span>;
-    }
+    // A value of each filter's field that the settled rows below hold.
+    const HELD_VALUE_BY_KEY: { [K in PerfChipFilterKey]: TypedPerfTableRow[K] } = {
+        raw_op_code: 'Matmul',
+        math_fidelity: MathFidelity.LoFi,
+        buffer_type: BufferType.DRAM,
+        layout: DeviceOperationLayoutTypes.ROW_MAJOR,
+        op_category: OperationCategories.COMPUTE,
+    };
 
     const renderWithSelection = (key: PerfChipFilterKey, rows: TypedPerfTableRow[]) =>
-        render(
-            <TestProviders initialAtomValues={[[PERF_CHIP_FILTER_ATOMS[key], [STALE_VALUE_BY_KEY[key]]]]}>
-                <PerformanceReport
-                    data={rows}
-                    comparisonData={[]}
-                    stackedData={[]}
-                    comparisonStackedData={[]}
-                    maxCores={DEFAULT_MAX_CORES}
-                    hasLinkedOperations={false}
-                />
-                <SelectionsProbe />
-            </TestProviders>,
-        );
+        renderReport({ data: rows, chipFilters: { [key]: [STALE_VALUE_BY_KEY[key]] }, withSelectionsProbe: true });
 
-    const readSelections = (): PerfChipFilterSelections =>
-        JSON.parse(screen.getByTestId('chip-filter-selections').textContent ?? '{}');
+    // The settled row's 5 µs falls in the 1 µs bucket; nothing reaches the 1000 µs one.
+    const HELD_BUCKET = 1;
+    const STALE_BUCKET = 1000;
+
+    // Rows still being read arrive as an empty list, which offers no value to keep (#2498).
+    it.each(PERF_CHIP_FILTER_KEYS)(
+        'holds a %s selection until the rows are read, then prunes what they lack',
+        (key) => {
+            const selected = [HELD_VALUE_BY_KEY[key], STALE_VALUE_BY_KEY[key]];
+            const { rerenderWith } = renderReport({
+                data: [],
+                isAwaitingRows: true,
+                chipFilters: { [key]: selected },
+                durationBucketFilterList: [HELD_BUCKET, STALE_BUCKET],
+                withSelectionsProbe: true,
+            });
+
+            expect(readSelections()[key]).toEqual(selected);
+            expect(readDurationBuckets()).toEqual([HELD_BUCKET, STALE_BUCKET]);
+
+            rerenderWith({ data: [{ ...row('Matmul', 1, 5), [key]: HELD_VALUE_BY_KEY[key] }], isAwaitingRows: false });
+
+            expect(readSelections()[key]).toEqual([HELD_VALUE_BY_KEY[key]]);
+            expect(readDurationBuckets()).toEqual([HELD_BUCKET]);
+        },
+    );
 
     it.each(PERF_CHIP_FILTER_KEYS)('prunes a %s selection the rows do not hold', (key) => {
         renderWithSelection(key, [row('Matmul', 1, 5)]);
@@ -392,6 +449,111 @@ describe('PerformanceReport chip filter registry', () => {
             expect(screen.queryByPlaceholderText(PERF_CHIP_FILTER_FIELDS[key].placeholder)).not.toBeInTheDocument();
         });
         expect(screen.getByPlaceholderText(PERF_CHIP_FILTER_FIELDS.raw_op_code.placeholder)).toBeInTheDocument();
+    });
+});
+
+describe('PerformanceReport filters across a report reload', () => {
+    // The reload drops the Reshape rows, the only ones in CCL or the 1000 µs bucket. Other and the 100 µs bucket
+    // sit only on the delayed comparison's Matmul, so pruning before that report is read would drop them too.
+    const BEFORE_RELOAD = {
+        active: [row('Matmul', 1, 5, OperationCategories.COMPUTE), row('Reshape', 2, 5000, OperationCategories.CCL)],
+        delayed: [row('Matmul', 1, 500, OperationCategories.OTHER), row('Reshape', 2, 5000, OperationCategories.CCL)],
+    };
+    const AFTER_RELOAD = {
+        active: [row('Matmul', 1, 5, OperationCategories.COMPUTE)],
+        delayed: [row('Matmul', 1, 500, OperationCategories.OTHER)],
+    };
+    const SELECTED_CATEGORIES = [OperationCategories.COMPUTE, OperationCategories.OTHER, OperationCategories.CCL];
+    const SELECTED_BUCKETS = [1, 100, 1000];
+
+    const renderWithFilters = (options: RenderOptions) =>
+        renderReport({
+            chipFilters: { op_category: SELECTED_CATEGORIES },
+            durationBucketFilterList: SELECTED_BUCKETS,
+            withSelectionsProbe: true,
+            ...options,
+        });
+
+    const expectSelections = (categories: OperationCategories[], buckets: number[]) => {
+        expect(readSelections().op_category).toEqual(categories);
+        expect(readDurationBuckets()).toEqual(buckets);
+    };
+
+    const expectEverySelectionHeld = () => expectSelections(SELECTED_CATEGORIES, SELECTED_BUCKETS);
+
+    const expectOnlyDroppedValuesPruned = () =>
+        expectSelections([OperationCategories.COMPUTE, OperationCategories.OTHER], [1, 100]);
+
+    // No pending flags are passed, so once the active report is in only the set's loading flag holds the filters.
+    it('holds the filters while the comparison lags the active report, then prunes what neither holds', () => {
+        const { rerenderWith } = renderWithFilters({
+            data: BEFORE_RELOAD.active,
+            comparisonData: [BEFORE_RELOAD.delayed],
+            comparisonReports: [COMPARISON_REPORT],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({ data: [], isAwaitingRows: true, comparisonData: [[]], isComparisonLoading: true });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({ data: AFTER_RELOAD.active, isAwaitingRows: false });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({ comparisonData: [AFTER_RELOAD.delayed], isComparisonLoading: false });
+
+        expectOnlyDroppedValuesPruned();
+    });
+
+    // With one comparison in, the set no longer counts as loading: only the other's pending flag holds the filters.
+    it('holds the filters while one of two comparisons is still being read, then prunes what none holds', () => {
+        const { rerenderWith } = renderWithFilters({
+            data: BEFORE_RELOAD.active,
+            comparisonData: [BEFORE_RELOAD.active, BEFORE_RELOAD.delayed],
+            comparisonReports: [COMPARISON_REPORT, SECOND_COMPARISON_REPORT],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({
+            data: [],
+            isAwaitingRows: true,
+            comparisonData: [[], []],
+            isComparisonLoading: true,
+            comparisonPending: [true, true],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({
+            data: AFTER_RELOAD.active,
+            isAwaitingRows: false,
+            comparisonData: [AFTER_RELOAD.active, []],
+            isComparisonLoading: false,
+            comparisonPending: [false, true],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({
+            comparisonData: [AFTER_RELOAD.active, AFTER_RELOAD.delayed],
+            comparisonPending: [false, false],
+        });
+
+        expectOnlyDroppedValuesPruned();
+    });
+
+    // The route sets isAwaitingRows with isLoading, but the report holds the filters on isLoading alone too.
+    it('holds the filters while only isLoading is set, then prunes what the rows lack', () => {
+        const { rerenderWith } = renderWithFilters({ data: [], isLoading: true });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({ data: AFTER_RELOAD.active, isLoading: false });
+
+        expectSelections([OperationCategories.COMPUTE], [1]);
     });
 });
 
