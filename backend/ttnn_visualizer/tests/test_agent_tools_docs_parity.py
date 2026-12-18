@@ -46,6 +46,7 @@ from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOSTS,
     MAX_ZONE_TIMELINES,
     PROFILER_ZONE_PREFIX,
+    _ReportArchitectureSource,
 )
 from ttnn_visualizer.tests.docs_parity import reject_duplicates
 
@@ -652,6 +653,15 @@ def test_the_page_names_each_stall_breakdown_answer_key():
         *(zone.value for zone in pipeline_stalls.CbWaitZone),
     ):
         assert f"`{key}`" in page, key
+
+
+def test_the_page_names_the_tt_perf_report_architecture_answer_key():
+    """The key the answers give it under, and each `source` it can name. #2528"""
+    page = _read(_AGENT_DOCS)
+    (key,) = tools.tt_perf_report_architecture_field(None)
+
+    for named in (key, *(source.value for source in _ReportArchitectureSource)):
+        assert f"`{named}`" in page, named
 
 
 def test_the_page_names_each_hardware_counter_sort_key():

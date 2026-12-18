@@ -17,7 +17,7 @@ from ttnn_visualizer.app import (
     _prebuild_preloaded_report,
     parse_args,
 )
-from ttnn_visualizer.csv_queries import LINKED_VIEW_OPTIONS, OpsPerformanceReportQueries
+from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries, linked_view_options
 from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
 from ttnn_visualizer.instances import (
     KEY_MLIR_NAME,
@@ -75,7 +75,7 @@ def prebuilds(monkeypatch):
 def _prebuilt(performance, cache_directory):
     """What `prebuilds` records for the linked view of the report in `performance`."""
     csv_path = str((performance / PERFORMANCE_CSV_NAME).resolve())
-    return [(csv_path, LINKED_VIEW_OPTIONS, cache_directory)]
+    return [(csv_path, linked_view_options(str(performance)), cache_directory)]
 
 
 def _a_file(tmp_path):

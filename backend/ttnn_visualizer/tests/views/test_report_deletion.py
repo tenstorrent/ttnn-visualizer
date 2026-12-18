@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.app import create_app
-from ttnn_visualizer.csv_queries import LINKED_VIEW_OPTIONS, NPEQueries
+from ttnn_visualizer.csv_queries import NPEQueries, linked_view_options
 from ttnn_visualizer.decorators import DIRECT_REPORT_MODE_DELETE_REFUSAL
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
@@ -123,7 +123,7 @@ def _cache_report(report_directory, cache_directory):
     """Store an entry for the report in `report_directory`, as viewing it would."""
     csv_path = report_directory / "ops_perf_results.csv"
     csv_path.write_text("OP TYPE,OP CODE\n")
-    key = entry_key(FileSource.at(csv_path), LINKED_VIEW_OPTIONS)
+    key = entry_key(FileSource.at(csv_path), linked_view_options(str(report_directory)))
     write_entry(cache_directory, key, b'{"report": []}')
     return key
 

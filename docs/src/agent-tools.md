@@ -198,7 +198,8 @@ name the trace itself.
   but its signposts cannot be read, `signposts_problem` says why. Loading reads the
   signposts, so a handle answers from the CSV it was loaded on (or, if it was loaded before
   one was written, the first one a read finds): one rewritten or superseded after that is
-  refused, and `load_report` again gives a fresh handle.
+  refused, as is a device log that comes to name another architecture, and `load_report`
+  again gives a fresh handle.
 - `arch` and `device_count` are keyed by the file each was read from, since a handle's two
   reports can come from different runs. `arch.device_log` is the `ARCH` field of the device
   profiler log's header. `capture` returns only the header fields tt-metal is known to write
@@ -436,6 +437,21 @@ so a null `overlap` means no overlap or not measured: on a partitioned capture m
 although every one was measured. Total percentages still count that time.
 Do not add `overlap` up across rows: merged devices' rows each take one device's timing, so
 their overlap does not sum to any device's.
+
+A row's `bound` and `cores`, its `flops_percent` and `dram_percent` (`utilisation`), its
+`available_cores` (`cores`) and the flags built on them are worked out for one architecture,
+which every answer carrying these rows names as `tt_perf_report_architecture`: `top_ops`,
+`operation_detail`, `core_spread`, `hw_utilisation` and `stall_breakdown`. Its `name` is
+tt-perf-report's: `wormhole` or `blackhole`, or a card such as `blackhole_p100` where the
+CSV names one. Its `source` says where it was read:
+`performance_csv`, the CSV's `DEVICE ARCH`; `device_log`, where the CSV names none and the
+device log names Wormhole or Blackhole; or `tt_perf_report_default`, Wormhole, which
+tt-perf-report takes when neither names one it has figures for. Captures made with hardware
+counters, with sum or dispatch-core profiling or without runtime analysis leave `DEVICE ARCH`
+empty, and CSVs from tt-metal releases before the column have none. The web application works
+the same rows out the same way. `hw_utilisation` and `stall_breakdown` also give
+`architecture`, the device log's, which their counters' groups and fill hints follow; the two
+differ only where the CSV names an architecture the device log does not.
 
 **`include` adds the fields that say why an operation took its time.** A `top_ops` row and
 an `operation_detail` `perf_rows` entry name the operation and its metric unless asked for

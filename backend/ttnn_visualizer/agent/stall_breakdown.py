@@ -234,7 +234,8 @@ def stall_breakdown(
             "which tt-metal's instrn group writes, and its CB waits alone are out of "
             f"scope. Capture with {pipeline_stalls.STALL_CAPTURE_FLAGS}."
         )
-    rows = tools.canonical_report(registry, handle).get("report", [])
+    report = tools.canonical_report(registry, handle)
+    rows = report.get("report", [])
     ops = _ops(rows)
     sum_profiling = tools.sum_profiled(registry, handle)
 
@@ -260,6 +261,7 @@ def stall_breakdown(
         "handle": handle,
         **tools.device_time_header(report_total),
         "architecture": architecture.value or None,
+        **tools.tt_perf_report_architecture_field(report.get("architecture")),
         **_capture(table, architecture, sum_profiling),
         "selection": selection.value,
         **(cut_op_code("op_code", op_code) if op_code is not None else {}),
