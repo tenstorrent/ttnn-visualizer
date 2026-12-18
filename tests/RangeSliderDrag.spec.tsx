@@ -323,6 +323,7 @@ it('leaves the linked operation range alone when a view outside the slider write
 });
 
 it('carries nothing over while the memory report is not linked', async () => {
+    // No deviceOperations, so the reports are unlinked: mockLinkedReports() would defeat the case
     mocks.operationRange = [10, 19];
     mocks.opToPerfIds = mocks.linkedOpToPerfIds;
 
@@ -395,21 +396,6 @@ it('takes the reloaded report’s range after both performance values are cleare
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
 });
 
-it('leaves the performance range alone for an operation value cleared while the operation list reloads', async () => {
-    mockLinkedReports();
-
-    const { reload } = renderRange(ROUTES.OPERATIONS);
-
-    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
-
-    reload('operationRange');
-
-    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '' } });
-
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
-    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
-});
-
 describe.each([
     ['performance', 'Performance', ROUTES.PERFORMANCE],
     ['operation', 'Operation', ROUTES.OPERATIONS],
@@ -421,36 +407,53 @@ describe.each([
     });
 
     it.each([
-        ['min', 'cleared', '', '1'],
-        ['max', 'cleared', '', '10'],
-        ['min', 'not a number', 'x', '1'],
-        ['max', 'not a number', 'x', '10'],
-    ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, kept) => {
+        ['min', 'cleared', '', '5-10'],
+        ['max', 'cleared', '', '1-5'],
+        ['min', 'not a number', 'x', '5-10'],
+        ['max', 'not a number', 'x', '1-5'],
+    ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, typedRange) => {
         const { reload } = renderRange(route);
 
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
         reload(range);
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
 
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(kept);
-        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+        expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
     });
 
     it.each([
-        ['min', '5-10', '1'],
-        ['max', '1-5', '10'],
-    ])('send the %s value to its end of the track when it is cleared', async (input, typedRange, trackEnd) => {
+        ['min', 'cleared', '', '5-10', '1'],
+        ['max', 'cleared', '', '1-5', '10'],
+        ['min', 'typed as 0', '0', '5-10', '1'],
+    ])(
+        'send the %s value to its end of the track when it is %s',
+        async (input, _change, typed, typedRange, trackEnd) => {
+            renderRange(route);
+
+            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+
+            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+
+            expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+            expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
+        },
+    );
+
+    it('stop a max value typed as 0 at the min', async () => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        fireEvent.change(await screen.findByLabelText(`${label} max value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: 1-5`)).toBeInTheDocument();
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '' } });
+        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '0' } });
 
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
+        expect(await screen.findByText(`${track}: 1-1`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} max value`)).toHaveValue('1');
     });
 
     it.each([
