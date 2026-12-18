@@ -22,13 +22,13 @@ import { CONDENSED_PLOT_CHUNK_COLOR, PlotDataOverrides } from '../definitions/Pl
 import { PlotDataCustom } from './PlotData';
 import getChartData from '../functions/getChartData';
 import { calculateCondensed } from '../functions/calculateCondensed';
-import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
 import { TensorDeallocationReport } from './BufferSummary';
 import { BufferFootprint } from './MemoryAllocations';
 import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
-import { getBufferFootprint, getL1BufferFootprints } from '../functions/bufferFootprints';
+import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
@@ -40,6 +40,13 @@ export type OperationDetailsListEntry = Pick<
     OperationRecord,
     'id' | 'name' | 'operationFileIdentifier' | 'inputs' | 'outputs'
 >;
+
+export interface OperationMemoryConfig {
+    l1start: number;
+    l1end: number;
+    /** `l1_num_banks`, which an interleaved L1 buffer spreads over. */
+    l1BankCount?: number;
+}
 
 export interface OperationDetailsOptions {
     renderPattern: boolean;
@@ -92,11 +99,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     public deviceOperations: DeviceOperation[] = [];
 
-    private memoryConfig: {
-        l1start: number;
-        l1end: number;
-        l1BankCount?: number;
-    };
+    private memoryConfig: OperationMemoryConfig;
 
     // TEMP (#1291): `${device_id}:${address}` -> real L1_Small Tensor sourced from
     // /api/tensors?buffer_type=3. Used by buildTensorMaps() until tt-metal
@@ -165,12 +168,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         data: OperationDetailsData,
         operations: OperationDetailsListEntry[],
         deallocationReport: TensorDeallocationReport[],
-        memoryConfig: {
-            l1start: number;
-            l1end: number;
-            // `l1_num_banks`, which an interleaved L1 buffer spreads over.
-            l1BankCount?: number;
-        },
+        memoryConfig: OperationMemoryConfig,
         options?: OperationDetailsOptions,
         // TEMP (#1291): pre-fetched L1_Small tensor list, supplied so the address->tensor
         // map can be populated with real tensor ids/shape/dtype while tt-metal does not yet
@@ -264,7 +262,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
             this.l1BufferFootprintByNodeId = getL1BufferFootprints(
                 this.device_operations,
                 this.deviceBuffers ?? [],
-                memoryConfig.l1BankCount ?? L1_NUM_CORES,
+                normaliseL1BankCount(memoryConfig.l1BankCount),
             );
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 

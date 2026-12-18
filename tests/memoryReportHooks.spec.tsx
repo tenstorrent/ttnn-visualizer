@@ -55,7 +55,6 @@ import Endpoints from '../src/definitions/Endpoints';
 import { ACTIVE_MEMORY_REPORT_HEADER } from '../src/definitions/ReportHeaders';
 import { isReportChangedError } from '../src/functions/memoryReportRequest';
 import { BufferType } from '../src/model/BufferType';
-import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { L1PeakResponse } from '../src/model/L1PeakDecomposition';
 
 vi.mock('../src/libs/axiosInstance', () => ({
@@ -298,21 +297,24 @@ describe('useGetL1BankCount', () => {
 
     it("reads the first device's l1_num_banks", async () => {
         const { result } = renderBankCount([
-            { device_id: 0, l1_num_banks: 110 },
+            { device_id: 0, l1_num_banks: 120 },
             { device_id: 1, l1_num_banks: 64 },
         ]);
 
-        await waitFor(() => expect(result.current).toBe(110));
+        await waitFor(() => expect(result.current).toBe(120));
     });
 
+    // The even split then takes L1_NUM_CORES.
     it.each([
         ['no devices', []],
         ['a device without one', [{ device_id: 0 }]],
         ['a device recording 0', [{ device_id: 0, l1_num_banks: 0 }]],
-    ])('falls back to L1_NUM_CORES for %s', async (_label, devices) => {
+        ['a device recording a negative count', [{ device_id: 0, l1_num_banks: -4 }]],
+        ['a device recording a fraction', [{ device_id: 0, l1_num_banks: 1.5 }]],
+    ])('gives no bank count for %s', async (_label, devices) => {
         const { result, queryClient } = renderBankCount(devices);
 
         await waitFor(() => expect(queryClient.getQueryState(DEVICES_QUERY_KEY)?.status).toBe('success'));
-        expect(result.current).toBe(L1_NUM_CORES);
+        expect(result.current).toBeUndefined();
     });
 });

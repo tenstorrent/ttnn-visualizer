@@ -16,10 +16,14 @@ const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
     (node.node_type === NodeType.buffer_allocate || node.node_type === NodeType.buffer_deallocate) &&
     node.params?.type === StringBufferType.L1;
 
-// An interleaved buffer records no core count: it spreads over every L1 bank.
+/** A report's `l1_num_banks` as a bank count: anything but a positive integer is no figure. */
+export const normaliseL1BankCount = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+
+// An interleaved buffer records no core count: it spreads over every L1 bank, L1_NUM_CORES unless the device says.
 const getEvenSplit = (
     { size, num_cores: numCores, type }: BufferEventNode['params'],
-    l1BankCount: number,
+    l1BankCount = L1_NUM_CORES,
 ): BufferFootprint => {
     const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? l1BankCount : 1);
 
@@ -89,7 +93,7 @@ const getSurvivingSizeByNodeId = (
 export const getL1BufferFootprints = (
     graph: readonly Node[],
     snapshot: readonly BufferData[],
-    l1BankCount: number,
+    l1BankCount?: number,
 ): Map<number, BufferFootprint> => {
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
@@ -137,4 +141,4 @@ export const getL1BufferFootprints = (
 export const getBufferFootprint = (
     node: BufferEventNode,
     footprintByNodeId?: ReadonlyMap<number, BufferFootprint>,
-): BufferFootprint => footprintByNodeId?.get(node.id) ?? getEvenSplit(node.params, L1_NUM_CORES);
+): BufferFootprint => footprintByNodeId?.get(node.id) ?? getEvenSplit(node.params);

@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { getBufferFootprint, getL1BufferFootprints } from '../src/functions/bufferFootprints';
+import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from '../src/functions/bufferFootprints';
 import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
@@ -141,6 +141,16 @@ describe('getL1BufferFootprints', () => {
             expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({ perCoreSize, numCores: bankCount });
         });
 
+        it('splits one over L1_NUM_CORES when given no bank count', () => {
+            const { allocate } = createBuilders();
+            const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
+
+            expect(getL1BufferFootprints([node], []).get(node.id)).toEqual({
+                perCoreSize: SIZE,
+                numCores: L1_NUM_CORES,
+            });
+        });
+
         it('takes the size one records over its even split', () => {
             const { allocate } = createBuilders();
             const node = allocate({ ...INTERLEAVED, max_size_per_bank: String(RECORDED) });
@@ -239,6 +249,23 @@ describe('getL1BufferFootprints', () => {
                 RECORDED,
             ]);
         });
+    });
+});
+
+describe('normaliseL1BankCount', () => {
+    it('keeps a positive integer', () => {
+        expect(normaliseL1BankCount(110)).toBe(110);
+    });
+
+    it.each([
+        ['0', 0],
+        ['a negative count', -4],
+        ['a fraction', 1.5],
+        ['NaN', NaN],
+        ['a string', '110'],
+        ['nothing', undefined],
+    ])('reads %s as no bank count', (_label, value) => {
+        expect(normaliseL1BankCount(value)).toBeUndefined();
     });
 });
 
