@@ -890,20 +890,44 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
 def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     hosted_app, volume, monkeypatch
 ):
-    def _synced(descriptor):
-        raise AssertionError("synced under the reservations' lock")
+    real_held_reservations = hosted_uploads._held_reservations
+    holding, held, synced = [False], [], []
 
-    monkeypatch.setattr(os, "fsync", _synced)
-    if hasattr(os, "fdatasync"):
-        monkeypatch.setattr(os, "fdatasync", _synced)
+    @contextlib.contextmanager
+    def _watched_held_reservations(path):
+        with real_held_reservations(path) as shared:
+            held.append(path)
+            holding[0] = True
+            try:
+                yield shared
+            finally:
+                holding[0] = False
+
+    def _watched(sync):
+        def _sync(descriptor):
+            if holding[0]:
+                synced.append(sync.__name__)
+            return sync(descriptor)
+
+        return _sync
+
+    monkeypatch.setattr(
+        hosted_uploads, "_held_reservations", _watched_held_reservations
+    )
+    for name in ("fsync", "fdatasync"):
+        if hasattr(os, name):
+            monkeypatch.setattr(os, name, _watched(getattr(os, name)))
     body = _stepped_upload(monkeypatch)
     grown = _record_growth(monkeypatch)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
-    # Reserved, grown and released, each rewriting the reservations.
+    # Reserved, grown and released, each holding and rewriting the reservations. A sync
+    # while they aren't held, such as one saving the upload, isn't this test's concern.
     assert _ok(response), response.get_data(as_text=True)
     assert grown and all(granted for _, granted in grown)
+    assert len(held) == 1 + len(grown) + 1
+    assert synced == []
     assert _reservations(hosted_app) == {}
 
 
