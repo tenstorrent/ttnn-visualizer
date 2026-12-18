@@ -876,6 +876,28 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
     assert path.read_bytes() == b'{"a":[1,0,1,0]}'
 
 
+def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
+    hosted_app, volume, monkeypatch
+):
+    def _synced(descriptor):
+        raise AssertionError("synced under the reservations' lock")
+
+    monkeypatch.setattr(os, "fsync", _synced)
+    if hasattr(os, "fdatasync"):
+        monkeypatch.setattr(os, "fdatasync", _synced)
+    step = 64 * 1024
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    grown = _record_growth(monkeypatch)
+    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    # Reserved, grown and released, each rewriting the reservations.
+    assert _ok(response), response.get_data(as_text=True)
+    assert grown and all(granted for _, granted in grown)
+    assert _reservations(hosted_app) == {}
+
+
 def test_an_empty_reservations_file_holds_none_and_is_logged(
     hosted_app, volume, caplog
 ):
