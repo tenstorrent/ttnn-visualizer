@@ -95,6 +95,15 @@ const mockLinkedReports = (mapping: typeof mocks.opToPerfIds = mocks.linkedOpToP
     mocks.opToPerfIds = mapping;
 };
 
+const reload = (
+    rerender: ReturnType<typeof render>['rerender'],
+    range: 'performanceRange' | 'operationRange',
+    route?: string,
+) => {
+    mocks[range] = null;
+    rerender(rangeTree(route));
+};
+
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
 const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operation min range handle' });
 
@@ -352,8 +361,7 @@ it('leaves the operation range alone for a performance value typed while the vie
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
     // A view filter change refetches the view report, which has no range until it lands
-    mocks.performanceRange = null;
-    rerender(rangeTree());
+    reload(rerender, 'performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
@@ -377,8 +385,7 @@ it.each([
 
         expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
 
-        mocks.performanceRange = null;
-        rerender(rangeTree());
+        reload(rerender, 'performanceRange');
 
         fireEvent.change(screen.getByLabelText(`Performance ${input} value`), { target: { value: typed } });
 
@@ -394,8 +401,7 @@ it('takes the reloaded report’s range after both performance values are cleare
 
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    mocks.performanceRange = null;
-    rerender(rangeTree());
+    reload(rerender, 'performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
@@ -422,8 +428,7 @@ it.each([
 
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    mocks.operationRange = null;
-    rerender(rangeTree(ROUTES.OPERATIONS));
+    reload(rerender, 'operationRange', ROUTES.OPERATIONS);
 
     fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: '' } });
 
