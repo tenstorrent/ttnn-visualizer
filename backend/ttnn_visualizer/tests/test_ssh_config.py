@@ -388,6 +388,69 @@ def test_load_ssh_config_hosts_does_not_offer_a_replaced_alias_through_a_wildcar
     assert load_ssh_config_hosts(config).hosts == []
 
 
+@pytest.mark.parametrize(
+    ("config_bytes", "expected"),
+    [
+        pytest.param(
+            b"Host other\n    User m\xfcller\n\nHost other\n    User fallback\n",
+            ("other", None, None),
+            id="user-in-a-later-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    HostName b\xfccher.example.com\n\n"
+            b"Host other\n    HostName fallback.example.com\n",
+            ("other", None, None),
+            id="hostname-in-a-later-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    User m\xfcller\n    User fallback\n",
+            ("other", None, None),
+            id="user-later-in-the-same-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    User m\xfcller\n\nHost other\n    HostName h.example\n"
+            b"\nHost other\n    User fallback\n",
+            ("other", "h.example", None),
+            id="other-keywords-still-merge",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n\nHost other\n    User m\xfcller\n",
+            ("other", None, "alice"),
+            id="an-earlier-value-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n    User m\xfcller\n",
+            ("other", None, "alice"),
+            id="an-earlier-user-in-the-same-stanza-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    HostName h.example\n    HostName b\xfccher.example.com\n",
+            ("other", "h.example", None),
+            id="an-earlier-hostname-in-the-same-stanza-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n    User bob\n",
+            ("other", None, "alice"),
+            id="the-first-of-two-usable-values-is-kept",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_does_not_fill_a_dropped_value_from_a_later_stanza(
+    tmp_path: Path, config_bytes: bytes, expected
+):
+    """``ssh`` keeps the first value it reads, so a dropped one is still taken.
+
+    ``ssh -G -F`` gives ``user m\\374ller`` for the first case; filling ``fallback``
+    from the later stanza would connect as a user the config never selects for it.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(config_bytes)
+
+    result = load_ssh_config_hosts(config)
+
+    assert [(h.host, h.hostName, h.user) for h in result.hosts] == [expected]
+
+
 def test_load_ssh_config_hosts_ignores_match_blocks(tmp_path: Path):
     config = _write_config(
         tmp_path,
