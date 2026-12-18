@@ -98,9 +98,10 @@ const mockLinkedReports = (mapping: typeof mocks.opToPerfIds = mocks.linkedOpToP
 const reload = (
     rerender: ReturnType<typeof render>['rerender'],
     range: 'performanceRange' | 'operationRange',
+    value: [number, number] | null = null,
     route?: string,
 ) => {
-    mocks[range] = null;
+    mocks[range] = value;
     rerender(rangeTree(route));
 };
 
@@ -163,8 +164,7 @@ it('shows the new track’s selection, not the stale drag copy, when the track c
     expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
 
     // A new report narrows the track mid-drag; Range resets the selection to it
-    mocks.performanceRange = [5, 8];
-    rerender(rangeTree());
+    reload(rerender, 'performanceRange', [5, 8]);
 
     expect(await screen.findByText('performance: 5-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '5');
@@ -366,8 +366,7 @@ it('leaves the operation range alone for a performance value typed while the vie
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
 
-    mocks.performanceRange = [1, 10];
-    rerender(rangeTree());
+    reload(rerender, 'performanceRange', [1, 10]);
 
     expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
@@ -410,8 +409,7 @@ it('takes the reloaded report’s range after both performance values are cleare
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
 
     // The view report lands with a new range, so Range resets the selection to it
-    mocks.performanceRange = [2, 8];
-    rerender(rangeTree());
+    reload(rerender, 'performanceRange', [2, 8]);
 
     expect(await screen.findByText('performance: 2-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '2');
@@ -432,7 +430,7 @@ it.each([
 
         expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-        reload(rerender, 'operationRange', ROUTES.OPERATIONS);
+        reload(rerender, 'operationRange', null, ROUTES.OPERATIONS);
 
         fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: typed } });
 
