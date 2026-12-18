@@ -2085,6 +2085,7 @@ def test_a_local_upload_that_is_not_multipart_is_read_as_before(hosted_app, volu
 
     response = hosted_app.test_client().post(
         "/api/local/upload/profiler",
+        query_string={"instanceId": "mine"},
         data=body,
         content_type=content_type,
         environ_overrides={"wsgi.input": watched},
