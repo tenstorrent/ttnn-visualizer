@@ -323,6 +323,7 @@ it('leaves the linked operation range alone when a view outside the slider write
 });
 
 it('carries nothing over while the memory report is not linked', async () => {
+    // No deviceOperations, so the reports are unlinked: mockLinkedReports() would defeat the case
     mocks.operationRange = [10, 19];
     mocks.opToPerfIds = mocks.linkedOpToPerfIds;
 
