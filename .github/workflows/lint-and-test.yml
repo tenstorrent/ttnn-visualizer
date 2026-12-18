@@ -41,13 +41,14 @@ jobs:
             echo "changed=$CHANGED_FILES" >> $GITHUB_OUTPUT
             # Lint styles runs over the whole tree, so it only needs to know
             # whether anything its result depends on changed, not which file:
-            # a stylesheet, the Stylelint config, the Prettier config it
-            # applies, the .editorconfig and .prettierignore files Prettier
-            # also reads, or the installed Stylelint packages. A pathspec diff's
-            # exit status answers that without parsing file names, which git
-            # quotes when they contain non-ASCII characters. Any git error
-            # also counts as a change, so the lint runs rather than skips.
-            if ! git diff --quiet "origin/$BASE_REF" -- '*.scss' stylelint.config.mjs .prettierrc .editorconfig .prettierignore package.json pnpm-lock.yaml; then
+            # a stylesheet, the Stylelint config, .stylelintignore, the
+            # Prettier config it applies, the .editorconfig and .prettierignore
+            # files Prettier also reads, or the installed Stylelint packages.
+            # A pathspec diff's exit status answers that without parsing file
+            # names, which git quotes when they contain non-ASCII characters.
+            # Any git error also counts as a change, so the lint runs rather
+            # than skips.
+            if ! git diff --quiet "origin/$BASE_REF" -- '*.scss' stylelint.config.mjs .stylelintignore .prettierrc .editorconfig .prettierignore package.json pnpm-lock.yaml; then
               echo "styles_changed=true" >> "$GITHUB_OUTPUT"
             else
               echo "styles_changed=false" >> "$GITHUB_OUTPUT"
