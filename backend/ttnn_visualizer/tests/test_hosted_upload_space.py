@@ -109,7 +109,7 @@ def _fresh_worker_state(monkeypatch):
     monkeypatch.setattr(hosted_uploads, "_own_tokens", set())
     monkeypatch.setattr(hosted_uploads, "_open_spool_files", 0)
     monkeypatch.setattr(hosted_uploads, "_last_spool_sweep", -float("inf"))
-    monkeypatch.setattr(hosted_uploads, "_last_refusal_logged", {})
+    monkeypatch.setattr(hosted_uploads, "_last_logged", {})
     real_is_running = hosted_uploads._is_running
     monkeypatch.setattr(
         hosted_uploads,
@@ -2858,14 +2858,14 @@ def test_each_kind_of_refusal_is_logged_at_most_once_a_minute_on_its_own(
     fake_clock, caplog
 ):
     full, unchecked = (
-        hosted_uploads._RefusalKind.FULL,
-        hosted_uploads._RefusalKind.UNCHECKED,
+        hosted_uploads._LoggedKind.FULL,
+        hosted_uploads._LoggedKind.UNCHECKED,
     )
 
     def _logged_after(seconds, kind):
         fake_clock.advance(seconds)
         caplog.clear()
-        hosted_uploads._log_refusal(kind, logging.WARNING, "refused: %s", kind.name)
+        hosted_uploads._log_throttled(kind, logging.WARNING, "refused: %s", kind.name)
         return [record.getMessage() for record in caplog.records]
 
     with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
@@ -2946,20 +2946,20 @@ def _spool_files_that_fail_to_close(app, volume, monkeypatch):
     return "Could not close a hosted upload spool file", _refused
 
 
-# How to bring about each kind `_log_refusal` throttles, at each place it is logged:
+# How to bring about each kind `_log_throttled` throttles, at each place it is logged:
 # each returns what it logs and how every upload then ends.
 _LOGGED_KINDS = {
-    hosted_uploads._RefusalKind.FULL: [_no_room],
-    hosted_uploads._RefusalKind.UNCHECKED: [_reservations_that_cannot_be_held],
-    hosted_uploads._RefusalKind.UNMEASURABLE: [_unmeasurable_volume],
-    hosted_uploads._RefusalKind.UNREADABLE: [_damaged_reservations],
-    hosted_uploads._RefusalKind.EMPTIED: [_emptied_reservations],
-    hosted_uploads._RefusalKind.SPOOL_UNMADE: [_spool_in_the_way],
-    hosted_uploads._RefusalKind.UNSPOOLED: [_parts_that_cannot_spool],
-    hosted_uploads._RefusalKind.NOT_READ_BACK: [_parts_that_cannot_be_read_back],
-    hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: [_no_spool_budget],
-    hosted_uploads._RefusalKind.UNRELEASED: [_releases_that_fail],
-    hosted_uploads._RefusalKind.UNCLOSED: [_spool_files_that_fail_to_close],
+    hosted_uploads._LoggedKind.FULL: [_no_room],
+    hosted_uploads._LoggedKind.UNCHECKED: [_reservations_that_cannot_be_held],
+    hosted_uploads._LoggedKind.UNMEASURABLE: [_unmeasurable_volume],
+    hosted_uploads._LoggedKind.UNREADABLE: [_damaged_reservations],
+    hosted_uploads._LoggedKind.EMPTIED: [_emptied_reservations],
+    hosted_uploads._LoggedKind.SPOOL_UNMADE: [_spool_in_the_way],
+    hosted_uploads._LoggedKind.UNSPOOLED: [_parts_that_cannot_spool],
+    hosted_uploads._LoggedKind.NOT_READ_BACK: [_parts_that_cannot_be_read_back],
+    hosted_uploads._LoggedKind.AT_SPOOL_BUDGET: [_no_spool_budget],
+    hosted_uploads._LoggedKind.UNRELEASED: [_releases_that_fail],
+    hosted_uploads._LoggedKind.UNCLOSED: [_spool_files_that_fail_to_close],
 }
 
 
@@ -2967,18 +2967,18 @@ _LOGGED_KINDS = {
     "kind, bring_about",
     [
         pytest.param(kind, bring_about, id=f"{kind.name}{bring_about.__name__}")
-        for kind in hosted_uploads._RefusalKind
+        for kind in hosted_uploads._LoggedKind
         for bring_about in _LOGGED_KINDS[kind]
     ],
 )
-def test_each_kind_of_refusal_is_logged_once_a_minute_whatever_others_were(
+def test_each_logged_kind_is_logged_once_a_minute_whatever_others_were(
     hosted_app, volume, monkeypatch, caplog, kind, bring_about
 ):
     message, ended = bring_about(hosted_app, volume, monkeypatch)
     # Every other kind was logged just now, so this one is logged only under its own.
     now = time.monotonic()
-    hosted_uploads._last_refusal_logged.update(
-        {other: now for other in hosted_uploads._RefusalKind if other is not kind}
+    hosted_uploads._last_logged.update(
+        {other: now for other in hosted_uploads._LoggedKind if other is not kind}
     )
     client = hosted_app.test_client()
     body = _multipart(_UPLOADS["profiler"])

@@ -165,9 +165,9 @@ HOSTED_UPLOAD_MIMETYPE = "multipart/form-data"
 NOT_MULTIPART_REFUSAL = "An upload must be sent as multipart/form-data."
 
 
-class _RefusalKind(enum.Enum):
-    """What a logged refusal was for, or a release or spool file close that failed, or
-    an empty reservations file. Each kind is throttled on its own."""
+class _LoggedKind(enum.Enum):
+    """What a throttled log line is about: a refusal, a release or spool file close
+    that failed, or an empty reservations file. Each kind is throttled on its own."""
 
     FULL = enum.auto()
     UNCHECKED = enum.auto()
@@ -182,10 +182,10 @@ class _RefusalKind(enum.Enum):
     UNCLOSED = enum.auto()
 
 
-# Each kind of refusal is logged at most this often per worker, so a run of them can't
-# flood the log, and when it was last logged.
-REFUSAL_LOG_INTERVAL_SECONDS = 60
-_last_refusal_logged: Dict[_RefusalKind, float] = {}
+# Each kind is logged at most this often per worker, so a run of them can't flood the
+# log, and when it was last logged.
+LOG_THROTTLE_INTERVAL_SECONDS = 60
+_last_logged: Dict[_LoggedKind, float] = {}
 
 _T = TypeVar("_T")
 
@@ -390,8 +390,8 @@ def release(path: Path, token: str) -> None:
                 del reservations[token]
                 _write_reservations(path, _live_reservations(reservations))
     except (_ReservationsUnavailable, OSError):
-        _log_refusal(
-            _RefusalKind.UNRELEASED,
+        _log_throttled(
+            _LoggedKind.UNRELEASED,
             logging.WARNING,
             "Could not release hosted upload reservation",
             exc_info=True,
@@ -399,23 +399,23 @@ def release(path: Path, token: str) -> None:
 
 
 def _warn_unchecked() -> None:
-    _log_refusal(
-        _RefusalKind.UNCHECKED,
+    _log_throttled(
+        _LoggedKind.UNCHECKED,
         logging.WARNING,
         "Refusing a hosted upload: its room on the upload volume can't be checked",
         exc_info=True,
     )
 
 
-def _log_refusal(
-    kind: _RefusalKind, level: int, message: str, *args: Any, exc_info: bool = False
+def _log_throttled(
+    kind: _LoggedKind, level: int, message: str, *args: Any, exc_info: bool = False
 ) -> None:
     """Log what `kind` names, unless one of the same `kind` was logged in this worker
-    within `REFUSAL_LOG_INTERVAL_SECONDS`."""
+    within `LOG_THROTTLE_INTERVAL_SECONDS`."""
     now = time.monotonic()
-    if now - _last_refusal_logged.get(kind, -math.inf) < REFUSAL_LOG_INTERVAL_SECONDS:
+    if now - _last_logged.get(kind, -math.inf) < LOG_THROTTLE_INTERVAL_SECONDS:
         return
-    _last_refusal_logged[kind] = now
+    _last_logged[kind] = now
     logger.log(level, message, *args, exc_info=exc_info)
 
 
@@ -434,8 +434,8 @@ def _has_room(
     try:
         volume = measure()
     except OSError:
-        _log_refusal(
-            _RefusalKind.UNMEASURABLE,
+        _log_throttled(
+            _LoggedKind.UNMEASURABLE,
             logging.WARNING,
             "Refusing a hosted upload: the upload volume can't be measured",
             exc_info=True,
@@ -466,8 +466,8 @@ def _has_room(
 
 
 def _warn_refusal(unit: str, free: int, needed: int, floor: int) -> None:
-    _log_refusal(
-        _RefusalKind.FULL,
+    _log_throttled(
+        _LoggedKind.FULL,
         logging.WARNING,
         "Refusing hosted uploads: %d %s free on the upload volume after those in "
         "flight, %d needed, and %d must stay free",
@@ -560,8 +560,8 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
     if not contents:
         # Unsynced, so a host crash can empty it, ending every worker it names; one
         # emptied from outside while they run is read the same, rather than refused.
-        _log_refusal(
-            _RefusalKind.EMPTIED,
+        _log_throttled(
+            _LoggedKind.EMPTIED,
             logging.WARNING,
             "Hosted upload reservations in %s were empty, and are read as holding none",
             path,
@@ -573,8 +573,8 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
             raise ValueError("not a JSON object")
         return {token: _stored_reservation(held) for token, held in stored.items()}
     except ValueError:
-        _log_refusal(
-            _RefusalKind.UNREADABLE,
+        _log_throttled(
+            _LoggedKind.UNREADABLE,
             logging.ERROR,
             "Hosted upload reservations in %s can't be read; uploads are refused "
             "until the file is removed",
@@ -686,8 +686,8 @@ def _give_back_spool_slot() -> None:
 
 
 def _warn_spool_budget(budget: Optional[int]) -> None:
-    _log_refusal(
-        _RefusalKind.AT_SPOOL_BUDGET,
+    _log_throttled(
+        _LoggedKind.AT_SPOOL_BUDGET,
         logging.WARNING,
         "Refusing hosted uploads: this worker has %s upload spool files open, the "
         "budget its soft open-file limit (RLIMIT_NOFILE) allows",
@@ -701,8 +701,8 @@ def _close_spool(file: IO[bytes]) -> None:
     except OSError:
         # Its request is over, so a file that fails to close must not replace its
         # response. After a part's flush fails, its buffered bytes fail the close too.
-        _log_refusal(
-            _RefusalKind.UNCLOSED,
+        _log_throttled(
+            _LoggedKind.UNCLOSED,
             logging.WARNING,
             "Could not close a hosted upload spool file",
             exc_info=True,
@@ -719,15 +719,15 @@ def _spool_file(directory: Path) -> IO[bytes]:
         return tempfile.TemporaryFile(dir=directory)
     except OSError as error:
         raise _spool_refusal(
-            _RefusalKind.SPOOL_UNMADE,
+            _LoggedKind.SPOOL_UNMADE,
             "Refusing a hosted upload: its spool can't be created",
         ) from error
 
 
-def _spool_refusal(kind: _RefusalKind, message: str) -> UploadStorageFull:
+def _spool_refusal(kind: _LoggedKind, message: str) -> UploadStorageFull:
     """Log `message` as `kind` with the `OSError` being handled, and return the 507
     that ends the upload, for the handler to raise from that error."""
-    _log_refusal(kind, logging.WARNING, message, exc_info=True)
+    _log_throttled(kind, logging.WARNING, message, exc_info=True)
     return UploadStorageFull()
 
 
@@ -768,7 +768,7 @@ class _UploadSpool:
             self._file.flush()
         except OSError as error:
             raise _spool_refusal(
-                _RefusalKind.UNSPOOLED,
+                _LoggedKind.UNSPOOLED,
                 "Refusing a hosted upload: a part can't be spooled",
             ) from error
         self.size += memoryview(data).nbytes
@@ -779,7 +779,7 @@ class _UploadSpool:
             return self._file.read(size)
         except OSError as error:
             raise _spool_refusal(
-                _RefusalKind.NOT_READ_BACK,
+                _LoggedKind.NOT_READ_BACK,
                 "Refusing a hosted upload: a part can't be read back from its spool",
             ) from error
 
