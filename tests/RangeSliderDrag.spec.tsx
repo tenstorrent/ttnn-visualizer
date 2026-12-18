@@ -79,14 +79,15 @@ function RangeWriter() {
     );
 }
 
-const renderRange = (route: string = ROUTES.PERFORMANCE) =>
-    render(
-        <TestProviders initialEntries={[route]}>
-            <Range />
-            <RangeProbe />
-            <RangeWriter />
-        </TestProviders>,
-    );
+const rangeTree = (route: string = ROUTES.PERFORMANCE) => (
+    <TestProviders initialEntries={[route]}>
+        <Range />
+        <RangeProbe />
+        <RangeWriter />
+    </TestProviders>
+);
+
+const renderRange = (route: string = ROUTES.PERFORMANCE) => render(rangeTree(route));
 
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
 const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operation min range handle' });
@@ -148,12 +149,7 @@ it('shows the new track’s selection, not the stale drag copy, when the track c
 
     // A new report narrows the track mid-drag; Range resets the selection to it
     mocks.performanceRange = [5, 8];
-    rerender(
-        <TestProviders initialEntries={[ROUTES.PERFORMANCE]}>
-            <Range />
-            <RangeProbe />
-        </TestProviders>,
-    );
+    rerender(rangeTree());
 
     expect(await screen.findByText('performance: 5-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '5');
@@ -364,25 +360,83 @@ it('leaves the operation range alone for a performance value typed while the vie
     mocks.opToPerfIds = mocks.linkedOpToPerfIds;
 
     const { rerender } = renderRange();
-    const renderTree = () => (
-        <TestProviders initialEntries={[ROUTES.PERFORMANCE]}>
-            <Range />
-            <RangeProbe />
-        </TestProviders>
-    );
 
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
     // A view filter change refetches the view report, which has no range until it lands
     mocks.performanceRange = null;
-    rerender(renderTree());
+    rerender(rangeTree());
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
 
     mocks.performanceRange = [1, 10];
-    rerender(renderTree());
+    rerender(rangeTree());
 
     expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});
+
+it.each([
+    ['min', 'cleared', '', '1'],
+    ['max', 'cleared', '', '10'],
+    ['min', 'not a number', 'x', '1'],
+    ['max', 'not a number', 'x', '10'],
+])(
+    'keeps the performance %s value when it is %s while the view report reloads',
+    async (input, _change, typed, kept) => {
+        const { rerender } = renderRange();
+
+        expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
+
+        mocks.performanceRange = null;
+        rerender(rangeTree());
+
+        fireEvent.change(screen.getByLabelText(`Performance ${input} value`), { target: { value: typed } });
+
+        expect(screen.getByLabelText(`Performance ${input} value`)).toHaveValue(kept);
+        expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
+    },
+);
+
+it('takes the reloaded report’s range after both performance values are cleared mid-reload', async () => {
+    mocks.operationRange = [10, 19];
+    mocks.deviceOperations = mocks.linkedOpToPerfIds;
+    mocks.opToPerfIds = mocks.linkedOpToPerfIds;
+
+    const { rerender } = renderRange();
+
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    mocks.performanceRange = null;
+    rerender(rangeTree());
+
+    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
+
+    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+
+    // The view report lands with a new range, so Range resets the selection to it
+    mocks.performanceRange = [2, 8];
+    rerender(rangeTree());
+
+    expect(await screen.findByText('performance: 2-8')).toBeInTheDocument();
+    expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '2');
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});
+
+it.each([
+    ['min', '5-10', '1'],
+    ['max', '1-5', '10'],
+])('sends a cleared performance %s value to its end of the track', async (input, typedRange, trackEnd) => {
+    renderRange();
+
+    fireEvent.change(await screen.findByLabelText(`Performance ${input} value`), { target: { value: '5' } });
+    expect(await screen.findByText(`performance: ${typedRange}`)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(`Performance ${input} value`), { target: { value: '' } });
+
+    expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
+    expect(screen.getByLabelText(`Performance ${input} value`)).toHaveValue(trackEnd);
 });
