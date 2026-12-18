@@ -221,6 +221,25 @@ def handle_ssh_subprocess_error(
     raise_for_ssh_subprocess_error(e, remote_connection)
 
 
+def _raise_for_ssh_exit(
+    result: subprocess.CompletedProcess,
+    ssh_cmd: List[str],
+    remote_connection: RemoteConnection,
+) -> None:
+    """Raise when ssh itself failed, for a command run without ``check=True``.
+
+    ssh exits 255 for its own failures (refused, unreachable, authentication), so
+    whatever the remote command printed before then is not an answer.
+    """
+    if result.returncode == 255:
+        handle_ssh_subprocess_error(
+            subprocess.CalledProcessError(
+                result.returncode, ssh_cmd, result.stdout, result.stderr
+            ),
+            remote_connection,
+        )
+
+
 def start_background_task(task, *args):
     with current_app.app_context():
         if current_app.config["USE_WEBSOCKETS"]:
@@ -321,6 +340,70 @@ _LISTING_ENCODING = "utf-8"
 _LISTING_ERRORS = "surrogateescape"
 
 
+def _run_remote_listing(
+    remote_connection: RemoteConnection,
+    ssh_cmd: List[str],
+    remote_folder: str,
+    listing_name: str,
+) -> Optional[subprocess.CompletedProcess]:
+    """Run a sync's `find` listing, keeping its output whatever it exits with.
+
+    Deliberately not `check=True`: `find` exits 1 for any subfolder it could not
+    read, having already printed everything else, and one unreadable folder on a
+    shared machine must not discard the rest (`_log_listing_exit` reports it).
+
+    Raises for an SSH failure. ``None`` when the listing could not be run at all,
+    with the reason logged.
+    """
+    try:
+        result = subprocess.run(
+            ssh_cmd,
+            capture_output=True,
+            text=True,
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
+            timeout=_ssh_subprocess_timeout_seconds(),
+        )
+    except subprocess.TimeoutExpired:
+        logger.error("Timeout getting %s from: %s", listing_name, remote_folder)
+        return None
+    except Exception as e:
+        logger.error("Error getting %s from %s: %s", listing_name, remote_folder, e)
+        return None
+
+    _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
+    return result
+
+
+def _log_listing_exit(
+    result: subprocess.CompletedProcess,
+    remote_folder: str,
+    listing_name: str,
+    entries_printed: int,
+) -> None:
+    """Log a listing's non-zero exit: a warning if `find` printed entries, else an error."""
+    if result.returncode == 0:
+        return
+    stderr = (result.stderr or "").strip() or "no stderr"
+    if entries_printed:
+        logger.warning(
+            "Listing %s under %s exited %d; keeping the %d entries it printed: %s",
+            listing_name,
+            remote_folder,
+            result.returncode,
+            entries_printed,
+            stderr,
+        )
+    else:
+        logger.error(
+            "Error getting %s from %s (exit %d): %s",
+            listing_name,
+            remote_folder,
+            result.returncode,
+            stderr,
+        )
+
+
 def _local_destination(
     remote_path: str, remote_folder: str, destination_dir: Path
 ) -> Path:
@@ -388,9 +471,11 @@ def sync_files_and_directories(
     logger.info(f"Found {len(all_files)} files and {len(all_dirs)} directories to sync")
 
     # `find -type d` on an existing readable folder always returns at least
-    # the folder itself, so an empty dir list is the unambiguous "listing
-    # failed" signal (permission denied, missing path, SSH downgrade to
-    # fallback after a real error, etc.). Surface it as a real error rather
+    # the folder itself, and `get_remote_directory_list` returns nothing when
+    # it could not read the folder, so an empty dir list is the unambiguous
+    # "listing failed" signal (permission denied on the folder, missing path,
+    # timeout, etc.). An unreadable subfolder is not one: the listing keeps
+    # what `find` printed around it. Surface it as a real error rather
     # than letting the loop fall through to a misleading "0 files synced"
     # FINISHED. The list helpers already log the underlying stderr.
     if not all_dirs:
@@ -677,61 +762,39 @@ def get_remote_file_list(
         ),
     )
 
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            encoding=_LISTING_ENCODING,
-            errors=_LISTING_ERRORS,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
+    result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
+    if result is None:
+        return []
 
-        entries: List[tuple[str, int]] = []
-        for record in result.stdout.split("\x00"):
-            if not record:
-                continue
-            size_str, separator, path_str = record.partition("\t")
-            if not separator or not path_str or is_excluded(path_str, exclude_patterns):
-                continue
-            try:
-                size = int(size_str)
-            except ValueError:
-                size = 0
-            entries.append((path_str, size))
-
-        return entries
-
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        stderr = (e.stderr or "").strip()
-        # Only fall back when stderr indicates the remote find lacks -printf
-        # support (BSD/busybox find variants). Other non-255 failures
-        # (permission denied, missing directory, etc.) must surface as an
-        # empty list + error log instead of triggering a second SSH call
-        # that would hide the real cause.
-        if _is_unsupported_printf_error(stderr):
-            logger.warning(
-                "find -printf unsupported on remote (%s); retrying without size information.",
-                stderr or "no stderr",
-            )
-            return _get_remote_file_list_without_sizes(
-                remote_connection, remote_folder, exclude_patterns
-            )
-        logger.error(
-            "Error getting file list from %s: %s",
-            remote_folder,
+    stderr = (result.stderr or "").strip()
+    # Only fall back when stderr indicates the remote find lacks -printf support
+    # (BSD/busybox find variants). Other failures (permission denied, missing
+    # directory, etc.) must not trigger a second SSH call that would hide the
+    # real cause.
+    if result.returncode != 0 and _is_unsupported_printf_error(stderr):
+        logger.warning(
+            "find -printf unsupported on remote (%s); retrying without size information.",
             stderr or "no stderr",
         )
-        return []
-    except subprocess.TimeoutExpired:
-        logger.error(f"Timeout getting file list from: {remote_folder}")
-        return []
-    except Exception as e:
-        logger.error(f"Error getting file list: {e}")
-        return []
+        return _get_remote_file_list_without_sizes(
+            remote_connection, remote_folder, exclude_patterns
+        )
+
+    records = [record for record in result.stdout.split("\x00") if record]
+    _log_listing_exit(result, remote_folder, "file list", len(records))
+
+    entries: List[tuple[str, int]] = []
+    for record in records:
+        size_str, separator, path_str = record.partition("\t")
+        if not separator or not path_str or is_excluded(path_str, exclude_patterns):
+            continue
+        try:
+            size = int(size_str)
+        except ValueError:
+            size = 0
+        entries.append((path_str, size))
+
+    return entries
 
 
 def _get_remote_file_list_without_sizes(
@@ -744,31 +807,13 @@ def _get_remote_file_list_without_sizes(
         remote_connection,
         RemoteCommand.of("find", remote_folder, "-type", "f"),
     )
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            encoding=_LISTING_ENCODING,
-            errors=_LISTING_ERRORS,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
-        entries: List[tuple[str, int]] = []
-        for line in result.stdout.splitlines():
-            path = line.strip()
-            if not path or is_excluded(path, exclude_patterns):
-                continue
-            entries.append((path, 0))
-        return entries
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        logger.error(f"Error getting file list: {e.stderr}")
+    result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
+    if result is None:
         return []
-    except Exception as e:
-        logger.error(f"Error getting file list: {e}")
-        return []
+
+    paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    _log_listing_exit(result, remote_folder, "file list", len(paths))
+    return [(path, 0) for path in paths if not is_excluded(path, exclude_patterns)]
 
 
 def get_remote_directory_list(
@@ -783,38 +828,25 @@ def get_remote_directory_list(
         RemoteCommand.of("find", remote_folder, "-type", "d"),
     )
 
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            encoding=_LISTING_ENCODING,
-            errors=_LISTING_ERRORS,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
-
-        all_dirs = result.stdout.strip().splitlines()
-
-        # Filter out excluded directories
-        filtered_dirs = []
-        for dir_path in all_dirs:
-            if not is_excluded(dir_path, exclude_patterns):
-                filtered_dirs.append(dir_path.strip())
-
-        return filtered_dirs
-
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        logger.error(f"Error getting directory list: {e.stderr}")
+    result = _run_remote_listing(
+        remote_connection, ssh_cmd, remote_folder, "directory list"
+    )
+    if result is None:
         return []
-    except subprocess.TimeoutExpired:
-        logger.error(f"Timeout getting directory list from: {remote_folder}")
+
+    all_dirs = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+    # The only directory `find` can print before failing to read the root is the
+    # root itself (GNU prints it, BSD does not), and the sync reads an empty list
+    # as "this folder could not be listed".
+    if result.returncode != 0 and len(all_dirs) <= 1:
+        _log_listing_exit(result, remote_folder, "directory list", 0)
         return []
-    except Exception as e:
-        logger.error(f"Error getting directory list: {e}")
-        return []
+    _log_listing_exit(result, remote_folder, "directory list", len(all_dirs))
+
+    return [
+        dir_path for dir_path in all_dirs if not is_excluded(dir_path, exclude_patterns)
+    ]
 
 
 def download_single_file_scp(
@@ -1429,13 +1461,7 @@ def _remote_directory_mtimes(
             mtimes.extend([None] * len(batch))
             continue
 
-        if result.returncode == 255:
-            handle_ssh_subprocess_error(
-                subprocess.CalledProcessError(
-                    result.returncode, ssh_cmd, result.stdout, result.stderr
-                ),
-                remote_connection,
-            )
+        _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
 
         lines = result.stdout.splitlines() if result.stdout else []
         for offset in range(len(batch)):
@@ -1522,13 +1548,7 @@ def find_folders_by_files(
         ]
 
     if result.returncode != 0:
-        if result.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(
-                subprocess.CalledProcessError(
-                    result.returncode, ssh_cmd, result.stdout, result.stderr
-                ),
-                remote_connection,
-            )
+        _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
         stderr = result.stderr or ""
         # `find` exits nonzero for any subtree it could not read, having already
         # printed everything it did match. Reports it found are still reports.
