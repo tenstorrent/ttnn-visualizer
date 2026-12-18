@@ -1419,7 +1419,7 @@ def test_the_lock_file_gets_what_the_turn_left_of_the_wait(
 def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
     hosted_app, volume, monkeypatch
 ):
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
     real_grow = hosted_uploads.grow
     turn = hosted_uploads._reservations_turn()
     grown = []
@@ -1547,11 +1547,10 @@ def test_an_upload_grows_its_reservation_with_what_it_has_received(
 def test_an_upload_admitted_with_exactly_its_room_grows_into_all_of_it(
     hosted_app, volume, monkeypatch
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
     monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_PARTS", 2)
     grown = _record_growth(monkeypatch)
-    parts = [("report/db.sqlite", b"x" * (5 * step))]
+    parts = [("report/db.sqlite", b"x" * (5 * _STEP))]
     parts += [(f"report/part-{index}.txt", b"x") for index in range(6)]
     hosted_app.config["MAX_FORM_PARTS"] = len(parts)
     body = _multipart(parts)
@@ -1570,7 +1569,7 @@ def test_an_upload_admitted_with_exactly_its_room_grows_into_all_of_it(
     assert _ok(response), response.get_data(as_text=True)
     assert all(granted for _, granted in grown)
     assert max(total.inodes for total, _ in grown) == entries
-    assert max(total.bytes for total, _ in grown) >= UPLOAD_COPIES * 5 * step
+    assert max(total.bytes for total, _ in grown) >= UPLOAD_COPIES * 5 * _STEP
 
 
 def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
@@ -1608,8 +1607,7 @@ def test_a_reservation_grows_a_step_ahead_of_the_bytes_received(
 def test_a_reservation_grows_only_once_what_has_arrived_passes_what_it_covers(
     hosted_app, volume, monkeypatch, past
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
     grown = _record_growth(monkeypatch)
     # The volume fills once the upload is admitted, so any growth is refused.
     volume(_PLENTY)
@@ -1618,7 +1616,7 @@ def test_a_reservation_grows_only_once_what_has_arrived_passes_what_it_covers(
     response = _post(
         hosted_app.test_client(),
         "profiler",
-        _multipart([("report/db.sqlite", b"x" * (step + past))]),
+        _multipart([("report/db.sqlite", b"x" * (_STEP + past))]),
     )
 
     if past:
@@ -1648,7 +1646,7 @@ def test_a_reservation_grows_a_step_ahead_of_the_parts_received(
 def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothing(
     hosted_app, volume, monkeypatch, kind
 ):
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
     volume(_PLENTY)
     volume.then(_FLOOR)
     filename = _UPLOADS[kind][0][0]
@@ -1764,9 +1762,8 @@ def _upload_head(declared, instance_id) -> bytes:
 def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
     hosted_app, volume, monkeypatch
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
-    sent = 4 * step
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
+    sent = 4 * _STEP
     with _serving(hosted_app) as port:
         with socket.create_connection(("127.0.0.1", port)) as stalled:
             stalled.sendall(_upload_head(_GIB, "stalled") + b"x" * sent)
@@ -1779,7 +1776,7 @@ def test_a_stalled_upload_holds_no_more_than_a_step_past_what_it_sent(
             )
             ((held_bytes, *_),) = held.values()
             assert UPLOAD_COPIES * (sent - 1024) <= held_bytes
-            assert held_bytes <= UPLOAD_COPIES * (sent + step)
+            assert held_bytes <= UPLOAD_COPIES * (sent + _STEP)
         # Hung up: the request ends, and its room and spool file go back.
         assert (
             _wait_for(lambda: _reservations(hosted_app), until=lambda held: not held)
@@ -1816,7 +1813,7 @@ def _read_response(connection):
 def test_a_mid_body_refusal_reaches_a_client_still_sending(
     hosted_app, volume, monkeypatch, cause
 ):
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", 64 * 1024)
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
     if cause == "room runs out":
         volume(_PLENTY)
         volume.then(_FLOOR)
