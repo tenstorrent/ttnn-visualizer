@@ -772,12 +772,15 @@ def get_remote_file_list(
     if result is None:
         return None
 
+    records = [record for record in result.stdout.split("\x00") if record]
     stderr = (result.stderr or "").strip()
     # Only fall back when stderr indicates the remote find lacks -printf support
     # (BSD/busybox find variants). Other failures (permission denied, missing
     # directory, etc.) must not trigger a second SSH call that would hide the
-    # real cause.
-    if result.returncode != 0 and _is_unsupported_printf_error(stderr):
+    # real cause. A `find` that rejects -printf does so while parsing its
+    # arguments, before printing anything; once it has printed records, stderr
+    # is a partial listing's, naming folders whose names the remote chose.
+    if result.returncode != 0 and not records and _is_unsupported_printf_error(stderr):
         logger.warning(
             "find -printf unsupported on remote (%s); retrying without size information.",
             stderr or "no stderr",
@@ -786,7 +789,6 @@ def get_remote_file_list(
             remote_connection, remote_folder, exclude_patterns
         )
 
-    records = [record for record in result.stdout.split("\x00") if record]
     _log_listing_exit(result, remote_folder, "file list", len(records))
     if result.returncode != 0 and not records:
         return None
@@ -829,6 +831,16 @@ def _get_remote_file_list_without_sizes(
     return [(path, 0) for path in paths if not is_excluded(path, exclude_patterns)]
 
 
+def _names_a_path_inside(stderr: str, folder: str) -> bool:
+    """Whether `find` reported on a path inside ``folder``, which it reached by reading it.
+
+    Matched on the path, which `find` echoes as given, so a trailing slash on
+    ``folder`` names the folder itself and not something inside it.
+    """
+    inside = re.escape(folder.rstrip("/")) + r"/+[^/:'\"‘’]"
+    return re.search(inside, stderr) is not None
+
+
 def get_remote_directory_list(
     remote_connection: RemoteConnection, remote_folder: str, exclude_patterns=None
 ) -> List[str]:
@@ -852,14 +864,18 @@ def get_remote_directory_list(
     # The only directory `find` can print before failing to read the root is the
     # root itself (GNU prints it, BSD does not), and the sync reads an empty list
     # as "this folder could not be listed". Counted before the exclusions, since
-    # an excluded subfolder still shows the root was read.
+    # an excluded subfolder still shows the root was read. So does an error about
+    # a path inside the root, for a root whose only subfolder `find` could not
+    # examine, which leaves the root alone in the listing.
     #
-    # A count rather than finding the root in stderr, whose wording differs
-    # between GNU, BSD and bfs and follows the remote locale. Its edges, both
-    # where `find` could not finish with the root: a root readable but not
-    # searchable can still print its subfolders, and a root whose only
-    # subfolder cannot be examined prints the root alone and is refused.
-    if result.returncode != 0 and len(all_dirs) <= 1:
+    # Neither reads the wording of stderr, which differs between GNU, BSD and bfs
+    # and follows the remote locale. A root readable but not searchable can still
+    # print its subfolders, and is kept.
+    if (
+        result.returncode != 0
+        and len(all_dirs) <= 1
+        and not _names_a_path_inside(result.stderr or "", remote_folder)
+    ):
         _log_listing_exit(result, remote_folder, "directory list", 0)
         return []
     _log_listing_exit(result, remote_folder, "directory list", len(all_dirs))

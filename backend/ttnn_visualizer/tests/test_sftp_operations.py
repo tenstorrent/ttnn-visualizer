@@ -717,6 +717,18 @@ class TestGetRemoteFileList:
         assert result is None
         assert run.call_count == 1
 
+    def test_a_partial_listing_naming_printf_does_not_fall_back(self, connection):
+        """A folder's name in a partial listing's stderr is the remote's, not find's."""
+        partial = _completed(
+            "7\t/remote/reports/db.sqlite\x00",
+            returncode=1,
+            stderr="find: '/remote/reports/-printf unknown': Permission denied",
+        )
+        with patch("subprocess.run", side_effect=[partial]) as run:
+            result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
+        assert result == [("/remote/reports/db.sqlite", 7)]
+        assert run.call_count == 1
+
     def test_missing_path_does_not_fall_back(self, connection):
         missing_error = _completed(
             "",
@@ -1152,6 +1164,33 @@ class TestRemoteListingsKeepWhatFindPrinted:
 
         assert directories == ["/remote/reports", "/remote/reports/private"]
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_the_directory_listing_keeps_a_root_whose_only_subfolder_was_skipped(
+        self, connection
+    ):
+        """`find` printed the root alone, but an error inside it shows it was read."""
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(b"/remote/reports\n", self._DENIED, 1),
+        ):
+            directories = get_remote_directory_list(connection, "/remote/reports")
+
+        assert directories == ["/remote/reports"]
+
+    def test_a_trailing_slash_does_not_make_the_root_its_own_subfolder(
+        self, connection
+    ):
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(
+                b"/remote/reports/\n",
+                "find: '/remote/reports/': Permission denied\n",
+                1,
+            ),
+        ):
+            directories = get_remote_directory_list(connection, "/remote/reports/")
+
+        assert directories == []
 
     def test_the_directory_listing_keeps_a_root_with_no_subfolders(self, connection):
         """Only a failed run printing the root alone means the root was not read."""
