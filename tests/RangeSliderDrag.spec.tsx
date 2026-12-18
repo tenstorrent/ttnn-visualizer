@@ -444,6 +444,8 @@ describe.each([
         ['max', 'cleared', '', '1-5', '10'],
         ['min', 'not a number', 'x', '5-10', '1'],
         ['max', 'not a number', 'x', '1-5', '10'],
+        ['min', 'typed as 0', '0', '5-10', '1'],
+        ['max', 'typed as 0', '0', '1-5', '10'],
     ])(
         'send the %s value to its end of the track when it is %s',
         async (input, _change, typed, typedRange, trackEnd) => {
