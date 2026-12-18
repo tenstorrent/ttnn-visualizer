@@ -421,21 +421,22 @@ describe.each([
     });
 
     it.each([
-        ['min', 'cleared', '', '1'],
-        ['max', 'cleared', '', '10'],
-        ['min', 'not a number', 'x', '1'],
-        ['max', 'not a number', 'x', '10'],
-    ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, kept) => {
+        ['min', 'cleared', '', '5-10'],
+        ['max', 'cleared', '', '1-5'],
+        ['min', 'not a number', 'x', '5-10'],
+        ['max', 'not a number', 'x', '1-5'],
+    ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, typedRange) => {
         const { reload } = renderRange(route);
 
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
         reload(range);
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
 
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(kept);
-        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+        expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
     });
 
     it.each([
