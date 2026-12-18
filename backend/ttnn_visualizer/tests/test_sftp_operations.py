@@ -25,6 +25,7 @@ from ttnn_visualizer.enums import ConnectionTestStates, SyncMethod
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
     AuthenticationFailedException,
+    ConnectionDroppedError,
     HostKeyVerificationException,
     HostKeyVerificationFailedException,
     NoValidConnectionsError,
@@ -977,6 +978,66 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         assert terminal.status == FileStatus.FAILED
         assert terminal.finished_files == 1
         assert terminal.number_of_files == 2
+
+    @pytest.mark.parametrize(
+        "fatal",
+        [
+            AuthenticationException("Permission denied (publickey)"),
+            HostKeyVerificationException("Host key verification failed."),
+            NoValidConnectionsError("SSH connection failed: Connection refused"),
+            # The usual way a sync dies partway: the connection drops mid-transfer.
+            ConnectionDroppedError("SSH connection lost: Connection reset by peer"),
+            SSHException("SSH command failed: Connection reset by peer"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    def test_a_fatal_ssh_error_mid_sync_emits_failed_before_it_propagates(
+        self, app, tmp_path, connection, fatal
+    ):
+        """FINISHED never comes when the connection dies mid-sync, so only FAILED
+        stops a queued DOWNLOADING reopening the overlay the client has cleared."""
+        files = [("/remote/reports/a.txt", 10), ("/remote/reports/b.txt", 20)]
+
+        def download_side_effect(_conn, remote_file, _local_file):
+            if remote_file.endswith("b.txt"):
+                raise fatal
+
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=files,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.download_single_file_sftp",
+                side_effect=download_side_effect,
+            ),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
+            patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
+        ):
+            # Undecorated, so the error itself must come out: a swallowed one would
+            # reach the incomplete-sync path, which also emits FAILED and raises.
+            with pytest.raises(type(fatal)) as excinfo:
+                sync_files_and_directories.__wrapped__(
+                    connection,
+                    "/remote/reports",
+                    tmp_path,
+                    exclude_patterns=[],
+                    sid="tab-1",
+                )
+
+        assert excinfo.value is fatal
+        last_synced.assert_not_called()
+        terminal, sid = emit_status.call_args_list[-1].args
+        assert sid == "tab-1"
+        assert terminal.status == FileStatus.FAILED
+        assert terminal.finished_files == 1
+        assert terminal.number_of_files == 2
+        assert terminal.bytes_transferred == 10
 
     def test_all_files_succeed_stamps_last_synced(self, app, tmp_path, connection):
         files = [("/remote/reports/a.txt", 10)]

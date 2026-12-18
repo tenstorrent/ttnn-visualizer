@@ -664,7 +664,24 @@ def sync_files_and_directories(
         ):
             # Fatal SSH errors must not be swallowed — the decorator maps host-key
             # and auth failures to actionable 422 responses; connectivity
-            # (NoValidConnectionsError) surfaces as a 500.
+            # (NoValidConnectionsError) surfaces as a 500. FAILED goes out first:
+            # without a terminal status, a DOWNLOADING the debounce has queued can
+            # land after the client has cleared the overlay on the failed response,
+            # reopening it, and the instance's debounce entry is never dropped.
+            if should_emit_progress:
+                emit_file_status(
+                    FileProgress(
+                        current_file_name=str(relative_path),
+                        number_of_files=total_files,
+                        percent_of_current=0,
+                        finished_files=finished_files,
+                        bytes_transferred=bytes_transferred,
+                        bytes_total=total_bytes,
+                        current_file_size=remote_file_size,
+                        status=FileStatus.FAILED,
+                    ),
+                    sid,
+                )
             raise
         except Exception as e:
             last_download_error = f"{remote_file}: {e}"
