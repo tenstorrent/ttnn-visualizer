@@ -387,7 +387,7 @@ def _log_listing_exit(
     stderr = (result.stderr or "").strip() or "no stderr"
     if entries_printed:
         logger.warning(
-            "Listing %s under %s exited %d; keeping the %d entries it printed: %s",
+            "%s of %s: find exited %d; kept %d entries: %s",
             listing_name,
             remote_folder,
             result.returncode,
@@ -468,17 +468,18 @@ def sync_files_and_directories(
         remote_connection, remote_profiler_folder, exclude_patterns
     )
 
-    logger.info(f"Found {len(all_files)} files and {len(all_dirs)} directories to sync")
-
     # `find -type d` on an existing readable folder always returns at least
     # the folder itself, and `get_remote_directory_list` returns nothing when
     # it could not read the folder, so an empty dir list is the unambiguous
     # "listing failed" signal (permission denied on the folder, missing path,
-    # timeout, etc.). An unreadable subfolder is not one: the listing keeps
-    # what `find` printed around it. Surface it as a real error rather
-    # than letting the loop fall through to a misleading "0 files synced"
-    # FINISHED. The list helpers already log the underlying stderr.
-    if not all_dirs:
+    # timeout, etc.). The file listing says so with `None` instead, since a
+    # folder can hold no files. An unreadable subfolder is neither: the
+    # listings keep what `find` printed around it, unless that left no files
+    # at all, when finishing would stamp an empty folder as synced. Surface
+    # either as a real error rather than letting the loop fall through to a
+    # misleading "0 files synced" FINISHED. The list helpers already log the
+    # underlying stderr.
+    if all_files is None or not all_dirs:
         if current_app.config["USE_WEBSOCKETS"]:
             # Emit FAILED before raising so the overlay closes even if a
             # caller swallows the exception; flush ordering matters because
@@ -505,6 +506,8 @@ def sync_files_and_directories(
             status=ConnectionTestStates.FAILED,
             http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
         )
+
+    logger.info(f"Found {len(all_files)} files and {len(all_dirs)} directories to sync")
 
     # Create local directory structure
     logger.info("Creating local directory structure...")
@@ -742,11 +745,14 @@ def sync_files_and_directories(
 
 def get_remote_file_list(
     remote_connection: RemoteConnection, remote_folder: str, exclude_patterns=None
-) -> List[tuple[str, int]]:
+) -> Optional[List[tuple[str, int]]]:
     """Get a list of (path, size_bytes) for all files in the remote directory.
 
     Uses GNU find's -printf to fetch size and path in one SSH call; falls back
     to plain -type f (sizes = 0) if the remote find lacks -printf support.
+
+    ``None`` when the folder could not be listed: the listing timed out, or
+    `find` failed without printing a file. A folder holding no files is ``[]``.
     """
     exclude_patterns = exclude_patterns or []
 
@@ -764,7 +770,7 @@ def get_remote_file_list(
 
     result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
     if result is None:
-        return []
+        return None
 
     stderr = (result.stderr or "").strip()
     # Only fall back when stderr indicates the remote find lacks -printf support
@@ -782,6 +788,8 @@ def get_remote_file_list(
 
     records = [record for record in result.stdout.split("\x00") if record]
     _log_listing_exit(result, remote_folder, "file list", len(records))
+    if result.returncode != 0 and not records:
+        return None
 
     entries: List[tuple[str, int]] = []
     for record in records:
@@ -801,18 +809,23 @@ def _get_remote_file_list_without_sizes(
     remote_connection: RemoteConnection,
     remote_folder: str,
     exclude_patterns: List[str],
-) -> List[tuple[str, int]]:
-    """Fallback when GNU find -printf is unavailable. Sizes default to 0."""
+) -> Optional[List[tuple[str, int]]]:
+    """Fallback when GNU find -printf is unavailable. Sizes default to 0.
+
+    ``None`` when the folder could not be listed, as for `get_remote_file_list`.
+    """
     ssh_cmd = _ssh_argv(
         remote_connection,
         RemoteCommand.of("find", remote_folder, "-type", "f"),
     )
     result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
     if result is None:
-        return []
+        return None
 
     paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     _log_listing_exit(result, remote_folder, "file list", len(paths))
+    if result.returncode != 0 and not paths:
+        return None
     return [(path, 0) for path in paths if not is_excluded(path, exclude_patterns)]
 
 
@@ -838,7 +851,14 @@ def get_remote_directory_list(
 
     # The only directory `find` can print before failing to read the root is the
     # root itself (GNU prints it, BSD does not), and the sync reads an empty list
-    # as "this folder could not be listed".
+    # as "this folder could not be listed". Counted before the exclusions, since
+    # an excluded subfolder still shows the root was read.
+    #
+    # A count rather than finding the root in stderr, whose wording differs
+    # between GNU, BSD and bfs and follows the remote locale. Its edges, both
+    # where `find` could not finish with the root: a root readable but not
+    # searchable can still print its subfolders, and a root whose only
+    # subfolder cannot be examined prints the root alone and is refused.
     if result.returncode != 0 and len(all_dirs) <= 1:
         _log_listing_exit(result, remote_folder, "directory list", 0)
         return []

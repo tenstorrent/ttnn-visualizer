@@ -704,8 +704,9 @@ class TestGetRemoteFileList:
 
     def test_permission_denied_does_not_fall_back(self, connection):
         # Regression: only `-printf` unsupported should trigger the second
-        # SSH call. Permission/path errors must surface as an empty list so
-        # the real cause stays visible in the logs.
+        # SSH call. Permission/path errors must not trigger the fallback, which
+        # would hide the real cause in the logs. Having printed nothing, this
+        # listing failed.
         permission_error = _completed(
             "",
             returncode=1,
@@ -713,7 +714,7 @@ class TestGetRemoteFileList:
         )
         with patch("subprocess.run", side_effect=[permission_error]) as run:
             result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
-        assert result == []
+        assert result is None
         assert run.call_count == 1
 
     def test_missing_path_does_not_fall_back(self, connection):
@@ -724,7 +725,7 @@ class TestGetRemoteFileList:
         )
         with patch("subprocess.run", side_effect=[missing_error]) as run:
             result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
-        assert result == []
+        assert result is None
         assert run.call_count == 1
 
     def test_ssh_protocol_auth_error_raises_authentication_exception(self, connection):
@@ -767,13 +768,39 @@ class TestGetRemoteFileList:
             with pytest.raises(NoValidConnectionsError):
                 get_remote_file_list(connection, "/remote", exclude_patterns=[])
 
-    def test_timeout_returns_empty_list(self, connection):
+    def test_timeout_fails_the_listing(self, connection):
         with patch(
             "subprocess.run",
             side_effect=subprocess.TimeoutExpired(cmd=["ssh"], timeout=5),
         ):
             result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
-        assert result == []
+        assert result is None
+
+    @pytest.mark.parametrize(
+        "list_remote",
+        [
+            get_remote_file_list,
+            get_remote_directory_list,
+            lambda connection, folder: _get_remote_file_list_without_sizes(
+                connection, folder, exclude_patterns=[]
+            ),
+        ],
+        ids=["files", "directories", "files-without-sizes"],
+    )
+    def test_each_listing_runs_under_the_configured_timeout(
+        self, connection, list_remote
+    ):
+        """Only the timeout stops a listing of a host that never answers."""
+        with (
+            patch(
+                "ttnn_visualizer.sftp_operations._ssh_subprocess_timeout_seconds",
+                return_value=7,
+            ),
+            patch("subprocess.run", return_value=_completed("")) as run,
+        ):
+            list_remote(connection, "/remote")
+
+        assert run.call_args.kwargs["timeout"] == 7
 
 
 class TestSyncFilesAndDirectoriesEmptyListing:
@@ -835,6 +862,28 @@ class TestSyncFilesAndDirectoriesEmptyListing:
                 )
 
         assert download.call_count == 0
+
+    def test_raises_when_the_file_listing_failed(self, app, tmp_path, connection):
+        """A file listing that failed is not a folder holding no files."""
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=None,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
+        ):
+            with pytest.raises(RemoteConnectionException) as excinfo:
+                sync_files_and_directories(
+                    connection, "/remote/reports", tmp_path, exclude_patterns=[]
+                )
+
+        assert excinfo.value.http_status == HTTPStatus.UNPROCESSABLE_ENTITY
+        last_synced.assert_not_called()
 
     def test_successful_listing_with_zero_files_is_not_an_error(
         self, app, tmp_path, connection
@@ -1065,7 +1114,9 @@ class TestRemoteListingsKeepWhatFindPrinted:
             ("/remote/reports/db.sqlite", 0),
             ("/remote/reports/config.json", 0),
         ]
-        assert any("Permission denied" in r.getMessage() for r in caplog.records)
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert any("Permission denied" in r.getMessage() for r in warnings)
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     def test_the_directory_listing_keeps_the_directories_it_printed(
         self, connection, caplog
@@ -1101,6 +1152,28 @@ class TestRemoteListingsKeepWhatFindPrinted:
 
         assert directories == ["/remote/reports", "/remote/reports/private"]
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_the_directory_listing_keeps_a_root_with_no_subfolders(self, connection):
+        """Only a failed run printing the root alone means the root was not read."""
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(b"/remote/reports\n"),
+        ):
+            directories = get_remote_directory_list(connection, "/remote/reports")
+
+        assert directories == ["/remote/reports"]
+
+    def test_an_excluded_subfolder_still_shows_the_root_was_read(self, connection):
+        listed = b"/remote/reports\n/remote/reports/tensors\n"
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(listed, self._DENIED, 1),
+        ):
+            directories = get_remote_directory_list(
+                connection, "/remote/reports", exclude_patterns=["/tensors"]
+            )
+
+        assert directories == ["/remote/reports"]
 
     @pytest.mark.parametrize(
         "listed, stderr",
@@ -1181,6 +1254,37 @@ class TestRemoteListingsKeepWhatFindPrinted:
         assert (tmp_path / "private").is_dir()
         last_synced.assert_called_once_with(tmp_path)
         assert emit_status.call_args_list[-1][0][0].status == FileStatus.FINISHED
+
+
+class TestSyncFailsWhenNoFileCouldBeListed:
+    """Every file under folders `find` could not read: dev's 422, not an empty sync."""
+
+    _DENIED = TestRemoteListingsKeepWhatFindPrinted._DENIED
+
+    def test_a_readable_root_holding_only_an_unreadable_folder_fails_the_sync(
+        self, app, connection, tmp_path
+    ):
+        def listing(_connection, command):
+            if "-type d" in str(command):
+                return _find_exits(
+                    b"/remote/reports\n/remote/reports/private\n", self._DENIED, 1
+                )
+            return _find_exits(b"", self._DENIED, 1)
+
+        with (
+            app.app_context(),
+            patch("ttnn_visualizer.sftp_operations._ssh_argv", side_effect=listing),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
+            patch("ttnn_visualizer.sftp_operations.emit_file_status"),
+        ):
+            with pytest.raises(RemoteConnectionException) as excinfo:
+                sync_files_and_directories(
+                    connection, "/remote/reports", tmp_path, exclude_patterns=[]
+                )
+
+        assert excinfo.value.http_status == HTTPStatus.UNPROCESSABLE_ENTITY
+        last_synced.assert_not_called()
+        assert not (tmp_path / "private").exists()
 
 
 class TestSyncRefusesUnsafeListedPaths:
