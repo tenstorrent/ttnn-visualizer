@@ -4,6 +4,7 @@
 
 import { PerfTableRow, TypedPerfTableRow } from '../../src/model/PerfTable';
 import { OpType } from '../../src/definitions/Performance';
+import { BoundType } from '../../src/definitions/PerfTable';
 
 // A raw row as delivered to the frontend: the numeric columns arrive as strings (matching the
 // CSV-derived JSON), alongside non-string fields like global_call_count, advice, and hash.
@@ -41,6 +42,19 @@ export const makeRawPerfRow = (overrides: Partial<PerfTableRow> = {}): PerfTable
         cache_hit: null,
         ...overrides,
     }) as PerfTableRow;
+
+export const TORCH_HOST_OP_CODE = '(torch) torch.Tensor.__getitem__';
+
+// tt-perf-report bounds a "(torch)" op HOST and leaves its device time blank.
+export const makeRawHostOpRow = (overrides: Partial<PerfTableRow> = {}): PerfTableRow =>
+    makeRawPerfRow({
+        op_code: TORCH_HOST_OP_CODE,
+        raw_op_code: TORCH_HOST_OP_CODE,
+        op_type: OpType.PYTHON_OP,
+        bound: BoundType.HOST,
+        device_time: '',
+        ...overrides,
+    });
 
 // bge_m3's untraced ttnn.cumsum: no matmul, so no roofline, and gaps dwarf device time, so Total % rounds to 0.
 const BGE_M3_CUMSUM_COLUMNS: Partial<PerfTableRow> = {

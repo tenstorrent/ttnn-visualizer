@@ -575,7 +575,6 @@ export const getOpToOpGapColour = (value: number): CellColour => {
     return isHighDispatchGap(value) ? CellColour.Red : DEFAULT_CELL_COLOUR;
 };
 
-// device_time is parseFloat'd, so a missing value arrives as NaN rather than null.
 const finiteOrZero = (value: number | null): number => (value !== null && Number.isFinite(value) ? value : 0);
 
 /**

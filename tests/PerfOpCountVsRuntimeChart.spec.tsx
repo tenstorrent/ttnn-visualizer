@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Layout } from 'plotly.js';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import PerfOpCountVsRuntimeChart from '../src/components/performance/PerfOpCountVsRuntimeChart';
+import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { MarkerColours } from '../src/definitions/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
@@ -15,6 +16,7 @@ import { getPerfChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
+import { TORCH_HOST_OP_CODE, makeRawHostOpRow, makeRawPerfRow } from './helpers/perfRowFixtures';
 
 const PICKER_NAME = getPerfChartOpCodePickerName(PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]);
 
@@ -224,6 +226,31 @@ describe('PerfOpCountVsRuntimeChart', () => {
                 convMarker,
             ].map((marker) => marker.colour),
         );
+    });
+
+    // Built through enrichRowData, so the host op's blank cell reaches the chart as the app reads it.
+    it('keeps the Device Time % shares when a host op has no device time (#2523)', () => {
+        const hostMarker = { opCode: TORCH_HOST_OP_CODE, colour: MarkerColours[1] };
+        const rows = enrichRowData([makeRawPerfRow({ device_time: '10' }), makeRawHostOpRow({ id: '2' })], [], null);
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[rows]}
+                    selectedOpCodes={[matmulMarker, hostMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as { customdata: string[]; y: number[] }[];
+
+        // Op count traces, then device time traces.
+        expect(traces.map((trace) => [trace.customdata[0], trace.y[0]])).toEqual([
+            ['Matmul', 0.5],
+            [TORCH_HOST_OP_CODE, 0.5],
+            ['Matmul', 1],
+            [TORCH_HOST_OP_CODE, 0],
+        ]);
     });
 
     it('uses the shared chart layout margins rather than a zero margin override', () => {
