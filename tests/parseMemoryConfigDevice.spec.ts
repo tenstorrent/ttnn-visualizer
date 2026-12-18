@@ -18,6 +18,8 @@ import {
 } from './helpers/deviceOperationArguments';
 
 // This timing harness is mirrored in backend/ttnn_visualizer/tests/test_memory_config_parsing.py; change both.
+// tests/parseAllocationFailure.spec.ts deliberately differs, reading its short message more often so load slows both
+// samples alike: the fix if this fails on a busy runner.
 
 // Small enough that a read whose cost grows with the square of the length fails in a few seconds.
 const WORST_CASE_LENGTH = 64 * 1024;

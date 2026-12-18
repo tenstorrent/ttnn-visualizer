@@ -75,6 +75,8 @@ def _sample_seconds(read: Callable[[_Input], object], value: _Input) -> float:
     return timeit.timeit(lambda: read(value), number=_READS_PER_SAMPLE)
 
 
+# The frontend's check, tests/parseAllocationFailure.spec.ts, reads its short message
+# more often so load slows both samples alike: the fix if this fails on a busy runner.
 def assert_reads_in_linear_time(
     read: Callable[[_Input], object], input_of_size: Callable[[int], _Input]
 ) -> None:

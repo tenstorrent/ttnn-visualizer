@@ -230,11 +230,19 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
+// Deliberately unlike the timing harnesses of tests/parseMemoryConfigDevice.spec.ts and the backend's
+// allocation_failure_messages.py, this one reads its short message more often, so both samples last as long.
+
 // Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
 const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
+// The short message is this many times shorter and is read this many times as often, so both samples parse as much.
+const SHORT_MESSAGE_DIVISOR = 8;
 // Reads of the whole message: few enough that a sample often runs within one time slice on a busy runner.
 const READS_PER_SAMPLE = 5;
 const TIMED_SAMPLES = 25;
+// A sample of the whole takes as long as the short message's in linear time, SHORT_MESSAGE_DIVISOR times as long in
+// quadratic.
+const MAX_SAMPLE_RATIO = 2;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
 
@@ -299,22 +307,23 @@ const getSampleMs = (error: ReturnType<typeof operationError>, reads: number): n
     return performance.now() - start;
 };
 
-// Holds the parse to linear time by how it grows from an eighth of the length to all of it, whatever the runner's speed.
+// Holds the parse to linear time by how it grows from a short message to the whole one, whatever the runner's speed.
 const expectLinearTime = (getMessage: (length: number) => string): void => {
-    const eighth = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / 8));
+    const short = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR));
     const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
-    let eighthMs = Infinity;
+    let shortMs = Infinity;
     let wholeMs = Infinity;
 
-    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. The
-    // eighth is read eight times as often: both samples parse as many characters, so load is as likely to delay either.
+    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. As
+    // both samples parse as many characters, load is as likely to delay either.
     for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
-        eighthMs = Math.min(eighthMs, getSampleMs(eighth, 8 * READS_PER_SAMPLE));
+        shortMs = Math.min(shortMs, getSampleMs(short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
         wholeMs = Math.min(wholeMs, getSampleMs(whole, READS_PER_SAMPLE));
     }
 
-    // A sample of the whole takes as long as one of the eighth in linear time, eight times as long in quadratic.
-    expect(wholeMs, `the eighth's sample in ${eighthMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(2 * eighthMs);
+    expect(wholeMs, `the short message's sample in ${shortMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(
+        MAX_SAMPLE_RATIO * shortMs,
+    );
 };
 
 // The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
