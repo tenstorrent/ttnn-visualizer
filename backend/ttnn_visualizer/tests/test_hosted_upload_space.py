@@ -887,9 +887,9 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
     assert path.read_bytes() == b'{"a":[1,0,1,0]}'
 
 
-def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
-    hosted_app, volume, monkeypatch
-):
+def _watch_syncs(monkeypatch) -> tuple:
+    """Each time the reservations are held, and each sync made while they are, from
+    waiting for the turn to letting the lock file go. Any other sync is let through."""
     real_held_reservations = hosted_uploads._held_reservations
     holding, held, synced = [False], [], []
 
@@ -917,18 +917,55 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     for name in ("fsync", "fdatasync"):
         if hasattr(os, name):
             monkeypatch.setattr(os, name, _watched(getattr(os, name)))
+    return held, synced
+
+
+def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
+    hosted_app, volume, monkeypatch
+):
+    held, synced = _watch_syncs(monkeypatch)
     body = _stepped_upload(monkeypatch)
     grown = _record_growth(monkeypatch)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
-    # Reserved, grown and released, each holding and rewriting the reservations. A sync
-    # while they aren't held, such as one saving the upload, isn't this test's concern.
+    # Reserved, grown and released, each holding and rewriting the reservations. Nothing
+    # syncs today: this guards against a sync added while they're held.
     assert _ok(response), response.get_data(as_text=True)
     assert grown and all(granted for _, granted in grown)
     assert len(held) == 1 + len(grown) + 1
     assert synced == []
     assert _reservations(hosted_app) == {}
+
+
+def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held(
+    hosted_app, volume, monkeypatch
+):
+    _, synced = _watch_syncs(monkeypatch)
+    body = _stepped_upload(monkeypatch)
+    real_append = hosted_uploads._UploadSpool.append
+    rewritten, spooled = [], []
+
+    def _syncing_replace_file(path, contents):
+        file_locks.replace_file(path, contents)
+        rewritten.append(path)
+        with open(path, "rb+") as file:
+            os.fsync(file.fileno())
+
+    def _syncing_append(spool, data):
+        real_append(spool, data)
+        spooled.append(len(data))
+        os.fsync(spool._file.fileno())
+
+    monkeypatch.setattr(hosted_uploads, "replace_file", _syncing_replace_file)
+    monkeypatch.setattr(hosted_uploads._UploadSpool, "append", _syncing_append)
+
+    response = _post(hosted_app.test_client(), "profiler", body)
+
+    # Each rewrite syncs under the reservations' lock, each spooled write outside it.
+    assert _ok(response), response.get_data(as_text=True)
+    assert rewritten and spooled
+    assert synced == ["fsync"] * len(rewritten)
 
 
 def test_an_empty_reservations_file_holds_none_and_is_logged(
