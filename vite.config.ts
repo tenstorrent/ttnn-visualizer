@@ -70,6 +70,8 @@ export default defineConfig(({ command }) => {
             },
         },
         resolve: {
+            // `styles/` is also wired in tsconfig.json `paths` and tests/helpers/compiledStylesheets.ts;
+            // Vitest inherits these through mergeConfig.
             alias: {
                 'styles/': `${path.resolve(import.meta.dirname, 'src/scss')}/`,
                 '@blueprintjs': path.resolve(import.meta.dirname, './node_modules/@blueprintjs'),
