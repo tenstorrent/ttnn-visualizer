@@ -735,7 +735,28 @@ def sync_files_and_directories(
         )
 
     # Only stamp success after every queued file downloaded.
-    update_last_synced(destination_dir)
+    try:
+        update_last_synced(destination_dir)
+    except Exception:
+        # Every file arrived but the sync cannot be marked as done, so it has
+        # failed: FINISHED must not go out, and FAILED must, or a DOWNLOADING
+        # the debounce queued can land after the client has cleared the overlay
+        # on the failed response and reopen it.
+        if should_emit_progress:
+            emit_file_status(
+                FileProgress(
+                    current_file_name="",
+                    number_of_files=total_files,
+                    percent_of_current=0,
+                    finished_files=finished_files,
+                    bytes_transferred=bytes_transferred,
+                    bytes_total=total_bytes,
+                    current_file_size=0,
+                    status=FileStatus.FAILED,
+                ),
+                sid,
+            )
+        raise
 
     final_progress = FileProgress(
         current_file_name="",
