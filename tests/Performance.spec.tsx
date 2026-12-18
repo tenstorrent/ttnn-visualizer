@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
+import { AxiosError } from 'axios';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { ReactNode, useEffect, useState } from 'react';
@@ -140,6 +141,7 @@ const DRAM_PERF_ROW = {
     cache_hit: null,
 } as unknown as PerfTableRow;
 
+const PERF_REPORT = { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] };
 const REPORT_A = { path: '/reports/a', reportName: 'report-a' };
 const REPORT_B = { path: '/reports/b', reportName: 'report-b' };
 const SELECTED_ROW_ID = 100;
@@ -372,6 +374,44 @@ describe('Performance route', () => {
         const lastProps = perfReportProps.mock.calls.at(-1)?.[0];
         expect(lastProps?.isLoading).toBe(true);
         expect(lastProps?.data).toHaveLength(0);
+    });
+
+    // The report holds its filters while this is set. A failed read isn't loading, yet still leaves no rows (#2498).
+    it.each([
+        { state: 'loading', report: { data: undefined, isLoading: true, error: null }, range: null, expected: true },
+        {
+            state: 'a failed read',
+            report: {
+                data: undefined,
+                isLoading: false,
+                error: new AxiosError('Request failed', AxiosError.ERR_BAD_REQUEST),
+            },
+            range: null,
+            expected: true,
+        },
+        {
+            state: 'rows with no range yet',
+            report: { data: PERF_REPORT, isLoading: false, error: null },
+            range: null,
+            expected: true,
+        },
+        {
+            state: 'loaded rows',
+            report: { data: PERF_REPORT, isLoading: false, error: null },
+            range: [1, 1],
+            expected: false,
+        },
+    ])('passes isAwaitingRows $expected for $state', ({ report, range, expected }) => {
+        (usePerformanceReport as Mock).mockReturnValue(report);
+        (usePerformanceRange as Mock).mockReturnValue(range);
+
+        render(
+            <TestProviders initialAtomValues={[[activePerformanceReportAtom, REPORT_A]]}>
+                <Performance />
+            </TestProviders>,
+        );
+
+        expect(perfReportProps.mock.calls.at(-1)?.[0]?.isAwaitingRows).toBe(expected);
     });
 
     it('annotates comparison report rows with heuristic flags', () => {
