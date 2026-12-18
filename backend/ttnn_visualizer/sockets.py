@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Any
 
 from flask import current_app
-from flask_socketio import join_room, leave_room
+from flask_socketio import join_room
 from ttnn_visualizer.decorators import session_owns_hosted_instance
 from ttnn_visualizer.utils import SerializeableDataclass, is_valid_hosted_instance_id
 
@@ -72,13 +72,9 @@ class ReportGenerated(SerializeableDataclass):
     timestamp: str = field(default_factory=_utc_timestamp)
 
 
-# Every socket joined to each instance's room (instance_id -> socket sids). A
-# user may open the same instance in several tabs, so one sid per instance
-# would forget all but the latest and mis-track the room on disconnect.
-tab_clients: dict[str, set[str]] = {}
-_tab_clients_lock = threading.Lock()
-
-debounce_delay = 0.5  # Delay in seconds (adjust as needed)
+# Long enough to collapse a burst of per-file updates on a fast multi-file sync,
+# short enough that the progress bar still moves.
+debounce_delay = 0.5
 
 
 @dataclass
@@ -89,9 +85,9 @@ class _DebounceState:
     last_emit_time: float = 0.0
 
 
-# Debounce state is per instance: hosted, several users' instances sync at
-# once in one process, and a shared timer would let one instance's progress
-# cancel or delay another's. An instance's entry is dropped when it emits a
+# Debounce state is per instance: several instances (tabs, or windows on the
+# same install) can sync at once in one process, and a shared timer would let
+# one instance's progress cancel or delay another's. An instance's entry is dropped when it emits a
 # terminal status, so only a transfer that never reported one leaves an entry.
 _debounce_states: dict[str | None, _DebounceState] = {}
 
@@ -113,7 +109,7 @@ _TERMINAL_STATUSES = frozenset({FileStatus.FINISHED, FileStatus.FAILED})
 
 
 def emit_file_status(progress: FileProgress, instance_id=None):
-    """Debounced emit for file status updates, debounced per instance.
+    """Emit a file status update, debounced per instance.
 
     Intermediate progress (STARTED/DOWNLOADING) is debounced to avoid
     flooding the socket on fast multi-file syncs. Terminal updates
@@ -124,8 +120,7 @@ def emit_file_status(progress: FileProgress, instance_id=None):
     def emit_now():
         data = progress.to_dict()
         data.update({"instance_id": instance_id})
-        if socketio is not None and hasattr(socketio, "emit"):
-            socketio.emit(Messages.FILE_TRANSFER_PROGRESS, data, to=instance_id)
+        _emit(Messages.FILE_TRANSFER_PROGRESS, data, to=instance_id)
 
     # Holder lets the deferred callback identify *its own* timer instance
     # without a forward reference. If the callback enters the lock and
@@ -176,11 +171,17 @@ def _cancel_timer_locked(state: _DebounceState | None):
         state.timer = None
 
 
+def _emit(event: str, data: dict[str, Any], **kwargs: Any) -> bool:
+    """Emit through the registered server; False when websockets are disabled."""
+    if socketio is None or not hasattr(socketio, "emit"):
+        return False
+    socketio.emit(event, data, **kwargs)
+    return True
+
+
 def emit_report_generated(report_generated: ReportGenerated):
     """Emit a report update notification to all connected clients."""
-    if socketio is not None and hasattr(socketio, "emit"):
-        data = report_generated.to_dict()
-        socketio.emit(Messages.REPORT_GENERATED, data)
+    if _emit(Messages.REPORT_GENERATED, report_generated.to_dict()):
         logger.info("Report update notification sent: %r", report_generated.report_name)
 
 
@@ -216,29 +217,8 @@ def register_handlers(socketio_instance):
             return False
 
         logger.info(f"Received instanceId: {instance_id}, socket ID: {sid}")
-        join_room(instance_id)  # Join the room identified by the instanceId
-        with _tab_clients_lock:
-            tab_clients.setdefault(instance_id, set()).add(sid)
+        # Socket.IO keeps the room's membership and drops this sid from every room it
+        # joined when it disconnects, so other tabs on the instance stay in the room
+        # and no disconnect handler needs to track or leave it.
+        join_room(instance_id)
         logger.info(f"Joined room: {instance_id}")
-
-    @socketio.on("disconnect")
-    def handle_disconnect():
-        from flask import request
-
-        sid = getattr(request, "sid", "")
-        # A socket joins one instance's room; find it and forget only this socket,
-        # leaving any other socket on the same instance in the room.
-        with _tab_clients_lock:
-            instance_id = next(
-                (key for key, sids in tab_clients.items() if sid in sids), None
-            )
-            if instance_id is None:
-                return
-            sids = tab_clients[instance_id]
-            sids.discard(sid)
-            if not sids:
-                del tab_clients[instance_id]
-        leave_room(instance_id)
-        logger.info(
-            f"Client disconnected from instanceId: {instance_id}, Socket ID: {sid}"
-        )
