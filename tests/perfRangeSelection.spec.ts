@@ -192,6 +192,14 @@ describe('mapPerfRangeToOperation', () => {
         expect(mapPerfRangeToOperation([2, 9], fullIndex, [12, 16], [12, 16])).toEqual([11, 18]);
     });
 
+    // A device-op-level graph capture numbers its ops from 0
+    it('maps either handle to op 0', () => {
+        const index = buildIndex([link(0, 2), link(5, 4)]);
+
+        expect(mapPerfRangeToOperation([2, 4], index, [0, 17], [5, 9])).toEqual([0, 5]);
+        expect(mapPerfRangeToOperation([2, 2], index, [0, 17], [5, 9])).toEqual([0, 0]);
+    });
+
     // The mapping's end entries have no perf id, which the end checks read as 0
     it('keeps the current min and takes the track’s max when no op has a perf id', () => {
         const index = buildIndex([link(10), link(19)]);
