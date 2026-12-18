@@ -439,24 +439,34 @@ describe.each([
     });
 
     it.each([
-        ['min', 'cleared', '', '5-10', '1'],
-        ['max', 'cleared', '', '1-5', '10'],
-        ['min', 'not a number', 'x', '5-10', '1'],
-        ['max', 'not a number', 'x', '1-5', '10'],
-    ])(
-        'send the %s value to its end of the track when it is %s',
-        async (input, _change, typed, typedRange, trackEnd) => {
-            renderRange(route);
+        ['min', '5-10', '1'],
+        ['max', '1-5', '10'],
+    ])('send the %s value to its end of the track when it is cleared', async (input, typedRange, trackEnd) => {
+        renderRange(route);
 
-            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
-            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '' } });
 
-            expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
-            expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
-        },
-    );
+        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
+    });
+
+    it.each([
+        ['min', '5-10'],
+        ['max', '1-5'],
+    ])('keep the %s value when it is not a number', async (input, typedRange) => {
+        renderRange(route);
+
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: 'x' } });
+
+        expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+    });
 
     it.each([
         ['cleared', ''],

@@ -6,7 +6,7 @@ import { Button, InputGroup, NumberRange, RangeSlider, Size, Tooltip } from '@bl
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import { useLocation } from 'react-router';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
@@ -43,6 +43,12 @@ import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
 
 const RANGE_STEP = 25;
+const WHOLE_NUMBER = /^-?\d+$/;
+
+enum RangeHandle {
+    MIN,
+    MAX,
+}
 
 function Range() {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
@@ -65,11 +71,6 @@ function Range() {
     const opIdsMap = useOpToPerfIdFiltered();
     const operationRange = useOperationListRange();
     const perfRange = usePerformanceRange();
-
-    const opMin = operationRange?.[0];
-    const opMax = operationRange?.[1];
-    const perfMin = perfRange?.[0];
-    const perfMax = perfRange?.[1];
 
     // Lookups for the linked-range mapping, which runs on every committed drag step
     const opPerfLinkIndex = useMemo(() => (isInSync ? indexOpPerfLinks(opIdsMap) : null), [isInSync, opIdsMap]);
@@ -159,14 +160,23 @@ function Range() {
     };
 
     // Typed values apply at once, so they commit urgently rather than through the slider's transition
-    const typePerformanceRange = (value: NumberRange) => {
-        performanceSlider.cancel();
-        commitPerformanceRange(value);
+    const typePerformanceValue = (text: string, handle: RangeHandle) => {
+        const typedRange = selectedPerformanceRange && getTypedRange(text, handle, selectedPerformanceRange, perfRange);
+
+        if (typedRange) {
+            performanceSlider.cancel();
+            commitPerformanceRange(typedRange);
+        }
     };
 
-    const typeOperationRange = (value: NumberRange) => {
-        operationSlider.cancel();
-        commitOperationRange(value);
+    const typeOperationValue = (text: string, handle: RangeHandle) => {
+        const typedRange =
+            selectedOperationRange && getTypedRange(text, handle, selectedOperationRange, operationRange);
+
+        if (typedRange) {
+            operationSlider.cancel();
+            commitOperationRange(typedRange);
+        }
     };
 
     useEffect(() => {
@@ -221,31 +231,19 @@ function Range() {
                 <div className='slider'>
                     <div className='inputs'>
                         <div className='group'>
-                            <InputGroup
-                                value={shownPerformanceRange![0].toString()}
-                                onValueChange={(value) =>
-                                    typePerformanceRange([
-                                        getTypedHandle(value, perfMin, selectedPerformanceRange[0]),
-                                        selectedPerformanceRange[1],
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownPerformanceRange![0]}
+                                track={perfRange}
+                                onValueChange={(text) => typePerformanceValue(text, RangeHandle.MIN)}
                                 disabled={!isPerformanceRoute}
-                                size={Size.SMALL}
-                                aria-label='Performance min value'
+                                label='Performance min value'
                             />
-                            <InputGroup
-                                value={shownPerformanceRange![1].toString()}
-                                onValueChange={(value) =>
-                                    typePerformanceRange([
-                                        selectedPerformanceRange[0],
-                                        getTypedHandle(value, perfMax, selectedPerformanceRange[1]),
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownPerformanceRange![1]}
+                                track={perfRange}
+                                onValueChange={(text) => typePerformanceValue(text, RangeHandle.MAX)}
                                 disabled={!isPerformanceRoute}
-                                size={Size.SMALL}
-                                aria-label='Performance max value'
+                                label='Performance max value'
                             />
                         </div>
                     </div>
@@ -294,31 +292,19 @@ function Range() {
                 {selectedOperationRange && (
                     <div className='inputs'>
                         <div className='group'>
-                            <InputGroup
-                                value={shownOperationRange![0].toString()}
-                                onValueChange={(value) =>
-                                    typeOperationRange([
-                                        getTypedHandle(value, opMin, selectedOperationRange[0]),
-                                        selectedOperationRange[1],
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownOperationRange![0]}
+                                track={operationRange}
+                                onValueChange={(text) => typeOperationValue(text, RangeHandle.MIN)}
                                 disabled={shouldDisableOpRange}
-                                size={Size.SMALL}
-                                aria-label='Operation min value'
+                                label='Operation min value'
                             />
-                            <InputGroup
-                                value={shownOperationRange![1].toString()}
-                                onValueChange={(value) =>
-                                    typeOperationRange([
-                                        selectedOperationRange[0],
-                                        getTypedHandle(value, opMax, selectedOperationRange[1]),
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownOperationRange![1]}
+                                track={operationRange}
+                                onValueChange={(text) => typeOperationValue(text, RangeHandle.MAX)}
                                 disabled={shouldDisableOpRange}
-                                size={Size.SMALL}
-                                aria-label='Operation max value'
+                                label='Operation max value'
                             />
                         </div>
                     </div>
@@ -371,10 +357,79 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
-// A cleared, unparseable or zero value sends the handle to its end of the track, or leaves it in place
-// while there is no track, as when the view report reloads or a selection outlives its report
-const getTypedHandle = (value: string, trackEnd: number | undefined, current: number): number =>
-    parseInt(value, 10) || (trackEnd ?? current);
+// A cleared value stands for its end of the track, so it has none while there is no track, as when the view
+// report reloads or a selection outlives its report. Text that is not a whole number has none either.
+const getTypedValue = (text: string, trackEnd: number | undefined): number | null => {
+    const typed = text.trim();
+
+    if (typed === '') {
+        return trackEnd ?? null;
+    }
+
+    return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
+};
+
+// The selection with a typed handle kept inside the track and stopped at the other handle, as a dragged one is,
+// or null to leave the selection as it is
+const getTypedRange = (
+    text: string,
+    handle: RangeHandle,
+    [min, max]: NumberRange,
+    track: NumberRange | null,
+): NumberRange | null => {
+    const value = getTypedValue(text, track?.[handle]);
+
+    if (value === null) {
+        return null;
+    }
+
+    if (handle === RangeHandle.MIN) {
+        return [Math.min(Math.max(value, track?.[0] ?? -Infinity), max), max];
+    }
+
+    return [min, Math.max(Math.min(value, track?.[1] ?? Infinity), min)];
+};
+
+interface RangeValueInputProps {
+    value: number;
+    track: NumberRange | null;
+    onValueChange: (text: string) => void;
+    disabled: boolean;
+    label: string;
+}
+
+interface TypedText {
+    text: string;
+    // The track it was typed against: once that reloads, the input shows the new selection
+    track: NumberRange | null;
+}
+
+// While it has focus the input shows what was typed, not the clamped value each keystroke commits:
+// rewriting it would turn a 1 on its way to 15 into a track start of 10
+function RangeValueInput({ value, track, onValueChange, disabled, label }: RangeValueInputProps) {
+    const [typed, setTyped] = useState<TypedText | null>(null);
+
+    // An input disabled while it has focus, as when the route changes, gets no blur event
+    if (disabled && typed) {
+        setTyped(null);
+    }
+
+    return (
+        <InputGroup
+            value={typed && typed.track === track ? typed.text : value.toString()}
+            onFocus={() => setTyped({ text: value.toString(), track })}
+            onValueChange={(text) => {
+                setTyped((current) => current && { text, track });
+                onValueChange(text);
+            }}
+            onBlur={() => setTyped(null)}
+            fill={false}
+            disabled={disabled}
+            size={Size.SMALL}
+            aria-label={label}
+        />
+    );
+}
 
 const getOperationLabel = (
     selectedId: number,
