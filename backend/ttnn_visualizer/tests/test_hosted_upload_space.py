@@ -895,13 +895,13 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
 
     @contextlib.contextmanager
     def _watched_held_reservations(path):
-        with real_held_reservations(path) as shared:
-            held.append(path)
-            holding[0] = True
-            try:
+        holding[0] = True
+        try:
+            with real_held_reservations(path) as shared:
+                held.append(path)
                 yield shared
-            finally:
-                holding[0] = False
+        finally:
+            holding[0] = False
 
     def _watched(sync):
         def _sync(descriptor):
