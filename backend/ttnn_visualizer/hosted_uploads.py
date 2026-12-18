@@ -61,14 +61,12 @@ from ttnn_visualizer.exceptions import (
     response_bad_request,
     response_insufficient_storage,
 )
-from ttnn_visualizer.file_locks import replace_file, take_flock
+from ttnn_visualizer.file_locks import can_flock, replace_file, take_flock
 from ttnn_visualizer.settings import get_min_hosted_free_bytes
 
 try:
-    import fcntl
     import resource
 except ImportError:  # Windows, which serves one local user and is never hosted.
-    fcntl = None  # type: ignore[assignment]
     resource = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
@@ -517,7 +515,7 @@ def _held_reservations(path: Path) -> Iterator[bool]:
     within one `MAX_RESERVATIONS_WAIT_SECONDS`. Raises `_ReservationsUnavailable` when
     they can't be held.
     """
-    if fcntl is None:
+    if not can_flock():
         yield False
         return
     deadline = time.monotonic() + MAX_RESERVATIONS_WAIT_SECONDS

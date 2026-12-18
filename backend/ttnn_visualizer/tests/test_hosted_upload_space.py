@@ -649,7 +649,7 @@ def test_this_workers_own_upload_in_flight_keeps_counting(tmp_path):
     assert set(orjson.loads(path.read_bytes())) == {first, second}
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_a_release_that_cannot_rewrite_still_ends_the_request(tmp_path):
     path = tmp_path / "upload-reservations.json"
     need = Reservation(bytes=1, inodes=0, pid=os.getpid(), created=time.time())
@@ -690,7 +690,7 @@ def test_a_release_that_fails_leaves_the_response_alone(
     assert "Could not release hosted upload reservation" in caplog.text
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_a_release_that_never_gets_its_turn_is_logged_before_the_lock_file(
     tmp_path, monkeypatch, caplog
 ):
@@ -933,7 +933,7 @@ def test_an_upload_is_refused_when_the_volume_cannot_be_measured(hosted_app, vol
     _assert_left_nothing(hosted_app, "profiler")
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_long(
     hosted_app, volume, monkeypatch
 ):
@@ -942,7 +942,7 @@ def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_lo
     path.parent.mkdir(parents=True, exist_ok=True)
     holder = os.open(path.with_name(path.name + ".lock"), os.O_CREAT | os.O_RDWR)
     try:
-        hosted_uploads.fcntl.flock(holder, hosted_uploads.fcntl.LOCK_EX)
+        file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_EX)
 
         response = _post(
             hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
@@ -954,7 +954,7 @@ def test_an_upload_is_refused_while_another_worker_holds_the_reservations_too_lo
     _assert_left_nothing(hosted_app, "profiler")
 
 
-@pytest.mark.skipif(file_locks.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_a_zero_wait_tries_a_held_lock_once_on_a_clock_that_has_not_moved(
     tmp_path, monkeypatch
 ):
@@ -979,7 +979,13 @@ def test_a_zero_wait_tries_a_held_lock_once_on_a_clock_that_has_not_moved(
     assert taken is False
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+def test_flock_is_unavailable_without_fcntl(monkeypatch):
+    monkeypatch.setattr(file_locks, "fcntl", None)
+
+    assert not file_locks.can_flock()
+
+
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_an_upload_is_refused_when_the_reservations_cannot_be_locked(
     hosted_app, volume
 ):
@@ -1076,7 +1082,7 @@ def test_a_part_that_cannot_be_spooled_refuses_the_upload(
 @pytest.fixture
 def no_fcntl(monkeypatch):
     """A system without `fcntl`, which shares no reservations between workers."""
-    monkeypatch.setattr(hosted_uploads, "fcntl", None)
+    monkeypatch.setattr(hosted_uploads, "can_flock", lambda: False)
 
 
 def _no_reservations_file(app) -> bool:
@@ -1144,7 +1150,7 @@ _RESERVING_WORKER = textwrap.dedent("""
     """)
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_workers_reserving_at_once_never_take_more_room_than_there_is(tmp_path):
     """Four processes race for room for exactly 100 reservations."""
     path = tmp_path / "upload-reservations.json"
@@ -1209,7 +1215,7 @@ class _LockDescriptors:
         return getattr(os, name)
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
     tmp_path, monkeypatch
 ):
@@ -1227,7 +1233,7 @@ def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
     # Another worker holds the reservations while uploads in this one wait for them.
     waiters = 20
     holder = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-    hosted_uploads.fcntl.flock(holder, hosted_uploads.fcntl.LOCK_EX)
+    file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_EX)
     waiting = [threading.Thread(target=_reserve) for _ in range(waiters)]
     try:
         for thread in waiting:
@@ -1238,7 +1244,7 @@ def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
         time.sleep(0.3)
         assert counting.most == 1
     finally:
-        hosted_uploads.fcntl.flock(holder, hosted_uploads.fcntl.LOCK_UN)
+        file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_UN)
         os.close(holder)
         for thread in waiting:
             thread.join()
@@ -1247,7 +1253,7 @@ def test_uploads_waiting_on_the_reservations_hold_no_descriptor_on_their_lock(
     assert counting.most == 1
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 @pytest.mark.parametrize(
     "turn_took, left", [(3.0, 7.0), (11.0, 0.0)], ids=["some left", "none left"]
 )
@@ -1275,7 +1281,7 @@ def test_the_lock_file_gets_what_the_turn_left_of_the_wait(
     assert waited == [left]
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
     hosted_app, volume, monkeypatch
 ):
@@ -1320,7 +1326,7 @@ def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
     assert hosted_uploads._open_spool_files == 0
 
 
-@pytest.mark.skipif(hosted_uploads.fcntl is None, reason="needs POSIX file locks")
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_an_upload_whose_turn_at_the_reservations_never_comes_is_refused(
     hosted_app, volume, monkeypatch
 ):

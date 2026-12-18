@@ -42,13 +42,8 @@ from typing import (
 import orjson
 import zstd
 from ttnn_visualizer.event_logging import get_application_version
-from ttnn_visualizer.file_locks import take_flock
+from ttnn_visualizer.file_locks import can_flock, take_flock
 from ttnn_visualizer.file_source import FileSource
-
-try:
-    import fcntl
-except ImportError:  # Windows, where every write scans the cache as before #2648.
-    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -654,7 +649,8 @@ def _size_ledger(directory: Path) -> Iterator[Optional[int]]:
     already holds its build lock, and nothing holding the ledger takes one, so the
     two can't deadlock.
     """
-    if fcntl is None:
+    if not can_flock():
+        # Windows, where every write scans the cache as before #2648.
         yield None
         return
     try:

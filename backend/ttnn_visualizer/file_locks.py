@@ -14,6 +14,12 @@ except ImportError:  # Windows, which serves one local user and is never hosted.
     fcntl = None  # type: ignore[assignment]
 
 
+def can_flock() -> bool:
+    """Whether this system has `flock`; without it there is no other worker to share
+    with."""
+    return fcntl is not None
+
+
 def take_flock(descriptor: int, wait_seconds: float, poll_seconds: float) -> bool:
     """Take an exclusive `flock` on `descriptor`; False if another holds it past
     `wait_seconds`, and after a single attempt when that is 0.
