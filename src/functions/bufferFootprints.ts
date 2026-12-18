@@ -26,29 +26,41 @@ const getEvenSplit = (
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };
 };
 
-const getDeviceAddressKey = (deviceId: number | string | undefined, address: number): string =>
-    `${normaliseDeviceId(deviceId) ?? ''}:${address}`;
+const getDeviceAddressKey = (deviceId: number | undefined, address: number): string => `${deviceId ?? ''}:${address}`;
+
+// A report can write 0, or nothing, where it has no figure.
+const getRecordedSize = (value: unknown): number | null => {
+    const size = Number(value);
+
+    return Number.isFinite(size) && size > 0 ? size : null;
+};
+
+type GetNodeKey = (params: BufferEventNode['params']) => string | null;
 
 /** The post-op snapshot's size for each allocation still live when the graph ends, by node id. */
-const getSurvivingSizeByNodeId = (graph: readonly Node[], snapshot: readonly BufferData[]): Map<number, number> => {
+const getSurvivingSizeByNodeId = (
+    graph: readonly Node[],
+    snapshot: readonly BufferData[],
+    getNodeKey: GetNodeKey,
+): Map<number, number> => {
     const snapshotSizeByKey = new Map<string, number>();
 
     snapshot.forEach((buffer) => {
-        if (isL1BufferType(buffer.buffer_type)) {
-            snapshotSizeByKey.set(getDeviceAddressKey(buffer.device_id, buffer.address), buffer.max_size_per_bank);
+        const size = getRecordedSize(buffer.max_size_per_bank);
+
+        if (isL1BufferType(buffer.buffer_type) && size !== null) {
+            snapshotSizeByKey.set(getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address), size);
         }
     });
 
     const liveNodeIdByKey = new Map<string, number>();
 
     graph.forEach((node) => {
-        const address = isL1BufferEventNode(node) ? getGraphNodeAddress(node.params) : null;
+        const key = isL1BufferEventNode(node) ? getNodeKey(node.params) : null;
 
-        if (address === null) {
+        if (key === null) {
             return;
         }
-
-        const key = getDeviceAddressKey(node.params.device_id, address);
 
         if (node.node_type === NodeType.buffer_allocate) {
             liveNodeIdByKey.set(key, node.id);
@@ -79,7 +91,18 @@ export const getL1BufferFootprints = (
     snapshot: readonly BufferData[],
     l1BankCount: number,
 ): Map<number, BufferFootprint> => {
-    const survivingSizeByNodeId = getSurvivingSizeByNodeId(graph, snapshot);
+    const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
+    // Older captures can leave `device_id` off a node, which on one device can only mean that one.
+    const soleDeviceId = snapshotDeviceIds.size === 1 ? [...snapshotDeviceIds][0] : undefined;
+    const getNodeKey: GetNodeKey = (params) => {
+        const address = getGraphNodeAddress(params);
+
+        return address === null
+            ? null
+            : getDeviceAddressKey(normaliseDeviceId(params.device_id) ?? soleDeviceId, address);
+    };
+    const survivingSizeByNodeId = getSurvivingSizeByNodeId(graph, snapshot, getNodeKey);
+    const liveFootprintByKey = new Map<string, BufferFootprint>();
     const footprintByNodeId = new Map<number, BufferFootprint>();
 
     graph.forEach((node) => {
@@ -87,10 +110,24 @@ export const getL1BufferFootprints = (
             return;
         }
 
+        const key = getNodeKey(node.params);
         const evenSplit = getEvenSplit(node.params, l1BankCount);
-        const recorded = Number(node.params.max_size_per_bank ?? survivingSizeByNodeId.get(node.id));
+        const recorded = getRecordedSize(node.params.max_size_per_bank) ?? survivingSizeByNodeId.get(node.id) ?? null;
+        let footprint = recorded !== null ? { ...evenSplit, perCoreSize: recorded } : evenSplit;
 
-        footprintByNodeId.set(node.id, Number.isFinite(recorded) ? { ...evenSplit, perCoreSize: recorded } : evenSplit);
+        if (node.node_type === NodeType.buffer_allocate) {
+            if (key !== null) {
+                liveFootprintByKey.set(key, footprint);
+            }
+        } else if (key !== null) {
+            // A free that records no size takes its allocation's, so the running totals balance.
+            if (recorded === null) {
+                footprint = liveFootprintByKey.get(key) ?? footprint;
+            }
+            liveFootprintByKey.delete(key);
+        }
+
+        footprintByNodeId.set(node.id, footprint);
     });
 
     return footprintByNodeId;
