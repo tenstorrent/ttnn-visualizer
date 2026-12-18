@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import List, Optional
 
 from flask import current_app
 from ttnn_visualizer.exceptions import (
@@ -227,8 +228,9 @@ def save_uploaded_files(
 
     saved_paths = []
     try:
-        if current_app.config["MALWARE_SCANNER"]:
-            temp_paths = scan_uploaded_files(files)
+        scanner = malware_scanner_command()
+        if scanner is not None:
+            temp_paths = scan_uploaded_files(files, scanner)
             try:
                 if prefix:
                     # Named again once the scan is done: retention reads a hosted
@@ -354,7 +356,27 @@ def _remove_folders(folders):
             pass  # Not empty: it holds files this upload didn't write.
 
 
-def scan_uploaded_files(files):
+def malware_scanner_command() -> Optional[List[str]]:
+    """The configured malware scanner's arguments, or None when none is configured.
+
+    A value of only whitespace counts as unset, as an empty one does: split, it gives
+    no arguments at all, which would leave the copy's path as the program to run.
+
+    A value that isn't a valid command line, such as one with an unbalanced quote,
+    refuses the upload as a scanner that can't run does. The log names the problem
+    but not the value, which can carry a credential.
+    """
+    configured = current_app.config.get("MALWARE_SCANNER")
+    if not configured or not configured.strip():
+        return None
+    try:
+        return shlex.split(configured)
+    except ValueError as error:
+        logger.error("MALWARE_SCANNER is not a valid command line: %s", error)
+        raise DataFormatError("The upload could not be scanned.") from error
+
+
+def scan_uploaded_files(files, scanner: List[str]):
     """Write each file to a temporary path and run the malware scanner over it.
 
     Returns the temporary paths in the order of *files*. Any refusal or failure removes
@@ -375,9 +397,7 @@ def scan_uploaded_files(files):
             temp_paths.append(temp_path)
             file.save(temp_path)
 
-            cmd_list = shlex.split(current_app.config["MALWARE_SCANNER"])
-            cmd_list.append(temp_path)
-            returncode = _run_scanner(cmd_list, file.filename)
+            returncode = _run_scanner([*scanner, temp_path], file.filename)
             if returncode != 0:
                 logger.warning(f"Malware scanner flagged file: {file.filename}")
                 raise DataFormatError()
