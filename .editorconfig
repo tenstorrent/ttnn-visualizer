@@ -12,3 +12,4 @@ max_line_length = 120
 [*.md]
 trim_trailing_whitespace = false
 
+# Temporary: exercises the Lint styles trigger in CI; removed in the next commit.
