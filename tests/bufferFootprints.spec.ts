@@ -14,6 +14,8 @@ const SIZE = 4096;
 const EVEN_SPLIT = 2048;
 const RECORDED = 3072;
 const ADDRESS = 100;
+// A Blackhole demo device's L1 bank count, which an interleaved buffer spreads over.
+const L1_BANK_COUNT = 110;
 
 type Params = Record<string, unknown>;
 
@@ -42,7 +44,8 @@ const createBuilders = () => {
 const snapshotRow = (overrides: Partial<BufferData> = {}): BufferData =>
     buildBufferData({ address: ADDRESS, max_size_per_bank: RECORDED, ...overrides });
 
-const getFootprints = (graph: Node[], snapshot: BufferData[] = []) => getL1BufferFootprints(graph, snapshot);
+const getFootprints = (graph: Node[], snapshot: BufferData[] = [], l1BankCount = L1_BANK_COUNT) =>
+    getL1BufferFootprints(graph, snapshot, l1BankCount);
 
 /** The per-core size each of the graph's nodes gets, in graph order. */
 const getPerCoreSizes = (graph: Node[], snapshot: BufferData[] = []) => {
@@ -60,6 +63,13 @@ describe('getL1BufferFootprints', () => {
         const node = allocate({ max_size_per_bank: recorded });
 
         expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: RECORDED, numCores: 2 });
+    });
+
+    it('keeps a sharded node on its own core count, whatever the bank count', () => {
+        const { allocate } = createBuilders();
+        const node = allocate({ num_cores: '8', size: '65536' });
+
+        expect(getFootprints([node], [], 32).get(node.id)).toEqual({ perCoreSize: 8192, numCores: 8 });
     });
 
     it.each([
@@ -117,15 +127,67 @@ describe('getL1BufferFootprints', () => {
         expect(getPerCoreSizes([free({ max_size_per_bank: String(RECORDED) })])).toEqual([RECORDED]);
     });
 
-    it('keeps the even split over L1_NUM_CORES for an interleaved node, which records no core count', () => {
-        const { allocate } = createBuilders();
-        const node = allocate({
-            num_cores: '0',
-            size: String(SIZE * L1_NUM_CORES),
-            max_size_per_bank: String(RECORDED),
+    describe('interleaved nodes, which record no core count', () => {
+        // 110 KiB over the device's banks splits evenly into 1 KiB a bank.
+        const INTERLEAVED = { num_cores: '0', size: String(1024 * L1_BANK_COUNT) };
+
+        it.each([
+            [32, 65536, 2048],
+            [L1_BANK_COUNT, 1024 * L1_BANK_COUNT, 1024],
+        ])('splits one that records no size over %i banks, and marks it with them', (bankCount, size, perCoreSize) => {
+            const { allocate } = createBuilders();
+            const node = allocate({ num_cores: '0', size: String(size) });
+
+            expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({ perCoreSize, numCores: bankCount });
         });
 
-        expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: SIZE, numCores: L1_NUM_CORES });
+        it('takes the size one records over its even split', () => {
+            const { allocate } = createBuilders();
+            const node = allocate({ ...INTERLEAVED, max_size_per_bank: String(RECORDED) });
+
+            expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: RECORDED, numCores: L1_BANK_COUNT });
+        });
+
+        it('takes the size one with a blank core count records over 64 KiB split across 64 banks', () => {
+            const { allocate } = createBuilders();
+            const node = allocate({ num_cores: '', size: '65536', max_size_per_bank: '1536' });
+
+            expect(getFootprints([node], [], L1_NUM_CORES).get(node.id)).toEqual({
+                perCoreSize: 1536,
+                numCores: L1_NUM_CORES,
+            });
+        });
+
+        it("reads a recorded '0' on one as no figure", () => {
+            const { allocate } = createBuilders();
+            const node = allocate({ ...INTERLEAVED, max_size_per_bank: '0' });
+
+            expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: 1024, numCores: L1_BANK_COUNT });
+        });
+
+        it("takes the snapshot's size for one the graph leaves live", () => {
+            const { allocate } = createBuilders();
+
+            expect(getPerCoreSizes([allocate(INTERLEAVED)], [snapshotRow({ max_size_per_bank: 2048 })])).toEqual([
+                2048,
+            ]);
+        });
+
+        it("takes the snapshot's size for the one left live at a reused address", () => {
+            const { allocate, free } = createBuilders();
+
+            expect(
+                getPerCoreSizes([allocate(INTERLEAVED), free(INTERLEAVED), allocate(INTERLEAVED)], [snapshotRow()]),
+            ).toEqual([1024, 1024, RECORDED]);
+        });
+
+        it("gives a free its allocation's size, so the totals balance", () => {
+            const { allocate, free } = createBuilders();
+
+            expect(
+                getPerCoreSizes([allocate({ ...INTERLEAVED, max_size_per_bank: String(RECORDED) }), free(INTERLEAVED)]),
+            ).toEqual([RECORDED, RECORDED]);
+        });
     });
 
     it.each([
@@ -181,6 +243,15 @@ describe('getL1BufferFootprints', () => {
 });
 
 describe('getBufferFootprint', () => {
+    it('splits an interleaved node over L1_NUM_CORES without the map', () => {
+        const { allocate } = createBuilders();
+
+        expect(getBufferFootprint(allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) }))).toEqual({
+            perCoreSize: SIZE,
+            numCores: L1_NUM_CORES,
+        });
+    });
+
     it('takes the even split without the map, as callers that have none do', () => {
         const { allocate } = createBuilders();
 

@@ -5,7 +5,14 @@
 import { describe, expect, it } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
-import { buildBufferData, buildOperationDetails, createNodeFactory } from './helpers/operationDetailsFixtures';
+import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
+import {
+    FIXTURE_L1_SIZE,
+    buildBufferData,
+    buildOperationDetails,
+    buildOperationDetailsData,
+    createNodeFactory,
+} from './helpers/operationDetailsFixtures';
 
 // The constructor's attribution and the modal's sort close scopes where
 // `getScopeOutcomes` closes them, not on every `function_end`. #2099
@@ -36,6 +43,12 @@ const createGraphBuilders = () => {
             mkNode({
                 node_type: NodeType.buffer_allocate,
                 params: { address: '900', type: 'L1', size: '65536', num_cores: '64' },
+            } as unknown as Partial<Node>),
+        // 110 KiB, over a Blackhole device's 110 L1 banks.
+        interleavedBuffer: () =>
+            mkNode({
+                node_type: NodeType.buffer_allocate,
+                params: { address: '900', type: 'L1', size: String(1024 * 110), num_cores: '0' },
             } as unknown as Partial<Node>),
         shardedBuffer: (params: Record<string, string> = {}) =>
             mkNode({
@@ -137,6 +150,21 @@ describe('OperationDetails device operation L1 buffer sizes', () => {
         });
 
         expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([3072]);
+    });
+
+    it.each([
+        ['the bank count it is given', { l1BankCount: 110 }, 1024],
+        ['L1_NUM_CORES without one', {}, (1024 * 110) / L1_NUM_CORES],
+    ])('splits an interleaved L1 buffer that records no size over %s', (_label, memoryConfig, expected) => {
+        const { start, end, interleavedBuffer } = createGraphBuilders();
+        const { deviceOperations } = new OperationDetails(
+            buildOperationDetailsData({ device_operations: [start('Op'), interleavedBuffer(), end('Op')] }),
+            [],
+            [],
+            { l1start: 0, l1end: FIXTURE_L1_SIZE, ...memoryConfig },
+        );
+
+        expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([expected]);
     });
 });
 

@@ -4,6 +4,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
+import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
 import { getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
@@ -295,18 +296,22 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const AT = { address: '100', device_id: '0' };
 
         /** The running buffer total after the allocation and after the free, and the peak. */
-        const getTotals = (allocateParams: Record<string, string>, deallocateParams: Record<string, string>) => {
+        const getTotals = (
+            allocateParams: Record<string, string>,
+            deallocateParams: Record<string, string>,
+            { size = 4096, numCores = 2, l1BankCount = L1_NUM_CORES } = {},
+        ) => {
             const graph = [
                 captureStart(),
                 functionStart('op'),
-                bufferAllocate(StringBufferType.L1, 4096, 2, { ...AT, ...allocateParams }),
-                bufferDeallocate(StringBufferType.L1, 4096, 2, { ...AT, ...deallocateParams }),
+                bufferAllocate(StringBufferType.L1, size, numCores, { ...AT, ...allocateParams }),
+                bufferDeallocate(StringBufferType.L1, size, numCores, { ...AT, ...deallocateParams }),
                 functionEnd('op'),
             ];
             const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
                 graph,
                 undefined,
-                getL1BufferFootprints(graph, []),
+                getL1BufferFootprints(graph, [], l1BankCount),
             );
             const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
 
@@ -330,6 +335,22 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
                 afterAllocate: 2048,
                 afterDeallocate: 0,
                 peakMemoryLoad: 2048,
+            });
+        });
+
+        it('counts an interleaved L1 buffer at the size it records, back to zero after a free that records none', () => {
+            expect(getTotals({ max_size_per_bank: '1536' }, {}, { size: 65536, numCores: 0 })).toEqual({
+                afterAllocate: 1536,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1536,
+            });
+        });
+
+        it("counts an interleaved L1 buffer over the device's 110 banks", () => {
+            expect(getTotals({}, {}, { size: 1024 * 110, numCores: 0, l1BankCount: 110 })).toEqual({
+                afterAllocate: 1024,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1024,
             });
         });
     });
