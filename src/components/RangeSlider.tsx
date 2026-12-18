@@ -251,7 +251,7 @@ function Range() {
                     </div>
 
                     {/* The panel mounts collapsed, so each slider remounts once it can measure its track */}
-                    {perfMin && perfMax && selectedPerformanceRange && (
+                    {perfRange && selectedPerformanceRange && (
                         <RemountOnResize
                             className='slider-container'
                             onBlur={performanceSlider.onRelease}
@@ -260,9 +260,9 @@ function Range() {
                                 value={shownPerformanceRange!}
                                 onChange={performanceSlider.onChange}
                                 onRelease={performanceSlider.onRelease}
-                                min={perfMin}
-                                max={perfMax}
-                                labelStepSize={getStepSize(perfMax)}
+                                min={perfRange[0]}
+                                max={perfRange[1]}
+                                labelStepSize={getStepSize(perfRange[1])}
                                 disabled={!isPerformanceRoute || !!comparisonReportList}
                                 labelRenderer={renderPerformanceLabel}
                                 handleHtmlProps={{
@@ -324,7 +324,7 @@ function Range() {
                     </div>
                 )}
 
-                {opMin && opMax && selectedOperationRange && (
+                {operationRange && selectedOperationRange && (
                     <RemountOnResize
                         className='slider-container'
                         onBlur={operationSlider.onRelease}
@@ -333,9 +333,9 @@ function Range() {
                             value={shownOperationRange!}
                             onChange={operationSlider.onChange}
                             onRelease={operationSlider.onRelease}
-                            min={opMin}
-                            max={opMax}
-                            labelStepSize={getStepSize(opMax)}
+                            min={operationRange[0]}
+                            max={operationRange[1]}
+                            labelStepSize={getStepSize(operationRange[1])}
                             disabled={shouldDisableOpRange}
                             labelRenderer={renderOperationLabel}
                             handleHtmlProps={{
