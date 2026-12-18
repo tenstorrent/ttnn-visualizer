@@ -28,6 +28,7 @@ vi.mock('../src/hooks/useAPI', () => ({
     useOperationRecords: () => ({ data: [{ id: 0 }, { id: 1 }, { id: 2 }].map((op) => ({ ...op, name: 'op' })) }),
     useGetL1StartMarker: () => 0,
     useGetL1SmallMarker: () => 1_500_000,
+    useGetL1BankCount: () => 64,
     useTensors: () => ({ data: [] }),
     useOperationDetails: (operationId: number) => ({
         operationDetails: { data: buildOperationDetailsData({ id: operationId }), isLoading: false, status: 'success' },

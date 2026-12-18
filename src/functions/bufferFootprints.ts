@@ -16,8 +16,12 @@ const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
     (node.node_type === NodeType.buffer_allocate || node.node_type === NodeType.buffer_deallocate) &&
     node.params?.type === StringBufferType.L1;
 
-const getEvenSplit = ({ size, num_cores: numCores, type }: BufferEventNode['params']): BufferFootprint => {
-    const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? L1_NUM_CORES : 1);
+// An interleaved buffer records no core count: it spreads over every L1 bank.
+const getEvenSplit = (
+    { size, num_cores: numCores, type }: BufferEventNode['params'],
+    l1BankCount: number,
+): BufferFootprint => {
+    const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? l1BankCount : 1);
 
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };
 };
@@ -67,12 +71,13 @@ const getSurvivingSizeByNodeId = (graph: readonly Node[], snapshot: readonly Buf
 };
 
 /**
- * Each L1 buffer node's footprint, by node id. Padded pages and uneven shards put more than `size / num_cores` on
+ * Each L1 buffer node's footprint, by node id. Padded pages and uneven shards or banks put more than the even split on
  * a core, so a node takes its own `max_size_per_bank`, else the post-op snapshot's when the operation leaves it live.
  */
 export const getL1BufferFootprints = (
     graph: readonly Node[],
     snapshot: readonly BufferData[],
+    l1BankCount: number,
 ): Map<number, BufferFootprint> => {
     const survivingSizeByNodeId = getSurvivingSizeByNodeId(graph, snapshot);
     const footprintByNodeId = new Map<number, BufferFootprint>();
@@ -82,22 +87,17 @@ export const getL1BufferFootprints = (
             return;
         }
 
-        const evenSplit = getEvenSplit(node.params);
-        // Interleaved buffers record no core count; #2501 sizes them.
-        const isSharded = parseInt(node.params.num_cores, 10) > 0;
+        const evenSplit = getEvenSplit(node.params, l1BankCount);
         const recorded = Number(node.params.max_size_per_bank ?? survivingSizeByNodeId.get(node.id));
 
-        footprintByNodeId.set(
-            node.id,
-            isSharded && Number.isFinite(recorded) ? { ...evenSplit, perCoreSize: recorded } : evenSplit,
-        );
+        footprintByNodeId.set(node.id, Number.isFinite(recorded) ? { ...evenSplit, perCoreSize: recorded } : evenSplit);
     });
 
     return footprintByNodeId;
 };
 
-/** A buffer node's footprint as `getL1BufferFootprints` resolved it, or its even split. */
+/** A buffer node's footprint as `getL1BufferFootprints` resolved it, or the even split for a node it does not hold. */
 export const getBufferFootprint = (
     node: BufferEventNode,
     footprintByNodeId?: ReadonlyMap<number, BufferFootprint>,
-): BufferFootprint => footprintByNodeId?.get(node.id) ?? getEvenSplit(node.params);
+): BufferFootprint => footprintByNodeId?.get(node.id) ?? getEvenSplit(node.params, L1_NUM_CORES);

@@ -22,7 +22,7 @@ import { CONDENSED_PLOT_CHUNK_COLOR, PlotDataOverrides } from '../definitions/Pl
 import { PlotDataCustom } from './PlotData';
 import getChartData from '../functions/getChartData';
 import { calculateCondensed } from '../functions/calculateCondensed';
-import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySize';
 import { TensorDeallocationReport } from './BufferSummary';
 import { BufferFootprint } from './MemoryAllocations';
 import { normaliseDeviceId } from '../functions/collapseCbDeviceRows';
@@ -95,6 +95,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
     private memoryConfig: {
         l1start: number;
         l1end: number;
+        l1BankCount?: number;
     };
 
     // TEMP (#1291): `${device_id}:${address}` -> real L1_Small Tensor sourced from
@@ -167,6 +168,8 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         memoryConfig: {
             l1start: number;
             l1end: number;
+            // `l1_num_banks`, which an interleaved L1 buffer spreads over.
+            l1BankCount?: number;
         },
         options?: OperationDetailsOptions,
         // TEMP (#1291): pre-fetched L1_Small tensor list, supplied so the address->tensor
@@ -258,7 +261,11 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         const deviceOperationById = new Map<number, DeviceOperation>();
         if (this.device_operations !== null) {
             this.device_operations = this.sortDeviceOperationsByBufferDeallocation(this.device_operations);
-            this.l1BufferFootprintByNodeId = getL1BufferFootprints(this.device_operations, this.deviceBuffers ?? []);
+            this.l1BufferFootprintByNodeId = getL1BufferFootprints(
+                this.device_operations,
+                this.deviceBuffers ?? [],
+                memoryConfig.l1BankCount ?? L1_NUM_CORES,
+            );
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 
             this.device_operations.forEach((node, index) => {

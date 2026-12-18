@@ -145,7 +145,7 @@ import {
     REPORT_SOURCE_FILES_QUERY_KEY,
     TENSORS_QUERY_KEY,
 } from '../definitions/ReportQueryKeys';
-import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySize';
 import {
     NPE_QUERY_KEY,
     NPE_SUMMARY_QUERY_KEY,
@@ -478,6 +478,13 @@ export const useGetL1Size = (): number => {
         }
         return 0;
     }, [devices]);
+};
+
+/** The L1 bank count an interleaved buffer spreads over. Like `useGetL1StartMarker`, it assumes identical devices. */
+export const useGetL1BankCount = (): number => {
+    const { data: devices } = useDevices();
+
+    return devices?.[0]?.l1_num_banks || L1_NUM_CORES;
 };
 
 export const fetchOperationBuffers = async (reportId: string | null, operationId: number) =>
