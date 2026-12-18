@@ -68,13 +68,14 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(missing.overlap).toBeNull();
     });
 
-    it('parses a measured, blank or missing device time (#2523)', () => {
+    it('parses a measured, blank, missing or non-numeric device time (#2523)', () => {
         const { device_time: _omitted, ...withoutDeviceTime } = makeRawPerfRow();
-        const [measured, blank, missing] = enrichRowData(
+        const [measured, blank, missing, nonNumeric] = enrichRowData(
             [
                 makeRawPerfRow({ device_time: '7.25' }),
                 makeRawPerfRow({ device_time: '' }),
                 withoutDeviceTime as PerfTableRow,
+                makeRawPerfRow({ device_time: 'N/A' }),
             ],
             [],
             null,
@@ -83,13 +84,13 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(measured.device_time).toBe(7.25);
         expect(blank.device_time).toBeNull();
         expect(missing.device_time).toBeNull();
+        expect(nonNumeric.device_time).toBeNull();
     });
 
     it('maps empty optional numeric columns to null', () => {
         const [row] = enrichRowData(
             [
                 makeRawPerfRow({
-                    device_time: '',
                     op_to_op_gap: '',
                     dram: '',
                     dram_percent: '',
@@ -102,19 +103,12 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
             null,
         );
 
-        expect(row.device_time).toBeNull();
         expect(row.op_to_op_gap).toBeNull();
         expect(row.dram).toBeNull();
         expect(row.dram_percent).toBeNull();
         expect(row.flops).toBeNull();
         expect(row.flops_percent).toBeNull();
         expect(row.pm_ideal_ns).toBeNull();
-    });
-
-    it('maps a non-numeric device time to null', () => {
-        const [row] = enrichRowData([makeRawPerfRow({ device_time: 'N/A' })], [], null);
-
-        expect(row.device_time).toBeNull();
     });
 
     it('maps a blank or non-numeric device to null', () => {
