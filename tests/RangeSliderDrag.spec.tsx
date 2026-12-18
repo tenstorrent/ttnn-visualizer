@@ -419,22 +419,27 @@ it('takes the reloaded report’s range after both performance values are cleare
 });
 
 it.each([
-    ['min', '10'],
-    ['max', '19'],
-])('keeps the operation %s value when it is cleared while the operation list reloads', async (input, kept) => {
-    mocks.operationRange = [10, 19];
+    ['min', 'cleared', '', '10'],
+    ['max', 'cleared', '', '19'],
+    ['min', 'not a number', 'x', '10'],
+    ['max', 'not a number', 'x', '19'],
+])(
+    'keeps the operation %s value when it is %s while the operation list reloads',
+    async (input, _change, typed, kept) => {
+        mocks.operationRange = [10, 19];
 
-    const { rerender } = renderRange(ROUTES.OPERATIONS);
+        const { rerender } = renderRange(ROUTES.OPERATIONS);
 
-    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+        expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    reload(rerender, 'operationRange', ROUTES.OPERATIONS);
+        reload(rerender, 'operationRange', ROUTES.OPERATIONS);
 
-    fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: '' } });
+        fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: typed } });
 
-    expect(screen.getByLabelText(`Operation ${input} value`)).toHaveValue(kept);
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
-});
+        expect(screen.getByLabelText(`Operation ${input} value`)).toHaveValue(kept);
+        expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    },
+);
 
 it.each([
     ['min', '5-10', '1'],
@@ -465,4 +470,20 @@ it.each([
 
     expect(await screen.findByText('performance: 0-10')).toBeInTheDocument();
     expect(screen.getByLabelText('Performance min value')).toHaveValue('0');
+});
+
+it.each([
+    ['cleared', ''],
+    ['typed as 0', '0'],
+])('sends an operation min value that is %s to a track start of 0', async (_change, typed) => {
+    mocks.operationRange = [0, 19];
+    renderRange(ROUTES.OPERATIONS);
+
+    fireEvent.change(await screen.findByLabelText('Operation min value'), { target: { value: '5' } });
+    expect(await screen.findByText('operation: 5-19')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: typed } });
+
+    expect(await screen.findByText('operation: 0-19')).toBeInTheDocument();
+    expect(screen.getByLabelText('Operation min value')).toHaveValue('0');
 });
