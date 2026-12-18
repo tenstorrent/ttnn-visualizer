@@ -374,7 +374,7 @@ const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RAN
 // A cleared or unparseable value sends the handle to its end of the track, or leaves it in place
 // while there is no track, as when the view report reloads or a selection outlives its report
 const getTypedHandle = (value: string, trackEnd: number | undefined, current: number): number =>
-    parseInt(value, 10) || trackEnd || current;
+    parseInt(value, 10) || (trackEnd ?? current);
 
 const getOperationLabel = (
     selectedId: number,
