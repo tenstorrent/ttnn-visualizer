@@ -355,6 +355,7 @@ def test_remote_use_ok_when_profiler_synced_locally(app, client, tmp_path):
 
     response = client.post(
         "/api/remote/use",
+        query_string={"instanceId": "pytest-remote-use"},
         json={
             "connection": _remote_connection_payload(),
             "profiler": {
