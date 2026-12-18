@@ -856,16 +856,21 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
     assert path.read_bytes() == b'{"a":[1,0,1,0]}'
 
 
-def test_an_empty_reservations_file_holds_none(hosted_app, volume):
+def test_an_empty_reservations_file_holds_none_and_is_logged(
+    hosted_app, volume, caplog
+):
     # What a host crash can leave of the unsynced file: every worker it named is gone.
-    _write_reservations_file(hosted_app, b"")
+    path = _write_reservations_file(hosted_app, b"")
 
-    response = _post(
-        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
-    )
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        response = _post(
+            hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+        )
 
     assert _ok(response), response.get_data(as_text=True)
     assert _reservations(hosted_app) == {}
+    (logged,) = [r for r in caplog.records if "read as holding none" in r.getMessage()]
+    assert str(path) in logged.getMessage()
 
 
 def test_a_refusal_that_drops_nothing_leaves_the_reservations_file_alone(
@@ -2843,6 +2848,13 @@ def _damaged_reservations(app, volume, monkeypatch):
     return "can't be read", _refused
 
 
+def _emptied_reservations(app, volume, monkeypatch):
+    # Refused for room, so nothing rewrites the empty file and every upload reads it.
+    _write_reservations_file(app, b"")
+    volume(0)
+    return "read as holding none", _refused
+
+
 def _unmeasurable_volume(app, volume, monkeypatch):
     volume.unmeasurable()
     return "can't be measured", _refused
@@ -2909,6 +2921,7 @@ _LOGGED_KINDS = {
     hosted_uploads._RefusalKind.UNCHECKED: [_reservations_that_cannot_be_held],
     hosted_uploads._RefusalKind.UNMEASURABLE: [_unmeasurable_volume],
     hosted_uploads._RefusalKind.UNREADABLE: [_damaged_reservations],
+    hosted_uploads._RefusalKind.EMPTIED: [_emptied_reservations],
     hosted_uploads._RefusalKind.SPOOL_UNMADE: [_spool_in_the_way],
     hosted_uploads._RefusalKind.UNSPOOLED: [_parts_that_cannot_spool],
     hosted_uploads._RefusalKind.NOT_READ_BACK: [_parts_that_cannot_be_read_back],

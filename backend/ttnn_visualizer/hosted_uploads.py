@@ -168,13 +168,14 @@ NOT_MULTIPART_REFUSAL = "An upload must be sent as multipart/form-data."
 
 
 class _RefusalKind(enum.Enum):
-    """What a logged refusal, or a release or spool file close that failed, was for.
-    Each kind is throttled on its own."""
+    """What a logged refusal was for, or a release or spool file close that failed, or
+    an empty reservations file. Each kind is throttled on its own."""
 
     FULL = enum.auto()
     UNCHECKED = enum.auto()
     UNMEASURABLE = enum.auto()
     UNREADABLE = enum.auto()
+    EMPTIED = enum.auto()
     SPOOL_UNMADE = enum.auto()
     UNSPOOLED = enum.auto()
     NOT_READ_BACK = enum.auto()
@@ -411,8 +412,8 @@ def _warn_unchecked() -> None:
 def _log_refusal(
     kind: _RefusalKind, level: int, message: str, *args: Any, exc_info: bool = False
 ) -> None:
-    """Log a refusal, or a release or spool file close that failed, unless one of the
-    same `kind` was logged in this worker within `REFUSAL_LOG_INTERVAL_SECONDS`."""
+    """Log what `kind` names, unless one of the same `kind` was logged in this worker
+    within `REFUSAL_LOG_INTERVAL_SECONDS`."""
     now = time.monotonic()
     if now - _last_refusal_logged.get(kind, -math.inf) < REFUSAL_LOG_INTERVAL_SECONDS:
         return
@@ -545,7 +546,8 @@ def _held_reservations(path: Path) -> Iterator[bool]:
 
 
 def _read_reservations(path: Path) -> Dict[str, Reservation]:
-    """Every reservation the file holds; none if there is no file yet, or an empty one.
+    """Every reservation the file holds; none if there is no file yet, or an empty one,
+    which is logged.
 
     The file is only ever replaced whole, so one that can't be read was damaged from
     outside: it raises `_ReservationsUnavailable` until someone removes it, rather than
@@ -560,6 +562,12 @@ def _read_reservations(path: Path) -> Dict[str, Reservation]:
     if not contents:
         # Unsynced, so a host crash can empty it, ending every worker it names; one
         # emptied from outside while they run is read the same, rather than refused.
+        _log_refusal(
+            _RefusalKind.EMPTIED,
+            logging.WARNING,
+            "Hosted upload reservations in %s were empty, and are read as holding none",
+            path,
+        )
         return {}
     try:
         stored = orjson.loads(contents)
