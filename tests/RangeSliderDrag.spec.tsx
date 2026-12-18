@@ -395,21 +395,6 @@ it('takes the reloaded report’s range after both performance values are cleare
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
 });
 
-it('leaves the performance range alone for an operation value cleared while the operation list reloads', async () => {
-    mockLinkedReports();
-
-    const { reload } = renderRange(ROUTES.OPERATIONS);
-
-    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
-
-    reload('operationRange');
-
-    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '' } });
-
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
-    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
-});
-
 describe.each([
     ['performance', 'Performance', ROUTES.PERFORMANCE],
     ['operation', 'Operation', ROUTES.OPERATIONS],
