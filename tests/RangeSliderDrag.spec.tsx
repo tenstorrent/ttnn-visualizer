@@ -415,6 +415,8 @@ describe.each([
         ['max', 'cleared', '', '1-5'],
         ['min', 'not a number', 'x', '5-10'],
         ['max', 'not a number', 'x', '1-5'],
+        ['min', 'typed as 0', '0', '5-10'],
+        ['max', 'typed as 0', '0', '1-5'],
     ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, typedRange) => {
         const { reload } = renderRange(route);
 
