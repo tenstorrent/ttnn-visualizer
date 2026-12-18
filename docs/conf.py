@@ -26,7 +26,7 @@ SphinxConfig = collections.namedtuple("SphinxConfig", ["fullname", "slug"])
 # `fullname` is the display name for titles; `slug` is the path the site is served
 # under on docs.tenstorrent.com, and must match DOC_SITE_BASE_URL in
 # .github/workflows/build-docs.yml.
-sphinx_config = SphinxConfig(fullname="TT-NN Visualizer&trade;", slug="ttnn-visualizer")
+sphinx_config = SphinxConfig(fullname="TT-NN Visualizer™", slug="ttnn-visualizer")
 
 # Trailing slash required: sphinx-sitemap appends each page's path to it as-is.
 docs_base_url = f"https://docs.tenstorrent.com/{sphinx_config.slug}/"

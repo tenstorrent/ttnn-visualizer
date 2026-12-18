@@ -294,7 +294,7 @@ The Blueprint packages are pinned to `~` ranges and upgraded together. On a mino
 
 ### Stylesheet imports go through the `styles/` alias
 
-The `styles/` alias is wired up in three places that must stay in sync — `paths` in `tsconfig.json` (type-checking, and ESLint's `import/*` rules through the TypeScript import resolver), `resolve.alias` in `vite.config.ts` (build, dev server and Vitest), and the Sass importer in `tests/helpers/compiledStylesheets.ts` (stylesheet tests). `vitest.config.ts` inherits Vite's aliases through `mergeConfig`, so don't redefine them under `test.alias`; nor add an `import/resolver.alias` entry to `eslint.config.cjs`. Relative paths still resolve, but they drift when files move and look noisy in long import blocks.
+The `styles/` alias is wired up in three places that must stay in sync — `paths` in `tsconfig.json` (ESLint's `import/*` rules, through the TypeScript import resolver; `tsc` doesn't resolve side-effect imports), `resolve.alias` in `vite.config.ts` (build, dev server and Vitest), and the Sass importer in `tests/helpers/compiledStylesheets.ts` (stylesheet tests). `vitest.config.ts` inherits Vite's aliases through `mergeConfig`, so don't redefine them under `test.alias`; nor add an `import/resolver.alias` entry to `eslint.config.cjs`. Relative paths still resolve, but they drift when files move and look noisy in long import blocks.
 
 `src/components/SearchField.tsx`
 
@@ -803,7 +803,7 @@ export const routeObjectList = [
 
 New routes add an entry to `routeObjectList`. `main.tsx` consumes `routeObjectList` and nothing else — don't hardcode routes into `createBrowserRouter` separately.
 
-If the page needs an active report, set the `requirement` on its `NAVIGATION_ITEMS` entry in `src/definitions/NavigationItems.ts`. `RouteRequirements` is derived from those descriptors, so the rail's enabled state and `ProtectedRoute`'s redirect come from one statement and can't drift; never add to it by hand.
+If the page needs an active report, set the `requirement` on its `NAVIGATION_ITEMS` entry in `src/definitions/NavigationItems.ts`. `RouteRequirements` is derived from those descriptors, so the rail's enabled state and `ProtectedRoute`'s redirect come from one statement and can't drift; never add to it by hand. A report-backed page with no rail item (`/operations/:operationId`), and any URL other than a guarded item's exact path, isn't guarded by `ProtectedRoute` — see the comment at its lookup — so such a page has to handle a missing report itself.
 
 ### Page titles via `react-helmet-async`; layout sets the template, routes set the title
 
