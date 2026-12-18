@@ -348,6 +348,17 @@ def _record_growth(monkeypatch) -> list:
     return grown
 
 
+# The reservation step a stepped upload grows by.
+_STEP = 64 * 1024
+
+
+def _stepped_upload(monkeypatch) -> bytes:
+    """The body of a memory report upload five `_STEP`s long, with the reservation
+    step set to `_STEP`, so it grows several times as it arrives."""
+    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", _STEP)
+    return _multipart([("report/db.sqlite", b"x" * (5 * _STEP))])
+
+
 def _request_head(kind, instance_id, content_length) -> bytes:
     """A hosted upload request sent by hand, up to its body."""
     return (
@@ -885,10 +896,8 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     monkeypatch.setattr(os, "fsync", _synced)
     if hasattr(os, "fdatasync"):
         monkeypatch.setattr(os, "fdatasync", _synced)
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    body = _stepped_upload(monkeypatch)
     grown = _record_growth(monkeypatch)
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -1176,13 +1185,11 @@ def test_without_fcntl_an_upload_is_checked_against_the_volume_alone(
 def test_without_fcntl_an_upload_grows_against_the_volume_alone(
     hosted_app, volume, no_fcntl, monkeypatch, room_runs_out
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    body = _stepped_upload(monkeypatch)
     grown = _record_growth(monkeypatch)
     if room_runs_out:
         volume(_PLENTY)
         volume.then(_FLOOR)
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -1397,8 +1404,7 @@ def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
 def test_an_upload_whose_flock_fails_is_refused_and_lets_the_lock_go(
     hosted_app, volume, monkeypatch, caplog, failing
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    body = _stepped_upload(monkeypatch)
     path = reservations_path(hosted_app.config)
     counting = _LockDescriptors(path.with_name(f"{path.name}.lock"))
     real_take_flock = hosted_uploads.take_flock
@@ -1412,7 +1418,6 @@ def test_an_upload_whose_flock_fails_is_refused_and_lets_the_lock_go(
         return real_take_flock(descriptor, wait_seconds, poll_seconds)
 
     client = hosted_app.test_client()
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
     with monkeypatch.context() as patch:
         patch.setattr(hosted_uploads, "os", counting)
         patch.setattr(hosted_uploads, "take_flock", _take_flock)
@@ -1455,24 +1460,21 @@ def test_an_upload_whose_turn_at_the_reservations_never_comes_is_refused(
 def test_an_upload_grows_its_reservation_with_what_it_has_received(
     hosted_app, volume, monkeypatch
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    body = _stepped_upload(monkeypatch)
     asked = _record_reservations(monkeypatch)
     grown = _record_growth(monkeypatch)
-    part = 5 * step
-    body = _multipart([("report/db.sqlite", b"x" * part)])
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
     assert _ok(response), response.get_data(as_text=True)
     ((need, fits, _),) = asked
-    assert need.bytes == UPLOAD_COPIES * step
+    assert need.bytes == UPLOAD_COPIES * _STEP
     assert fits.bytes == UPLOAD_COPIES * len(body)
     totals = [total.bytes for total, granted in grown if granted]
     assert totals == sorted(totals) and len(totals) >= 2
     # Never more than a step beyond what had arrived, nor past what was declared.
     assert totals[-1] <= UPLOAD_COPIES * len(body)
-    assert totals[-1] >= UPLOAD_COPIES * part
+    assert totals[-1] >= UPLOAD_COPIES * 5 * _STEP
     assert _reservations(hosted_app) == {}
 
 
@@ -1595,8 +1597,7 @@ def test_an_upload_whose_room_runs_out_as_it_arrives_is_refused_and_saves_nothin
 def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_again(
     hosted_app, volume, monkeypatch
 ):
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    body = _stepped_upload(monkeypatch)
     real_grow, real_has_room = hosted_uploads.grow, hosted_uploads._has_room
     totals, checked = [], []
 
@@ -1612,7 +1613,6 @@ def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_ag
 
     monkeypatch.setattr(hosted_uploads, "grow", _grow_after_removal)
     monkeypatch.setattr(hosted_uploads, "_has_room", _recording_has_room)
-    body = _multipart([("report/db.sqlite", b"x" * (5 * step))])
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
@@ -1626,10 +1626,9 @@ def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_ag
 
 
 def _mid_upload(monkeypatch, change) -> tuple[bytes, list]:
-    """The body of an upload five 64 KiB steps long that runs `change(path)` just before
-    its first growth, and a list of every growth's answer."""
-    step = 64 * 1024
-    monkeypatch.setattr(hosted_uploads, "UPLOAD_RESERVATION_STEP_BYTES", step)
+    """The body of a stepped upload that runs `change(path)` just before its first
+    growth, and a list of every growth's answer."""
+    body = _stepped_upload(monkeypatch)
     real_grow = hosted_uploads.grow
     granted: list = []
 
@@ -1640,7 +1639,7 @@ def _mid_upload(monkeypatch, change) -> tuple[bytes, list]:
         return granted[-1]
 
     monkeypatch.setattr(hosted_uploads, "grow", _grow)
-    return _multipart([("report/db.sqlite", b"x" * (5 * step))]), granted
+    return body, granted
 
 
 def test_a_reservations_file_damaged_mid_upload_refuses_it_and_is_left_alone(
