@@ -230,11 +230,11 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
-// Small enough that a parse whose cost grows with the square of the length fails these cases in about a second each.
+// Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
 const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
-// Enough reads that a full-length timed sample takes a millisecond or two, well above the timer's noise.
-const READS_PER_SAMPLE = 50;
-const TIMED_SAMPLES = 5;
+// Reads of the whole message: few enough that a sample often runs within one time slice on a busy runner.
+const READS_PER_SAMPLE = 5;
+const TIMED_SAMPLES = 25;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
 
@@ -289,31 +289,32 @@ const getCraftedMessages = (count: number): string[] => {
 const getRepeated = (unit: string, length: number, prefix = ''): string =>
     prefix + unit.repeat(Math.floor(length / unit.length));
 
-const getSampleMs = (error: ReturnType<typeof operationError>): number => {
+const getSampleMs = (error: ReturnType<typeof operationError>, reads: number): number => {
     const start = performance.now();
 
-    for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
+    for (let read = 0; read < reads; read += 1) {
         parseAllocationFailure(error);
     }
 
     return performance.now() - start;
 };
 
-// Holds the parse to linear time by how it grows from a quarter of the length to all of it, whatever the runner's speed.
+// Holds the parse to linear time by how it grows from an eighth of the length to all of it, whatever the runner's speed.
 const expectLinearTime = (getMessage: (length: number) => string): void => {
-    const quarter = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
+    const eighth = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / 8));
     const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
-    let quarterMs = Infinity;
+    let eighthMs = Infinity;
     let wholeMs = Infinity;
 
-    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down.
+    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. The
+    // eighth is read eight times as often: both samples parse as many characters, so load is as likely to delay either.
     for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
-        quarterMs = Math.min(quarterMs, getSampleMs(quarter));
-        wholeMs = Math.min(wholeMs, getSampleMs(whole));
+        eighthMs = Math.min(eighthMs, getSampleMs(eighth, 8 * READS_PER_SAMPLE));
+        wholeMs = Math.min(wholeMs, getSampleMs(whole, READS_PER_SAMPLE));
     }
 
-    // Four times the input takes four times as long in linear time, 16 in quadratic.
-    expect(wholeMs, `a quarter in ${quarterMs} ms, the whole in ${wholeMs} ms`).toBeLessThan(8 * quarterMs);
+    // A sample of the whole takes as long as one of the eighth in linear time, eight times as long in quadratic.
+    expect(wholeMs, `the eighth's sample in ${eighthMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(2 * eighthMs);
 };
 
 // The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
