@@ -245,8 +245,8 @@ const SHORT_MESSAGE_DIVISOR = 8;
 const READS_PER_SAMPLE = 5;
 const TIMED_SAMPLES = 25;
 // A sample of the whole takes as long as the short message's in linear time, up to SHORT_MESSAGE_DIVISOR times as long
-// in quadratic (about 5.8 for the self-check's quadratic read), so keep this well below that. At 2 it fails a parse
-// once its quadratic part outgrows about 4/3 of its linear part; milder growth passes.
+// in quadratic (about 5.8 and 2.75 for the self-checks' two quadratic reads), so keep this below both. At 2 it fails a
+// parse once its quadratic part outgrows about 4/3 of its linear part; milder growth passes.
 const MAX_SAMPLE_RATIO = 2;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
@@ -359,6 +359,24 @@ describe('expectLinearTime', () => {
         expect(() => expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('\0'))).toThrow(
             "the short message's sample in",
         );
+    });
+
+    // The pair starts with the message's only character, so V8 tests it at every position in turn and a search's fixed
+    // cost is lost in its scan, unlike a single character's. The first search starts at the second position, or V8 may
+    // merge it with the loop's from the first.
+    it('fails a read whose quadratic part is nearly three times its linear part', () => {
+        const stride = WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR;
+        const read: TimedRead = ({ error }) => {
+            const message = error?.error_message ?? '';
+
+            searches.found += message.indexOf('xy', 1);
+
+            for (let start = 0; start < message.length; start += stride) {
+                searches.found += message.indexOf('xy', start);
+            }
+        };
+
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), read)).toThrow("the short message's sample in");
     });
 });
 
