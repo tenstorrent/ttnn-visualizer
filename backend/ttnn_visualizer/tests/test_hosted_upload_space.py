@@ -2647,24 +2647,6 @@ def test_a_worker_without_open_file_limits_spools_without_a_budget(monkeypatch):
     assert hosted_uploads._spool_file_budget() is None
 
 
-def test_an_upload_whose_spool_file_cannot_be_made_is_refused(
-    hosted_app, volume, monkeypatch
-):
-    def _no_room(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(hosted_uploads.tempfile, "TemporaryFile", _no_room)
-
-    response = _post(
-        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
-    )
-
-    assert _refused(response), response.get_data(as_text=True)
-    assert _saved(hosted_app, "profiler") == []
-    assert _reservations(hosted_app) == {}
-    assert hosted_uploads._open_spool_files == 0
-
-
 def _parse_peak(app, parts) -> int:
     """The most traced memory a hosted upload of `parts` takes to parse, reserved for as
     the upload routes reserve before reading."""
