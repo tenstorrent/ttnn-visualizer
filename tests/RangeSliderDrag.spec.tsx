@@ -402,22 +402,26 @@ it('takes the reloaded report’s range after both performance values are cleare
 
     const { reload } = renderRange();
 
-    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText('Performance min value'), { target: { value: '5' } });
+
+    // Perf id 5 belongs to op 14
+    expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
+    expect(await screen.findByText('operation: 14-19')).toBeInTheDocument();
 
     reload('performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
 
-    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    expect(screen.getByText('performance: 5-10')).toBeInTheDocument();
+    expect(screen.getByText('operation: 14-19')).toBeInTheDocument();
 
     // The view report lands with a new range, so Range resets the selection to it
     reload('performanceRange', [2, 8]);
 
     expect(await screen.findByText('performance: 2-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '2');
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    expect(screen.getByText('operation: 14-19')).toBeInTheDocument();
 });
 
 const TRACKS = [
@@ -462,20 +466,26 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
     });
 
-    it('stop a max value typed while the report reloads at the min', async () => {
-        const { reload } = renderRange(route);
+    it.each([
+        ['min', '5-10', '7', '7-10', '0-10'],
+        ['max', '1-5', '3', '1-3', '1-1'],
+    ])(
+        'commit a %s value typed while the report reloads, stopping only at the other handle',
+        async (input, typedRange, typed, committedRange, zeroRange) => {
+            const { reload } = renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} max value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: 1-5`)).toBeInTheDocument();
+            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
-        reload(range);
+            reload(range);
 
-        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '3' } });
-        expect(await screen.findByText(`${track}: 1-3`)).toBeInTheDocument();
+            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+            expect(await screen.findByText(`${track}: ${committedRange}`)).toBeInTheDocument();
 
-        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '0' } });
-        expect(await screen.findByText(`${track}: 1-1`)).toBeInTheDocument();
-    });
+            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '0' } });
+            expect(await screen.findByText(`${track}: ${zeroRange}`)).toBeInTheDocument();
+        },
+    );
 
     it.each([
         ['min', '5-10', '1'],
