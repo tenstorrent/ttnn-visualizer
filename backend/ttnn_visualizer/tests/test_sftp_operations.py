@@ -921,6 +921,62 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         assert terminal.finished_files == 1
         assert terminal.number_of_files == 2
 
+    @pytest.mark.parametrize(
+        "fatal",
+        [
+            AuthenticationException("Permission denied (publickey)"),
+            HostKeyVerificationException("Host key verification failed."),
+            NoValidConnectionsError("SSH connection failed: Connection refused"),
+            SSHException("SSH command failed: Connection reset by peer"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    def test_a_fatal_ssh_error_mid_sync_emits_failed_before_it_propagates(
+        self, app, tmp_path, connection, fatal
+    ):
+        """The overlay must close, and the debounce forget the instance, when the
+        connection dies mid-sync: FINISHED never comes, so only FAILED ends it."""
+        files = [("/remote/reports/a.txt", 10), ("/remote/reports/b.txt", 20)]
+
+        def download_side_effect(_conn, remote_file, _local_file):
+            if remote_file.endswith("b.txt"):
+                raise fatal
+
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=files,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.download_single_file_sftp",
+                side_effect=download_side_effect,
+            ),
+            patch("ttnn_visualizer.sftp_operations.update_last_synced") as last_synced,
+            patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
+        ):
+            # The decorator maps some of these to its own exceptions; any raise will do.
+            with pytest.raises(Exception):
+                sync_files_and_directories(
+                    connection,
+                    "/remote/reports",
+                    tmp_path,
+                    exclude_patterns=[],
+                    sid="tab-1",
+                )
+
+        last_synced.assert_not_called()
+        terminal, sid = emit_status.call_args_list[-1].args
+        assert sid == "tab-1"
+        assert terminal.status == FileStatus.FAILED
+        assert terminal.finished_files == 1
+        assert terminal.number_of_files == 2
+        assert terminal.bytes_transferred == 10
+
     def test_all_files_succeed_stamps_last_synced(self, app, tmp_path, connection):
         files = [("/remote/reports/a.txt", 10)]
 
