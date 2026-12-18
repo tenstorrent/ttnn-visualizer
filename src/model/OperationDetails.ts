@@ -25,7 +25,7 @@ import { calculateCondensed } from '../functions/calculateCondensed';
 import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySize';
 import { TensorDeallocationReport } from './BufferSummary';
 import { BufferFootprint } from './MemoryAllocations';
-import { normaliseDeviceId } from '../functions/collapseCbDeviceRows';
+import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
 import { getBufferFootprint, getL1BufferFootprints } from '../functions/bufferFootprints';

@@ -97,6 +97,8 @@ def _param(params: Dict, key: str) -> float:
 
 
 def _per_bank_bytes(params: Dict, bank_count: int) -> float:
+    # Differs on purpose from Operation details' `getL1BufferFootprints`, which reads
+    # a 0 as no figure to follow the L1 Memory plot; the parity golden pins this rule.
     if "max_size_per_bank" in params:
         return js_number(params["max_size_per_bank"])
     cores = _param(params, "num_cores")

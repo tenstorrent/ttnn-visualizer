@@ -112,6 +112,8 @@ export const getL1BufferFootprints = (
 
         const key = getNodeKey(node.params);
         const evenSplit = getEvenSplit(node.params, l1BankCount);
+        // Differs on purpose from Peak composition's `perBankBytes` (l1PeakDecomposition.ts, agent/l1_peak.py): that
+        // keeps a recorded 0, and its parity golden pins it, while this follows the L1 Memory plot.
         const recorded = getRecordedSize(node.params.max_size_per_bank) ?? survivingSizeByNodeId.get(node.id) ?? null;
         let footprint = recorded !== null ? { ...evenSplit, perCoreSize: recorded } : evenSplit;
 
@@ -120,10 +122,8 @@ export const getL1BufferFootprints = (
                 liveFootprintByKey.set(key, footprint);
             }
         } else if (key !== null) {
-            // A free that records no size takes its allocation's, so the running totals balance.
-            if (recorded === null) {
-                footprint = liveFootprintByKey.get(key) ?? footprint;
-            }
+            // A free takes its allocation's footprint, so the running totals balance.
+            footprint = liveFootprintByKey.get(key) ?? footprint;
             liveFootprintByKey.delete(key);
         }
 
