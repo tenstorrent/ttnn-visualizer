@@ -251,7 +251,7 @@ export function processMemoryAllocations(
         }
 
         if (node.node_type === NodeType.buffer_deallocate) {
-            if (node.params.type === 'L1') {
+            if (node.params.type === StringBufferType.L1) {
                 totalBuffer -= getBufferFootprint(node, bufferFootprintByNodeId).perCoreSize;
             }
         }
