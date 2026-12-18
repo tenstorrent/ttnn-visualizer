@@ -33,6 +33,9 @@ _KEYWORD_SEPARATOR_PATTERN = re.compile(r"([^\s=]+)\s*=?\s*(.*)")
 # An argument containing none of these splits the same way with or without a lexer.
 _QUOTING_CHARACTERS = ('"', "'", "\\")
 
+# What a non-UTF-8 byte decodes to under errors="replace".
+_REPLACEMENT_CHARACTER = "\ufffd"
+
 
 class SshConfigHost(SerializeableModel):
     """One concrete Host alias from an SSH config file.
@@ -82,11 +85,13 @@ def load_ssh_config_hosts(
         return SshConfigHostsResult(configExists=False, hosts=[])
 
     host_by_alias: Dict[str, SshConfigHost] = {}
+    # Per alias, the keywords a stanza set to a value that had to be dropped.
+    dropped: Dict[str, Set[str]] = {}
     # ssh_config(5) resolves a relative Include against the SSH directory of the file
     # the read started from, not against whichever file holds the directive, so the
     # base is fixed once here rather than recomputed per file.
     _parse_ssh_config_file(
-        path, host_by_alias, depth=0, visited=set(), base_dir=path.parent
+        path, host_by_alias, dropped, depth=0, visited=set(), base_dir=path.parent
     )
     return SshConfigHostsResult(configExists=True, hosts=list(host_by_alias.values()))
 
@@ -94,6 +99,7 @@ def load_ssh_config_hosts(
 def _parse_ssh_config_file(
     path: Path,
     host_by_alias: Dict[str, SshConfigHost],
+    dropped: Dict[str, Set[str]],
     depth: int,
     visited: Set[Path],
     base_dir: Path,
@@ -115,8 +121,11 @@ def _parse_ssh_config_file(
 
     visited.add(resolved)
 
+    # OpenSSH reads bytes, so non-UTF-8 bytes, typically in a comment, are valid to it.
+    # Replacing keeps every ASCII keyword intact; a strict decode would 500 the whole
+    # picker over one comment. An alias or value containing one is dropped below.
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -124,13 +133,13 @@ def _parse_ssh_config_file(
         return
 
     current_aliases: List[str] = []
-    current_values: Dict[str, str] = {}
+    current_values: Dict[str, Optional[str]] = {}
     in_match_block = False
 
     def flush_host_block() -> None:
         nonlocal current_aliases, current_values
         if current_aliases:
-            _store_host_block(current_aliases, current_values, host_by_alias)
+            _store_host_block(current_aliases, current_values, host_by_alias, dropped)
         current_aliases = []
         current_values = {}
 
@@ -160,7 +169,7 @@ def _parse_ssh_config_file(
             # this; don't "fix" it toward parity without replacing that test.
             for included in _expand_include_paths(argument, base_dir):
                 _parse_ssh_config_file(
-                    included, host_by_alias, depth + 1, visited, base_dir
+                    included, host_by_alias, dropped, depth + 1, visited, base_dir
                 )
             continue
 
@@ -176,6 +185,7 @@ def _parse_ssh_config_file(
                 alias
                 for alias in _tokenise_host_patterns(argument)
                 if not _is_non_literal_host_pattern(alias)
+                and _REPLACEMENT_CHARACTER not in alias
             ]
             current_values = {}
             continue
@@ -184,19 +194,38 @@ def _parse_ssh_config_file(
             continue
 
         if keyword_lower == "hostname":
-            current_values["hostName"] = _unquote_argument(argument)
+            _set_unless_replaced(current_values, "hostName", argument)
         elif keyword_lower == "user":
-            current_values["user"] = _unquote_argument(argument)
+            _set_unless_replaced(current_values, "user", argument)
         elif keyword_lower == "port":
             current_values["port"] = _unquote_argument(argument)
 
     flush_host_block()
 
 
+def _set_unless_replaced(
+    values: Dict[str, Optional[str]], key: str, argument: str
+) -> None:
+    """Record a value, unless a bad byte was replaced in it.
+
+    The replacement no longer names what ``ssh`` reads, so using it would connect as,
+    or to, something else. The key is recorded as ``None`` rather than left out, so
+    that :func:`_store_host_block` knows ``ssh`` took a value here and does not let a
+    later stanza supply one. The dialog then does not prefill it from the config.
+    """
+    if key in values:
+        # ssh keeps the first value in a stanza, so a later line never replaces it,
+        # whether that first value was usable or dropped.
+        return
+    value = _unquote_argument(argument)
+    values[key] = None if _REPLACEMENT_CHARACTER in value else value
+
+
 def _store_host_block(
     aliases: Iterable[str],
-    values: Dict[str, str],
+    values: Dict[str, Optional[str]],
     host_by_alias: Dict[str, SshConfigHost],
+    dropped: Dict[str, Set[str]],
 ) -> None:
     port: Optional[int] = None
     raw_port = values.get("port")
@@ -210,23 +239,31 @@ def _store_host_block(
 
     for alias in aliases:
         existing = host_by_alias.get(alias)
-        if existing is None:
-            host_by_alias[alias] = SshConfigHost(
-                host=alias,
-                hostName=values.get("hostName"),
-                user=values.get("user"),
-                port=port,
-            )
-            continue
-
+        dropped_keys = dropped.setdefault(alias, set())
         # OpenSSH uses the first value obtained for each parameter, so a repeated alias
-        # only contributes the keywords an earlier stanza left unset.
+        # only contributes the keywords an earlier stanza left unset, and a keyword an
+        # earlier stanza set to a dropped value stays unset.
+        host_name = _merge_text(existing, "hostName", values, dropped_keys)
+        user = _merge_text(existing, "user", values, dropped_keys)
         host_by_alias[alias] = SshConfigHost(
             host=alias,
-            hostName=_first_set(existing.hostName, values.get("hostName")),
-            user=_first_set(existing.user, values.get("user")),
-            port=_first_set(existing.port, port),
+            hostName=host_name,
+            user=user,
+            port=_first_set(existing.port if existing else None, port),
         )
+        dropped_keys.update(key for key, value in values.items() if value is None)
+
+
+def _merge_text(
+    existing: Optional[SshConfigHost],
+    key: str,
+    values: Dict[str, Optional[str]],
+    dropped_keys: Set[str],
+) -> Optional[str]:
+    earlier = getattr(existing, key) if existing else None
+    if earlier is not None or key in dropped_keys:
+        return earlier
+    return values.get(key)
 
 
 def _first_set(existing: Optional[T], candidate: Optional[T]) -> Optional[T]:

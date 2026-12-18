@@ -574,8 +574,15 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     argv.append(target.host)
 
     try:
+        # `ssh -G` echoes config values as raw bytes, so a non-UTF-8 byte in one would
+        # raise UnicodeDecodeError under a strict decode. The keywords read below are
+        # ASCII; only a stray byte inside a value becomes U+FFFD.
         result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=SSH_CONFIG_RESOLVE_TIMEOUT
+            argv,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SSH_CONFIG_RESOLVE_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not resolve SSH config for %s", target.host)

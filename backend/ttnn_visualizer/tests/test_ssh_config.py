@@ -272,6 +272,185 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     assert "Unable to read SSH config" in caplog.text
 
 
+def test_load_ssh_config_hosts_tolerates_non_utf8_bytes(tmp_path: Path):
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"# Caf\xe9 lab, saved as Latin-1\n"
+        b"Host lab\n"
+        b"    HostName lab.example.com\n"
+        b"    User alice\n"
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    assert [(host.host, host.hostName, host.user) for host in result.hosts] == [
+        ("lab", "lab.example.com", "alice")
+    ]
+
+
+def test_load_ssh_config_hosts_tolerates_non_utf8_bytes_in_an_include(tmp_path: Path):
+    included = tmp_path / "extra"
+    included.write_bytes(b"# M\xfcller's box\nHost included-host\n    User carol\n")
+    config = _write_config(
+        tmp_path,
+        f"""
+Include {included}
+
+Host main
+    HostName main.example.com
+""",
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    hosts = {host.host: host for host in result.hosts}
+    assert set(hosts) == {"included-host", "main"}
+    # The lines after the replaced byte are read intact, not just the stanza header.
+    assert hosts["included-host"].user == "carol"
+
+
+@pytest.mark.parametrize(
+    "config_bytes",
+    [
+        b"Host lab # caf\xe9\n    User alice # caf\xe9\n    Port 2222\n",
+        b"# x\xf0\x9f\nHost lab\n    User alice\n",
+        b"Host lab # caf\xe9\r\n    User alice # caf\xe9\r\n    Port 2222\r\n",
+    ],
+    ids=["trailing-comments", "truncated-multibyte-lead", "crlf"],
+)
+def test_load_ssh_config_hosts_reads_lines_with_a_bad_byte_in_a_comment(
+    tmp_path: Path, config_bytes: bytes
+):
+    config = tmp_path / "config"
+    config.write_bytes(config_bytes)
+
+    result = load_ssh_config_hosts(config)
+
+    assert [(host.host, host.user) for host in result.hosts] == [("lab", "alice")]
+
+
+def test_load_ssh_config_hosts_does_not_split_a_comment_on_a_lone_nel_byte(
+    tmp_path: Path,
+):
+    """A Latin-1 decode would turn 0x85 into U+0085, which ``splitlines`` breaks on.
+
+    That would promote the rest of the comment to a ``Host`` line. OpenSSH splits on
+    ``\\n`` only, so ``injected`` is never a host to it.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(b"# see the note below\x85 Host injected\nHost lab\n")
+
+    result = load_ssh_config_hosts(config)
+
+    assert {host.host for host in result.hosts} == {"lab"}
+
+
+def test_load_ssh_config_hosts_drops_tokens_that_a_bad_byte_has_changed(
+    tmp_path: Path,
+):
+    """A replaced byte names something other than what ``ssh`` reads.
+
+    Offering ``b\\ufffdro`` would send an alias no stanza matches, or one a wildcard
+    stanza matches instead, and prefilling ``m\\ufffdller`` would log in as the wrong
+    user. Keeping only what the file says unambiguously is the safe reading.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host b\xfcro other\n"
+        b"    HostName b\xfccher.example.com\n"
+        b"    User m\xfcller\n"
+        b"    Port 2222\n"
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert [
+        (host.host, host.hostName, host.user, host.port) for host in result.hosts
+    ] == [("other", None, None, 2222)]
+    assert "\ufffd" not in result.model_dump_json()
+
+
+def test_load_ssh_config_hosts_does_not_offer_a_replaced_alias_through_a_wildcard(
+    tmp_path: Path,
+):
+    """``b\\ufffdro`` matches ``Host b*``, so offering it would reach the wrong host."""
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host b\xfcro\n"
+        b"    HostName buero.example.com\n"
+        b"\n"
+        b"Host b*\n"
+        b"    HostName bastion.example.com\n"
+    )
+
+    assert load_ssh_config_hosts(config).hosts == []
+
+
+@pytest.mark.parametrize(
+    ("config_bytes", "expected"),
+    [
+        pytest.param(
+            b"Host other\n    User m\xfcller\n\nHost other\n    User fallback\n",
+            ("other", None, None),
+            id="user-in-a-later-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    HostName b\xfccher.example.com\n\n"
+            b"Host other\n    HostName fallback.example.com\n",
+            ("other", None, None),
+            id="hostname-in-a-later-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    User m\xfcller\n    User fallback\n",
+            ("other", None, None),
+            id="user-later-in-the-same-stanza",
+        ),
+        pytest.param(
+            b"Host other\n    User m\xfcller\n\nHost other\n    HostName h.example\n"
+            b"\nHost other\n    User fallback\n",
+            ("other", "h.example", None),
+            id="other-keywords-still-merge",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n\nHost other\n    User m\xfcller\n",
+            ("other", None, "alice"),
+            id="an-earlier-value-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n    User m\xfcller\n",
+            ("other", None, "alice"),
+            id="an-earlier-user-in-the-same-stanza-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    HostName h.example\n    HostName b\xfccher.example.com\n",
+            ("other", "h.example", None),
+            id="an-earlier-hostname-in-the-same-stanza-is-kept",
+        ),
+        pytest.param(
+            b"Host other\n    User alice\n    User bob\n",
+            ("other", None, "alice"),
+            id="the-first-of-two-usable-values-is-kept",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_does_not_fill_a_dropped_value_from_a_later_stanza(
+    tmp_path: Path, config_bytes: bytes, expected
+):
+    """``ssh`` keeps the first value it reads, so a dropped one is still taken.
+
+    ``ssh -G -F`` gives ``user m\\374ller`` for the first case; filling ``fallback``
+    from the later stanza would connect as a user the config never selects for it.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(config_bytes)
+
+    result = load_ssh_config_hosts(config)
+
+    assert [(h.host, h.hostName, h.user) for h in result.hosts] == [expected]
+
+
 def test_load_ssh_config_hosts_ignores_match_blocks(tmp_path: Path):
     config = _write_config(
         tmp_path,
@@ -588,6 +767,24 @@ def test_ssh_config_hosts_endpoint_existing_but_unreadable(
     # An unreadable config still answers 200 rather than erroring; the empty host list
     # is what hides the picker.
     assert response.get_json() == {"configExists": True, "hosts": []}
+
+
+def test_ssh_config_hosts_endpoint_tolerates_non_utf8_bytes(
+    app, client, tmp_path: Path, monkeypatch
+):
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"# Caf\xe9 lab, saved as Latin-1\nHost lab\n    HostName lab.example.com\n"
+    )
+    _serve_config(app, monkeypatch, config)
+
+    response = client.get(SSH_CONFIG_HOSTS_ENDPOINT)
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "configExists": True,
+        "hosts": [{"host": "lab", "hostName": "lab.example.com"}],
+    }
 
 
 def test_ssh_config_hosts_endpoint_missing_config(

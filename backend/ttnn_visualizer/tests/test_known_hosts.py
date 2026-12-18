@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import subprocess
+import sys
 from http import HTTPStatus
 from pathlib import Path
 
@@ -243,6 +244,33 @@ class TestResolvingTheTarget:
 
         assert "-p" not in argv_seen[0]
         assert argv_seen[1][argv_seen[1].index("-p") + 1] == "2222"
+
+    def test_non_utf8_bytes_in_a_resolved_value_do_not_abort_resolution(
+        self, monkeypatch
+    ):
+        """`ssh -G` echoes config values as raw bytes, so a Latin-1 `User` is not UTF-8.
+
+        The real `subprocess.run` does the decoding here; a stub returning `str` would
+        pass whatever the call's `errors` argument is. A strict decode raised
+        `UnicodeDecodeError` out of `resolve_ssh_target`, which both host-key routes
+        call unguarded.
+        """
+        real_run = subprocess.run
+        child = (
+            "import sys; sys.stdout.buffer.write("
+            "b'user m\\xfcller\\nhostname ssh.example.com\\nport 443\\n')"
+        )
+
+        def run_emitting_raw_bytes(argv, *args, **kwargs):
+            assert argv[:2] == ["ssh", "-G"]
+            return real_run([sys.executable, "-c", child], *args, **kwargs)
+
+        _patch_run(monkeypatch, run_emitting_raw_bytes)
+
+        resolved = resolve_ssh_target(_target(port=22))
+
+        assert resolved.scan_host == "ssh.example.com"
+        assert resolved.scan_port == 443
 
     def test_a_failed_resolution_falls_back_to_what_was_typed(self, monkeypatch):
         _patch_run(monkeypatch, lambda *a, **k: _completed(returncode=255))
