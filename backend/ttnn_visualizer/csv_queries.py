@@ -897,11 +897,11 @@ def _perf_report_architecture(architecture: DeviceArchitecture) -> Optional[str]
 
 
 class ReportArchitecture(TypedDict):
-    """A report's `architecture`: tt-perf-report's name for it, and the
-    `_ReportArchitectureSource` value of where it was read."""
+    """A report's `architecture`: tt-perf-report's name for it, and where that was
+    read, which JSON writes as its value."""
 
     name: str
-    source: str
+    source: _ReportArchitectureSource
 
 
 def _report_architecture(
@@ -917,7 +917,7 @@ def _report_architecture(
         source, named = _ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
     return {
         "name": perf_report.ArchitectureSpec.from_name(named).name,
-        "source": source.value,
+        "source": source,
     }
 
 
@@ -938,7 +938,7 @@ class _PerformanceReportOptions:
     device_row_ids: bool
     # The device log's architecture, as `_perf_report_architecture` names it, for a CSV
     # naming none: an option, so the cache key names it. #2528
-    log_architecture: Optional[str] = None
+    log_architecture: Optional[str]
 
 
 @dataclass
@@ -1604,22 +1604,35 @@ class DeviceLogProfilerQueries:
 
     @classmethod
     def device_log_path(cls, instance: Instance) -> Optional[Path]:
-        """The report's device log, or None where it has none: a directory is none."""
-        if not instance.performance_path:
+        """`device_log_in` the report's folder."""
+        return cls.device_log_in(instance.performance_path)
+
+    @classmethod
+    def device_log_in(cls, performance_path: Optional[str]) -> Optional[Path]:
+        """The device log in the report folder `performance_path`, or None where it has
+        none: a directory is none."""
+        if not performance_path:
             return None
-        path = Path(instance.performance_path, cls.DEVICE_LOG_FILE)
+        path = Path(performance_path, cls.DEVICE_LOG_FILE)
         return path if path.is_file() else None
 
     @classmethod
     def read_device_meta(cls, instance: Instance) -> Optional[DeviceLogMeta]:
+        """`read_device_meta_in` the report's folder."""
+        return cls.read_device_meta_in(instance.performance_path)
+
+    @classmethod
+    def read_device_meta_in(
+        cls, performance_path: Optional[str]
+    ) -> Optional[DeviceLogMeta]:
         """The device log's first line as `/api/performance/device-log/meta` reads it,
-        or None where the report has no device log.
+        or None where the report folder `performance_path` has no device log.
 
         The route and the agent's flags read the device's core count through this one
         reader, so they cannot disagree about a device. Decoded leniently: a stray byte
         anywhere in the first block of the file must not cost the line.
         """
-        path = cls.device_log_path(instance)
+        path = cls.device_log_in(performance_path)
         if path is None:
             return None
         with (
@@ -1630,33 +1643,58 @@ class DeviceLogProfilerQueries:
 
     @classmethod
     def architecture(cls, instance: Instance) -> DeviceArchitecture:
-        """The architecture the device log names, unknown where it names none or cannot
-        be read; the counters route and the agent name fill hints for it alike."""
+        """`architecture_in` the report's folder."""
+        return cls.architecture_in(instance.performance_path)
+
+    @classmethod
+    def architecture_in(cls, performance_path: Optional[str]) -> DeviceArchitecture:
+        """The architecture the device log in the report folder `performance_path`
+        names, unknown where it names none or cannot be read; the counters route and
+        the agent name fill hints for it alike."""
         try:
-            meta = cls.read_device_meta(instance)
+            meta = cls.read_device_meta_in(performance_path)
         except OSError:
             return DeviceArchitecture.UNKNOWN
         return architecture_of(meta.architecture if meta is not None else None)
 
     @classmethod
     def perf_report_architecture(cls, instance: Instance) -> Optional[str]:
-        """tt-perf-report's name for the architecture the device log names, which a CSV
-        naming none is worked out for, or None.
+        """`perf_report_architecture_in` the report's folder."""
+        return cls.perf_report_architecture_in(instance.performance_path)
+
+    @classmethod
+    def perf_report_architecture_in(
+        cls, performance_path: Optional[str]
+    ) -> Optional[str]:
+        """tt-perf-report's name for the architecture the device log in the report
+        folder `performance_path` names, which a CSV naming none is worked out for, or
+        None.
 
         The one reader of it every key of the report is built from: the route's, the
         prebuild's and the agent's. #2528
         """
-        return _perf_report_architecture(cls.architecture(instance))
+        return _perf_report_architecture(cls.architecture_in(performance_path))
+
+    @staticmethod
+    def perf_report_architecture_of(meta: Optional[DeviceLogMeta]) -> Optional[str]:
+        """`perf_report_architecture` of a first line the caller has read already."""
+        return _perf_report_architecture(
+            architecture_of(meta.architecture if meta is not None else None)
+        )
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
-        """The device clock the log's first line names, or None where it names none.
+        """`clock_of` the device log's first line."""
+        return cls.clock_of(cls.read_device_meta(instance))
+
+    @staticmethod
+    def clock_of(meta: Optional[DeviceLogMeta]) -> Optional[int]:
+        """The device clock a device log's first line names, or None where it names none.
 
         A zero clock is none: no cycle count can be read as time against it. The
         agent's inventory, `core_spread` and `zone_intervals` all ask this, so each
         tool is listed exactly when it can read cycles as time.
         """
-        meta = cls.read_device_meta(instance)
         return meta.frequency if meta is not None and meta.frequency else None
 
     def query_zone_summary(self) -> ZoneSummary:
@@ -2514,6 +2552,10 @@ class OpsPerformanceReportQueries:
         beyond one request can keep a partial one apart from a healthy one. A caller
         that has pinned the CSV passes it as `source`, which the build refuses if it
         has been rewritten since.
+
+        A CSV naming no architecture is built for `log_architecture` if that key is
+        passed, even as None (tt-perf-report's default), and for the device log's if
+        it is left out.
         """
         return _generate_performance_report(
             *cls._source_and_options(instance, kwargs, source=source)
@@ -2571,8 +2613,9 @@ class OpsPerformanceReportQueries:
     ) -> str:
         """The key a healthy report of `instance` built with `kwargs`, from `source` if
         the caller pinned one, is stored under, without building it: what a client's
-        cached copy is validated by. Raises as `generate_report_frame` would for a range
-        the report can't honour."""
+        cached copy is validated by. `kwargs` are read as `generate_report_strict` reads
+        them. Raises as `generate_report_frame` would for a range the report can't
+        honour."""
         return entry_key(
             *cls._source_and_options(
                 instance, kwargs, range_checked=True, source=source
@@ -2608,7 +2651,7 @@ class OpsPerformanceReportQueries:
     ) -> Tuple[FileSource, _PerformanceReportOptions]:
         """The CSV a report of `instance` is built from, `source` if the caller pinned
         one, and the options it is built and keyed with: `kwargs`, with the device
-        log's architecture unless they name one.
+        log's architecture unless they name one, even None.
         """
         if source is None:
             source = cls.report_source(instance)
@@ -3157,9 +3200,10 @@ def resolve_signposts(
                 rows[column] = as_text[column]
     csv_file.seek(0)
 
-    # Before the sort: tt-perf-report takes the first in file order.
-    architecture = _first_architecture(rows)
-    rows = rows.drop(columns=[_DEVICE_ARCH_COLUMN], errors="ignore")
+    architecture = None
+    if _DEVICE_ARCH_COLUMN in rows.columns:
+        # Before the sort: tt-perf-report takes the first in file order.
+        architecture = _first_architecture(rows.pop(_DEVICE_ARCH_COLUMN))
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
     if sorted_by_host_time:
         rows = rows.sort_values(by=_HOST_START_COLUMN)
@@ -3185,12 +3229,10 @@ def resolve_signposts(
     )
 
 
-def _first_architecture(rows: pd.DataFrame) -> Optional[str]:
-    """`ArchitectureSpec._get_arch_name_from_df`'s pick, before it falls back to
-    Wormhole: the first `DEVICE ARCH` neither missing nor empty. #2528"""
-    if _DEVICE_ARCH_COLUMN not in rows.columns:
-        return None
-    named = rows[_DEVICE_ARCH_COLUMN].dropna()
+def _first_architecture(column: pd.Series) -> Optional[str]:
+    """`ArchitectureSpec._get_arch_name_from_df`'s pick from `DEVICE ARCH`, before it
+    falls back to Wormhole: the first neither missing nor empty. #2528"""
+    named = column.dropna()
     named = named[named != ""]
     return None if named.empty else str(named.iloc[0])
 
@@ -3395,11 +3437,11 @@ LINKED_VIEW_OPTIONS = OpsPerformanceReportQueries._report_options(
 def linked_view_options(performance_path: str) -> _PerformanceReportOptions:
     """`LINKED_VIEW_OPTIONS` for the report folder `performance_path`, with the
     architecture its device log names: the options its prebuild is keyed by."""
-    # The log is found through an Instance; the prebuild has only the folder.
-    instance = Instance(instance_id="", performance_path=performance_path)
     return replace(
         LINKED_VIEW_OPTIONS,
-        log_architecture=DeviceLogProfilerQueries.perf_report_architecture(instance),
+        log_architecture=DeviceLogProfilerQueries.perf_report_architecture_in(
+            performance_path
+        ),
     )
 
 

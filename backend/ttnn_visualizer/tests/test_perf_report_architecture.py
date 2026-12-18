@@ -30,7 +30,7 @@ from unittest import mock
 
 import pytest
 from tt_perf_report import perf_report
-from ttnn_visualizer import csv_queries
+from ttnn_visualizer import csv_queries, perf_report_builder, perf_report_cache
 from ttnn_visualizer.agent import tools
 from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
@@ -165,6 +165,10 @@ def _figures(report: Dict) -> List[Dict[str, object]]:
     return [{field: row.get(field) for field in FIGURES} for row in report["report"]]
 
 
+def _never_in_the_worker(*args, **kwargs):
+    raise AssertionError("the worker built a report that builds in a child")
+
+
 class TestReport:
     @pytest.mark.parametrize("architecture", ARCHITECTURES)
     @pytest.mark.parametrize("shape", SHAPES)
@@ -238,6 +242,25 @@ class TestReport:
         }
         assert report["report"] == alone["report"]
 
+    def test_a_csv_naming_its_cores_but_no_architecture_is_worked_out_for_the_logs(
+        self, tmp_path
+    ):
+        """tt-perf-report reads the CSV's own core counts for the architecture it is
+        given, as it does for one the CSV names."""
+        rows = [{**row, ARCH_COLUMN: ""} for row in _matmul_rows()]
+
+        report = OpsPerformanceReportQueries.generate_report(
+            _capture(tmp_path / "unnamed", rows, BLACKHOLE_PREAMBLE)
+        )
+        named = OpsPerformanceReportQueries.generate_report(
+            _capture(tmp_path / "named", _named(rows, "blackhole"))
+        )
+
+        assert {row[CORE_BUDGET_COLUMN] for row in rows} == {"110"}
+        assert report["architecture"] == {"name": "blackhole", "source": "device_log"}
+        assert report["report"] == named["report"]
+        assert report["stacked_report"] == named["stacked_report"]
+
     def test_the_csvs_first_architecture_in_file_order_is_the_one_it_names(
         self, tmp_path
     ):
@@ -269,10 +292,12 @@ class TestReport:
             tmp_path / "capture", _left_empty(_matmul_rows()), BLACKHOLE_PREAMBLE
         )
 
-        def _unreadable(instance):
+        def _unreadable(performance_path):
             raise PermissionError(13, "Permission denied")
 
-        monkeypatch.setattr(DeviceLogProfilerQueries, "read_device_meta", _unreadable)
+        monkeypatch.setattr(
+            DeviceLogProfilerQueries, "read_device_meta_in", _unreadable
+        )
         report = OpsPerformanceReportQueries.generate_report(instance)
 
         assert report["architecture"] == {
@@ -299,6 +324,29 @@ class TestReport:
             "name": "blackhole",
             "source": "device_log",
         }
+
+    def test_a_report_built_in_a_child_is_worked_out_for_the_device_logs(
+        self, tmp_path, monkeypatch
+    ):
+        """The child is handed the device log's architecture in its options."""
+        monkeypatch.setattr(perf_report_builder, "MAX_INLINE_REPORT_CSV_BYTES", 0)
+        monkeypatch.setattr(csv_queries, "build_report_json", _never_in_the_worker)
+        instance = _capture(
+            tmp_path / "capture", _left_empty(_matmul_rows()), BLACKHOLE_PREAMBLE
+        )
+        cache_directory = tmp_path / "cache"
+
+        def _frame():
+            return OpsPerformanceReportQueries.generate_report_frame(
+                instance, cache_directory
+            )
+
+        report = json.loads(
+            perf_report_cache.decoded_report(_frame(), cache_directory, _frame)[1]
+        )
+
+        assert report["architecture"] == {"name": "blackhole", "source": "device_log"}
+        assert {row["available_cores"] for row in report["report"]} == {"110"}
 
     @pytest.mark.parametrize(
         "preamble",
@@ -374,8 +422,8 @@ class TestRoute:
             ) as helper,
             mock.patch.object(
                 DeviceLogProfilerQueries,
-                "read_device_meta",
-                wraps=DeviceLogProfilerQueries.read_device_meta,
+                "read_device_meta_in",
+                wraps=DeviceLogProfilerQueries.read_device_meta_in,
             ) as reader,
         ):
             built = _route_report(client, instance_id)
@@ -607,6 +655,50 @@ class TestAgentTools:
         assert logged["tt_perf_report_architecture"] == {
             "name": "blackhole",
             "source": "device_log",
+        }
+        assert refused["isError"] is True
+        assert "load_report again" in refused["content"][0]["text"]
+
+    def test_core_spread_reads_the_device_logs_first_line_once(self, tmp_path):
+        """For its clock, its capture check and its index's architecture alike: on a
+        network-mounted folder each read is a round trip. A first call also reads it
+        to pin the capture and in the report build's own check."""
+        _, performance = _linked_capture(tmp_path)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(performance))["handle"]
+        arguments = {"handle": handle, "limit": 5}
+
+        reads = []
+        for _ in range(2):
+            with mock.patch.object(
+                DeviceLogProfilerQueries,
+                "read_device_meta_in",
+                wraps=DeviceLogProfilerQueries.read_device_meta_in,
+            ) as reader:
+                answer = _answer(tool_call(registry, "core_spread", arguments)[0])
+            assert answer["arch"] == "blackhole"
+            reads.append(reader.call_count)
+
+        assert reads == [3, 1]
+
+    def test_a_csv_naming_its_architecture_is_refused_on_a_log_naming_another(
+        self, tmp_path
+    ):
+        """As `_require_same_source` says, though its figures would not change: the pin
+        never reads the CSV."""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _matmul_rows())
+        write_device_log(directory, WORMHOLE_PREAMBLE)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        read = _answer(tool_call(registry, "top_ops", {"handle": handle})[0])
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+
+        refused, _ = tool_call(registry, "core_spread", {"handle": handle})
+
+        assert read["tt_perf_report_architecture"] == {
+            "name": "blackhole",
+            "source": "performance_csv",
         }
         assert refused["isError"] is True
         assert "load_report again" in refused["content"][0]["text"]

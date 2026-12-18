@@ -1274,16 +1274,16 @@ def test_a_device_log_swept_before_a_pass_over_its_zones_is_not_found(
 def test_a_device_log_swept_before_its_first_line_is_read_is_not_found(
     hosted_app, performance_report, monkeypatch
 ):
-    found = csv_queries.DeviceLogProfilerQueries.device_log_path
+    found = csv_queries.DeviceLogProfilerQueries.device_log_in
 
-    def then_delete(instance):
-        path = found(instance)
+    def then_delete(performance_path):
+        path = found(performance_path)
         shutil.rmtree(performance_report)
         return path
 
     monkeypatch.setattr(
         csv_queries.DeviceLogProfilerQueries,
-        "device_log_path",
+        "device_log_in",
         staticmethod(then_delete),
     )
 
