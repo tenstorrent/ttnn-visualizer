@@ -123,6 +123,10 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
 _READ_ONLY_REFUSAL = "attempt to write a readonly database"
 
 
+# How many rows of a few numbers each a streamed read fetches at once.
+_SMALL_ROW_BATCH = 1000
+
+
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
         # Only a database this runner opened itself is known to be a report opened
@@ -140,9 +144,19 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = read_only_connection(
-                Path(db_path), isolation_level=None, timeout=30
-            )
+            try:
+                self.connection = read_only_connection(
+                    Path(db_path), isolation_level=None, timeout=30
+                )
+            except sqlite3.OperationalError:
+                if Path(db_path).exists():
+                    raise
+                # Removed since the check above: a hosted upload's retention can end
+                # between the two. The same 404 as one that was never there.
+                logger.warning("Memory report database not found: %s", db_path)
+                raise DatabaseFileNotFoundException(
+                    "Memory report database not found."
+                ) from None
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """
@@ -156,17 +170,26 @@ class LocalQueryRunner:
             cursor.close()
 
     def iter_query(
-        self, query: str, params: Optional[List] = None
+        self, query: str, params: Optional[List] = None, *, batch_rows: int = 1
     ) -> Iterator[Tuple[Any, ...]]:
         """
         Executes a query locally, yielding rows one at a time rather than
         holding the whole result. The cursor closes once the rows run out or
         the caller stops reading.
+
+        ``batch_rows`` is how many rows are fetched, and so held, at once. A report's
+        cursor times each call into SQLite, which nearly doubles the cost of stepping
+        row by row; a batch is one call. Only for rows known to be small: a captured
+        graph is one row.
         """
         cursor = self.connection.cursor()
         try:
             self._execute(cursor, query, params)
-            yield from cursor
+            if batch_rows == 1:
+                yield from cursor
+                return
+            while rows := cursor.fetchmany(batch_rows):
+                yield from rows
         finally:
             cursor.close()
 
@@ -433,7 +456,9 @@ class DatabaseQueries:
             query += " AND rank = ?"
             params.append(filters["rank"])
         query += " GROUP BY operation_id, device_id, address ORDER BY operation_id"
-        yield from self.query_runner.iter_query(query, params)
+        yield from self.query_runner.iter_query(
+            query, params, batch_rows=_SMALL_ROW_BATCH
+        )
 
     def iter_buffer_sizes(
         self, buffer_type: int, rank: Optional[int] = None
@@ -455,7 +480,9 @@ class DatabaseQueries:
             query += " AND rank = ?"
             params.append(filters["rank"])
         query += " ORDER BY operation_id"
-        yield from self.query_runner.iter_query(query, params)
+        yield from self.query_runner.iter_query(
+            query, params, batch_rows=_SMALL_ROW_BATCH
+        )
 
     def has_table(self, table_name: str) -> bool:
         """True if the report holds ``table_name``, which older captures may not."""

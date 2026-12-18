@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Optional
 
 from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
-from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
+from ttnn_visualizer.exceptions import (
+    InstanceUpdateFailed,
+    InvalidProfilerPath,
+    InvalidReportPath,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import (
     InstanceTable,
@@ -29,7 +33,8 @@ from ttnn_visualizer.utils import (
 
 logger = getLogger(__name__)
 
-from flask import current_app, jsonify
+from flask import current_app
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 # Active report dictionary keys
@@ -394,7 +399,12 @@ def update_instance(
     performance_path=_sentinel,
     npe_path=_sentinel,
     mlir_path=_sentinel,
-):
+) -> None:
+    """Store a new report selection for *instance_id*, creating the instance if new.
+
+    Raises `InstanceUpdateFailed` when the database refuses the change, after rolling
+    the session back, so a caller can't answer as if the report were attached.
+    """
     try:
         instance_data = get_or_create_instance(instance_id)
         previous_performance_path = (
@@ -448,11 +458,10 @@ def update_instance(
             and instance_data.performance_path != previous_performance_path
         ):
             _prebuild_performance_report(instance_data.performance_path)
-        return jsonify({"message": "Tab instance updated successfully"}), 200
 
     except SQLAlchemyError as e:
         handle_sqlalchemy_error(e)
-        return jsonify({"error": "Failed to update tab instance"}), 500
+        raise InstanceUpdateFailed() from e
 
 
 def _prebuild_performance_report(performance_path: str) -> None:
@@ -566,6 +575,35 @@ def get_instances(instance_ids):
             instances.append(instance)
 
     return instances
+
+
+def any_instance_reads(path_column: str, upload: Path) -> bool:
+    """Whether any instance's `path_column` names `upload` or a path inside it.
+
+    For deciding that nothing reads an upload any more, so it errs towards True: also
+    the answer when the instances can't be read.
+    """
+    column = getattr(InstanceTable, path_column)
+    try:
+        stored_as = {str(upload), str(upload.resolve())}
+        reads = [
+            condition
+            for path in stored_as
+            for condition in (
+                column == path,
+                column.startswith(f"{path}{os.sep}", autoescape=True),
+            )
+        ]
+        return (
+            db.session.query(InstanceTable.id).filter(or_(*reads)).first() is not None
+        )
+    except (SQLAlchemyError, OSError, ValueError):
+        # ValueError: a path no filesystem could hold, such as one with a NUL in it.
+        logger.warning(
+            "Could not tell whether an instance reads an upload", exc_info=True
+        )
+        db.session.rollback()
+        return True
 
 
 def create_random_instance_id():

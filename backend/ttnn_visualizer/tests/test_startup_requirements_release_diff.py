@@ -6,9 +6,9 @@
 
 ``scripts/startup_requirements_diff.py`` is the only thing that tells the person
 publishing a release that it demands configuration the previous one did not (#2004).
-It runs once per release, in CI, where nobody is watching it — so the failure mode
-worth guarding is silence: a real change that renders as an empty section and is
-appended to a PR body unnoticed.
+It runs once per release, when the release PR is opened, and its output is pasted
+into the PR body unread — so the failure mode worth guarding is silence: a real change
+that renders as an empty section and goes unnoticed.
 """
 
 import importlib.util
