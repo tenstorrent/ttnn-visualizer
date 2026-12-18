@@ -5,8 +5,9 @@
 /**
  * The footer sliders commit each drag step inside a transition, so the handle can move before the
  * views it filters have re-rendered. Views must still follow the drag rather than wait for the
- * release: these cases drive a handle with arrow keys, which fire `onChange` on keydown and
- * `onRelease` only on keyup, and read the committed range from a probe outside the slider.
+ * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
+ * `onRelease` only on keyup. Other cases type into the min and max inputs, including while a
+ * track's report reloads. All read the committed range from a probe outside the slider.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -79,30 +80,29 @@ function RangeWriter() {
     );
 }
 
-const rangeTree = (route: string = ROUTES.PERFORMANCE) => (
-    <TestProviders initialEntries={[route]}>
-        <Range />
-        <RangeProbe />
-        <RangeWriter />
-    </TestProviders>
-);
+const renderRange = (route: string = ROUTES.PERFORMANCE) => {
+    const tree = () => (
+        <TestProviders initialEntries={[route]}>
+            <Range />
+            <RangeProbe />
+            <RangeWriter />
+        </TestProviders>
+    );
+    const view = render(tree());
 
-const renderRange = (route?: string) => render(rangeTree(route));
+    // Sets a track's range, null while its report reloads, and renders the footer again
+    const reload = (range: 'performanceRange' | 'operationRange', value: [number, number] | null = null) => {
+        mocks[range] = value;
+        view.rerender(tree());
+    };
+
+    return { ...view, reload };
+};
 
 const mockLinkedReports = (mapping: typeof mocks.opToPerfIds = mocks.linkedOpToPerfIds) => {
     mocks.operationRange = [10, 19];
     mocks.deviceOperations = mapping;
     mocks.opToPerfIds = mapping;
-};
-
-const reload = (
-    rerender: ReturnType<typeof render>['rerender'],
-    range: 'performanceRange' | 'operationRange',
-    value: [number, number] | null = null,
-    route?: string,
-) => {
-    mocks[range] = value;
-    rerender(rangeTree(route));
 };
 
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
@@ -156,7 +156,7 @@ it('keeps the handle where it was released', async () => {
 });
 
 it('shows the new track’s selection, not the stale drag copy, when the track changes', async () => {
-    const { rerender } = renderRange();
+    const { reload } = renderRange();
 
     const handle = await screen.findByRole('slider', { name: 'Performance min range handle' });
 
@@ -164,7 +164,7 @@ it('shows the new track’s selection, not the stale drag copy, when the track c
     expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
 
     // A new report narrows the track mid-drag; Range resets the selection to it
-    reload(rerender, 'performanceRange', [5, 8]);
+    reload('performanceRange', [5, 8]);
 
     expect(await screen.findByText('performance: 5-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '5');
@@ -356,17 +356,17 @@ it('keeps the linked range object when a drag step maps to the same linked value
 it('leaves the operation range alone for a performance value typed while the view report reloads', async () => {
     mockLinkedReports();
 
-    const { rerender } = renderRange();
+    const { reload } = renderRange();
 
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
     // A view filter change refetches the view report, which has no range until it lands
-    reload(rerender, 'performanceRange');
+    reload('performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
 
-    reload(rerender, 'performanceRange', [1, 10]);
+    reload('performanceRange', [1, 10]);
 
     expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
@@ -380,11 +380,11 @@ it.each([
 ])(
     'keeps the performance %s value when it is %s while the view report reloads',
     async (input, _change, typed, kept) => {
-        const { rerender } = renderRange();
+        const { reload } = renderRange();
 
         expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
 
-        reload(rerender, 'performanceRange');
+        reload('performanceRange');
 
         fireEvent.change(screen.getByLabelText(`Performance ${input} value`), { target: { value: typed } });
 
@@ -396,11 +396,11 @@ it.each([
 it('takes the reloaded report’s range after both performance values are cleared mid-reload', async () => {
     mockLinkedReports();
 
-    const { rerender } = renderRange();
+    const { reload } = renderRange();
 
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    reload(rerender, 'performanceRange');
+    reload('performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
@@ -409,7 +409,7 @@ it('takes the reloaded report’s range after both performance values are cleare
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
 
     // The view report lands with a new range, so Range resets the selection to it
-    reload(rerender, 'performanceRange', [2, 8]);
+    reload('performanceRange', [2, 8]);
 
     expect(await screen.findByText('performance: 2-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '2');
@@ -426,11 +426,11 @@ it.each([
     async (input, _change, typed, kept) => {
         mocks.operationRange = [10, 19];
 
-        const { rerender } = renderRange(ROUTES.OPERATIONS);
+        const { reload } = renderRange(ROUTES.OPERATIONS);
 
         expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-        reload(rerender, 'operationRange', null, ROUTES.OPERATIONS);
+        reload('operationRange');
 
         fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: typed } });
 
