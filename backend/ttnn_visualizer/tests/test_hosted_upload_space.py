@@ -2860,7 +2860,7 @@ def _parts_that_cannot_spool(app, volume, monkeypatch):
 
 def _parts_that_cannot_be_read_back(app, volume, monkeypatch):
     _spool_files_on(monkeypatch, _FailingDisk)
-    return "a part can't be spooled", _refused
+    return "a part can't be read back", _refused
 
 
 def _no_room(app, volume, monkeypatch):
@@ -2910,10 +2910,8 @@ _LOGGED_KINDS = {
     hosted_uploads._RefusalKind.UNMEASURABLE: [_unmeasurable_volume],
     hosted_uploads._RefusalKind.UNREADABLE: [_damaged_reservations],
     hosted_uploads._RefusalKind.SPOOL_UNMADE: [_spool_in_the_way],
-    hosted_uploads._RefusalKind.UNSPOOLED: [
-        _parts_that_cannot_spool,
-        _parts_that_cannot_be_read_back,
-    ],
+    hosted_uploads._RefusalKind.UNSPOOLED: [_parts_that_cannot_spool],
+    hosted_uploads._RefusalKind.NOT_READ_BACK: [_parts_that_cannot_be_read_back],
     hosted_uploads._RefusalKind.AT_SPOOL_BUDGET: [_no_spool_budget],
     hosted_uploads._RefusalKind.UNRELEASED: [_releases_that_fail],
     hosted_uploads._RefusalKind.UNCLOSED: [_spool_files_that_fail_to_close],
@@ -2962,6 +2960,23 @@ def test_a_spool_that_cannot_be_made_does_not_silence_a_part_that_cannot_spool(
         assert _refused(_post(client, "profiler", body))
 
     for message in ("its spool can't be created", "a part can't be spooled"):
+        logged = [r for r in caplog.records if message in r.getMessage()]
+        assert len(logged) == 1, (message, caplog.text)
+
+
+def test_a_part_that_cannot_be_written_does_not_silence_one_that_cannot_be_read_back(
+    hosted_app, volume, monkeypatch, caplog
+):
+    client = hosted_app.test_client()
+    body = _multipart(_UPLOADS["profiler"])
+
+    with caplog.at_level("WARNING", logger=hosted_uploads.__name__):
+        _parts_that_cannot_spool(hosted_app, volume, monkeypatch)
+        assert _refused(_post(client, "profiler", body))
+        _parts_that_cannot_be_read_back(hosted_app, volume, monkeypatch)
+        assert _refused(_post(client, "profiler", body))
+
+    for message in ("a part can't be spooled", "a part can't be read back"):
         logged = [r for r in caplog.records if message in r.getMessage()]
         assert len(logged) == 1, (message, caplog.text)
 

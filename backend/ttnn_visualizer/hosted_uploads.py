@@ -177,6 +177,7 @@ class _RefusalKind(enum.Enum):
     UNREADABLE = enum.auto()
     SPOOL_UNMADE = enum.auto()
     UNSPOOLED = enum.auto()
+    NOT_READ_BACK = enum.auto()
     AT_SPOOL_BUDGET = enum.auto()
     UNRELEASED = enum.auto()
     UNCLOSED = enum.auto()
@@ -772,8 +773,8 @@ class _UploadSpool:
             return self._file.read(size)
         except OSError as error:
             raise _spool_refusal(
-                _RefusalKind.UNSPOOLED,
-                "Refusing a hosted upload: a part can't be spooled",
+                _RefusalKind.NOT_READ_BACK,
+                "Refusing a hosted upload: a part can't be read back from its spool",
             ) from error
 
     def close(self) -> None:
