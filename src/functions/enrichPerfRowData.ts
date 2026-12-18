@@ -18,23 +18,19 @@ interface RowAttributes {
     layout: DeviceOperationLayoutTypes | null;
 }
 
-const parseNullableInteger = (value: string | null | undefined): number | null => {
-    if (value == null || value === '') {
-        return null;
-    }
+const parseNullable =
+    (parse: (value: string) => number) =>
+    (value: string | null | undefined): number | null => {
+        if (value == null || value === '') {
+            return null;
+        }
 
-    const parsed = parseInt(value, 10);
-    return Number.isNaN(parsed) ? null : parsed;
-};
+        const parsed = parse(value);
+        return Number.isNaN(parsed) ? null : parsed;
+    };
 
-const parseNullableFloat = (value: string | null | undefined): number | null => {
-    if (value == null || value === '') {
-        return null;
-    }
-
-    const parsed = parseFloat(value);
-    return Number.isNaN(parsed) ? null : parsed;
-};
+const parseNullableInteger = parseNullable((value) => parseInt(value, 10));
+const parseNullableFloat = parseNullable(parseFloat);
 
 // Narrows a CSV string to a member of a string enum, so an unrecognised value from a newer
 // tt-perf-report reads as unknown rather than being trusted as a known member.
