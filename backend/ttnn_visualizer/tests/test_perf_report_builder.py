@@ -1396,14 +1396,13 @@ class TestPrebuild:
         write_ops_perf(tmp_path / "smoke", smoke_rows())
 
         with app.test_request_context():
-            _, status = update_instance(
+            update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path / "smoke")
             )
             update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path / "smoke")
             )
 
-        assert status == 200
         assert len(started) == 1
         source, options, directory = started[0]
         assert source.path.endswith("ops_perf_results.csv")
@@ -1419,11 +1418,10 @@ class TestPrebuild:
         monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _fail)
 
         with app.test_request_context():
-            _, status = update_instance(
+            update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path)
             )
 
-        assert status == 200
         assert "Could not start prebuilding" in caplog.text
 
     def test_a_small_csv_is_not_prebuilt(self, tmp_path):

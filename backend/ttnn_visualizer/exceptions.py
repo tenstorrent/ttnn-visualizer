@@ -454,6 +454,20 @@ class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
 
 
+class InstanceUpdateFailed(Exception):
+    """An instance's report selection could not be stored.
+
+    Raised rather than returned so a route can't carry on and answer as if the
+    report were attached: the session has already been rolled back. Carries no
+    database detail, since hosted error bodies reach untrusted callers. #2746
+    """
+
+    DEFAULT_MESSAGE = "Failed to update tab instance"
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
 class InvalidReportPath(Exception):
     pass
 
