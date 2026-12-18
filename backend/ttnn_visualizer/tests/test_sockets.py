@@ -12,7 +12,9 @@ own post-request reset (otherwise a 500ms-delayed FINISHED can land after
 the overlay has been reset and briefly reopen it).
 """
 
-from datetime import datetime
+import threading
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,21 +27,36 @@ from ttnn_visualizer.sockets import (
 )
 
 
+class _FakeTimer:
+    """A `threading.Timer` that never starts a thread: tests fire it by hand.
+
+    No thread means nothing can fire before a test does, and nothing a change
+    forgets to cancel can hold up the interpreter's exit.
+    """
+
+    def __init__(self, interval, function):
+        self.interval = interval
+        self.function = function
+        self.cancelled = False
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+
 @pytest.fixture
 def fake_socketio(monkeypatch):
     """Replace module-level `socketio` with a mock and reset debounce state."""
     fake = MagicMock()
     monkeypatch.setattr(sockets, "socketio", fake)
-    states: dict[str | None, sockets._DebounceState] = {}
-    monkeypatch.setattr(sockets, "_debounce_states", states)
-    # Tests fire queued timers by hand; a delay no CI pause reaches keeps the
-    # real `threading.Timer` from firing first. Still debounces: "within the
-    # delay" now means any time during the test.
+    monkeypatch.setattr(sockets, "_debounce_states", {})
+    monkeypatch.setattr(sockets, "threading", SimpleNamespace(Timer=_FakeTimer))
+    # Long enough that every update in a test falls within the window unless the
+    # test moves an emit time out of it.
     monkeypatch.setattr(sockets, "debounce_delay", 3600)
-    yield fake
-    # Stop any timer the test may have spawned so it doesn't fire post-teardown.
-    for state in states.values():
-        sockets._cancel_timer_locked(state)
+    return fake
 
 
 def _pending_timer(instance_id: str | None):
@@ -52,12 +69,7 @@ def _emitted_to(fake_socketio) -> list:
 
 
 def _fire_by_hand(timer) -> None:
-    """Run a queued timer's callback now, as `Timer.run()` would, without sleeping.
-
-    Cancelling first stops the real timer thread, which would otherwise wait
-    out the fixture's long delay and hold up the interpreter's exit.
-    """
-    timer.cancel()
+    """Run a queued timer's callback now, as `Timer.run()` would, without sleeping."""
     timer.function()
 
 
@@ -253,6 +265,9 @@ def test_progress_with_no_instance_is_debounced_apart_from_named_instances(
 def test_an_update_soon_after_a_deferred_flush_is_queued_again(fake_socketio):
     emit_file_status(_progress(FileStatus.DOWNLOADING), instance_id="abc")
     emit_file_status(_progress(FileStatus.DOWNLOADING), instance_id="abc")
+    # Move the first emit out of the window, so only the deferred flush's own
+    # emit time can hold back the next update.
+    sockets._debounce_states["abc"].last_emit_time -= 2 * sockets.debounce_delay
     _fire_by_hand(_pending_timer("abc"))
     assert fake_socketio.emit.call_count == 2
 
@@ -262,14 +277,51 @@ def test_an_update_soon_after_a_deferred_flush_is_queued_again(fake_socketio):
     assert _pending_timer("abc") is not None
 
 
+def test_a_queued_emit_waits_for_the_lock(fake_socketio):
+    """The timer's callback must take `_emit_lock`, or it could emit a stale
+    DOWNLOADING while a terminal status is mid-flush."""
+    emit_file_status(_progress(FileStatus.DOWNLOADING), instance_id="abc")
+    emit_file_status(_progress(FileStatus.DOWNLOADING), instance_id="abc")
+    queued = _pending_timer("abc")
+
+    with sockets._emit_lock:
+        firing = threading.Thread(target=queued.function)
+        firing.start()
+        firing.join(timeout=0.2)
+        assert firing.is_alive()
+        assert fake_socketio.emit.call_count == 1
+
+    firing.join(timeout=5)
+    assert not firing.is_alive()
+    assert fake_socketio.emit.call_count == 2
+
+
+def test_emits_are_skipped_when_websockets_are_disabled(monkeypatch):
+    """With no server registered (USE_WEBSOCKETS off), emitting must not raise."""
+    monkeypatch.setattr(sockets, "socketio", None)
+    monkeypatch.setattr(sockets, "_debounce_states", {})
+
+    assert sockets._emit("event", {}) is False
+    emit_file_status(_progress(FileStatus.DOWNLOADING), instance_id="abc")
+    emit_file_status(_progress(FileStatus.FINISHED), instance_id="abc")
+    sockets.emit_report_generated(ReportGenerated(report_name="report"))
+
+
 @pytest.mark.parametrize(
-    "message",
-    [_progress(FileStatus.DOWNLOADING), ReportGenerated(report_name="report")],
+    "make_message",
+    [
+        lambda: _progress(FileStatus.DOWNLOADING),
+        lambda: ReportGenerated(report_name="report"),
+    ],
     ids=["file progress", "report generated"],
 )
-def test_emitted_timestamps_stay_naive_utc_iso(message):
-    """Clients already receive a naive ISO string; a `+00:00` suffix would change it."""
+def test_emitted_timestamps_stay_naive_utc_iso(make_message):
+    """Clients already receive a naive ISO string in UTC; a `+00:00` suffix or
+    local time would change it."""
+    message = make_message()
     parsed = datetime.fromisoformat(message.timestamp)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
 
     assert parsed.tzinfo is None
     assert "+" not in message.timestamp
+    assert abs(now - parsed) < timedelta(minutes=1)

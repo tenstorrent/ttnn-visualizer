@@ -87,8 +87,9 @@ class _DebounceState:
 
 # Debounce state is per instance: several instances (tabs, or windows on the
 # same install) can sync at once in one process, and a shared timer would let
-# one instance's progress cancel or delay another's. An instance's entry is dropped when it emits a
-# terminal status, so only a transfer that never reported one leaves an entry.
+# one instance's progress cancel or delay another's. An instance's entry is
+# dropped when it emits a terminal status, so only a transfer that never
+# reported one leaves an entry.
 _debounce_states: dict[str | None, _DebounceState] = {}
 
 # Single lock guards every read/write of `_debounce_states`, plus the body of
