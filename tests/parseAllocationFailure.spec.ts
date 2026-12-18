@@ -299,18 +299,20 @@ const getCraftedMessages = (count: number): string[] => {
 const getRepeated = (unit: string, length: number, prefix = ''): string =>
     prefix + unit.repeat(Math.floor(length / unit.length));
 
-const getSampleMs = (error: ReturnType<typeof operationError>, reads: number): number => {
+type TimedRead = (error: ReturnType<typeof operationError>) => unknown;
+
+const getSampleMs = (read: TimedRead, error: ReturnType<typeof operationError>, reads: number): number => {
     const start = performance.now();
 
-    for (let read = 0; read < reads; read += 1) {
-        parseAllocationFailure(error);
+    for (let index = 0; index < reads; index += 1) {
+        read(error);
     }
 
     return performance.now() - start;
 };
 
-// Holds the parse to linear time by how it grows from a short message to the whole one, whatever the runner's speed.
-const expectLinearTime = (getMessage: (length: number) => string): void => {
+// Holds a read to linear time by how it grows from a short message to the whole one, whatever the runner's speed.
+const expectLinearTime = (getMessage: (length: number) => string, read: TimedRead = parseAllocationFailure): void => {
     const short = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR));
     const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
     let shortMs = Infinity;
@@ -319,14 +321,35 @@ const expectLinearTime = (getMessage: (length: number) => string): void => {
     // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. As
     // both samples parse as many characters, load is as likely to delay either.
     for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
-        shortMs = Math.min(shortMs, getSampleMs(short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
-        wholeMs = Math.min(wholeMs, getSampleMs(whole, READS_PER_SAMPLE));
+        shortMs = Math.min(shortMs, getSampleMs(read, short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
+        wholeMs = Math.min(wholeMs, getSampleMs(read, whole, READS_PER_SAMPLE));
     }
 
     expect(wholeMs, `the short message's sample in ${shortMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(
         MAX_SAMPLE_RATIO * shortMs,
     );
 };
+
+// Keeps the bound able to catch a quadratic parse should its constants be retuned.
+describe('expectLinearTime', () => {
+    // The searches add up what they find here, or V8 drops them as unused.
+    const searches = { found: 0 };
+
+    // Searches the rest of the message from every 16th character, so its cost grows with the square of the length.
+    const readQuadratically = ({ error }: ReturnType<typeof operationError>): void => {
+        const message = error?.error_message ?? '';
+
+        for (let start = 0; start < message.length; start += 16) {
+            searches.found += message.indexOf('\0', start);
+        }
+    };
+
+    it('fails a read whose cost grows with the square of the length', () => {
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), readQuadratically)).toThrow(
+            "the short message's sample in",
+        );
+    });
+});
 
 // The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
 describe('parseAllocationFailure on crafted circular-buffer messages', () => {
