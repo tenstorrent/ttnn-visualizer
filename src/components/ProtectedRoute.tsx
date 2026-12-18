@@ -19,6 +19,8 @@ const ProtectedRoute = ({ children }: ProtectedRouteProps) => {
     const { instance, isLoading, hasRestoredInstance } = useRestoreInstance();
     const location = useLocation();
 
+    // Exact-pathname lookup: a route with no NAVIGATION_ITEMS entry, or a URL under a
+    // parameterised one (`/operations/42`), has no entry here and so is not guarded.
     const currentRoute = RouteRequirements[location.pathname];
     const needsProfiler = currentRoute?.needsProfilerReport ?? false;
     const needsPerformance = currentRoute?.needsPerformanceReport ?? false;

@@ -803,7 +803,7 @@ export const routeObjectList = [
 
 New routes add an entry to `routeObjectList`. `main.tsx` consumes `routeObjectList` and nothing else — don't hardcode routes into `createBrowserRouter` separately.
 
-If the page needs an active report, set the `requirement` on its `NAVIGATION_ITEMS` entry in `src/definitions/NavigationItems.ts`. `RouteRequirements` is derived from those descriptors, so the rail's enabled state and `ProtectedRoute`'s redirect come from one statement and can't drift; never add to it by hand. `ProtectedRoute` looks up the exact pathname, so a route with no navigation item, or a URL under a parameterised one (`/operations/42`), is not guarded.
+If the page needs an active report, set the `requirement` on its `NAVIGATION_ITEMS` entry in `src/definitions/NavigationItems.ts`. `RouteRequirements` is derived from those descriptors, so the rail's enabled state and `ProtectedRoute`'s redirect come from one statement and can't drift; never add to it by hand.
 
 ### Page titles via `react-helmet-async`; layout sets the template, routes set the title
 
