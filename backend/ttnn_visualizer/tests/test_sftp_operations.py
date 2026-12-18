@@ -687,7 +687,7 @@ class TestGetRemoteFileList:
         primary_error = _completed(
             "", returncode=1, stderr="find: -printf: unknown predicate"
         )
-        fallback_output = _completed("/remote/a.txt\n/remote/b.txt\n")
+        fallback_output = _completed("/remote/a.txt\x00/remote/b.txt\x00")
         with patch("subprocess.run", side_effect=[primary_error, fallback_output]):
             result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
         assert result == [("/remote/a.txt", 0), ("/remote/b.txt", 0)]
@@ -697,7 +697,7 @@ class TestGetRemoteFileList:
         primary_error = _completed(
             "", returncode=1, stderr="find: unrecognized: -printf"
         )
-        fallback_output = _completed("/remote/a.txt\n")
+        fallback_output = _completed("/remote/a.txt\x00")
         with patch("subprocess.run", side_effect=[primary_error, fallback_output]):
             result = get_remote_file_list(connection, "/remote", exclude_patterns=[])
         assert result == [("/remote/a.txt", 0)]
@@ -1112,7 +1112,7 @@ class TestRemoteListingsKeepWhatFindPrinted:
     def test_the_size_less_file_listing_keeps_the_files_it_printed(
         self, connection, caplog
     ):
-        listed = b"/remote/reports/db.sqlite\n/remote/reports/config.json\n"
+        listed = b"/remote/reports/db.sqlite\x00/remote/reports/config.json\x00"
         with patch(
             "ttnn_visualizer.sftp_operations._ssh_argv",
             return_value=_find_exits(listed, self._DENIED, 1),
@@ -1165,17 +1165,18 @@ class TestRemoteListingsKeepWhatFindPrinted:
         assert directories == ["/remote/reports", "/remote/reports/private"]
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
+    @pytest.mark.parametrize("root", ["/remote/reports", "/remote/reports/"])
     def test_the_directory_listing_keeps_a_root_whose_only_subfolder_was_skipped(
-        self, connection
+        self, connection, root
     ):
         """`find` printed the root alone, but an error inside it shows it was read."""
         with patch(
             "ttnn_visualizer.sftp_operations._ssh_argv",
-            return_value=_find_exits(b"/remote/reports\n", self._DENIED, 1),
+            return_value=_find_exits(f"{root}\n".encode(), self._DENIED, 1),
         ):
-            directories = get_remote_directory_list(connection, "/remote/reports")
+            directories = get_remote_directory_list(connection, root)
 
-        assert directories == ["/remote/reports"]
+        assert directories == [root]
 
     def test_a_trailing_slash_does_not_make_the_root_its_own_subfolder(
         self, connection
@@ -1204,9 +1205,11 @@ class TestRemoteListingsKeepWhatFindPrinted:
 
     def test_an_excluded_subfolder_still_shows_the_root_was_read(self, connection):
         listed = b"/remote/reports\n/remote/reports/tensors\n"
+        # Naming no path, so the count alone keeps the root.
+        failed = "find: fts_read: Input/output error\n"
         with patch(
             "ttnn_visualizer.sftp_operations._ssh_argv",
-            return_value=_find_exits(listed, self._DENIED, 1),
+            return_value=_find_exits(listed, failed, 1),
         ):
             directories = get_remote_directory_list(
                 connection, "/remote/reports", exclude_patterns=["/tensors"]
@@ -1756,7 +1759,7 @@ class TestSyncFilesAndDirectoriesSyncMethod:
 
 class TestGetRemoteFileListWithoutSizes:
     def test_returns_paths_with_zero_size(self, connection):
-        stdout = "/remote/a.txt\n/remote/b.txt\n"
+        stdout = "/remote/a.txt\x00/remote/b.txt\x00"
         with patch("subprocess.run", return_value=_completed(stdout)):
             result = _get_remote_file_list_without_sizes(
                 connection, "/remote", exclude_patterns=[]
@@ -1764,20 +1767,42 @@ class TestGetRemoteFileListWithoutSizes:
         assert result == [("/remote/a.txt", 0), ("/remote/b.txt", 0)]
 
     def test_applies_exclude_patterns(self, connection):
-        stdout = "/remote/keep.txt\n/remote/tensors/skip.bin\n"
+        stdout = "/remote/keep.txt\x00/remote/tensors/skip.bin\x00"
         with patch("subprocess.run", return_value=_completed(stdout)):
             result = _get_remote_file_list_without_sizes(
                 connection, "/remote", exclude_patterns=["/tensors"]
             )
         assert result == [("/remote/keep.txt", 0)]
 
-    def test_skips_blank_lines(self, connection):
-        stdout = "/remote/a.txt\n\n   \n/remote/b.txt\n"
-        with patch("subprocess.run", return_value=_completed(stdout)):
+    def test_a_name_holding_a_newline_stays_one_path(self, connection):
+        stdout = "/remote/line\nbreak.txt\x00/remote/b.txt\x00"
+        with patch("subprocess.run", return_value=_completed(stdout)) as run:
             result = _get_remote_file_list_without_sizes(
                 connection, "/remote", exclude_patterns=[]
             )
-        assert result == [("/remote/a.txt", 0), ("/remote/b.txt", 0)]
+        assert result == [("/remote/line\nbreak.txt", 0), ("/remote/b.txt", 0)]
+        assert _remote_shell_command_from_run(run).endswith("-print0")
+
+    def test_timeout_fails_the_listing(self, connection):
+        with patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd=["ssh"], timeout=5),
+        ):
+            result = _get_remote_file_list_without_sizes(
+                connection, "/remote", exclude_patterns=[]
+            )
+        assert result is None
+
+    def test_a_failure_printing_no_file_fails_the_listing(self, connection):
+        """Not a folder holding no files, which would sync as an empty folder."""
+        denied = _completed(
+            "", returncode=1, stderr="find: /remote/private: Permission denied"
+        )
+        with patch("subprocess.run", return_value=denied):
+            result = _get_remote_file_list_without_sizes(
+                connection, "/remote", exclude_patterns=[]
+            )
+        assert result is None
 
 
 class TestPortableRemoteMtimes:

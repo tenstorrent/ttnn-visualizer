@@ -816,15 +816,17 @@ def _get_remote_file_list_without_sizes(
 
     ``None`` when the folder could not be listed, as for `get_remote_file_list`.
     """
+    # NUL-separated like the -printf records, so a name holding a newline stays
+    # one path. BSD find, busybox and GNU find all have -print0.
     ssh_cmd = _ssh_argv(
         remote_connection,
-        RemoteCommand.of("find", remote_folder, "-type", "f"),
+        RemoteCommand.of("find", remote_folder, "-type", "f", "-print0"),
     )
     result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
     if result is None:
         return None
 
-    paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    paths = [path for path in result.stdout.split("\x00") if path]
     _log_listing_exit(result, remote_folder, "file list", len(paths))
     if result.returncode != 0 and not paths:
         return None
@@ -869,8 +871,11 @@ def get_remote_directory_list(
     # examine, which leaves the root alone in the listing.
     #
     # Neither reads the wording of stderr, which differs between GNU, BSD and bfs
-    # and follows the remote locale. A root readable but not searchable can still
-    # print its subfolders, and is kept.
+    # and follows the remote locale. One edge: a root given with a trailing slash,
+    # whose own error the locale quotes with marks `_names_a_path_inside` does not
+    # know (German „“, French « », Japanese 「」), reads as naming a path inside
+    # it and is kept. The sync still fails, as `find` prints no file from a root
+    # it could not read and the file listing returns ``None``.
     if (
         result.returncode != 0
         and len(all_dirs) <= 1
