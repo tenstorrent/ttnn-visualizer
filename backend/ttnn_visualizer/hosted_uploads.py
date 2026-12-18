@@ -707,26 +707,21 @@ def _close_spool(file: IO[bytes]) -> None:
 def _spool_file(directory: Path) -> IO[bytes]:
     """The file a request's parts spool to. Unnamed, so the space goes back when it
     closes, even if its worker dies first."""
-    with _spool_failure_refuses(
-        _RefusalKind.SPOOL_UNMADE,
-        "Refusing a hosted upload: its spool can't be created",
-    ):
+    try:
         directory.mkdir(parents=True, exist_ok=True)
         return tempfile.TemporaryFile(dir=directory)
-
-
-@contextlib.contextmanager
-def _spool_failure_refuses(
-    kind: _RefusalKind = _RefusalKind.UNSPOOLED,
-    message: str = "Refusing a hosted upload: a part can't be spooled",
-) -> Iterator[None]:
-    """End the upload with the 507 when its spool can't be made, or one of its parts
-    can't be written to it or read back, logging `message` as `kind`."""
-    try:
-        yield
     except OSError as error:
-        _log_refusal(kind, logging.WARNING, message, exc_info=True)
-        raise UploadStorageFull() from error
+        raise _spool_refusal(
+            _RefusalKind.SPOOL_UNMADE,
+            "Refusing a hosted upload: its spool can't be created",
+        ) from error
+
+
+def _spool_refusal(kind: _RefusalKind, message: str) -> UploadStorageFull:
+    """Log `message` as `kind` with the `OSError` being handled, and return the 507
+    that ends the upload, for the handler to raise from that error."""
+    _log_refusal(kind, logging.WARNING, message, exc_info=True)
+    return UploadStorageFull()
 
 
 def _step_ahead(received: int, step: int, limit: int) -> int:
@@ -760,16 +755,26 @@ class _UploadSpool:
     def append(self, data: "ReadableBuffer") -> None:
         # Flushed at once, so a write that fails does so here, for the part it belongs
         # to, rather than at whichever seek or read comes next.
-        with _spool_failure_refuses():
+        try:
             self._file.seek(self.size)
             self._file.write(data)
             self._file.flush()
+        except OSError as error:
+            raise _spool_refusal(
+                _RefusalKind.UNSPOOLED,
+                "Refusing a hosted upload: a part can't be spooled",
+            ) from error
         self.size += memoryview(data).nbytes
 
     def read_at(self, offset: int, size: int) -> bytes:
-        with _spool_failure_refuses():
+        try:
             self._file.seek(offset)
             return self._file.read(size)
+        except OSError as error:
+            raise _spool_refusal(
+                _RefusalKind.UNSPOOLED,
+                "Refusing a hosted upload: a part can't be spooled",
+            ) from error
 
     def close(self) -> None:
         self._finalizer()
