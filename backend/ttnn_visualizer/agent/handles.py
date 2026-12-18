@@ -375,7 +375,7 @@ def read_once(
     variant: CacheVariant,
     share_key: Hashable,
     refusals: Tuple[Type[Exception], ...],
-    check: Callable[[Instance], None] = lambda _: None,
+    check: Callable[[Instance], object] = lambda _: None,
 ) -> Cached:
     """`read` of a handle's source once per `share_key`, a `refusals` raise cached too,
     since the same bytes fail the same way. On a miss `check` may refuse, uncached.

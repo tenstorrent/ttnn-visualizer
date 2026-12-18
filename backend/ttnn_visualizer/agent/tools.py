@@ -19,7 +19,6 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import (
-    Any,
     Callable,
     Dict,
     Hashable,
@@ -32,6 +31,7 @@ from typing import (
     Set,
     Sized,
     Tuple,
+    TypedDict,
     TypeVar,
     cast,
 )
@@ -99,6 +99,7 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     PerformanceReportNotLoadedException,
+    PerformanceSourceChanged,
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
@@ -299,6 +300,14 @@ def device_time_header(report_total: Optional[float] = None) -> Dict[str, object
 MAX_SIGNPOST_NAME_LENGTH = 256
 
 
+class _SignpostOverrides(TypedDict, total=False):
+    """A range as `_generate_canonical_report` takes it, typed by key: mypy checks
+    every value of a plain dict passed as `**` against `source` too."""
+
+    start_signpost: Optional[str]
+    end_signpost: Optional[str]
+
+
 @dataclass(frozen=True)
 class SignpostRange:
     """A window of the report, bounded as `tt-perf-report --start-signpost` bounds it.
@@ -331,7 +340,7 @@ class SignpostRange:
             return None
         return cls(start, end)
 
-    def as_overrides(self) -> Dict[str, object]:
+    def as_overrides(self) -> _SignpostOverrides:
         return {"start_signpost": self.start, "end_signpost": self.end}
 
 
@@ -356,7 +365,8 @@ def canonical_report(
 
     Every read that misses the cache first checks the capture is the one
     `_pin_source` pinned for the handle (see `_require_same_source`), then builds
-    from that pin: its CSV, refused if rewritten since, and its log's architecture.
+    from that pin: its CSV and its log's architecture. A CSV rewritten after the check
+    is refused as the check refuses one rewritten before it.
     Snapshots are kept per capture rather than per handle, so handles loaded on the
     same unchanged CSV share one. The rows are shared with them: copy a row before
     changing it.
@@ -369,21 +379,23 @@ def canonical_report(
     if signposts is not None and not ignored:
         check_range(registry, handle, signposts)
     scope = None if ignored else signposts
-    overrides = scope.as_overrides() if scope is not None else {}
+    overrides: _SignpostOverrides = scope.as_overrides() if scope is not None else {}
 
     share_key = _pin_source(registry, handle)
 
     def build(instance: Instance) -> Dict:
-        _require_same_source(registry, handle, instance)
-        # Not `share_key`: the check pins a CSV written since the lookup found none.
-        capture = _pin_source(registry, handle)
-        pinned = (
-            {}
-            if capture is None
-            else {"source": capture.csv, "log_architecture": capture.log_architecture}
-        )
+        capture = _require_same_source(registry, handle, instance)
         try:
-            return _generate_canonical_report(instance, **overrides, **pinned)
+            if capture is None:
+                return _generate_canonical_report(instance, **overrides)
+            return _generate_canonical_report(
+                instance,
+                source=capture.csv,
+                log_architecture=capture.log_architecture,
+                **overrides,
+            )
+        except PerformanceSourceChanged:
+            raise _capture_changed(handle) from None
         except DegradedPerformanceReport as degraded:
             raise UnsharedSnapshot({**degraded.report, _DEGRADED_KEY: True}) from None
 
@@ -477,8 +489,9 @@ def _pin_source(registry: ReportRegistry, handle: str) -> Optional[_Capture]:
 
 def _require_same_source(
     registry: ReportRegistry, handle: str, instance: Instance
-) -> None:
-    """Refuse to read a capture other than the one `_pin_source` pinned for the handle.
+) -> Optional[_Capture]:
+    """Refuse to read a capture other than the one `_pin_source` pinned for the handle,
+    and return that pin: None while the handle has found no CSV.
 
     The whole snapshot and the operation link come from that capture, and rows are
     matched to operations by CSV position. A read of a rewritten or newer CSV would
@@ -488,12 +501,17 @@ def _require_same_source(
     """
     pinned = _pin_source(registry, handle)
     if pinned is not None and _source_now(instance) != pinned:
-        raise ValueError(
-            f"the performance capture behind {handle!r} has changed since it was "
-            "first read, so a new read would not line up with what the handle "
-            "already read or linked from it. Call load_report again for a fresh "
-            "handle."
-        )
+        raise _capture_changed(handle)
+    return pinned
+
+
+def _capture_changed(handle: str) -> ValueError:
+    return ValueError(
+        f"the performance capture behind {handle!r} has changed since it was "
+        "first read, so a new read would not line up with what the handle "
+        "already read or linked from it. Call load_report again for a fresh "
+        "handle."
+    )
 
 
 def range_ignored(
@@ -718,26 +736,24 @@ _GENERATION_OPTIONS: Dict[str, object] = {
 }
 
 
-def _generate_canonical_report(instance: Instance, **overrides: object) -> Dict:
+def _generate_canonical_report(
+    instance: Instance, *, source: Optional[FileSource] = None, **overrides: object
+) -> Dict:
     """Run the report with stdout captured, raising `DegradedPerformanceReport`
-    for one generated with swallowed errors.
+    for one generated with swallowed errors. A `source` the caller pinned is read as
+    `generate_report_strict` reads it.
 
     `tt_perf_report` prints its progress and the temp paths it writes to. On a
     stdio transport that lands in the middle of a JSON-RPC frame and corrupts
     the stream, so it is captured here rather than at the transport -- a tool
     called in-process should not write to stdout either.
     """
-    # Any, not object: a pinned capture's `source` rides along with the options.
-    arguments: Dict[str, Any] = {
-        **CANONICAL_PROJECTION,
-        **_GENERATION_OPTIONS,
-        **overrides,
-    }
+    arguments = {**CANONICAL_PROJECTION, **_GENERATION_OPTIONS, **overrides}
     captured = io.StringIO()
     try:
         with contextlib.redirect_stdout(captured):
             return OpsPerformanceReportQueries.generate_report_strict(
-                instance, **arguments
+                instance, source=source, **arguments
             )
     finally:
         # Logged on a raise too: a degraded run's output is the one worth reading.
@@ -821,7 +837,7 @@ def named_sub_devices(sub_devices: Iterable[str]) -> str:
     return ", ".join(named) + (f" and {unnamed} more" if unnamed else "")
 
 
-def report_architecture(architecture: object) -> Dict[str, object]:
+def tt_perf_report_architecture_field(architecture: object) -> Dict[str, object]:
     """For an answer with `project_row`'s rows: the `architecture` their report records,
     which tt-perf-report worked their bound, cores, FLOPs and DRAM out for. #2528"""
     return {"tt_perf_report_architecture": architecture}
@@ -995,7 +1011,7 @@ def top_ops(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(signposts, ignored),
-        **report_architecture(report.get("architecture")),
+        **tt_perf_report_architecture_field(report.get("architecture")),
         **perf_detail.summary(
             groups, empty, counters_architecture(registry, handle, groups)
         ),
@@ -1775,7 +1791,7 @@ def core_spread(
         "returned": len(ops),
         "ops": ops,
         "projection": projection(None),
-        **report_architecture(report.get("architecture")),
+        **tt_perf_report_architecture_field(report.get("architecture")),
         "note": CORE_SPREAD_NOTE,
     }
     caveats = []
@@ -2642,11 +2658,11 @@ __all__ = [
     "raw_op_code",
     "range_ignored",
     "read_flag_inputs",
-    "report_architecture",
     "row_limit",
     "share_percent",
     "sum_profiled",
     "top_ops",
+    "tt_perf_report_architecture_field",
     "with_signposts",
     "zone_intervals",
     "zone_timings",

@@ -779,7 +779,7 @@ def operation_detail(
         result.update(
             tools.device_time_header(link.report_device_time_total if rows else None)
         )
-        result.update(tools.report_architecture(link.architecture))
+        result.update(tools.tt_perf_report_architecture_field(link.architecture))
         result.update(
             perf_detail.summary(
                 groups, empty, tools.counters_architecture(registry, handle, groups)

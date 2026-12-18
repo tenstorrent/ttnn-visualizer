@@ -2501,18 +2501,29 @@ class OpsPerformanceReportQueries:
         )
 
     @classmethod
-    def generate_report_json(cls, instance, **kwargs) -> bytes:
-        """The performance report as JSON, built afresh in this process.
+    def generate_report_json(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> bytes:
+        """The performance report as JSON, built afresh in this process, from `source`
+        as `generate_report_strict` builds it.
 
         Uncached: the route serves reports through `generate_report_frame`.
         """
-        return build_report_json(*cls._source_and_options(instance, kwargs))[0]
+        return build_report_json(
+            *cls._source_and_options(instance, kwargs, source=source)
+        )[0]
 
     @classmethod
     def generate_report_frame(
-        cls, instance, cache_directory: Path, **kwargs
+        cls,
+        instance,
+        cache_directory: Path,
+        *,
+        source: Optional[FileSource] = None,
+        **kwargs,
     ) -> ReportFrame:
-        """The performance report as a zstd frame, stored in `cache_directory`.
+        """The performance report as a zstd frame, stored in `cache_directory`, built
+        from `source` as `generate_report_strict` builds it.
 
         A large CSV builds in a child process, once however many requests want it.
         A degraded report is served with no key and never stored, and a build that
@@ -2524,7 +2535,9 @@ class OpsPerformanceReportQueries:
 
         A signpost range is checked first; see `_range_checked_options`.
         """
-        source, options = cls._source_and_options(instance, kwargs, range_checked=True)
+        source, options = cls._source_and_options(
+            instance, kwargs, range_checked=True, source=source
+        )
         return report_frame(
             source,
             options,
@@ -2534,11 +2547,18 @@ class OpsPerformanceReportQueries:
         )
 
     @classmethod
-    def report_entry_key(cls, instance, **kwargs) -> str:
-        """The key a healthy report of `instance` built with `kwargs` is stored
-        under, without building it: what a client's cached copy is validated by.
-        Raises as `generate_report_frame` would for a range the report can't honour."""
-        return entry_key(*cls._source_and_options(instance, kwargs, range_checked=True))
+    def report_entry_key(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> str:
+        """The key a healthy report of `instance` built with `kwargs`, from `source` if
+        the caller pinned one, is stored under, without building it: what a client's
+        cached copy is validated by. Raises as `generate_report_frame` would for a range
+        the report can't honour."""
+        return entry_key(
+            *cls._source_and_options(
+                instance, kwargs, range_checked=True, source=source
+            )
+        )
 
     @staticmethod
     def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
@@ -2572,6 +2592,7 @@ class OpsPerformanceReportQueries:
         The one reader of it every key of the report is built from: the route's, the
         prebuild's, which has only the folder, and the agent's. #2528
         """
+        # The log is found through an Instance; the prebuild has only the folder.
         instance = Instance(instance_id="", performance_path=performance_path)
         return _perf_report_architecture(
             DeviceLogProfilerQueries.architecture(instance)

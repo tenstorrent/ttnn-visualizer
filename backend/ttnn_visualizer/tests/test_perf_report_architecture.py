@@ -40,7 +40,7 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
-from ttnn_visualizer.exceptions import PerformanceSourceChanged
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
@@ -439,6 +439,12 @@ def _answer(result: Dict) -> Dict:
     return json.loads(result["content"][0]["text"])
 
 
+def _agent_loaded(registry: ReportRegistry, directory: Path) -> str:
+    """A handle loaded as an agent loads one, whose signposts read pins its CSV."""
+    loaded, _ = tool_call(registry, "load_report", {"performance_path": str(directory)})
+    return _answer(loaded)["handle"]
+
+
 @contextlib.contextmanager
 def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
     """The device log names Blackhole, and Wormhole while `_generate_canonical_report`
@@ -453,11 +459,13 @@ def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
         reads.append(performance_path)
         return "wormhole"
 
-    def _build(instance: Instance, **overrides: object) -> Dict:
+    def _build(
+        instance: Instance, *, source: Optional[FileSource] = None, **overrides: object
+    ) -> Dict:
         nonlocal building
         building = True
         try:
-            return generate(instance, **overrides)
+            return generate(instance, source=source, **overrides)
         finally:
             building = False
 
@@ -468,6 +476,24 @@ def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
         mock.patch.object(tools, "_generate_canonical_report", side_effect=_build),
     ):
         yield reads
+
+
+@contextlib.contextmanager
+def _around_the_check(
+    before: Callable[[], object] = lambda: None,
+    after: Callable[[], object] = lambda: None,
+) -> Iterator[None]:
+    """`before` and `after` run either side of each capture check."""
+    check = tools._require_same_source
+
+    def _checked(registry: ReportRegistry, handle: str, instance: Instance) -> object:
+        before()
+        pinned = check(registry, handle, instance)
+        after()
+        return pinned
+
+    with mock.patch.object(tools, "_require_same_source", side_effect=_checked):
+        yield
 
 
 class TestAgentTools:
@@ -578,25 +604,23 @@ class TestAgentTools:
         assert reads == []
 
     def test_a_miss_is_built_from_the_csv_its_check_compared(self, tmp_path):
-        """One rewritten between the check and the build is refused, not stored
-        under the share key of the capture it replaced."""
+        """One rewritten after the check is refused as the check refuses one, and
+        nothing is kept under the share key of the capture it replaced: a handle
+        that pinned that capture too is refused, not answered from it."""
         directory = tmp_path / "capture"
         write_ops_perf(directory, _left_empty(_matmul_rows()))
         registry = ReportRegistry()
-        handle = load_report(registry, performance_path=str(directory))["handle"]
-        check = tools._require_same_source
+        first, second = (_agent_loaded(registry, directory) for _ in range(2))
 
-        def _rewritten_after_the_check(*arguments: object) -> None:
-            check(*arguments)
-            write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
-
-        with (
-            mock.patch.object(
-                tools, "_require_same_source", side_effect=_rewritten_after_the_check
-            ),
-            pytest.raises(PerformanceSourceChanged),
+        with _around_the_check(
+            after=lambda: write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
         ):
-            tools.canonical_report(registry, handle)
+            refused, _ = tool_call(registry, "top_ops", {"handle": first})
+        shared, _ = tool_call(registry, "top_ops", {"handle": second})
+
+        for answer in (refused, shared):
+            assert answer["isError"] is True
+            assert "load_report again" in answer["content"][0]["text"]
 
     def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path):
         """A handle loaded before its CSV was written has no pin to look up: the check
@@ -606,15 +630,10 @@ class TestAgentTools:
         write_device_log(directory, BLACKHOLE_PREAMBLE)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
-        check = tools._require_same_source
-
-        def _written_before_the_check(*arguments: object) -> None:
-            write_ops_perf(directory, _left_empty(_matmul_rows()))
-            check(*arguments)
 
         with (
-            mock.patch.object(
-                tools, "_require_same_source", side_effect=_written_before_the_check
+            _around_the_check(
+                before=lambda: write_ops_perf(directory, _left_empty(_matmul_rows()))
             ),
             _log_rewritten_during_the_build() as reads,
         ):
