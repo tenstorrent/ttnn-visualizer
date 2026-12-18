@@ -88,6 +88,8 @@ interface PerformanceReportProps {
     signposts?: Signpost[];
     hasL1PressureData?: boolean;
     isLoading?: boolean;
+    /** Whether `data` is still an empty stand-in for the rows the active report has yet to return for this view. */
+    isAwaitingRows?: boolean;
     isComparisonLoading?: boolean;
     /** Lined up with `comparisonData`: whether each comparison is still being read for the first time. */
     comparisonPending?: boolean[];
@@ -134,6 +136,7 @@ const PerformanceReport = ({
     signposts,
     hasL1PressureData = false,
     isLoading = false,
+    isAwaitingRows = false,
     isComparisonLoading = false,
     comparisonPending = EMPTY_COMPARISON_PENDING,
     maxCores,
@@ -432,16 +435,28 @@ const PerformanceReport = ({
         }
     }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
 
-    useEffect(() => {
-        prunePerfChipFilters(chipFilterValidValues);
-    }, [chipFilterValidValues, prunePerfChipFilters]);
+    // A view change reads every report again, and a report still being read offers no values, so
+    // pruning then would drop selections its rows still hold when they arrive (#2498).
+    const isAwaitingAnyRows = isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
 
     useEffect(() => {
+        if (isAwaitingAnyRows) {
+            return;
+        }
+
+        prunePerfChipFilters(chipFilterValidValues);
+    }, [isAwaitingAnyRows, chipFilterValidValues, prunePerfChipFilters]);
+
+    useEffect(() => {
+        if (isAwaitingAnyRows) {
+            return;
+        }
+
         // A bucket that no longer exists would filter every row out with no visible tag to explain it
         setActiveDurationBucketFilterList((currentFilters) =>
             pruneToValidValues(validDurationBucketValues, currentFilters),
         );
-    }, [validDurationBucketValues, setActiveDurationBucketFilterList]);
+    }, [isAwaitingAnyRows, validDurationBucketValues, setActiveDurationBucketFilterList]);
 
     const renderActivePanel = () => {
         if (isSourceLineShown) {
