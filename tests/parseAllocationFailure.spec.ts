@@ -234,7 +234,8 @@ const CRAFTED_MESSAGE_SEED = 2195;
 // test_memory_config_parsing.py and allocation_failure_messages.py, this one reads its short message more often.
 
 // Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
-// Lowering it loosens the bound: the fixed cost of the short message's extra calls weighs more as messages shrink.
+// Lowering it loosens the bound: the fixed cost of the short message's extra calls weighs more as messages shrink, as
+// it does on a cheap parse; on the cheapest here it lets a quadratic part reach about 1.8 times the linear, not 4/3.
 const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
 // The short message is this many times shorter and is read this many times as often, so both samples parse as much.
 const SHORT_MESSAGE_DIVISOR = 8;
@@ -495,7 +496,7 @@ const getMessageWithFigure = (template: string, field: number, figure: string): 
     let index = 0;
 
     return template.replace(/\{\}/g, () => {
-        index += 1;
+        index++;
 
         return index === field ? figure : '1';
     });
