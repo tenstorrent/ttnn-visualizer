@@ -5,10 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { groupPerfRowsByOpCode } from '../src/functions/groupPerfRowsByOpCode';
-import { BoundType } from '../src/definitions/PerfTable';
-import { OpType } from '../src/definitions/Performance';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
-import { makeRawPerfRow } from './helpers/perfRowFixtures';
+import { TORCH_HOST_OP_CODE, makeRawHostOpRow, makeRawPerfRow } from './helpers/perfRowFixtures';
 
 const row = (rawOpCode: string | null | undefined, deviceTime: number | null = null): TypedPerfTableRow =>
     ({ raw_op_code: rawOpCode, device_time: deviceTime }) as unknown as TypedPerfTableRow;
@@ -47,26 +45,11 @@ describe('groupPerfRowsByOpCode', () => {
     });
 
     it('counts an enriched host op with a blank device time as zero (#2523)', () => {
-        const hostOpCode = '(torch) torch.Tensor.__getitem__';
-        const rows = enrichRowData(
-            [
-                makeRawPerfRow({ device_time: '10' }),
-                makeRawPerfRow({
-                    id: '2',
-                    op_code: hostOpCode,
-                    raw_op_code: hostOpCode,
-                    op_type: OpType.PYTHON_OP,
-                    bound: BoundType.HOST,
-                    device_time: '',
-                }),
-            ],
-            [],
-            null,
-        );
+        const rows = enrichRowData([makeRawPerfRow({ device_time: '10' }), makeRawHostOpRow({ id: '2' })], [], null);
         const { byOpCode, totalDeviceTime } = groupPerfRowsByOpCode(rows);
 
         expect(totalDeviceTime).toBe(10);
-        expect(byOpCode.get(hostOpCode)).toEqual({ count: 1, deviceTime: 0 });
+        expect(byOpCode.get(TORCH_HOST_OP_CODE)).toEqual({ count: 1, deviceTime: 0 });
     });
 
     it('returns an empty map and a zero total for no rows', () => {

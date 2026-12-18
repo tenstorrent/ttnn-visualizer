@@ -68,6 +68,23 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(missing.overlap).toBeNull();
     });
 
+    it('parses a measured, blank or missing device time (#2523)', () => {
+        const { device_time: _omitted, ...withoutDeviceTime } = makeRawPerfRow();
+        const [measured, blank, missing] = enrichRowData(
+            [
+                makeRawPerfRow({ device_time: '7.25' }),
+                makeRawPerfRow({ device_time: '' }),
+                withoutDeviceTime as PerfTableRow,
+            ],
+            [],
+            null,
+        );
+
+        expect(measured.device_time).toBe(7.25);
+        expect(blank.device_time).toBeNull();
+        expect(missing.device_time).toBeNull();
+    });
+
     it('maps empty optional numeric columns to null', () => {
         const [row] = enrichRowData(
             [
@@ -98,6 +115,17 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         const [row] = enrichRowData([makeRawPerfRow({ device_time: 'N/A' })], [], null);
 
         expect(row.device_time).toBeNull();
+    });
+
+    it('maps a blank or non-numeric device to null', () => {
+        const [blank, nonNumeric] = enrichRowData(
+            [makeRawPerfRow({ device: '' }), makeRawPerfRow({ device: 'x' })],
+            [],
+            null,
+        );
+
+        expect(blank.device).toBeNull();
+        expect(nonNumeric.device).toBeNull();
     });
 
     it('extracts buffer type and layout from input_0_memory', () => {
