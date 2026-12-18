@@ -3,9 +3,15 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
 import { StringBufferType } from '../model/BufferType';
-import { AllocationDetails, CBAllocationSummary, CBDeviceFanout, CBPressureSnapshot } from '../model/MemoryAllocations';
+import {
+    AllocationDetails,
+    BufferFootprint,
+    CBAllocationSummary,
+    CBDeviceFanout,
+    CBPressureSnapshot,
+} from '../model/MemoryAllocations';
+import { getBufferFootprint } from './bufferFootprints';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getCoresInRangeList } from './math';
 import { ScopeClose, ScopeOutcomes, getScopeOutcomes } from './scopeOutcomes';
@@ -21,9 +27,11 @@ export { SINGLE_DEVICE_KEY } from './cbDeviceSlots';
 // Scopes close where `getScopeOutcomes` closes them, so a stray end or a scope a failed
 // launch left open cannot unwind the wrong op. A caller that already holds the outcomes
 // for `graph` passes them, so both read the same closes. #2099
+// L1 buffers count `bufferFootprintByNodeId`'s per-core size, and their even split without one.
 export function processMemoryAllocations(
     graph: Node[],
     scopeOutcomes: ScopeOutcomes = getScopeOutcomes(graph, false),
+    bufferFootprintByNodeId?: ReadonlyMap<number, BufferFootprint>,
 ): {
     peakMemoryLoad: number;
     memoryAllocationList: AllocationDetails[];
@@ -235,9 +243,7 @@ export function processMemoryAllocations(
         }
 
         if (node.node_type === NodeType.buffer_allocate && node.params.type === StringBufferType.L1) {
-            const numCores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-            const totalSize = parseInt(node.params.size, 10);
-            totalBuffer += totalSize / numCores;
+            totalBuffer += getBufferFootprint(node, bufferFootprintByNodeId).perCoreSize;
         }
 
         if (node.node_type === NodeType.function_end) {
@@ -246,9 +252,7 @@ export function processMemoryAllocations(
 
         if (node.node_type === NodeType.buffer_deallocate) {
             if (node.params.type === 'L1') {
-                const cores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-                const size = parseInt(node.params.size, 10) / cores;
-                totalBuffer -= size;
+                totalBuffer -= getBufferFootprint(node, bufferFootprintByNodeId).perCoreSize;
             }
         }
 
