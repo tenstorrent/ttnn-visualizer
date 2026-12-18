@@ -435,6 +435,7 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
     );
 });
 
+// An input that a case never focuses shows the committed value at once, as a focused one does after blur
 describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     const range = `${track}Range` as const;
 
@@ -461,41 +462,42 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
     });
 
-    it.each([
-        ['min', 'cleared', '', '5-10', '1'],
-        ['max', 'cleared', '', '1-5', '10'],
-        ['min', 'typed as 0', '0', '5-10', '1'],
-    ])(
-        'send the %s value to its end of the track when it is %s',
-        async (input, _change, typed, typedRange, trackEnd) => {
-            renderRange(route);
-
-            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
-
-            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-
-            expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
-            expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
-        },
-    );
-
-    it('stop a max value typed as 0 at the min', async () => {
-        renderRange(route);
+    it('stop a max value typed while the report reloads at the min', async () => {
+        const { reload } = renderRange(route);
 
         fireEvent.change(await screen.findByLabelText(`${label} max value`), { target: { value: '5' } });
         expect(await screen.findByText(`${track}: 1-5`)).toBeInTheDocument();
 
-        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '0' } });
+        reload(range);
 
+        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '3' } });
+        expect(await screen.findByText(`${track}: 1-3`)).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText(`${label} max value`), { target: { value: '0' } });
         expect(await screen.findByText(`${track}: 1-1`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} max value`)).toHaveValue('1');
+    });
+
+    it.each([
+        ['min', '5-10', '1'],
+        ['max', '1-5', '10'],
+    ])('send a cleared %s value to its end of the track', async (input, typedRange, trackEnd) => {
+        renderRange(route);
+
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
+        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '' } });
+
+        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
     });
 
     it.each([
         ['min', '-5', '5-10', '1-10', '1'],
+        ['min', '0', '5-10', '1-10', '1'],
         ['min', '99', '5-10', '10-10', '10'],
         ['max', '99', '1-5', '1-10', '10'],
+        ['max', '0', '1-5', '1-1', '1'],
         ['max', '-5', '1-5', '1-1', '1'],
     ])('keep a %s value of %s inside the track', async (input, typed, typedRange, clampedRange, shownValue) => {
         renderRange(route);
@@ -531,6 +533,8 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         ['max', '7abc', '1-5'],
         ['min', '1.5', '5-10'],
         ['max', '1.5', '1-5'],
+        ['min', '1e1', '5-10'],
+        ['max', '1e1', '1-5'],
     ])('keep the %s value when %s is typed', async (input, typed, typedRange) => {
         renderRange(route);
 
