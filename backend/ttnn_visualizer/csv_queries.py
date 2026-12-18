@@ -39,6 +39,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypedDict,
     Union,
     cast,
     overload,
@@ -895,9 +896,17 @@ def _perf_report_architecture(architecture: DeviceArchitecture) -> Optional[str]
     return _PERF_REPORT_ARCHITECTURES.get(architecture)
 
 
+class ReportArchitecture(TypedDict):
+    """A report's `architecture`: tt-perf-report's name for it, and the
+    `_ReportArchitectureSource` value of where it was read."""
+
+    name: str
+    source: str
+
+
 def _report_architecture(
     csv_architecture: Optional[str], log_architecture: Optional[str]
-) -> Dict[str, str]:
+) -> ReportArchitecture:
     """The architecture tt-perf-report worked a report out for, as it names it, and
     where that was read: the CSV's own, else the device log's, else its default."""
     if csv_architecture is not None:
@@ -1628,6 +1637,16 @@ class DeviceLogProfilerQueries:
         except OSError:
             return DeviceArchitecture.UNKNOWN
         return architecture_of(meta.architecture if meta is not None else None)
+
+    @classmethod
+    def perf_report_architecture(cls, instance: Instance) -> Optional[str]:
+        """tt-perf-report's name for the architecture the device log names, which a CSV
+        naming none is worked out for, or None.
+
+        The one reader of it every key of the report is built from: the route's, the
+        prebuild's and the agent's. #2528
+        """
+        return _perf_report_architecture(cls.architecture(instance))
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
@@ -2570,32 +2589,13 @@ class OpsPerformanceReportQueries:
         if csv_path is None:
             return False
         source = FileSource.at(csv_path)
-        options = replace(
-            LINKED_VIEW_OPTIONS,
-            log_architecture=OpsPerformanceReportQueries.log_architecture(
-                performance_path
-            ),
-        )
+        options = linked_view_options(performance_path)
         return start_prebuild(
             source,
             options,
             cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
-        )
-
-    @staticmethod
-    def log_architecture(performance_path: Optional[str]) -> Optional[str]:
-        """tt-perf-report's name for the architecture the device log in the report folder
-        `performance_path` names, which a CSV naming none is worked out for, or None.
-
-        The one reader of it every key of the report is built from: the route's, the
-        prebuild's, which has only the folder, and the agent's. #2528
-        """
-        # The log is found through an Instance; the prebuild has only the folder.
-        instance = Instance(instance_id="", performance_path=performance_path)
-        return _perf_report_architecture(
-            DeviceLogProfilerQueries.architecture(instance)
         )
 
     @classmethod
@@ -2615,7 +2615,9 @@ class OpsPerformanceReportQueries:
         if "log_architecture" not in kwargs:
             kwargs = {
                 **kwargs,
-                "log_architecture": cls.log_architecture(instance.performance_path),
+                "log_architecture": DeviceLogProfilerQueries.perf_report_architecture(
+                    instance
+                ),
             }
         if range_checked:
             return source, cls._range_checked_options(source, **kwargs)
@@ -3380,14 +3382,25 @@ def report_options(fields: Dict[str, Any]) -> _PerformanceReportOptions:
 
 
 # What the Performance route asks for with no filter touched, which is also the
-# view the operations list links to: one prebuild serves both, once it adds the
-# report's `log_architecture`. The route's `hide_host_ops` default differs from the
+# view the operations list links to: one prebuild serves both, keyed as
+# `linked_view_options` keys it. The route's `hide_host_ops` default differs from the
 # class's, so a test pins this to what the route parses from the SPA's query.
 LINKED_VIEW_OPTIONS = OpsPerformanceReportQueries._report_options(
     hide_host_ops=True,
     group_by="operation",
     device_row_ids=True,
 )
+
+
+def linked_view_options(performance_path: str) -> _PerformanceReportOptions:
+    """`LINKED_VIEW_OPTIONS` for the report folder `performance_path`, with the
+    architecture its device log names: the options its prebuild is keyed by."""
+    # The log is found through an Instance; the prebuild has only the folder.
+    instance = Instance(instance_id="", performance_path=performance_path)
+    return replace(
+        LINKED_VIEW_OPTIONS,
+        log_architecture=DeviceLogProfilerQueries.perf_report_architecture(instance),
+    )
 
 
 def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:

@@ -82,6 +82,7 @@ from ttnn_visualizer.csv_queries import (
     DeviceRun,
     OpsPerformanceQueries,
     OpsPerformanceReportQueries,
+    ReportArchitecture,
     ResolvedSignposts,
     SpanRequest,
     ZoneIntervalPass,
@@ -395,7 +396,7 @@ def canonical_report(
                 **overrides,
             )
         except PerformanceSourceChanged:
-            raise _capture_changed(handle) from None
+            raise _capture_changed(handle, pinned=capture is not None) from None
         except DegradedPerformanceReport as degraded:
             raise UnsharedSnapshot({**degraded.report, _DEGRADED_KEY: True}) from None
 
@@ -468,9 +469,7 @@ def _source_now(instance: Instance) -> Optional[_Capture]:
         source = OpsPerformanceReportQueries.report_source(instance)
     except (FileNotFoundError, PerformanceReportNotLoadedException):
         return None
-    return _Capture(
-        source, OpsPerformanceReportQueries.log_architecture(instance.performance_path)
-    )
+    return _Capture(source, DeviceLogProfilerQueries.perf_report_architecture(instance))
 
 
 def _pin_source(registry: ReportRegistry, handle: str) -> Optional[_Capture]:
@@ -496,8 +495,9 @@ def _require_same_source(
     The whole snapshot and the operation link come from that capture, and rows are
     matched to operations by CSV position. A read of a rewritten or newer CSV would
     put its rows under the old link's operation ids, and a device log now naming
-    another architecture would work its figures out for that one, so either is
-    refused and a fresh handle asked for.
+    another architecture would work a CSV naming none out for that one, so either is
+    refused and a fresh handle asked for. A CSV naming its own architecture is refused
+    on such a log too, though its figures would not change: the pin never reads the CSV.
     """
     pinned = _pin_source(registry, handle)
     if pinned is not None and _source_now(instance) != pinned:
@@ -505,12 +505,16 @@ def _require_same_source(
     return pinned
 
 
-def _capture_changed(handle: str) -> ValueError:
+def _capture_changed(handle: str, pinned: bool = True) -> ValueError:
+    changed = (
+        "has changed since it was first read, so a new read would not line up "
+        "with what the handle already read or linked from it"
+        if pinned
+        else "changed while it was read"
+    )
     return ValueError(
-        f"the performance capture behind {handle!r} has changed since it was "
-        "first read, so a new read would not line up with what the handle "
-        "already read or linked from it. Call load_report again for a fresh "
-        "handle."
+        f"the performance capture behind {handle!r} {changed}. Call load_report "
+        "again for a fresh handle."
     )
 
 
@@ -837,7 +841,9 @@ def named_sub_devices(sub_devices: Iterable[str]) -> str:
     return ", ".join(named) + (f" and {unnamed} more" if unnamed else "")
 
 
-def tt_perf_report_architecture_field(architecture: object) -> Dict[str, object]:
+def tt_perf_report_architecture_field(
+    architecture: Optional[ReportArchitecture],
+) -> Dict[str, object]:
     """For an answer with `project_row`'s rows: the `architecture` their report records,
     which tt-perf-report worked their bound, cores, FLOPs and DRAM out for. #2528"""
     return {"tt_perf_report_architecture": architecture}
@@ -935,7 +941,7 @@ def counters_architecture(
 def _raw_log_architecture(instance: Instance) -> Optional[str]:
     """The architecture the device log's first line names, as it spells it, or None:
     not tt-perf-report's name for it, which
-    `OpsPerformanceReportQueries.log_architecture` gives."""
+    `DeviceLogProfilerQueries.perf_report_architecture` gives."""
     meta = DeviceLogProfilerQueries.read_device_meta(instance)
     return meta.architecture if meta is not None else None
 
@@ -1242,13 +1248,13 @@ def zone_timings(
 
 def _require_distinct_captures(registry: ReportRegistry, handles: List[str]) -> None:
     """Refuse a capture given twice: it would be compared with itself, or counted twice
-    in a median."""
-    handle_by_source: Dict[_Capture, str] = {}
+    in a median. By its CSV alone: a diff compares nothing an architecture changes."""
+    handle_by_csv: Dict[FileSource, str] = {}
     for handle in handles:
-        source = _pin_source(registry, handle)
-        if source is None:
+        capture = _pin_source(registry, handle)
+        if capture is None:
             continue
-        earlier = handle_by_source.get(source)
+        earlier = handle_by_csv.get(capture.csv)
         if earlier is not None:
             given = (
                 f"{handle!r} is given twice"
@@ -1256,7 +1262,7 @@ def _require_distinct_captures(registry: ReportRegistry, handles: List[str]) -> 
                 else f"{earlier!r} and {handle!r} are the same capture"
             )
             raise ValueError(f"{given}; pass each capture once")
-        handle_by_source[source] = handle
+        handle_by_csv[capture.csv] = handle
 
 
 def _read_op_signatures(instance: Instance) -> Optional[op_signatures.Signatures]:

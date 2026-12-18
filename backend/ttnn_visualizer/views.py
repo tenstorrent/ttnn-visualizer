@@ -2351,9 +2351,7 @@ def get_performance_results_report(instance: Instance):
         # while devices are unmerged (#2177); only a merged report can carry it.
         device_row_ids=merge_devices,
         # Read once, for the key a cached copy is checked against and the build alike.
-        log_architecture=OpsPerformanceReportQueries.log_architecture(
-            instance.performance_path
-        ),
+        log_architecture=DeviceLogProfilerQueries.perf_report_architecture(instance),
     )
 
     def _report() -> ReportFrame:

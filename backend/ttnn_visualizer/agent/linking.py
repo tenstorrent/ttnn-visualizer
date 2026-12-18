@@ -74,6 +74,7 @@ from ttnn_visualizer.agent.op_configurations import (
     read_configurations,
 )
 from ttnn_visualizer.agent.scope_outcomes import completed_scopes, is_device_operation
+from ttnn_visualizer.csv_queries import ReportArchitecture
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.queries import DatabaseQueries
 
@@ -156,7 +157,7 @@ class OperationLink:
     # the rows have no operation, so they belong to no one operation's detail.
     unlinked: Optional[UnlinkedRows] = None
     # What the rows were worked out for, which `operation_detail` names. #2528
-    architecture: Optional[Dict[str, str]] = None
+    architecture: Optional[ReportArchitecture] = None
 
     def as_response(self) -> Dict[str, object]:
         response: Dict[str, object] = {"status": self.status.value}

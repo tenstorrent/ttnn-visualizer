@@ -21,6 +21,7 @@ import csv
 import dataclasses
 import io
 import json
+import os
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -31,7 +32,7 @@ import pytest
 from tt_perf_report import perf_report
 from ttnn_visualizer import csv_queries
 from ttnn_visualizer.agent import tools
-from ttnn_visualizer.agent.handles import ReportRegistry, load_report
+from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     DegradedPerformanceReport,
     DeviceLogProfilerQueries,
@@ -40,6 +41,7 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
+from ttnn_visualizer.exceptions import PerformanceSourceChanged
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
@@ -86,14 +88,20 @@ ARCHITECTURES = {
     "blackhole": (BLACKHOLE_PREAMBLE, "blackhole"),
     "wormhole": (WORMHOLE_PREAMBLE, "wormhole_b0"),
 }
+# The worker cores each gives an op whose CSV row leaves its count empty.
+AVAILABLE_CORES = {"blackhole": "110", "wormhole": "64"}
 
 Rows = List[Dict[str, str]]
 
 
 def _require_archive(archive: Path) -> None:
-    # Tracked, so a missing one is a broken checkout: skipping would drop every case.
-    if not archive.is_file():
+    # Skipped only on a checkout without the demo reports; where CI runs, a missing one
+    # fails, so the #2528 cases cannot pass by not running.
+    if archive.is_file():
+        return
+    if os.environ.get("CI"):
         pytest.fail(f"{archive} is missing; the #2528 cases read it")
+    pytest.skip(f"{archive} is not available")
 
 
 @lru_cache(maxsize=None)
@@ -200,20 +208,32 @@ class TestReport:
         assert {row["available_cores"] for row in blackhole} == {"110"}
         assert {row["available_cores"] for row in wormhole} == {"64"}
 
+    @pytest.mark.parametrize(
+        "named, preamble, architecture",
+        [
+            pytest.param("wormhole_b0", BLACKHOLE_PREAMBLE, "wormhole", id="wormhole"),
+            # Card names, which the report gives as tt-perf-report normalises them.
+            pytest.param("p100a", WORMHOLE_PREAMBLE, "blackhole_p100", id="p100a"),
+            pytest.param("p150b", WORMHOLE_PREAMBLE, "blackhole", id="p150b"),
+            pytest.param(
+                "blackhole_p150", WORMHOLE_PREAMBLE, "blackhole", id="blackhole_p150"
+            ),
+        ],
+    )
     def test_a_csv_naming_its_architecture_keeps_it_whatever_the_log_names(
-        self, tmp_path
+        self, tmp_path, named, preamble, architecture
     ):
-        rows = _named(_left_empty(_matmul_rows()), "wormhole_b0")
+        rows = _named(_left_empty(_matmul_rows()), named)
 
         report = OpsPerformanceReportQueries.generate_report(
-            _capture(tmp_path / "logged", rows, BLACKHOLE_PREAMBLE)
+            _capture(tmp_path / "logged", rows, preamble)
         )
         alone = OpsPerformanceReportQueries.generate_report(
             _capture(tmp_path / "alone", rows)
         )
 
         assert report["architecture"] == {
-            "name": "wormhole",
+            "name": architecture,
             "source": "performance_csv",
         }
         assert report["report"] == alone["report"]
@@ -348,9 +368,9 @@ class TestRoute:
 
         with (
             mock.patch.object(
-                OpsPerformanceReportQueries,
-                "log_architecture",
-                wraps=OpsPerformanceReportQueries.log_architecture,
+                DeviceLogProfilerQueries,
+                "perf_report_architecture",
+                wraps=DeviceLogProfilerQueries.perf_report_architecture,
             ) as helper,
             mock.patch.object(
                 DeviceLogProfilerQueries,
@@ -453,10 +473,10 @@ def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
     building = False
     reads: List[Optional[str]] = []
 
-    def _read(performance_path: Optional[str]) -> str:
+    def _read(instance: Instance) -> str:
         if not building:
             return "blackhole"
-        reads.append(performance_path)
+        reads.append(instance.performance_path)
         return "wormhole"
 
     def _build(
@@ -471,7 +491,7 @@ def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
 
     with (
         mock.patch.object(
-            OpsPerformanceReportQueries, "log_architecture", side_effect=_read
+            DeviceLogProfilerQueries, "perf_report_architecture", side_effect=_read
         ),
         mock.patch.object(tools, "_generate_canonical_report", side_effect=_build),
     ):
@@ -497,13 +517,16 @@ def _around_the_check(
 
 
 class TestAgentTools:
+    @pytest.mark.parametrize("architecture", ARCHITECTURES)
     @pytest.mark.parametrize("shape", SHAPES)
-    def test_the_tools_read_the_apps_figures(self, app, client, tmp_path, shape):
+    def test_the_tools_read_the_apps_figures(
+        self, app, client, tmp_path, shape, architecture
+    ):
         directory = tmp_path / "capture"
         instance_id = mount_capture(
             app, directory, SHAPES[shape](_matmul_rows()), f"pytest-{shape}"
         )
-        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        write_device_log(directory, ARCHITECTURES[architecture][0])
         shown = _route_report(client, instance_id).get_json()["report"]
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
@@ -515,7 +538,9 @@ class TestAgentTools:
             tool_call(registry, "top_ops", {"handle": handle, "limit": 100})[0]
         )
 
-        assert {row["available_cores"] for row in shown} == {"110"}
+        assert {row["available_cores"] for row in shown} == {
+            AVAILABLE_CORES[architecture]
+        }
         for row in shown:
             assert {field: read[row["id"]][field] for field in FIGURES} == {
                 field: row[field] for field in FIGURES
@@ -525,7 +550,7 @@ class TestAgentTools:
             if op["id"] in bound_by_id:
                 assert op["bound"] == bound_by_id[op["id"]]
         assert top_ops["tt_perf_report_architecture"] == {
-            "name": "blackhole",
+            "name": architecture,
             "source": "device_log",
         }
 
@@ -586,6 +611,40 @@ class TestAgentTools:
         assert refused["isError"] is True
         assert "load_report again" in refused["content"][0]["text"]
 
+    @pytest.mark.parametrize(
+        "first_read",
+        [
+            pytest.param(
+                lambda registry, handle, other: tools.top_ops(registry, handle),
+                id="top_ops",
+            ),
+            # Its facts and totals kept, a later diff would read it from them alone.
+            pytest.param(tools.diff_reports, id="diff_reports"),
+        ],
+    )
+    def test_one_csv_is_one_capture_to_diff_whatever_its_log_named(
+        self, tmp_path, first_read
+    ):
+        """A diff compares nothing an architecture changes, so a handle read before the
+        device log was written and one loaded after it give one capture twice."""
+        directory = tmp_path / "capture"
+        rows = _left_empty(_matmul_rows())
+        write_ops_perf(directory, rows)
+        write_ops_perf(tmp_path / "other", rows)
+        registry = ReportRegistry()
+        unlogged = load_report(registry, performance_path=str(directory))["handle"]
+        other = load_report(registry, performance_path=str(tmp_path / "other"))[
+            "handle"
+        ]
+        first_read(registry, unlogged, other)
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        logged = load_report(registry, performance_path=str(directory))["handle"]
+
+        with pytest.raises(
+            ValueError, match=f"{unlogged!r} and {logged!r} are the same capture"
+        ):
+            tools.diff_reports(registry, unlogged, logged)
+
     def test_a_miss_is_built_for_the_architecture_its_check_compared(self, tmp_path):
         """The build reads no log: one rewritten after the check still gives the
         snapshot the architecture its share key names."""
@@ -603,6 +662,37 @@ class TestAgentTools:
         }
         assert reads == []
 
+    def test_a_range_is_built_for_the_architecture_its_check_compared(self, tmp_path):
+        """As the whole report is: the build takes the range and the pinned
+        architecture together, and reads no log."""
+        directory = tmp_path / "capture"
+        rows = _left_empty(_matmul_rows())
+        rows.insert(3, signpost("start", rows[3]))
+        rows.insert(15, signpost("end", rows[15]))
+        write_ops_perf(directory, rows)
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+
+        with _log_rewritten_during_the_build() as reads:
+            answer = tools.top_ops(
+                registry,
+                handle,
+                start_signpost="start",
+                end_signpost="end",
+                include=["cores"],
+            )
+
+        assert answer["projection"]["signpost_range_ignored"] is False
+        assert answer["op_count"] < len(rows)
+        assert answer["tt_perf_report_architecture"] == {
+            "name": "blackhole",
+            "source": "device_log",
+        }
+        assert answer["ops"]
+        assert {op["available_cores"] for op in answer["ops"]} == {110}
+        assert reads == []
+
     def test_a_miss_is_built_from_the_csv_its_check_compared(self, tmp_path):
         """One rewritten after the check is refused as the check refuses one, and
         nothing is kept under the share key of the capture it replaced: a handle
@@ -611,6 +701,7 @@ class TestAgentTools:
         write_ops_perf(directory, _left_empty(_matmul_rows()))
         registry = ReportRegistry()
         first, second = (_agent_loaded(registry, directory) for _ in range(2))
+        replaced = tools._pin_source(registry, first)
 
         with _around_the_check(
             after=lambda: write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
@@ -618,9 +709,32 @@ class TestAgentTools:
             refused, _ = tool_call(registry, "top_ops", {"handle": first})
         shared, _ = tool_call(registry, "top_ops", {"handle": second})
 
+        assert (replaced, CacheVariant.CANONICAL_REPORT) not in registry._reports
         for answer in (refused, shared):
             assert answer["isError"] is True
             assert "load_report again" in answer["content"][0]["text"]
+
+    def test_a_csv_changing_as_an_unpinned_build_reads_it_is_refused_as_such(
+        self, tmp_path
+    ):
+        """With no CSV when the check ran there is no first read for it to name."""
+        directory = tmp_path / "capture"
+        directory.mkdir()
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+
+        with mock.patch.object(
+            OpsPerformanceReportQueries,
+            "generate_report_strict",
+            side_effect=PerformanceSourceChanged(subject="ops_perf_results.csv"),
+        ):
+            refused, _ = tool_call(registry, "top_ops", {"handle": handle})
+
+        text = refused["content"][0]["text"]
+        assert refused["isError"] is True
+        assert "changed while it was read" in text
+        assert "first read" not in text
+        assert "load_report again" in text
 
     def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path):
         """A handle loaded before its CSV was written has no pin to look up: the check

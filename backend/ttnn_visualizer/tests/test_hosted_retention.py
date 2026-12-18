@@ -1395,7 +1395,7 @@ def test_a_build_child_whose_results_file_went_answers_not_found(tmp_path):
     csv.unlink()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    options = csv_queries.LINKED_VIEW_OPTIONS
+    options = csv_queries.linked_view_options(str(tmp_path))
     key = perf_report_cache.entry_key(source, options)
     args = SimpleNamespace(
         source=orjson.dumps(dataclasses.asdict(source)),
