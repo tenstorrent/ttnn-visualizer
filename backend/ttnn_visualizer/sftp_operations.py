@@ -836,11 +836,16 @@ def _get_remote_file_list_without_sizes(
 def _names_a_path_inside(stderr: str, folder: str) -> bool:
     """Whether `find` reported on a path inside ``folder``, which it reached by reading it.
 
-    Matched on the path, which `find` echoes as given, so a trailing slash on
-    ``folder`` names the folder itself and not something inside it.
+    Matched on the path, which `find` echoes as given. A trailing slash on
+    ``folder`` is the folder itself when what follows ends its error's path:
+    at most a space and one mark that closes a quote (', ’, “, », 」 and the
+    like), then a colon. A name inside it, even one starting with a colon or a
+    quote, continues with more of the name.
     """
-    inside = re.escape(folder.rstrip("/")) + r"/+[^/:'\"‘’]"
-    return re.search(inside, stderr) is not None
+    inside = (
+        re.escape(folder.rstrip("/")) + r"/+" + r"(?!\s?[^\w\s/]?:(?:\s|$))" + r"(?=.)"
+    )
+    return re.search(inside, stderr, re.MULTILINE) is not None
 
 
 def get_remote_directory_list(
@@ -871,11 +876,9 @@ def get_remote_directory_list(
     # examine, which leaves the root alone in the listing.
     #
     # Neither reads the wording of stderr, which differs between GNU, BSD and bfs
-    # and follows the remote locale. One edge: a root given with a trailing slash,
-    # whose own error the locale quotes with marks `_names_a_path_inside` does not
-    # know (German „“, French « », Japanese 「」), reads as naming a path inside
-    # it and is kept. The sync still fails, as `find` prints no file from a root
-    # it could not read and the file listing returns ``None``.
+    # and follows the remote locale, quotes included. Were one misread, the sync
+    # would still fail: `find` prints no file from a root it could not read, and
+    # the file listing returns ``None``.
     if (
         result.returncode != 0
         and len(all_dirs) <= 1

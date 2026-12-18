@@ -1166,28 +1166,48 @@ class TestRemoteListingsKeepWhatFindPrinted:
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     @pytest.mark.parametrize("root", ["/remote/reports", "/remote/reports/"])
+    @pytest.mark.parametrize(
+        "denied",
+        [
+            "find: '/remote/reports/private': Permission denied\n",
+            # Names inside the root may start with what closes the root's own
+            # error elsewhere.
+            "find: /remote/reports/:private: Permission denied\n",
+            "find: /remote/reports/'private: Permission denied\n",
+            "find: '/remote/reports/\\'private': Permission denied\n",
+        ],
+        ids=["gnu", "leading-colon", "leading-quote", "gnu-escaped-quote"],
+    )
     def test_the_directory_listing_keeps_a_root_whose_only_subfolder_was_skipped(
-        self, connection, root
+        self, connection, root, denied
     ):
         """`find` printed the root alone, but an error inside it shows it was read."""
         with patch(
             "ttnn_visualizer.sftp_operations._ssh_argv",
-            return_value=_find_exits(f"{root}\n".encode(), self._DENIED, 1),
+            return_value=_find_exits(f"{root}\n".encode(), denied, 1),
         ):
             directories = get_remote_directory_list(connection, root)
 
         assert directories == [root]
 
+    @pytest.mark.parametrize(
+        "denied",
+        [
+            "find: '/remote/reports/': Permission denied\n",
+            "find: /remote/reports/: Permission denied\n",
+            "bfs: error: /remote/reports/: Permission denied.\n",
+            "find: „/remote/reports/“: Keine Berechtigung\n",
+            "find: « /remote/reports/ »: Permission non accordée\n",
+            "find: 「/remote/reports/」: 許可がありません\n",
+        ],
+        ids=["gnu", "bsd", "bfs", "german", "french", "japanese"],
+    )
     def test_a_trailing_slash_does_not_make_the_root_its_own_subfolder(
-        self, connection
+        self, connection, denied
     ):
         with patch(
             "ttnn_visualizer.sftp_operations._ssh_argv",
-            return_value=_find_exits(
-                b"/remote/reports/\n",
-                "find: '/remote/reports/': Permission denied\n",
-                1,
-            ),
+            return_value=_find_exits(b"/remote/reports/\n", denied, 1),
         ):
             directories = get_remote_directory_list(connection, "/remote/reports/")
 
