@@ -378,22 +378,26 @@ it('takes the reloaded report’s range after both performance values are cleare
 
     const { reload } = renderRange();
 
-    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText('Performance min value'), { target: { value: '5' } });
+
+    // Perf id 5 belongs to op 14
+    expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
+    expect(await screen.findByText('operation: 14-19')).toBeInTheDocument();
 
     reload('performanceRange');
 
     fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
 
-    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    expect(screen.getByText('performance: 5-10')).toBeInTheDocument();
+    expect(screen.getByText('operation: 14-19')).toBeInTheDocument();
 
     // The view report lands with a new range, so Range resets the selection to it
     reload('performanceRange', [2, 8]);
 
     expect(await screen.findByText('performance: 2-8')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '2');
-    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+    expect(screen.getByText('operation: 14-19')).toBeInTheDocument();
 });
 
 describe.each([
