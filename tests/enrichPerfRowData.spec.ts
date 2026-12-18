@@ -72,6 +72,7 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         const [row] = enrichRowData(
             [
                 makeRawPerfRow({
+                    device_time: '',
                     op_to_op_gap: '',
                     dram: '',
                     dram_percent: '',
@@ -84,12 +85,19 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
             null,
         );
 
+        expect(row.device_time).toBeNull();
         expect(row.op_to_op_gap).toBeNull();
         expect(row.dram).toBeNull();
         expect(row.dram_percent).toBeNull();
         expect(row.flops).toBeNull();
         expect(row.flops_percent).toBeNull();
         expect(row.pm_ideal_ns).toBeNull();
+    });
+
+    it('maps a non-numeric device time to null', () => {
+        const [row] = enrichRowData([makeRawPerfRow({ device_time: 'N/A' })], [], null);
+
+        expect(row.device_time).toBeNull();
     });
 
     it('extracts buffer type and layout from input_0_memory', () => {
