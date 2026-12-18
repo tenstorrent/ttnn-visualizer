@@ -1424,11 +1424,14 @@ def test_an_upload_whose_turn_never_comes_as_it_grows_is_refused(
 
 
 @pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
-@pytest.mark.parametrize("failing", [1, 2], ids=["reserving", "growing"])
+@pytest.mark.parametrize(
+    "failing, growths", [(1, []), (2, [False])], ids=["reserving", "growing"]
+)
 def test_an_upload_whose_flock_fails_is_refused_and_lets_the_lock_go(
-    hosted_app, volume, monkeypatch, caplog, failing
+    hosted_app, volume, monkeypatch, caplog, failing, growths
 ):
     body = _stepped_upload(monkeypatch)
+    grown = _record_growth(monkeypatch)
     path = reservations_path(hosted_app.config)
     counting = _LockDescriptors(path.with_name(f"{path.name}.lock"))
     real_take_flock = hosted_uploads.take_flock
@@ -1449,6 +1452,8 @@ def test_an_upload_whose_flock_fails_is_refused_and_lets_the_lock_go(
             response = _post(client, "profiler", body)
 
     assert _refused(response), response.get_data(as_text=True)
+    # It failed where it was meant to: before any growth, or at the first.
+    assert [granted for _, granted in grown] == growths
     unchecked = [r for r in caplog.records if "can't be checked" in r.getMessage()]
     assert len(unchecked) == 1, caplog.text
     # The turn and the lock file's descriptor went back as the failure was raised.
