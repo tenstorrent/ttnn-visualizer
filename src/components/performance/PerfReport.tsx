@@ -88,7 +88,10 @@ interface PerformanceReportProps {
     signposts?: Signpost[];
     hasL1PressureData?: boolean;
     isLoading?: boolean;
-    /** Whether `data` is still an empty stand-in for the rows the active report has yet to return for this view. */
+    /**
+     * Whether `data` is still an empty stand-in for rows the active report has yet to return for this view.
+     * A superset of `isLoading`, true after a failed read as well, so it needs no `|| isLoading`.
+     */
     isAwaitingRows?: boolean;
     isComparisonLoading?: boolean;
     /** Lined up with `comparisonData`: whether each comparison is still being read for the first time. */
@@ -214,6 +217,9 @@ const PerformanceReport = ({
     const comparisonIndex = (activeComparisonReportList ?? []).findIndex((value) => value === selectedTabId);
     // A comparison added beside loaded ones leaves the set not loading, so its own tab says so itself
     const isTableLoading = isLoading || isComparisonLoading || !!comparisonPending[comparisonIndex];
+    // Pruning waits on every tab's report, not only the selected one: a report still being read offers no
+    // values, so pruning then would drop selections its rows still hold when they arrive (#2498).
+    const isAwaitingAnyRows = isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
     const isGroupedByMemory = stackedGroupBy === StackedGroupBy.MEMORY;
     const isSourceLineShown = isStackedView && stackedGroupBy === StackedGroupBy.SOURCE_LINE;
     const filterScopeHelperText =
@@ -434,10 +440,6 @@ const PerformanceReport = ({
             setSelectedTabId(INITIAL_TAB_ID);
         }
     }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
-
-    // A view change reads every report again, and a report still being read offers no values, so
-    // pruning then would drop selections its rows still hold when they arrive (#2498).
-    const isAwaitingAnyRows = isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
 
     useEffect(() => {
         if (isAwaitingAnyRows) {
