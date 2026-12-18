@@ -1052,9 +1052,8 @@ def _reserve_for_this_upload() -> Optional[Any]:
         # reservation could at most grow to.
         request.max_content_length = body_limit
 
-    parts_limit = request.max_form_parts
     # `HostedUploadRequest.max_form_parts` is never None under SERVER_MODE.
-    assert parts_limit is not None
+    parts_limit = cast(int, request.max_form_parts)
 
     spool = upload_spool_directory(config)
     # Before the reservation, which takes a lock every worker shares: a worker at its
