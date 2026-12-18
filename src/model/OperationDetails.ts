@@ -22,11 +22,13 @@ import { CONDENSED_PLOT_CHUNK_COLOR, PlotDataOverrides } from '../definitions/Pl
 import { PlotDataCustom } from './PlotData';
 import getChartData from '../functions/getChartData';
 import { calculateCondensed } from '../functions/calculateCondensed';
-import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE } from '../definitions/L1MemorySize';
 import { TensorDeallocationReport } from './BufferSummary';
-import { normaliseDeviceId } from '../functions/collapseCbDeviceRows';
+import { BufferFootprint } from './MemoryAllocations';
+import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
+import { getBufferFootprint, getL1BufferFootprints } from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
@@ -65,6 +67,9 @@ export class OperationDetails implements Partial<OperationDetailsData> {
     raw_device_operations: Node[] = [];
 
     device_operations: Node[] = [];
+
+    // The per-core sizes Device operations and its plots draw `device_operations`' L1 buffers with.
+    l1BufferFootprintByNodeId: Map<number, BufferFootprint> = new Map();
 
     // Address-only view of `tensorsByBuffer` for callers that cannot say which
     // memory space they mean; L1 wins an address shared with another space.
@@ -253,6 +258,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         const deviceOperationById = new Map<number, DeviceOperation>();
         if (this.device_operations !== null) {
             this.device_operations = this.sortDeviceOperationsByBufferDeallocation(this.device_operations);
+            this.l1BufferFootprintByNodeId = getL1BufferFootprints(this.device_operations, this.deviceBuffers ?? []);
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 
             this.device_operations.forEach((node, index) => {
@@ -309,10 +315,9 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
                         if (deviceOp) {
                             if (node.params.type === StringBufferType.L1) {
-                                const cores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
                                 deviceOp.bufferList.push({
                                     address: parseInt(node.params.address, 10),
-                                    size: parseInt(node.params.size, 10) / cores,
+                                    size: getBufferFootprint(node, this.l1BufferFootprintByNodeId).perCoreSize,
                                     layout: node.params.layout,
                                     type: node.params.type,
                                 });

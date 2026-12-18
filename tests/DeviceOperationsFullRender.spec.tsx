@@ -667,6 +667,45 @@ describe('DeviceOperationsFullRender - tensors at a shared L1/DRAM address (#207
     });
 });
 
+describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
+    it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
+        // 4 KiB over two cores would split evenly into 2 KiB a core.
+        const bufferParams = { address: '4096', size: '4096', num_cores: '2', type: 'L1' };
+        const allocate = mkNode({
+            node_type: NodeType.buffer_allocate,
+            params: bufferParams,
+        } as unknown as Partial<Node>);
+        const deallocate = mkNode({
+            node_type: NodeType.buffer_deallocate,
+            params: bufferParams,
+        } as unknown as Partial<Node>);
+        const footprint = { perCoreSize: 3072, numCores: 2 };
+        const container = renderGraph(
+            [captureStart(), functionStart('Op'), allocate, deallocate, functionEnd('Op')],
+            false,
+            {
+                ...details,
+                l1BufferFootprintByNodeId: new Map([
+                    [allocate.id, footprint],
+                    [deallocate.id, footprint],
+                ]),
+            } as unknown as OperationDetails,
+        );
+        const rows = [...legendRows(container)];
+        const runningBufferTotals = [...container.querySelectorAll('.device-operation .title .memory-info')].map(
+            (info) => info.children[1].textContent,
+        );
+
+        expect(rows.map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB', '3 KiB']);
+        expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
+            'x 2 cores',
+            'x 2 cores',
+        ]);
+        expect(runningBufferTotals).toEqual(['3 KiB', '0 B']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
+});
+
 describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
     const typed = (row: PerfTableRow) => enrichRowData([row], [], null)[0];
     const perfRow = (id: string, rawOpCode: string, deviceTimeUs: string, cores: string) =>
