@@ -413,6 +413,25 @@ it('takes the reloaded report’s range after both performance values are cleare
 });
 
 it.each([
+    ['min', '10'],
+    ['max', '19'],
+])('keeps the operation %s value when it is cleared while the operation list reloads', async (input, kept) => {
+    mocks.operationRange = [10, 19];
+
+    const { rerender } = renderRange(ROUTES.OPERATIONS);
+
+    expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
+
+    mocks.operationRange = null;
+    rerender(rangeTree(ROUTES.OPERATIONS));
+
+    fireEvent.change(screen.getByLabelText(`Operation ${input} value`), { target: { value: '' } });
+
+    expect(screen.getByLabelText(`Operation ${input} value`)).toHaveValue(kept);
+    expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
+});
+
+it.each([
     ['min', '5-10', '1'],
     ['max', '1-5', '10'],
 ])('sends a cleared performance %s value to its end of the track', async (input, typedRange, trackEnd) => {
@@ -425,4 +444,20 @@ it.each([
 
     expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
     expect(screen.getByLabelText(`Performance ${input} value`)).toHaveValue(trackEnd);
+});
+
+it.each([
+    ['cleared', ''],
+    ['typed as 0', '0'],
+])('sends a performance min value that is %s to a track start of 0', async (_change, typed) => {
+    mocks.performanceRange = [0, 10];
+    renderRange();
+
+    fireEvent.change(await screen.findByLabelText('Performance min value'), { target: { value: '5' } });
+    expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: typed } });
+
+    expect(await screen.findByText('performance: 0-10')).toBeInTheDocument();
+    expect(screen.getByLabelText('Performance min value')).toHaveValue('0');
 });
