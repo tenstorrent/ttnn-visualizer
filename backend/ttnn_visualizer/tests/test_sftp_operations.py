@@ -946,13 +946,20 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         assert terminal.status == FileStatus.FINISHED
 
 
-def _prints(raw: bytes) -> list[str]:
-    """An argv that writes `raw` to stdout, standing in for ssh running `find`."""
-    return [
-        sys.executable,
-        "-c",
-        f"import sys; sys.stdout.buffer.write(bytes.fromhex({raw.hex()!r}))",
-    ]
+def _find_exits(stdout: bytes, stderr: str = "", exit_code: int = 0) -> list[str]:
+    """An argv standing in for ssh running `find`: it prints, may complain, and exits.
+
+    A real process rather than a mocked `subprocess.run`, which returns whatever it is
+    given whether or not the caller passed `check=True`, so these tests exercise how
+    the listings read a real exit code, stdout and stderr.
+    """
+    script = (
+        "import sys; "
+        f"sys.stdout.buffer.write(bytes.fromhex({stdout.hex()!r})); "
+        f"sys.stderr.write({stderr!r}); "
+        f"sys.exit({exit_code})"
+    )
+    return [sys.executable, "-c", script]
 
 
 class TestRemoteListingsAreReadAsUtf8:
@@ -972,7 +979,7 @@ class TestRemoteListingsAreReadAsUtf8:
             b"7\t/remote/reports/db.sqlite\x00"
         )
         with patch(
-            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_prints(raw)
+            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_find_exits(raw)
         ):
             entries = get_remote_file_list(connection, "/remote/reports")
 
@@ -984,7 +991,7 @@ class TestRemoteListingsAreReadAsUtf8:
     def test_the_directory_listing_keeps_a_backslash_byte(self, connection):
         raw = b"/remote/reports\n/remote/reports/" + self._SHIFT_JIS_SO + b"\n"
         with patch(
-            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_prints(raw)
+            "ttnn_visualizer.sftp_operations._ssh_argv", return_value=_find_exits(raw)
         ):
             directories = get_remote_directory_list(connection, "/remote/reports")
 
@@ -1013,21 +1020,6 @@ class TestRemoteListingsAreReadAsUtf8:
 
 # Under the 255 bytes one name may be, and far over an sftp batch line once quoted.
 _APOSTROPHES = "'" * 250
-
-
-def _find_exits(stdout: bytes, stderr: str, exit_code: int) -> list[str]:
-    """An argv standing in for ssh running a `find` that prints, complains and fails.
-
-    A real process rather than a mocked `subprocess.run`, so `check=True` raises
-    exactly as it would against a remote host.
-    """
-    script = (
-        "import sys; "
-        f"sys.stdout.buffer.write(bytes.fromhex({stdout.hex()!r})); "
-        f"sys.stderr.write({stderr!r}); "
-        f"sys.exit({exit_code})"
-    )
-    return [sys.executable, "-c", script]
 
 
 class TestRemoteListingsKeepWhatFindPrinted:
@@ -1094,6 +1086,21 @@ class TestRemoteListingsKeepWhatFindPrinted:
         ]
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert any("Permission denied" in r.getMessage() for r in warnings)
+
+    def test_the_directory_listing_keeps_a_root_whose_only_subfolder_is_unreadable(
+        self, connection, caplog
+    ):
+        """The fewest directories a readable root with an unreadable folder can print."""
+        listed = b"/remote/reports\n/remote/reports/private\n"
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(listed, self._DENIED, 1),
+        ):
+            with caplog.at_level(logging.WARNING):
+                directories = get_remote_directory_list(connection, "/remote/reports")
+
+        assert directories == ["/remote/reports", "/remote/reports/private"]
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     @pytest.mark.parametrize(
         "listed, stderr",
@@ -1708,6 +1715,31 @@ case "$3" in */older) echo 1000 ;; */newer) echo 2000 ;; *) exit 1 ;; esac
             None,
             2_000,
         ]
+
+    @pytest.mark.parametrize(
+        "stderr, raised",
+        [
+            (
+                "ssh: connect to host example.test port 22: Connection refused",
+                NoValidConnectionsError,
+            ),
+            (
+                "user@example.test: Permission denied (publickey).",
+                AuthenticationException,
+            ),
+        ],
+        ids=["refused", "authentication"],
+    )
+    def test_an_ssh_failure_raises_rather_than_reading_no_times(
+        self, connection, stderr, raised
+    ):
+        """Every path reading as unknown would hide that the host never answered."""
+        with patch(
+            "subprocess.run",
+            return_value=_completed("", returncode=255, stderr=stderr),
+        ):
+            with pytest.raises(raised):
+                _remote_directory_mtimes(connection, ["/remote/reports/a"])
 
 
 class TestProfilerFolderWithoutReadableTime:
