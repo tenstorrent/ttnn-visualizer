@@ -90,11 +90,14 @@ interface PerformanceReportProps {
     isLoading?: boolean;
     /**
      * Whether `data` is still an empty stand-in for rows the active report has yet to return for this view.
-     * A superset of `isLoading`, true after a failed read as well, so it needs no `|| isLoading`.
+     * Unlike `isLoading`, it stays true after a failed read.
      */
     isAwaitingRows?: boolean;
     isComparisonLoading?: boolean;
-    /** Lined up with `comparisonData`: whether each comparison is still being read for the first time. */
+    /**
+     * Lined up with `comparisonData`: whether each comparison is still being read for the first time.
+     * A failed read settles it, so the filters then prune values only that comparison would hold.
+     */
     comparisonPending?: boolean[];
     maxCores: number;
     comparisonMaxCores?: number[];
@@ -219,7 +222,7 @@ const PerformanceReport = ({
     const isTableLoading = isLoading || isComparisonLoading || !!comparisonPending[comparisonIndex];
     // Pruning waits on every tab's report, not only the selected one: a report still being read offers no
     // values, so pruning then would drop selections its rows still hold when they arrive (#2498).
-    const isAwaitingAnyRows = isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
+    const isAwaitingAnyRows = isLoading || isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
     const isGroupedByMemory = stackedGroupBy === StackedGroupBy.MEMORY;
     const isSourceLineShown = isStackedView && stackedGroupBy === StackedGroupBy.SOURCE_LINE;
     const filterScopeHelperText =
@@ -441,6 +444,7 @@ const PerformanceReport = ({
         }
     }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
 
+    // Both prunes below share the isAwaitingAnyRows gate, which any filter pruned to the rows' values needs.
     useEffect(() => {
         if (isAwaitingAnyRows) {
             return;
