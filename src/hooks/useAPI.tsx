@@ -69,6 +69,7 @@ import { L1PressureResult } from '../model/L1Pressure';
 import { L1PeakResponse, L1PeakResponsePayload } from '../model/L1PeakDecomposition';
 import { toL1PeakResponse } from '../functions/l1PeakResponse';
 import { buildL1PressureResult } from '../functions/l1Pressure';
+import { normaliseL1BankCount } from '../functions/bufferFootprints';
 import { StackedPerfRow } from '../definitions/StackedPerfTable';
 import { getDeviceOperationNames } from '../functions/linkableDeviceOperations';
 import { normalizeBufferPagesResponse } from '../functions/normalizeBufferPagesResponse';
@@ -478,6 +479,13 @@ export const useGetL1Size = (): number => {
         }
         return 0;
     }, [devices]);
+};
+
+/** The L1 bank count an interleaved buffer spreads over, if the devices record one. Assumes identical devices. */
+export const useGetL1BankCount = (): number | undefined => {
+    const { data: devices } = useDevices();
+
+    return normaliseL1BankCount(devices?.[0]?.l1_num_banks);
 };
 
 export const fetchOperationBuffers = async (reportId: string | null, operationId: number) =>

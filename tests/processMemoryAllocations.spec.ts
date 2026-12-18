@@ -3,6 +3,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { beforeEach, describe, expect, it } from 'vitest';
+import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
+import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
 import { getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
@@ -80,17 +82,27 @@ function cbDeallocateAll(): Node {
     } as unknown as Partial<Node>);
 }
 
-function bufferAllocate(type: StringBufferType, size: number, numCores: number): Node {
+function bufferAllocate(
+    type: StringBufferType,
+    size: number,
+    numCores: number,
+    params: Record<string, string> = {},
+): Node {
     return mkNode({
         node_type: NodeType.buffer_allocate,
-        params: { type, size: String(size), num_cores: String(numCores) },
+        params: { type, size: String(size), num_cores: String(numCores), ...params },
     } as unknown as Partial<Node>);
 }
 
-function bufferDeallocate(type: StringBufferType, size: number, numCores: number): Node {
+function bufferDeallocate(
+    type: StringBufferType,
+    size: number,
+    numCores: number,
+    params: Record<string, string> = {},
+): Node {
     return mkNode({
         node_type: NodeType.buffer_deallocate,
-        params: { type, size: String(size), num_cores: String(numCores) },
+        params: { type, size: String(size), num_cores: String(numCores), ...params },
     } as unknown as Partial<Node>);
 }
 
@@ -277,6 +289,70 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const { peakMemoryLoad } = processMemoryAllocations(graph);
 
         expect(peakMemoryLoad).toBe(cbSize);
+    });
+
+    describe('with the footprints Operation details resolves', () => {
+        // 4 KiB over two cores: an even split of 2 KiB a core, where a padded page records 3 KiB.
+        const AT = { address: '100', device_id: '0' };
+
+        /** The running buffer total after the allocation and after the free, and the peak. */
+        const getTotals = (
+            allocateParams: Record<string, string>,
+            deallocateParams: Record<string, string>,
+            { size = 4096, numCores = 2, l1BankCount = L1_NUM_CORES } = {},
+        ) => {
+            const graph = [
+                captureStart(),
+                functionStart('op'),
+                bufferAllocate(StringBufferType.L1, size, numCores, { ...AT, ...allocateParams }),
+                bufferDeallocate(StringBufferType.L1, size, numCores, { ...AT, ...deallocateParams }),
+                functionEnd('op'),
+            ];
+            const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
+                graph,
+                undefined,
+                getL1BufferFootprints(graph, [], l1BankCount),
+            );
+            const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
+
+            return {
+                afterAllocate: totalAfter(NodeType.buffer_allocate),
+                afterDeallocate: totalAfter(NodeType.buffer_deallocate),
+                peakMemoryLoad,
+            };
+        };
+
+        it('counts an L1 buffer at its recorded per-core size, back to zero after a free that records none', () => {
+            expect(getTotals({ max_size_per_bank: '3072' }, {})).toEqual({
+                afterAllocate: 3072,
+                afterDeallocate: 0,
+                peakMemoryLoad: 3072,
+            });
+        });
+
+        it('balances a free that records its own size against an allocation that records none', () => {
+            expect(getTotals({}, { max_size_per_bank: '3072' })).toEqual({
+                afterAllocate: 2048,
+                afterDeallocate: 0,
+                peakMemoryLoad: 2048,
+            });
+        });
+
+        it('counts an interleaved L1 buffer at the size it records, back to zero after a free that records none', () => {
+            expect(getTotals({ max_size_per_bank: '1536' }, {}, { size: 65536, numCores: 0 })).toEqual({
+                afterAllocate: 1536,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1536,
+            });
+        });
+
+        it("counts an interleaved L1 buffer over the device's 110 banks", () => {
+            expect(getTotals({}, {}, { size: 1024 * 110, numCores: 0, l1BankCount: 110 })).toEqual({
+                afterAllocate: 1024,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1024,
+            });
+        });
     });
 });
 

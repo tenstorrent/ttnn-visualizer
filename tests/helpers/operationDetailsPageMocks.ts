@@ -14,6 +14,7 @@ export const useAPIMock = {
     useOperationRecords: () => ({ data: [{ id: 0 }, { id: 1 }].map((op) => ({ ...op, name: 'op' })) }),
     useGetL1StartMarker: () => 0,
     useGetL1SmallMarker: () => 1_500_000,
+    useGetL1BankCount: () => 64,
     useTensors: () => ({ data: [] }),
     useOperationDetails: (operationId: number) => ({
         operationDetails: {

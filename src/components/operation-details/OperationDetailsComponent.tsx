@@ -8,6 +8,7 @@ import { IconNames } from '@blueprintjs/icons';
 import { useAtom } from 'jotai';
 import classNames from 'classnames';
 import {
+    useGetL1BankCount,
     useGetL1SmallMarker,
     useGetL1StartMarker,
     useGetTensorDeallocationReportByOperation,
@@ -110,6 +111,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
     const { data: operations } = useOperationRecords();
     const l1start = useGetL1StartMarker();
     const l1end = useGetL1SmallMarker();
+    const l1BankCount = useGetL1BankCount();
     // TEMP (#1291): fetch L1_Small tensors separately while tt-metal does not emit
     // input_tensors/output_tensors for them. Drop this and the constructor argument
     // below once proper producer/consumer reporting is in place.
@@ -147,7 +149,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
             operationDetails,
             operations,
             deallocationReport,
-            { l1start, l1end },
+            { l1start, l1end, l1BankCount },
             {
                 renderPattern: renderMemoryLayoutPattern,
                 lateDeallocation: showDeallocationReport,
@@ -160,7 +162,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
             previousOperationDetails,
             operations,
             [],
-            { l1start, l1end },
+            { l1start, l1end, l1BankCount },
             undefined,
             l1SmallTensors ?? [],
         );

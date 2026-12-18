@@ -25,6 +25,7 @@ import {
     useDevices,
     useDramFallbackMap,
     useGetClusterDescription,
+    useGetL1BankCount,
     useGetL1SmallMarker,
     useL1Peak,
     useOperationBuffers,
@@ -267,5 +268,53 @@ describe('useL1Peak', () => {
         expect(second.result.current.isSuccess).toBe(true);
         expect(second.result.current.isFetching).toBe(false);
         expect(l1PeakRequests()).toBe(1);
+    });
+});
+
+describe('useGetL1BankCount', () => {
+    const DEVICES_QUERY_KEY = ['get-devices', REMOTE_REPORT.path];
+
+    const renderBankCount = (devices: unknown[]) => {
+        vi.mocked(axiosInstance.get).mockImplementation((url) =>
+            Promise.resolve({
+                data: url === Endpoints.DEVICES ? devices : [],
+                headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+            }),
+        );
+        const store = createStore();
+        store.set(activeProfilerReportAtom, REMOTE_REPORT);
+        const queryClient = new QueryClient();
+        const { result } = renderHook(() => useGetL1BankCount(), {
+            wrapper: ({ children }: { children: ReactNode }) => (
+                <QueryClientProvider client={queryClient}>
+                    <Provider store={store}>{children}</Provider>
+                </QueryClientProvider>
+            ),
+        });
+
+        return { result, queryClient };
+    };
+
+    it("reads the first device's l1_num_banks", async () => {
+        const { result } = renderBankCount([
+            { device_id: 0, l1_num_banks: 120 },
+            { device_id: 1, l1_num_banks: 64 },
+        ]);
+
+        await waitFor(() => expect(result.current).toBe(120));
+    });
+
+    // The even split then takes L1_NUM_CORES.
+    it.each([
+        ['no devices', []],
+        ['a device without one', [{ device_id: 0 }]],
+        ['a device recording 0', [{ device_id: 0, l1_num_banks: 0 }]],
+        ['a device recording a negative count', [{ device_id: 0, l1_num_banks: -4 }]],
+        ['a device recording a fraction', [{ device_id: 0, l1_num_banks: 1.5 }]],
+    ])('gives no bank count for %s', async (_label, devices) => {
+        const { result, queryClient } = renderBankCount(devices);
+
+        await waitFor(() => expect(queryClient.getQueryState(DEVICES_QUERY_KEY)?.status).toBe('success'));
+        expect(result.current).toBeUndefined();
     });
 });
