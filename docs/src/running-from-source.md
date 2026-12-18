@@ -70,7 +70,7 @@ What the exit status means:
 
 * `0` lets the file through.
 * Any other status refuses the whole upload with a 422, and none of its files are saved. The backend does not tell "found something" apart from "failed to scan". ClamAV's `clamscan` exits `1` on a find and `2` on an error, and both refuse the upload.
-* A command that cannot be started (not found, not executable) also refuses the upload, as does a scan that takes longer than **300 seconds** for one file. On a timeout the scanner is killed along with its whole process group. The limit is per file and cannot be configured. Requests wait for every scan to finish, so allow for this in any proxy or load-balancer timeout in front of the app.
+* A command that cannot be started (not found, not executable) also refuses the upload, as does a value that isn't a valid command line (an unbalanced quote, say) and a scan that takes longer than **300 seconds** for one file. On a timeout the scanner is killed along with its whole process group. The limit is per file and cannot be configured. Requests wait for every scan to finish, so allow for this in any proxy or load-balancer timeout in front of the app.
 
 The copy the scanner sees:
 
@@ -81,7 +81,7 @@ The copy the scanner sees:
 
 What is covered: memory report folders, performance report folders and NPE traces uploaded from the browser, in local and server mode alike. Reports synced over SSH, opened from a local path or read from `TT_METAL_HOME` are never scanned, and neither are MLIR files uploaded through `/api/remote/mlir/upload` (local mode only), which go straight to the converter.
 
-When it is unset or empty, uploads are saved unscanned with no warning, under `SERVER_MODE` as well. Neither startup nor `--check-config` requires it. The value appears in the environment the app prints at startup, so do not put a credential on the command line. Have the scanner read it from its own configuration instead.
+When it is unset, empty or only whitespace, uploads are saved unscanned with no warning, under `SERVER_MODE` as well. Neither startup nor `--check-config` requires it. The environment the app prints at startup shows the value as `***REDACTED***` when set and `None` when unset. Even so, do not put a credential on the command line, where the process list shows it: have the scanner read it from its own configuration instead.
 
 ### `ALLOWED_ORIGINS`
 

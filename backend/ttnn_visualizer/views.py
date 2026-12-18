@@ -89,6 +89,7 @@ from ttnn_visualizer.event_logging import (
 from ttnn_visualizer.exceptions import (
     DataFormatError,
     DescriptorTooLarge,
+    InstanceUpdateFailed,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
@@ -1817,6 +1818,25 @@ def _is_bare_upload_name(entry: object) -> TypeGuard[str]:
     )
 
 
+def _attach_upload(
+    paths: List[Path], report_dir: Optional[Path], **instance_update
+) -> None:
+    """Attach a saved upload to the request's instance, or discard it if that fails.
+
+    Hosted, an upload the instance can't reference is reachable by nothing: it isn't
+    recorded in the session either, so it only holds shared upload space, and a retry
+    saves another copy. Every hosted upload is a new, timestamped folder, so removing
+    its files loses nothing. Locally a re-upload under the same name overwrites the
+    existing folder's files, so they are kept. #2746
+    """
+    try:
+        update_instance(instance_id=request.args.get("instanceId"), **instance_update)
+    except InstanceUpdateFailed:
+        if current_app.config["SERVER_MODE"]:
+            discard_uploaded_files(paths, report_dir)
+        raise
+
+
 def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
     """Record *upload*, which sits directly in its kind's upload folder, by name.
 
@@ -2663,13 +2683,12 @@ def create_profiler_files():
             discard_uploaded_files(paths, report_dir)
             return refused
 
-    instance_id = request.args.get("instanceId")
-
     # The stored name must be the folder actually created, timestamp prefix and
     # all: a local update that leaves this report out rebuilds `profiler_path` from
     # it, and the hosted listing and `PUT /instance` check names, not paths.
-    update_instance(
-        instance_id=instance_id,
+    _attach_upload(
+        paths,
+        report_dir,
         profiler_name=report_dir.name,
         profiler_location=ReportLocation.LOCAL.value,
         clear_remote=True,
@@ -2746,9 +2765,9 @@ def create_performance_files():
     report_root = _created_report_root(paths, target_directory)
     performance_path = str(report_root)
 
-    instance_id = request.args.get("instanceId")
-    update_instance(
-        instance_id=instance_id,
+    _attach_upload(
+        paths,
+        report_root,
         performance_name=report_root.name,
         performance_location=ReportLocation.LOCAL.value,
         clear_remote=True,
@@ -2798,10 +2817,11 @@ def create_npe_files():
             discard_uploaded_files(paths)
             return _refused_npe_trace(refusal)
 
-    instance_id = request.args.get("instanceId")
     npe_path = str(paths[0])
-    update_instance(
-        instance_id=instance_id,
+    # A single trace in the shared NPE folder: no report folder of its own to remove.
+    _attach_upload(
+        paths,
+        None,
         npe_name=npe_name,
         npe_location=ReportLocation.LOCAL.value,
         clear_remote=True,

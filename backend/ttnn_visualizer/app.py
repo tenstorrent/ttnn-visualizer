@@ -45,6 +45,7 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DatabaseFileNotFoundException,
+    InstanceUpdateFailed,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
@@ -52,6 +53,7 @@ from ttnn_visualizer.exceptions import (
     ReportNotLoadedException,
     error_payload,
     response_forbidden,
+    response_internal_server_error,
 )
 from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
@@ -92,7 +94,9 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 logger = logging.getLogger(__name__)
-SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
+# Printed as redacted at startup. ``MALWARE_SCANNER`` is a command line, which can
+# carry a credential for a scanning service.
+SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY", "MALWARE_SCANNER"})
 OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
 OTHER_MACHINE_REMEDY = (
     "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
@@ -346,7 +350,11 @@ def _validate_startup_requirements(config: Mapping[str, Any]) -> None:
 def _print_environment(config: DefaultConfig) -> None:
     print("\nENVIRONMENT:")
     for key, value in config.to_dict().items():
-        rendered_value = "***REDACTED***" if key in SENSITIVE_CONFIG_KEYS else value
+        rendered_value = value
+        if key in SENSITIVE_CONFIG_KEYS:
+            # A blank value configures nothing (an empty or whitespace-only scanner
+            # leaves uploads unscanned), so it prints as unset rather than hidden.
+            rendered_value = "***REDACTED***" if str(value or "").strip() else None
         print(f"{key}={rendered_value}")
 
 
@@ -717,6 +725,12 @@ def middleware(app: flask.Flask):
     @app.errorhandler(ReportDatabaseNeedsRecovery)
     def handle_report_database_needs_recovery(error: ReportDatabaseNeedsRecovery):
         return jsonify({"error": str(error)}), HTTPStatus.CONFLICT
+
+    # Its own handler so the JSON error body holds in debug mode too, where the
+    # catch-all below is not registered.
+    @app.errorhandler(InstanceUpdateFailed)
+    def handle_instance_update_failed(error: InstanceUpdateFailed):
+        return response_internal_server_error(str(error))
 
     @app.errorhandler(InvalidRequestPayload)
     def handle_invalid_request_payload(error: InvalidRequestPayload):

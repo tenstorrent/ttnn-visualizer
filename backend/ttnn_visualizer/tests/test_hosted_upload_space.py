@@ -3103,9 +3103,9 @@ def test_a_scanned_upload_is_named_for_when_its_scan_finished(
         taken.append(f"{1_900_000_000 + len(taken)}_{len(taken):08x}_")
         return taken[-1]
 
-    def scan(files):
+    def scan(files, scanner):
         scanned_after.append(len(taken))
-        return real_scan(files)
+        return real_scan(files, scanner)
 
     scanned_after: list[int] = []
     real_scan = file_uploads.scan_uploaded_files

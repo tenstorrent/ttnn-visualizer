@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Optional
 
 from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
-from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
+from ttnn_visualizer.exceptions import (
+    InstanceUpdateFailed,
+    InvalidProfilerPath,
+    InvalidReportPath,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import (
     InstanceTable,
@@ -29,7 +33,7 @@ from ttnn_visualizer.utils import (
 
 logger = getLogger(__name__)
 
-from flask import current_app, jsonify
+from flask import current_app
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -395,7 +399,12 @@ def update_instance(
     performance_path=_sentinel,
     npe_path=_sentinel,
     mlir_path=_sentinel,
-):
+) -> None:
+    """Store a new report selection for *instance_id*, creating the instance if new.
+
+    Raises `InstanceUpdateFailed` when the database refuses the change, after rolling
+    the session back, so a caller can't answer as if the report were attached.
+    """
     try:
         instance_data = get_or_create_instance(instance_id)
         previous_performance_path = (
@@ -449,11 +458,10 @@ def update_instance(
             and instance_data.performance_path != previous_performance_path
         ):
             _prebuild_performance_report(instance_data.performance_path)
-        return jsonify({"message": "Tab instance updated successfully"}), 200
 
     except SQLAlchemyError as e:
         handle_sqlalchemy_error(e)
-        return jsonify({"error": "Failed to update tab instance"}), 500
+        raise InstanceUpdateFailed() from e
 
 
 def _prebuild_performance_report(performance_path: str) -> None:
