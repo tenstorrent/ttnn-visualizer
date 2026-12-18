@@ -45,9 +45,10 @@ import indexFirstById from '../functions/indexFirstById';
 const RANGE_STEP = 25;
 const WHOLE_NUMBER = /^-?\d+$/;
 
+// Each value indexes the handle's end of a NumberRange
 enum RangeHandle {
-    MIN,
-    MAX,
+    MIN = 0,
+    MAX = 1,
 }
 
 function Range() {
@@ -160,7 +161,7 @@ function Range() {
     };
 
     // Typed values apply at once, so they commit urgently rather than through the slider's transition
-    const typePerformanceValue = (text: string, handle: RangeHandle) => {
+    const handlePerformanceValueChange = (text: string, handle: RangeHandle) => {
         const typedRange = selectedPerformanceRange && getTypedRange(text, handle, selectedPerformanceRange, perfRange);
 
         if (typedRange) {
@@ -169,7 +170,7 @@ function Range() {
         }
     };
 
-    const typeOperationValue = (text: string, handle: RangeHandle) => {
+    const handleOperationValueChange = (text: string, handle: RangeHandle) => {
         const typedRange =
             selectedOperationRange && getTypedRange(text, handle, selectedOperationRange, operationRange);
 
@@ -234,14 +235,14 @@ function Range() {
                             <RangeValueInput
                                 value={shownPerformanceRange![0]}
                                 track={perfRange}
-                                onValueChange={(text) => typePerformanceValue(text, RangeHandle.MIN)}
+                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MIN)}
                                 disabled={!isPerformanceRoute}
                                 label='Performance min value'
                             />
                             <RangeValueInput
                                 value={shownPerformanceRange![1]}
                                 track={perfRange}
-                                onValueChange={(text) => typePerformanceValue(text, RangeHandle.MAX)}
+                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MAX)}
                                 disabled={!isPerformanceRoute}
                                 label='Performance max value'
                             />
@@ -295,14 +296,14 @@ function Range() {
                             <RangeValueInput
                                 value={shownOperationRange![0]}
                                 track={operationRange}
-                                onValueChange={(text) => typeOperationValue(text, RangeHandle.MIN)}
+                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MIN)}
                                 disabled={shouldDisableOpRange}
                                 label='Operation min value'
                             />
                             <RangeValueInput
                                 value={shownOperationRange![1]}
                                 track={operationRange}
-                                onValueChange={(text) => typeOperationValue(text, RangeHandle.MAX)}
+                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MAX)}
                                 disabled={shouldDisableOpRange}
                                 label='Operation max value'
                             />
