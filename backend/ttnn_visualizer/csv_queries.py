@@ -2486,13 +2486,19 @@ class OpsPerformanceReportQueries:
             return degraded.report
 
     @classmethod
-    def generate_report_strict(cls, instance, **kwargs) -> Dict:
+    def generate_report_strict(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> Dict:
         """`generate_report`, but a report built with swallowed errors is raised.
 
         `DegradedPerformanceReport` carries it, so a caller that keeps reports
-        beyond one request can keep a partial one apart from a healthy one.
+        beyond one request can keep a partial one apart from a healthy one. A caller
+        that has pinned the CSV passes it as `source`, which the build refuses if it
+        has been rewritten since.
         """
-        return _generate_performance_report(*cls._source_and_options(instance, kwargs))
+        return _generate_performance_report(
+            *cls._source_and_options(instance, kwargs, source=source)
+        )
 
     @classmethod
     def generate_report_json(cls, instance, **kwargs) -> bytes:
@@ -2573,12 +2579,18 @@ class OpsPerformanceReportQueries:
 
     @classmethod
     def _source_and_options(
-        cls, instance, kwargs: Dict[str, Any], range_checked: bool = False
+        cls,
+        instance,
+        kwargs: Dict[str, Any],
+        range_checked: bool = False,
+        source: Optional[FileSource] = None,
     ) -> Tuple[FileSource, _PerformanceReportOptions]:
-        """The CSV a report of `instance` is built from, and the options it is built and
-        keyed with: `kwargs`, with the device log's architecture unless they name one.
+        """The CSV a report of `instance` is built from, `source` if the caller pinned
+        one, and the options it is built and keyed with: `kwargs`, with the device
+        log's architecture unless they name one.
         """
-        source = cls.report_source(instance)
+        if source is None:
+            source = cls.report_source(instance)
         if "log_architecture" not in kwargs:
             kwargs = {
                 **kwargs,

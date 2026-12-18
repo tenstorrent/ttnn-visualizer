@@ -16,6 +16,7 @@ An answer's `source` is spelled as the app and an agent read it, `device_log` an
 on, rather than taken from the enum: the values on the wire are what these pin.
 """
 
+import contextlib
 import csv
 import dataclasses
 import io
@@ -23,7 +24,7 @@ import json
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 import pytest
@@ -39,6 +40,7 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
+from ttnn_visualizer.exceptions import PerformanceSourceChanged
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
@@ -343,15 +345,23 @@ class TestRoute:
             app, directory, _left_empty(_matmul_rows()), "pytest-one-read"
         )
         write_device_log(directory, BLACKHOLE_PREAMBLE)
-        reader = OpsPerformanceReportQueries.log_architecture
 
-        with mock.patch.object(
-            OpsPerformanceReportQueries, "log_architecture", wraps=reader
-        ) as built_with:
+        with (
+            mock.patch.object(
+                OpsPerformanceReportQueries,
+                "log_architecture",
+                wraps=OpsPerformanceReportQueries.log_architecture,
+            ) as helper,
+            mock.patch.object(
+                DeviceLogProfilerQueries,
+                "read_device_meta",
+                wraps=DeviceLogProfilerQueries.read_device_meta,
+            ) as reader,
+        ):
             built = _route_report(client, instance_id)
-        with mock.patch.object(
-            OpsPerformanceReportQueries, "log_architecture", wraps=reader
-        ) as revalidated_with:
+            built_reads = (helper.call_count, reader.call_count)
+            helper.reset_mock()
+            reader.reset_mock()
             revalidated = client.get(
                 REPORT_ENDPOINT,
                 query_string={"instanceId": instance_id},
@@ -359,9 +369,9 @@ class TestRoute:
             )
 
         assert built.get_json()["architecture"]["name"] == "blackhole"
-        assert built_with.call_count == 1
+        assert built_reads == (1, 1)
         assert revalidated.status_code == 304
-        assert revalidated_with.call_count == 1
+        assert (helper.call_count, reader.call_count) == (1, 1)
 
     @pytest.mark.parametrize(
         "shape, preamble, logged",
@@ -427,6 +437,37 @@ def _linked_capture(destination: Path) -> Tuple[Path, Path]:
 def _answer(result: Dict) -> Dict:
     assert not result.get("isError"), result
     return json.loads(result["content"][0]["text"])
+
+
+@contextlib.contextmanager
+def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
+    """The device log names Blackhole, and Wormhole while `_generate_canonical_report`
+    runs; yields the reads made while it runs."""
+    generate = tools._generate_canonical_report
+    building = False
+    reads: List[Optional[str]] = []
+
+    def _read(performance_path: Optional[str]) -> str:
+        if not building:
+            return "blackhole"
+        reads.append(performance_path)
+        return "wormhole"
+
+    def _build(instance: Instance, **overrides: object) -> Dict:
+        nonlocal building
+        building = True
+        try:
+            return generate(instance, **overrides)
+        finally:
+            building = False
+
+    with (
+        mock.patch.object(
+            OpsPerformanceReportQueries, "log_architecture", side_effect=_read
+        ),
+        mock.patch.object(tools, "_generate_canonical_report", side_effect=_build),
+    ):
+        yield reads
 
 
 class TestAgentTools:
@@ -520,31 +561,67 @@ class TestAgentTools:
         assert "load_report again" in refused["content"][0]["text"]
 
     def test_a_miss_is_built_for_the_architecture_its_check_compared(self, tmp_path):
-        """One read of the log: one rewritten between the check and the build still
-        gives the snapshot the architecture its share key names."""
+        """The build reads no log: one rewritten after the check still gives the
+        snapshot the architecture its share key names."""
         directory = tmp_path / "capture"
         write_ops_perf(directory, _left_empty(_matmul_rows()))
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
-        reads: List[Optional[str]] = []
 
-        def _rewritten_after_the_check(performance_path: Optional[str]) -> str:
-            reads.append(performance_path)
-            return "blackhole" if len(reads) <= 2 else "wormhole"
-
-        with mock.patch.object(
-            OpsPerformanceReportQueries,
-            "log_architecture",
-            side_effect=_rewritten_after_the_check,
-        ):
+        with _log_rewritten_during_the_build() as reads:
             answer = tools.top_ops(registry, handle)
 
         assert answer["tt_perf_report_architecture"] == {
             "name": "blackhole",
             "source": "device_log",
         }
-        # One read pins the capture and one checks it; the build reads none.
-        assert len(reads) == 2
+        assert reads == []
+
+    def test_a_miss_is_built_from_the_csv_its_check_compared(self, tmp_path):
+        """One rewritten between the check and the build is refused, not stored
+        under the share key of the capture it replaced."""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        check = tools._require_same_source
+
+        def _rewritten_after_the_check(*arguments: object) -> None:
+            check(*arguments)
+            write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
+
+        with (
+            mock.patch.object(
+                tools, "_require_same_source", side_effect=_rewritten_after_the_check
+            ),
+            pytest.raises(PerformanceSourceChanged),
+        ):
+            tools.canonical_report(registry, handle)
+
+    def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path):
+        """A handle loaded before its CSV was written has no pin to look up: the check
+        pins the CSV that has appeared since, and the build takes that pin."""
+        directory = tmp_path / "capture"
+        directory.mkdir()
+        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        check = tools._require_same_source
+
+        def _written_before_the_check(*arguments: object) -> None:
+            write_ops_perf(directory, _left_empty(_matmul_rows()))
+            check(*arguments)
+
+        with (
+            mock.patch.object(
+                tools, "_require_same_source", side_effect=_written_before_the_check
+            ),
+            _log_rewritten_during_the_build() as reads,
+        ):
+            report = tools.canonical_report(registry, handle)
+
+        assert report["architecture"] == {"name": "blackhole", "source": "device_log"}
+        assert reads == []
 
     @pytest.mark.parametrize(
         "tool, write_capture",

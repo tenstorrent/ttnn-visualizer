@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import (
+    Any,
     Callable,
     Dict,
     Hashable,
@@ -354,7 +355,8 @@ def canonical_report(
     read again: an agent guessing names would otherwise pay a full read per guess.
 
     Every read that misses the cache first checks the capture is the one
-    `_pin_source` pinned for the handle; see `_require_same_source`.
+    `_pin_source` pinned for the handle (see `_require_same_source`), then builds
+    from that pin: its CSV, refused if rewritten since, and its log's architecture.
     Snapshots are kept per capture rather than per handle, so handles loaded on the
     same unchanged CSV share one. The rows are shared with them: copy a row before
     changing it.
@@ -369,19 +371,24 @@ def canonical_report(
     scope = None if ignored else signposts
     overrides = scope.as_overrides() if scope is not None else {}
 
-    source = _pin_source(registry, handle)
+    share_key = _pin_source(registry, handle)
 
     def build(instance: Instance) -> Dict:
         _require_same_source(registry, handle, instance)
-        # The architecture the check compared, so a miss reads the device log once.
-        pinned = {} if source is None else {"log_architecture": source.log_architecture}
+        # Not `share_key`: the check pins a CSV written since the lookup found none.
+        capture = _pin_source(registry, handle)
+        pinned = (
+            {}
+            if capture is None
+            else {"source": capture.csv, "log_architecture": capture.log_architecture}
+        )
         try:
             return _generate_canonical_report(instance, **overrides, **pinned)
         except DegradedPerformanceReport as degraded:
             raise UnsharedSnapshot({**degraded.report, _DEGRADED_KEY: True}) from None
 
     report = registry.cached_report(
-        handle, build, scope=scope, share_key=source, keep=keep
+        handle, build, scope=scope, share_key=share_key, keep=keep
     )
     return {**report, "signpost_range_ignored": True} if ignored else report
 
@@ -720,11 +727,17 @@ def _generate_canonical_report(instance: Instance, **overrides: object) -> Dict:
     the stream, so it is captured here rather than at the transport -- a tool
     called in-process should not write to stdout either.
     """
+    # Any, not object: a pinned capture's `source` rides along with the options.
+    arguments: Dict[str, Any] = {
+        **CANONICAL_PROJECTION,
+        **_GENERATION_OPTIONS,
+        **overrides,
+    }
     captured = io.StringIO()
     try:
         with contextlib.redirect_stdout(captured):
             return OpsPerformanceReportQueries.generate_report_strict(
-                instance, **{**CANONICAL_PROJECTION, **_GENERATION_OPTIONS, **overrides}
+                instance, **arguments
             )
     finally:
         # Logged on a raise too: a degraded run's output is the one worth reading.
@@ -905,7 +918,8 @@ def counters_architecture(
 
 def _raw_log_architecture(instance: Instance) -> Optional[str]:
     """The architecture the device log's first line names, as it spells it, or None:
-    not tt-perf-report's name for it, which `OpsPerformanceReportQueries` gives."""
+    not tt-perf-report's name for it, which
+    `OpsPerformanceReportQueries.log_architecture` gives."""
     meta = DeviceLogProfilerQueries.read_device_meta(instance)
     return meta.architecture if meta is not None else None
 
@@ -1213,7 +1227,7 @@ def zone_timings(
 def _require_distinct_captures(registry: ReportRegistry, handles: List[str]) -> None:
     """Refuse a capture given twice: it would be compared with itself, or counted twice
     in a median."""
-    handle_by_source: Dict[object, str] = {}
+    handle_by_source: Dict[_Capture, str] = {}
     for handle in handles:
         source = _pin_source(registry, handle)
         if source is None:
