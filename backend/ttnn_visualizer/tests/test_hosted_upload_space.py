@@ -1601,7 +1601,7 @@ def test_a_reservations_file_removed_mid_upload_charges_the_whole_reservation_ag
     assert _reservations(hosted_app) == {}
 
 
-def _mid_upload(monkeypatch, change):
+def _mid_upload(monkeypatch, change) -> tuple[bytes, list]:
     """The body of an upload five 64 KiB steps long that runs `change(path)` just before
     its first growth, and a list of every growth's answer."""
     step = 64 * 1024
