@@ -1518,6 +1518,18 @@ Use `nvm use` from the repo root. On Node 16+, `corepack` handles pnpm shimming 
 
 The Python version is pinned in [`.python-version`](.python-version). Run `uv python install` (or let `uv sync` install it automatically), then `uv sync` to create `.venv` and install dev dependencies. Use `uv run` (or `pnpm run flask:*`) for backend tooling (`black`, `isort`, `mypy`, `pytest`, `alembic`). Don't install globally.
 
+### Husky runs the pre-commit hook
+
+[`.husky/pre-commit`](.husky/pre-commit) runs lint-staged, then [`scripts/cycode-precommit.sh`](scripts/cycode-precommit.sh), which launches Tenstorrent IT's Cycode scan of the staged changes.
+
+- **The scan is opt-in.** This repo is public, so the launcher does nothing unless you have set it up: `CYCODE_PRECOMMIT_URL` is set (in your shell or the git-ignored `.env`), a verified wrapper is already cached, or `CYCODE_USE_DOCKER=1`. Having the `cycode` CLI on PATH is not an opt-in, because people install it for other repos. Changes to the launcher must keep commits working for someone with none of these.
+- **The repository URL stays out of the repo.** The wrapper lives on an internal host. Staff take the URL from IT's guide (linked in the script header) and run `pnpm cycode:auth`; don't commit it, including in `.env.sample`, tests or docs.
+- **The wrapper and Docker image are pinned by hash.** The launcher refuses a download that doesn't match `SHA256`. To upgrade, bump `VERSION` and `SHA256` together after reading the new script.
+- **Don't call `pnpm exec` from the hook.** pnpm checks dependencies before running a command, so a stale `node_modules` would make every commit run `pnpm install`. Husky already puts `node_modules/.bin` on PATH, so the hook calls `lint-staged` directly.
+- **Don't point `core.hooksPath` elsewhere.** IT's standalone setup does this, and it silently disables Husky and lint-staged.
+
+The script header covers `--full`, Docker mode, the `CYCODE_SKIP_PRECOMMIT=1` bypass and how to stop the scan again.
+
 ---
 
 ## Database schema changes
