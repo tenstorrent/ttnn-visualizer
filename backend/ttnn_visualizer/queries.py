@@ -50,7 +50,6 @@ from ttnn_visualizer.models import (
     TensorLifetime,
 )
 from ttnn_visualizer.read_only_sqlite import read_only_connection
-from ttnn_visualizer.utils import MAX_RANKED_WORLD_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -666,35 +665,30 @@ class DatabaseQueries:
         read takes, or a report whose `operations` has none, of which the agent's reads
         take every rank.
 
-        Every row is counted in SQL, under the read's deadline, grouped by rank alone.
-        The graphs' bytes are folded per rank in Python, since grouping in SQL sorts
-        every row, graph and all, but only over rows that hold a graph, and only while
-        there are no more ranks than a run can have: past that the table's whole bytes
-        stand for each rank's, so what the fold holds never follows the rows."""
+        Each rank is measured in one SQL statement, under the read's deadline, grouped
+        as the read's `rank = ?` filter matches, by the column's own type and collation.
+        Only the rank and each graph's byte count are sorted, never a graph: the inner
+        `LIMIT -1` keeps SQLite from flattening the measure into the grouping. A table
+        holding no graph bytes has only its rows counted, and no graph is read."""
         whole = self.query_captured_graph_extent()
         if (
             "rank" not in self._get_table_columns("captured_graph")
             or not self.report_has_rank_column()
         ):
             return whole
-        [(rows,)] = self.query_runner.execute_query(
-            "SELECT COALESCE(MAX(n), 0) FROM "
-            f"(SELECT COUNT(*) AS n FROM {_CAPTURED_GRAPH_TABLE} GROUP BY rank)"
-        )
         if whole.total == 0:
+            [(rows,)] = self.query_runner.execute_query(
+                "SELECT COALESCE(MAX(n), 0) FROM "
+                f"(SELECT COUNT(*) AS n FROM {_CAPTURED_GRAPH_TABLE} GROUP BY rank)"
+            )
             return GraphExtent(0, whole.largest, int(rows))
-        graph_bytes = self._captured_graph_bytes_expression()
-        total_by_rank: Dict[Any, int] = {}
-        for rank, size in self.query_runner.iter_query(
-            f"SELECT rank, {graph_bytes} FROM {_CAPTURED_GRAPH_TABLE} "
-            f"WHERE {graph_bytes} > 0"
-        ):
-            total_by_rank[rank] = total_by_rank.get(rank, 0) + size
-            if len(total_by_rank) > MAX_RANKED_WORLD_SIZE:
-                return GraphExtent(whole.total, whole.largest, int(rows))
-        return GraphExtent(
-            max(total_by_rank.values(), default=0), whole.largest, int(rows)
+        [(total, rows)] = self.query_runner.execute_query(
+            "SELECT COALESCE(MAX(t), 0), COALESCE(MAX(n), 0) FROM "
+            "(SELECT COALESCE(SUM(b), 0) AS t, COUNT(*) AS n FROM "
+            f"(SELECT rank, {self._captured_graph_bytes_expression()} AS b "
+            f"FROM {_CAPTURED_GRAPH_TABLE} LIMIT -1) GROUP BY rank)"
         )
+        return GraphExtent(int(total), whole.largest, int(rows))
 
     def _captured_graph_bytes_expression(self) -> str:
         """The bytes a read takes of each row's graph, in SQL: NULL where it takes none,

@@ -934,19 +934,28 @@ def test_no_graph_measures_no_bytes(measured, graph_bytes, inserts, rows):
     assert db.query_largest_rank_graph_extent() == (0, 0, rows)
 
 
-@pytest.mark.parametrize(
-    "schema",
-    [
-        "CREATE TABLE operations (x);",
-        _with_graph_table("CREATE TABLE captured_graph (operation_id int);"),
-    ],
-    ids=["no-table", "no-column"],
+_WITHOUT_GRAPH_COLUMN = _with_graph_table(
+    "CREATE TABLE captured_graph (operation_id int);"
 )
-def test_a_report_without_graphs_to_read_measures_nothing(measured, schema):
-    db = measured("", schema=schema)
 
-    assert db.query_captured_graph_extent() == (0, 0, 0)
-    assert db.query_largest_rank_graph_extent() == (0, 0, 0)
+
+@pytest.mark.parametrize(
+    "schema, inserts, rows",
+    [
+        ("CREATE TABLE operations (x);", "", 0),
+        (_WITHOUT_GRAPH_COLUMN, "", 0),
+        # The reads still take each row, its graph as empty.
+        (_WITHOUT_GRAPH_COLUMN, "INSERT INTO captured_graph VALUES (1), (2);", 2),
+    ],
+    ids=["no-table", "no-column", "no-column-with-rows"],
+)
+def test_a_report_without_graphs_to_read_measures_only_its_rows(
+    measured, schema, inserts, rows
+):
+    db = measured(inserts, schema=schema)
+
+    assert db.query_captured_graph_extent() == (0, 0, rows)
+    assert db.query_largest_rank_graph_extent() == (0, 0, rows)
 
 
 def test_a_generated_graph_column_measures_no_bytes(generated_graph_report, app):
@@ -1046,30 +1055,7 @@ def test_an_upload_whose_index_shares_another_indexs_pages_is_refused_unmeasured
     _assert_discarded(app, client, "mine")
 
 
-def test_the_largest_rank_is_measured_without_sorting_graphs(measured, monkeypatch):
-    # Grouping in SQL sorts every row with its graph, loading each one.
-    db = measured(_RANKED_REPORT, schema=_FULLY_RANKED_SCHEMA)
-    statements: List[str] = []
-    iter_query = LocalQueryRunner.iter_query
-
-    def _recording(self, query, params=None, **options):
-        statements.append(query)
-        return iter_query(self, query, params, **options)
-
-    monkeypatch.setattr(LocalQueryRunner, "iter_query", _recording)
-
-    db.query_largest_rank_graph_extent()
-
-    [statement] = statements
-    opcodes = {
-        row[1] for row in db.query_runner.connection.execute(f"EXPLAIN {statement}")
-    }
-    assert not {opcode for opcode in opcodes if opcode.startswith("Sorter")}
-
-
-def test_the_rows_by_rank_are_counted_sorting_only_ranks(measured, monkeypatch):
-    # Grouping in SQL sorts what it groups; the count must sort the rank alone.
-    db = measured(_RANKED_REPORT, schema=_FULLY_RANKED_SCHEMA)
+def _recorded_statements(db, monkeypatch) -> List[str]:
     statements: List[str] = []
     execute_query = LocalQueryRunner.execute_query
 
@@ -1078,17 +1064,59 @@ def test_the_rows_by_rank_are_counted_sorting_only_ranks(measured, monkeypatch):
         return execute_query(self, query, params)
 
     monkeypatch.setattr(LocalQueryRunner, "execute_query", _recording)
-
     db.query_largest_rank_graph_extent()
+    return statements
 
-    [grouped] = [statement for statement in statements if "GROUP BY" in statement]
-    sorters = [
-        row[5]
-        for row in db.query_runner.connection.execute(f"EXPLAIN {grouped}")
-        if row[1] == "SorterOpen"
+
+def test_the_largest_rank_is_measured_without_sorting_graphs(
+    measured, graph_bytes, monkeypatch
+):
+    # Grouping sorts what it reads: flattened into the grouping, the measure would
+    # sort each graph and measure it afterwards, rather than sort its byte count.
+    db = measured(_RANKED_REPORT, schema=_FULLY_RANKED_SCHEMA)
+    [grouped] = [
+        statement
+        for statement in _recorded_statements(db, monkeypatch)
+        if "GROUP BY" in statement
     ]
-    # One key column, the rank: never the graph beside it.
-    assert [sorter.split(",")[0] for sorter in sorters] == ["k(1"]
+    opcodes = [
+        row[1] for row in db.query_runner.connection.execute(f"EXPLAIN {grouped}")
+    ]
+    sorted_at = opcodes.index("SorterInsert")
+
+    assert "Function" in opcodes[:sorted_at]
+    assert "Function" not in opcodes[sorted_at:]
+
+
+def test_the_rows_by_rank_are_counted_without_reading_a_graph(measured, monkeypatch):
+    # No row holds graph bytes, so only the rows are counted, and grouping them sorts
+    # only what it reads.
+    db = measured(
+        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+        "INSERT INTO captured_graph VALUES (1, NULL, 0), (2, NULL, 1);",
+        schema=_FULLY_RANKED_SCHEMA,
+    )
+    [grouped] = [
+        statement
+        for statement in _recorded_statements(db, monkeypatch)
+        if "GROUP BY" in statement
+    ]
+    columns_read: List[Tuple[str, str]] = []
+
+    def _authorise(action, table, column, *_):
+        if action == sqlite3.SQLITE_READ:
+            columns_read.append((table, column))
+        return sqlite3.SQLITE_OK
+
+    connection = db.query_runner.connection
+    connection.set_authorizer(_authorise)
+    try:
+        connection.execute(grouped).fetchall()
+    finally:
+        connection.set_authorizer(None)
+
+    assert ("captured_graph", "rank") in columns_read
+    assert ("captured_graph", "captured_graph") not in columns_read
 
 
 def test_the_largest_rank_and_the_largest_graph_can_differ(measured, graph_bytes):
@@ -1127,47 +1155,71 @@ def _ranked_schema_without_graphs() -> str:
     )
 
 
-def _refuse_row_folds(monkeypatch) -> None:
-    def _folded(*_args, **_kwargs):
-        raise AssertionError("rows were folded in Python")
-
-    monkeypatch.setattr(LocalQueryRunner, "iter_query", _folded)
-
-
-def test_ranked_rows_without_graphs_are_counted_by_rank_in_sql(measured, monkeypatch):
-    # No row holds a graph, so none is folded in Python: a report of many empty rows,
-    # or of a rank for each, costs the measure nothing past SQLite.
+def test_ranked_rows_without_graphs_are_counted_by_rank(measured):
     db = measured(_RANKED_ROWS_WITHOUT_GRAPHS, schema=_ranked_schema_without_graphs())
-    _refuse_row_folds(monkeypatch)
 
     assert db.query_largest_rank_graph_extent() == (0, 0, 2)
 
 
-def test_ranked_null_graph_rows_are_not_folded(measured, graph_bytes, monkeypatch):
+def test_ranked_rows_with_no_graph_bytes_measure_only_their_rows(measured, graph_bytes):
     db = measured(
         "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
         "INSERT INTO captured_graph VALUES (1, NULL, 0), (2, '', 1), (3, NULL, 2);",
         schema=_FULLY_RANKED_SCHEMA,
     )
-    _refuse_row_folds(monkeypatch)
 
     assert db.query_largest_rank_graph_extent() == (0, 0, 1)
 
 
-def test_past_a_runs_ranks_the_whole_tables_bytes_stand_for_each_rank(
-    measured, graph_bytes, monkeypatch
+_TEXT_RANK_SCHEMA = SCHEMA_V2_1 + (
+    "ALTER TABLE operations ADD COLUMN rank int NOT NULL DEFAULT 0;"
+    "ALTER TABLE captured_graph ADD COLUMN rank text COLLATE RTRIM;"
+)
+
+
+@pytest.mark.parametrize(
+    "first, second, extent",
+    [
+        # Under RTRIM a read's `rank = ?` matches both, so they are one rank.
+        ("'0'", "'0 '", (200, 100, 2)),
+        # A rank the report makes as large as it likes is still only a rank.
+        ("printf('%.*c', 1000, 'r')", "0", (100, 100, 1)),
+    ],
+    ids=["collated-alike", "large-text"],
+)
+def test_ranks_are_grouped_as_a_read_matches_them(
+    measured, graph_bytes, first, second, extent
 ):
-    # Each rank's own bytes would be 150; past the cap the fold stops holding ranks.
     db = measured(
         "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
-        "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
-        "INSERT INTO captured_graph VALUES (1, printf('%.*c', 150, 'x'), 0);"
-        "INSERT INTO captured_graph VALUES (1, printf('%.*c', 150, 'x'), 1);",
-        schema=_FULLY_RANKED_SCHEMA,
+        f"INSERT INTO captured_graph VALUES (1, printf('%.*c', 100, 'x'), {first});"
+        f"INSERT INTO captured_graph VALUES (2, printf('%.*c', 100, 'x'), {second});",
+        schema=_TEXT_RANK_SCHEMA,
     )
-    monkeypatch.setattr(queries, "MAX_RANKED_WORLD_SIZE", 1)
 
-    assert db.query_largest_rank_graph_extent() == (300, 150, 1)
+    assert db.query_largest_rank_graph_extent() == extent
+
+
+def test_a_hosted_upload_whose_ranks_collate_alike_is_refused_whole(
+    app, client, monkeypatch, report_bytes
+):
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, total=150)
+
+    response = _upload(
+        client,
+        "mine",
+        report_bytes(
+            "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+            "INSERT INTO captured_graph VALUES (1, printf('%.*c', 100, 'x'), '0');"
+            "INSERT INTO captured_graph VALUES (2, printf('%.*c', 100, 'x'), '0 ');",
+            schema=_TEXT_RANK_SCHEMA,
+        ),
+    )
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _total_refusal(150)
+    _assert_discarded(app, client, "mine")
 
 
 @pytest.mark.parametrize(
@@ -1193,16 +1245,6 @@ def test_a_ranked_upload_without_graphs_is_refused_by_its_rows(
     if status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
         assert response.get_json()["error"] == _rows_refusal(rows)
         _assert_discarded(app, client, "mine")
-
-
-def test_rows_of_a_graph_table_without_its_column_are_measured(measured):
-    db = measured(
-        "INSERT INTO captured_graph VALUES (1), (2);",
-        schema=_with_graph_table("CREATE TABLE captured_graph (operation_id int);"),
-    )
-
-    assert db.query_captured_graph_extent() == (0, 0, 2)
-    assert db.query_largest_rank_graph_extent() == (0, 0, 2)
 
 
 # `captured_graph` ranked, `operations` not: the agent's reads then take every rank.
