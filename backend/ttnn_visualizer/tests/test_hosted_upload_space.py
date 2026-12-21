@@ -949,8 +949,21 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     assert _reservations(hosted_app) == {}
 
 
+# Listed apart from the watch's own names, so dropping one there fails here.
+@pytest.mark.parametrize(
+    "sync_name",
+    [
+        "fsync",
+        pytest.param(
+            "fdatasync",
+            marks=pytest.mark.skipif(
+                not hasattr(os, "fdatasync"), reason="needs os.fdatasync"
+            ),
+        ),
+    ],
+)
 def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held(
-    hosted_app, volume, monkeypatch
+    hosted_app, volume, monkeypatch, sync_name
 ):
     synced = _watch_syncs(monkeypatch).synced
     body = _stepped_upload(monkeypatch)
@@ -961,12 +974,12 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
         file_locks.replace_file(path, contents)
         rewritten.append(path)
         with open(path, "rb+") as file:
-            os.fsync(file.fileno())
+            getattr(os, sync_name)(file.fileno())
 
     def _syncing_append(spool, data):
         real_append(spool, data)
         spooled.append(len(data))
-        os.fsync(spool._file.fileno())
+        getattr(os, sync_name)(spool._file.fileno())
 
     monkeypatch.setattr(hosted_uploads, "replace_file", _syncing_replace_file)
     monkeypatch.setattr(hosted_uploads._UploadSpool, "append", _syncing_append)
@@ -976,7 +989,7 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
     # Each rewrite syncs under the reservations' lock, each spooled write outside it.
     assert _ok(response), response.get_data(as_text=True)
     assert rewritten and spooled
-    assert synced == ["fsync"] * len(rewritten)
+    assert synced == [sync_name] * len(rewritten)
 
 
 def test_an_empty_reservations_file_holds_none_and_is_logged(
