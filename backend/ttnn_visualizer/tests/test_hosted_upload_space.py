@@ -951,7 +951,7 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
 
 
 @pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
-# Listed apart from the watch's own names, so dropping one there fails here.
+# Listed apart from the watch's own names, so dropping one there fails here on Linux.
 @pytest.mark.parametrize(
     "sync_name",
     [
