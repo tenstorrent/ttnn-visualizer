@@ -7,15 +7,13 @@ import { cleanup, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { ReportLinkMatchResult } from '../src/definitions/ReportLinks';
+import { FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
 import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
 import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
-// A Blackhole demo device's L1 bank count, which the fallback of 64 can't be mistaken for.
-const L1_BANK_COUNT = 110;
-
 vi.mock('../src/hooks/useAPI', async () => ({
     ...(await import('./helpers/operationDetailsPageMocks')).useAPIMock,
-    useGetL1BankCount: () => L1_BANK_COUNT,
+    useGetL1BankCount: () => FIXTURE_L1_BANK_COUNT,
     // Device operations' own hooks.
     useDevices: () => ({ data: [{ num_x_cores: 2, num_y_cores: 2, worker_l1_size: 1_500_000 }] }),
     useOperationHardwareCounters: () => ({ data: undefined, error: null, isLoading: true }),
@@ -52,8 +50,8 @@ describe('OperationDetailsComponent L1 bank count', () => {
             {
                 id: 1,
                 node_type: NodeType.buffer_allocate,
-                // 110 KiB with no recorded size: 1 KiB on each bank.
-                params: { address: '900', type: 'L1', size: String(1024 * L1_BANK_COUNT), num_cores: '0' },
+                // No recorded size: 1 KiB on each bank.
+                params: { address: '900', type: 'L1', size: String(1024 * FIXTURE_L1_BANK_COUNT), num_cores: '0' },
                 connections: [],
                 inputs: [],
                 outputs: [],
@@ -63,6 +61,6 @@ describe('OperationDetailsComponent L1 bank count', () => {
 
         const row = container.querySelector('.device-operations-full-render .memory-legend-row');
         expect(row?.querySelector('.nowrap')).toHaveTextContent('1 KiB');
-        expect(screen.getByText(`x ${L1_BANK_COUNT} cores`)).toBeInTheDocument();
+        expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
     });
 });

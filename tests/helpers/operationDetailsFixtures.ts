@@ -18,6 +18,8 @@ import { OperationDetails } from '../../src/model/OperationDetails';
  * minimal API shape the model needs. The L1 plot harness is in `renderL1Plots`.
  */
 export const FIXTURE_L1_SIZE = 1_500_000;
+// A Blackhole demo device's L1 bank count, which the fallback of 64 can't be mistaken for.
+export const FIXTURE_L1_BANK_COUNT = 110;
 
 export const buildOperationDetailsData = (overrides: Partial<OperationDetailsData> = {}): OperationDetailsData =>
     ({

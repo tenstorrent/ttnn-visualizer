@@ -7,15 +7,13 @@ import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from 
 import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
-import { buildBufferData, createNodeFactory } from './helpers/operationDetailsFixtures';
+import { FIXTURE_L1_BANK_COUNT, buildBufferData, createNodeFactory } from './helpers/operationDetailsFixtures';
 
 // 4 KiB sharded over two cores splits evenly into 2 KiB a core, where a padded page records 3 KiB.
 const SIZE = 4096;
 const EVEN_SPLIT = 2048;
 const RECORDED = 3072;
 const ADDRESS = 100;
-// A Blackhole demo device's L1 bank count, which an interleaved buffer spreads over.
-const L1_BANK_COUNT = 110;
 
 type Params = Record<string, unknown>;
 
@@ -44,7 +42,7 @@ const createBuilders = () => {
 const snapshotRow = (overrides: Partial<BufferData> = {}): BufferData =>
     buildBufferData({ address: ADDRESS, max_size_per_bank: RECORDED, ...overrides });
 
-const getFootprints = (graph: Node[], snapshot: BufferData[] = [], l1BankCount = L1_BANK_COUNT) =>
+const getFootprints = (graph: Node[], snapshot: BufferData[] = [], l1BankCount = FIXTURE_L1_BANK_COUNT) =>
     getL1BufferFootprints(graph, snapshot, l1BankCount);
 
 /** The per-core size each of the graph's nodes gets, in graph order. */
@@ -163,12 +161,12 @@ describe('getL1BufferFootprints', () => {
     });
 
     describe('interleaved nodes, which record no core count', () => {
-        // 110 KiB over the device's banks splits evenly into 1 KiB a bank.
-        const INTERLEAVED = { num_cores: '0', size: String(1024 * L1_BANK_COUNT) };
+        // Over the device's banks, this splits evenly into 1 KiB a bank.
+        const INTERLEAVED = { num_cores: '0', size: String(1024 * FIXTURE_L1_BANK_COUNT) };
 
         it.each([
             [32, 65536, 2048],
-            [L1_BANK_COUNT, 1024 * L1_BANK_COUNT, 1024],
+            [FIXTURE_L1_BANK_COUNT, 1024 * FIXTURE_L1_BANK_COUNT, 1024],
         ])('splits one that records no size over %i banks, and marks it with them', (bankCount, size, perCoreSize) => {
             const { allocate } = createBuilders();
             const node = allocate({ num_cores: '0', size: String(size) });
@@ -190,7 +188,10 @@ describe('getL1BufferFootprints', () => {
             const { allocate } = createBuilders();
             const node = allocate({ ...INTERLEAVED, max_size_per_bank: String(RECORDED) });
 
-            expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: RECORDED, numCores: L1_BANK_COUNT });
+            expect(getFootprints([node]).get(node.id)).toEqual({
+                perCoreSize: RECORDED,
+                numCores: FIXTURE_L1_BANK_COUNT,
+            });
         });
 
         it('takes the size one with a blank core count records over 64 KiB split across 64 banks', () => {
@@ -207,7 +208,7 @@ describe('getL1BufferFootprints', () => {
             const { allocate } = createBuilders();
             const node = allocate({ ...INTERLEAVED, max_size_per_bank: '0' });
 
-            expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: 1024, numCores: L1_BANK_COUNT });
+            expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: 1024, numCores: FIXTURE_L1_BANK_COUNT });
         });
 
         it("takes the snapshot's size for one the graph leaves live, still over the device's banks", () => {
@@ -216,7 +217,7 @@ describe('getL1BufferFootprints', () => {
 
             expect(getFootprints([node], [snapshotRow({ max_size_per_bank: 2048 })]).get(node.id)).toEqual({
                 perCoreSize: 2048,
-                numCores: L1_BANK_COUNT,
+                numCores: FIXTURE_L1_BANK_COUNT,
             });
         });
 
@@ -311,7 +312,7 @@ describe('getL1BufferFootprints', () => {
 
 describe('normaliseL1BankCount', () => {
     it('keeps a positive integer', () => {
-        expect(normaliseL1BankCount(110)).toBe(110);
+        expect(normaliseL1BankCount(FIXTURE_L1_BANK_COUNT)).toBe(FIXTURE_L1_BANK_COUNT);
     });
 
     it.each([
@@ -319,7 +320,7 @@ describe('normaliseL1BankCount', () => {
         ['a negative count', -4],
         ['a fraction', 1.5],
         ['NaN', NaN],
-        ['a string', '110'],
+        ['a string', String(FIXTURE_L1_BANK_COUNT)],
         ['nothing', undefined],
     ])('reads %s as no bank count', (_label, value) => {
         expect(normaliseL1BankCount(value)).toBeNull();

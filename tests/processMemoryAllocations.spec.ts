@@ -9,6 +9,7 @@ import { processMemoryAllocations } from '../src/functions/processMemoryAllocati
 import { getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
 import { StringBufferType } from '../src/model/BufferType';
+import { FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
 
 let nextId = 0;
 // Monotonic CB address counter so every cbAllocate() call carries a real numeric
@@ -82,26 +83,15 @@ function cbDeallocateAll(): Node {
     } as unknown as Partial<Node>);
 }
 
-function bufferAllocate(
+function bufferNode(
+    nodeType: NodeType,
     type: StringBufferType,
     size: number,
     numCores: number,
     params: Record<string, string> = {},
 ): Node {
     return mkNode({
-        node_type: NodeType.buffer_allocate,
-        params: { type, size: String(size), num_cores: String(numCores), ...params },
-    } as unknown as Partial<Node>);
-}
-
-function bufferDeallocate(
-    type: StringBufferType,
-    size: number,
-    numCores: number,
-    params: Record<string, string> = {},
-): Node {
-    return mkNode({
-        node_type: NodeType.buffer_deallocate,
+        node_type: nodeType,
         params: { type, size: String(size), num_cores: String(numCores), ...params },
     } as unknown as Partial<Node>);
 }
@@ -253,6 +243,36 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
 });
 
 describe('processMemoryAllocations - L1 buffer accounting', () => {
+    // 4 KiB over two cores: an even split of 2 KiB a core, where a padded page records 3 KiB.
+    const AT = { address: '100', device_id: '0' };
+
+    /** The running buffer total after the allocation and after the free, and the peak. */
+    const getTotals = (
+        allocateParams: Record<string, string>,
+        deallocateParams: Record<string, string>,
+        { size = 4096, numCores = 2, l1BankCount = L1_NUM_CORES, withFootprints = true } = {},
+    ) => {
+        const graph = [
+            captureStart(),
+            functionStart('op'),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.L1, size, numCores, { ...AT, ...allocateParams }),
+            bufferNode(NodeType.buffer_deallocate, StringBufferType.L1, size, numCores, { ...AT, ...deallocateParams }),
+            functionEnd('op'),
+        ];
+        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
+            graph,
+            undefined,
+            withFootprints ? getL1BufferFootprints(graph, [], l1BankCount) : undefined,
+        );
+        const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
+
+        return {
+            afterAllocate: totalAfter(NodeType.buffer_allocate),
+            afterDeallocate: totalAfter(NodeType.buffer_deallocate),
+            peakMemoryLoad,
+        };
+    };
+
     beforeEach(() => {
         nextId = 0;
         nextCbAddress = 0x1000;
@@ -263,8 +283,8 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const graph = [
             captureStart(),
             functionStart('op'),
-            bufferAllocate(StringBufferType.L1, size, 64),
-            bufferDeallocate(StringBufferType.L1, size, 64),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.L1, size, 64),
+            bufferNode(NodeType.buffer_deallocate, StringBufferType.L1, size, 64),
             functionEnd('op'),
         ];
 
@@ -277,23 +297,11 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
     });
 
     it('counts what the graph records when given no footprints, and balances each free against its allocation', () => {
-        // 4 KiB over two cores splits evenly into 2 KiB a core, where the node records 3 KiB.
-        const at = { address: '100', device_id: '0' };
-        const graph = [
-            captureStart(),
-            functionStart('op'),
-            bufferAllocate(StringBufferType.L1, 4096, 2, { ...at, max_size_per_bank: '3072' }),
-            bufferDeallocate(StringBufferType.L1, 4096, 2, at),
-            functionEnd('op'),
-        ];
-
-        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(graph);
-
-        const afterAlloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_allocate);
-        const afterDealloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_deallocate);
-        expect(afterAlloc?.total_buffer).toBe(3072);
-        expect(afterDealloc?.total_buffer).toBe(0);
-        expect(peakMemoryLoad).toBe(3072);
+        expect(getTotals({ max_size_per_bank: '3072' }, {}, { withFootprints: false })).toEqual({
+            afterAllocate: 3072,
+            afterDeallocate: 0,
+            peakMemoryLoad: 3072,
+        });
     });
 
     it('ignores DRAM allocations when computing L1 peak', () => {
@@ -301,7 +309,7 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const graph = [
             captureStart(),
             functionStart('op'),
-            bufferAllocate(StringBufferType.DRAM, 99_999_999, 1),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.DRAM, 99_999_999, 1),
             cbAllocate('{[(x=0,y=0) - (x=0,y=0)]}', cbSize),
             functionEnd('op'),
         ];
@@ -312,36 +320,6 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
     });
 
     describe('with the footprints Operation details resolves', () => {
-        // 4 KiB over two cores: an even split of 2 KiB a core, where a padded page records 3 KiB.
-        const AT = { address: '100', device_id: '0' };
-
-        /** The running buffer total after the allocation and after the free, and the peak. */
-        const getTotals = (
-            allocateParams: Record<string, string>,
-            deallocateParams: Record<string, string>,
-            { size = 4096, numCores = 2, l1BankCount = L1_NUM_CORES } = {},
-        ) => {
-            const graph = [
-                captureStart(),
-                functionStart('op'),
-                bufferAllocate(StringBufferType.L1, size, numCores, { ...AT, ...allocateParams }),
-                bufferDeallocate(StringBufferType.L1, size, numCores, { ...AT, ...deallocateParams }),
-                functionEnd('op'),
-            ];
-            const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
-                graph,
-                undefined,
-                getL1BufferFootprints(graph, [], l1BankCount),
-            );
-            const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
-
-            return {
-                afterAllocate: totalAfter(NodeType.buffer_allocate),
-                afterDeallocate: totalAfter(NodeType.buffer_deallocate),
-                peakMemoryLoad,
-            };
-        };
-
         it('counts an L1 buffer at its recorded per-core size, back to zero after a free that records none', () => {
             expect(getTotals({ max_size_per_bank: '3072' }, {})).toEqual({
                 afterAllocate: 3072,
@@ -366,8 +344,10 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
             });
         });
 
-        it("counts an interleaved L1 buffer over the device's 110 banks", () => {
-            expect(getTotals({}, {}, { size: 1024 * 110, numCores: 0, l1BankCount: 110 })).toEqual({
+        it("counts an interleaved L1 buffer over the device's bank count", () => {
+            const l1BankCount = FIXTURE_L1_BANK_COUNT;
+
+            expect(getTotals({}, {}, { size: 1024 * l1BankCount, numCores: 0, l1BankCount })).toEqual({
                 afterAllocate: 1024,
                 afterDeallocate: 0,
                 peakMemoryLoad: 1024,
@@ -1118,7 +1098,7 @@ describe('processMemoryAllocations - scope closes', () => {
     });
 
     it("keeps a stray end's device off the open op", () => {
-        const allocate = bufferAllocate(StringBufferType.L1, 1024, 1);
+        const allocate = bufferNode(NodeType.buffer_allocate, StringBufferType.L1, 1024, 1);
         const graph = [
             captureStart(),
             functionStart('outer', 0),

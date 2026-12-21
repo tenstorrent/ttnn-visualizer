@@ -7,6 +7,7 @@ import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
 import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import {
+    FIXTURE_L1_BANK_COUNT,
     FIXTURE_L1_SIZE,
     buildBufferData,
     buildOperationDetails,
@@ -44,11 +45,11 @@ const createGraphBuilders = () => {
                 node_type: NodeType.buffer_allocate,
                 params: { address: '900', type: 'L1', size: '65536', num_cores: '64' },
             } as unknown as Partial<Node>),
-        // 110 KiB, over a Blackhole device's 110 L1 banks.
+        // 1 KiB on each of the fixture device's L1 banks.
         interleavedBuffer: () =>
             mkNode({
                 node_type: NodeType.buffer_allocate,
-                params: { address: '900', type: 'L1', size: String(1024 * 110), num_cores: '0' },
+                params: { address: '900', type: 'L1', size: String(1024 * FIXTURE_L1_BANK_COUNT), num_cores: '0' },
             } as unknown as Partial<Node>),
         shardedBuffer: (params: Record<string, string> = {}) =>
             mkNode({
@@ -153,8 +154,8 @@ describe('OperationDetails device operation L1 buffer sizes', () => {
     });
 
     it.each([
-        ['the bank count it is given', { l1BankCount: 110 }, 1024],
-        ['L1_NUM_CORES without one', {}, (1024 * 110) / L1_NUM_CORES],
+        ['the bank count it is given', { l1BankCount: FIXTURE_L1_BANK_COUNT }, 1024],
+        ['L1_NUM_CORES without one', {}, (1024 * FIXTURE_L1_BANK_COUNT) / L1_NUM_CORES],
     ])('splits an interleaved L1 buffer that records no size over %s', (_label, memoryConfig, expected) => {
         const { start, end, interleavedBuffer } = createGraphBuilders();
         const { deviceOperations } = new OperationDetails(
