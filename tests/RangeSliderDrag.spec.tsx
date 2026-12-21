@@ -440,7 +440,7 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
     );
 });
 
-// An input that a case never focuses shows the committed value at once, as a focused one does after blur
+// An input shows what was typed until it loses focus, so the cases blur it before reading the committed value
 describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     const range = `${track}Range` as const;
 
@@ -462,6 +462,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         reload(range);
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
 
         expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
@@ -498,6 +499,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '' } });
+        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
 
         expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
@@ -517,6 +519,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
 
         expect(await screen.findByText(`${track}: ${clampedRange}`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(shownValue);
@@ -532,6 +535,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(await screen.findByText(`${track}: ${otherRange}`)).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
 
         expect(await screen.findByText(`${track}: 5-5`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
@@ -553,6 +557,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
+        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
 
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
@@ -569,6 +574,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(await screen.findByText(`${track}: 5-10`)).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText(`${label} min value`), { target: { value: typed } });
+        fireEvent.blur(screen.getByLabelText(`${label} min value`));
 
         expect(await screen.findByText(`${track}: 0-10`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} min value`)).toHaveValue('0');
@@ -653,5 +659,25 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(screen.getByLabelText(`${label} min value`)).toBeEnabled();
         expect(screen.getByLabelText(`${label} min value`)).toHaveValue('1');
+    });
+
+    it('show the text typed after the route enables an input that kept focus', async () => {
+        mocks[range] = [10, 19];
+        renderRange(route);
+
+        const input = await screen.findByLabelText(`${label} min value`);
+
+        input.focus();
+        fireEvent.change(input, { target: { value: '12' } });
+
+        // A browser that leaves focus on a disabled input fires no focus event when the route enables it again
+        fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+        expect(input).toHaveFocus();
+
+        fireEvent.change(input, { target: { value: '1' } });
+
+        expect(input).toHaveValue('1');
+        expect(await screen.findByText(`${track}: 10-19`)).toBeInTheDocument();
     });
 });

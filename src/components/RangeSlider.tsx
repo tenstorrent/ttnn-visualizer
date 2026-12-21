@@ -407,7 +407,7 @@ interface RangeValueInputProps {
     label: string;
 }
 
-// While it has focus the input shows what was typed, not the clamped value each keystroke commits:
+// Until it loses focus the input shows what was typed, not the clamped value each keystroke commits:
 // rewriting it would turn a 1 on its way to 15 into a track start of 10
 function RangeValueInput({ value, track, onValueChange, disabled, label }: RangeValueInputProps) {
     const [typed, setTyped] = useState<TypedText | null>(null);
@@ -420,9 +420,8 @@ function RangeValueInput({ value, track, onValueChange, disabled, label }: Range
     return (
         <InputGroup
             value={typed && typed.track === track ? typed.text : value.toString()}
-            onFocus={() => setTyped({ text: value.toString(), track })}
             onValueChange={(text) => {
-                setTyped((current) => current && { text, track });
+                setTyped({ text, track });
                 onValueChange(text);
             }}
             onBlur={() => setTyped(null)}
