@@ -352,9 +352,11 @@ function Range() {
     );
 }
 
+const isSameRange = (a: NumberRange, b: NumberRange): boolean => a[0] === b[0] && a[1] === b[1];
+
 // A track's views re-derive on a new range object, so an unchanged range keeps the old one
 const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
-    current[0] === next[0] && current[1] === next[1] ? current : next;
+    isSameRange(current, next) ? current : next;
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
@@ -385,12 +387,13 @@ const getTypedRange = (
     }
 
     const [min, max] = selected;
+    // The other handle wins over the track's end, which clampToRange's bound order would reverse for the max
     const typedRange: NumberRange =
         handle === RangeHandle.MIN
-            ? [Math.min(Math.max(value, track?.[0] ?? -Infinity), max), max]
-            : [min, Math.max(Math.min(value, track?.[1] ?? Infinity), min)];
+            ? [Math.min(Math.max(value, track?.[RangeHandle.MIN] ?? -Infinity), max), max]
+            : [min, Math.max(Math.min(value, track?.[RangeHandle.MAX] ?? Infinity), min)];
 
-    return keepIfUnchanged(selected, typedRange) === selected ? null : typedRange;
+    return isSameRange(typedRange, selected) ? null : typedRange;
 };
 
 interface TypedText {
