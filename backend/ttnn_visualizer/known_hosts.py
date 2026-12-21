@@ -237,6 +237,8 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
         if _has_undecodable_bytes(resolved.get(key, "")):
             logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
             raise UnreadableSshConfigValue(target.host, key)
+        if key in resolved:
+            resolved[key] = _as_os_name(resolved[key])
 
     scan_host = resolved.get(_RESOLVED_HOSTNAME_KEY) or target.host
     scan_port = _coerce_port(resolved.get(_RESOLVED_PORT_KEY), target.port)
@@ -664,6 +666,18 @@ def _has_undecodable_bytes(value: str) -> bool:
     """Whether ``value`` holds a byte that was not UTF-8, as surrogateescape left it."""
     low, high = _UNDECODABLE_BYTE_RANGE
     return any(low <= character <= high for character in value)
+
+
+def _as_os_name(value: str) -> str:
+    """``value``, held so that passing it to a program or the filesystem gives back
+    the bytes ``ssh -G`` printed.
+
+    Argv and paths are encoded with the filesystem encoding, which on Linux follows the
+    locale: under Latin-1, a ``café`` read as UTF-8 would reach ``ssh-keygen`` and
+    ``known_hosts`` as different bytes, naming a file OpenSSH never reads. An identity
+    wherever that encoding is UTF-8, as on macOS.
+    """
+    return os.fsdecode(value.encode("utf-8"))
 
 
 def _printable(text: str) -> str:

@@ -83,10 +83,9 @@ def _patch_raw_programs(monkeypatch, outputs):
     """Answer each OpenSSH tool from a real child that writes raw bytes.
 
     ``outputs`` maps a program name to its stdout bytes, or to a
-    ``(stdout, stderr, returncode)`` tuple. The real `subprocess.run` does the
-    decoding, so the call's own `encoding` and `errors` arguments are what is tested: a
-    stub returning `str` would pass whatever they are. Returns the keyword arguments
-    each call was made with, keyed by program.
+    ``(stdout, stderr, returncode)`` tuple. The real `subprocess.run` carries the
+    bytes, so the module's own decoding is what is tested, separators and all. Returns
+    the keyword arguments each call was made with, keyed by program.
     """
     real_run = subprocess.run
     seen: dict = {}
@@ -1513,6 +1512,22 @@ class TestNonUtf8BytesInSshConfig:
         _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /tmp/kh\r\n")
 
         assert resolve_ssh_target(_target()).write_target == Path("/tmp/kh")
+
+    def test_accepted_names_re_encode_to_the_bytes_ssh_printed(self, monkeypatch):
+        """Under a Latin-1 filesystem encoding, `café` must not reach OpenSSH as `caf\\xe9`."""
+        monkeypatch.setattr(
+            "ttnn_visualizer.known_hosts.os.fsdecode", lambda raw: raw.decode("latin-1")
+        )
+        raw_path = "/tmp/kh_café".encode()
+        _patch_ssh_g_raw(
+            monkeypatch,
+            b"hostname caf\xc3\xa9.example\nuserknownhostsfile " + raw_path + b"\n",
+        )
+
+        resolved = resolve_ssh_target(_target())
+
+        assert resolved.scan_host.encode("latin-1") == b"caf\xc3\xa9.example"
+        assert str(resolved.write_target).encode("latin-1") == raw_path
 
     def test_a_trailing_unicode_space_stays_in_the_path(self, monkeypatch):
         """`str.strip()` ate a trailing U+2028 or U+00A0, naming a different file."""
