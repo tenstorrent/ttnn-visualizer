@@ -707,16 +707,17 @@ def _snapshot_buffers(snapshot: Dict[int, List[Dict]]) -> Dict[int, List[Buffer]
 def _app_decomposition(entry: l1_peak.Decomposition) -> Dict:
     return {
         "operationId": entry.operation_id,
-        "totalBytes": entry.total_bytes,
-        "circularBufferBytes": entry.circular_buffer_bytes,
-        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
-        "persistentTensorBytes": entry.persistent_tensor_bytes,
-        "staleTensorBytes": entry.stale_tensor_bytes,
+        # A bank count of 0 splits over no banks, so these can be NaN or Infinity.
+        "totalBytes": _json_number(entry.total_bytes),
+        "circularBufferBytes": _json_number(entry.circular_buffer_bytes),
+        "intermediateTensorBytes": _json_number(entry.intermediate_tensor_bytes),
+        "persistentTensorBytes": _json_number(entry.persistent_tensor_bytes),
+        "staleTensorBytes": _json_number(entry.stale_tensor_bytes),
         "precision": entry.precision.value,
         "contributors": [
             {
                 "address": resident.address,
-                "bytes": resident.bytes,
+                "bytes": _json_number(resident.bytes),
                 "kind": resident.kind.value,
                 "lastUsedByOperationId": resident.last_used_by_operation_id,
             }
@@ -883,6 +884,29 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             64,
             None,
         ),
+        # A bank count of 0 stays a 0 in both ports, so this node splits over no banks.
+        _l1_peak_case(
+            [
+                {
+                    "id": 1,
+                    "device_operations": [
+                        {
+                            "node_type": "buffer_allocate",
+                            "params": {
+                                "address": "100",
+                                "type": "L1",
+                                "size": "1000",
+                                "num_cores": "0",
+                            },
+                        }
+                    ],
+                }
+            ],
+            {},
+            {},
+            0,
+            None,
+        ),
     ]
     for _ in range(30):
         operations: List[Dict] = [
@@ -911,7 +935,7 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             for address in (100, 200, 300, 400)
             if rng.random() < 0.5
         }
-        bank_count: Optional[int] = rng.choice([None, 64, 120])
+        bank_count: Optional[int] = rng.choice([None, 0, 64, 120])
         capacity: Optional[int] = rng.choice([None, 1499136, 3000])
         cases.append(
             _l1_peak_case(operations, snapshot, last_use, bank_count, capacity)

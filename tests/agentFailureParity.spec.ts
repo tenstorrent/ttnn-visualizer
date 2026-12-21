@@ -95,6 +95,21 @@ describe('resolveAddressLifetimes', () => {
 });
 
 describe('buildL1PeakDecomposition', () => {
+    // A bank count of 0 splits over no banks, and the golden carries the NaN and Infinity that gives as strings.
+    const goldenNumber = (value: number) => (Number.isFinite(value) ? value : String(value));
+    const asGolden = (decomposition: L1PeakDecomposition) => ({
+        ...decomposition,
+        totalBytes: goldenNumber(decomposition.totalBytes),
+        circularBufferBytes: goldenNumber(decomposition.circularBufferBytes),
+        intermediateTensorBytes: goldenNumber(decomposition.intermediateTensorBytes),
+        persistentTensorBytes: goldenNumber(decomposition.persistentTensorBytes),
+        staleTensorBytes: goldenNumber(decomposition.staleTensorBytes),
+        contributors: decomposition.contributors.map((contributor) => ({
+            ...contributor,
+            bytes: goldenNumber(contributor.bytes),
+        })),
+    });
+
     it.each(indexedCases(golden.l1Peak))(
         'case %i matches the agent',
         (_, { operations, snapshot, lastUseByAddress, bankCount, capacityBytes, result }) => {
@@ -106,7 +121,9 @@ describe('buildL1PeakDecomposition', () => {
                 capacityBytes: capacityBytes ?? undefined,
             });
 
-            expect([...built.byOperationId.entries()]).toEqual(result.byOperationId);
+            expect([...built.byOperationId.entries()].map(([id, entry]) => [id, asGolden(entry)])).toEqual(
+                result.byOperationId,
+            );
             expect(built.peak?.operationId ?? null).toBe(result.peakOperationId);
             expect(built.reconciledAwayCount).toBe(result.reconciledAwayCount);
             expect(built.capacityBytes).toBe(result.capacityBytes);
