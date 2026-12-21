@@ -144,7 +144,7 @@ def ensure_graph_readable(
     every graph they match at once. `reader` names what would read it, for the
     refusal.
     """
-    graph_size, _ = queries.query_captured_graph_extent(filters)
+    graph_size = queries.query_captured_graph_extent(filters).total
     if graph_size > MAX_CAPTURED_GRAPH_BYTES:
         raise GraphTooLargeError(
             f"this capture holds {graph_size:,} bytes of captured graph, past "

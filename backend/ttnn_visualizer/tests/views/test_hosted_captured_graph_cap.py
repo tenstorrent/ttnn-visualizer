@@ -74,29 +74,42 @@ _REPORT = (
     + f"INSERT INTO captured_graph VALUES (2, '{_LARGE_GRAPH}');"
 )
 
-# Each route that reads whole captured graphs, with the total and the largest graph
-# its read holds: the report's for the report-wide reads, operation 2's for its detail.
-_ROUTES: Dict[str, Tuple[str, int, int]] = {
-    "operations": ("/api/operations", _TOTAL, len(_LARGE_GRAPH)),
+# Each route that reads whole captured graphs, with the total, the largest graph and
+# the rows its read holds: the report's for the report-wide reads, operation 2's for
+# its detail.
+_ROUTES: Dict[str, Tuple[str, int, int, int]] = {
+    "operations": ("/api/operations", _TOTAL, len(_LARGE_GRAPH), 2),
     "operation-detail": (
         "/api/operations/2",
         len(_LARGE_GRAPH),
         len(_LARGE_GRAPH),
+        1,
     ),
-    "operation-summaries": ("/api/operation-summaries", _TOTAL, len(_LARGE_GRAPH)),
-    "allocation-failures": ("/api/allocation-failures", _TOTAL, len(_LARGE_GRAPH)),
+    "operation-summaries": (
+        "/api/operation-summaries",
+        _TOTAL,
+        len(_LARGE_GRAPH),
+        2,
+    ),
+    "allocation-failures": (
+        "/api/allocation-failures",
+        _TOTAL,
+        len(_LARGE_GRAPH),
+        2,
+    ),
     "circular-buffer-allocations": (
         "/api/circular-buffer-allocations",
         _TOTAL,
         len(_LARGE_GRAPH),
+        2,
     ),
-    "l1-peak": ("/api/l1-peak", _TOTAL, len(_LARGE_GRAPH)),
+    "l1-peak": ("/api/l1-peak", _TOTAL, len(_LARGE_GRAPH), 2),
 }
 _ROUTE_PARAMS = pytest.mark.parametrize(
-    "route, total, largest", _ROUTES.values(), ids=_ROUTES.keys()
+    "route, total, largest, rows", _ROUTES.values(), ids=_ROUTES.keys()
 )
 _EACH_ROUTE = pytest.mark.parametrize(
-    "route", [route for route, _, _ in _ROUTES.values()], ids=_ROUTES.keys()
+    "route", [route for route, *_ in _ROUTES.values()], ids=_ROUTES.keys()
 )
 
 _GRAPH_TABLE = (
@@ -116,6 +129,13 @@ def _total_refusal(cap: int) -> str:
     )
 
 
+def _rows_refusal(cap: int) -> str:
+    return (
+        f"The memory report holds more than {cap:,} captured graphs, the most this "
+        "server opens. Open it in a local install of TT-NN Visualizer instead."
+    )
+
+
 def _graph_refusal(cap: int) -> str:
     return (
         f"One of the memory report's captured graphs holds more than {cap:,} bytes, "
@@ -124,9 +144,12 @@ def _graph_refusal(cap: int) -> str:
     )
 
 
-def _cap(monkeypatch, total: int, largest: int = 1 << 30) -> None:
+def _cap(
+    monkeypatch, total: int = 1 << 30, largest: int = 1 << 30, rows: int = 1 << 30
+) -> None:
     monkeypatch.setattr(views, "MAX_HOSTED_CAPTURED_GRAPH_BYTES", total)
     monkeypatch.setattr(views, "MAX_GRAPH_LENGTH", largest)
+    monkeypatch.setattr(views, "MAX_HOSTED_CAPTURED_GRAPH_ROWS", rows)
 
 
 def _get(client, route: str, instance_id: str, **params: object):
@@ -147,14 +170,16 @@ def _refuse_graph_reads(monkeypatch) -> None:
 
 def test_the_hosted_caps_are_pinned():
     # Sized from real captures: 55.6 MB of graph in the largest report, about 420 KB
-    # in its largest graph. A change to either is a decision, not a refactor.
+    # in its largest graph, and 9,940 graphs in the one with the most. A change to any
+    # is a decision, not a refactor.
     assert views.MAX_HOSTED_CAPTURED_GRAPH_BYTES == 134_217_728
     assert views.MAX_GRAPH_LENGTH == 16_777_216
+    assert views.MAX_HOSTED_CAPTURED_GRAPH_ROWS == 65_536
 
 
 @_ROUTE_PARAMS
 def test_a_read_past_the_hosted_total_is_refused_before_any_graph_is_read(
-    app, client, make_report, monkeypatch, route, total, largest
+    app, client, make_report, monkeypatch, route, total, largest, rows
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
@@ -169,7 +194,7 @@ def test_a_read_past_the_hosted_total_is_refused_before_any_graph_is_read(
 
 @_ROUTE_PARAMS
 def test_a_graph_past_the_hosted_bound_is_refused_before_any_graph_is_read(
-    app, client, make_report, monkeypatch, route, total, largest
+    app, client, make_report, monkeypatch, route, total, largest, rows
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
@@ -184,13 +209,65 @@ def test_a_graph_past_the_hosted_bound_is_refused_before_any_graph_is_read(
 
 @_ROUTE_PARAMS
 def test_a_read_at_the_hosted_caps_is_answered(
-    app, client, make_report, monkeypatch, route, total, largest
+    app, client, make_report, monkeypatch, route, total, largest, rows
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, total, largest)
+    _cap(monkeypatch, total, largest, rows)
 
     assert _get(client, route, instance_id).status_code == HTTPStatus.OK
+
+
+@_ROUTE_PARAMS
+def test_a_read_past_the_hosted_rows_is_refused_before_any_graph_is_read(
+    app, client, make_report, monkeypatch, route, total, largest, rows
+):
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+    _cap(monkeypatch, total, largest, rows - 1)
+    _refuse_graph_reads(monkeypatch)
+
+    response = _get(client, route, instance_id)
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _rows_refusal(rows - 1)
+
+
+# Rows that hold no graph pass the byte bounds, yet a read holds each of them. #2725
+_NULL_GRAPH_ROWS = (
+    _OPERATIONS + "INSERT INTO captured_graph VALUES (2, NULL), (2, NULL), (2, NULL);"
+)
+
+
+@_EACH_ROUTE
+def test_null_graph_rows_are_refused_on_each_route(
+    app, client, make_report, monkeypatch, route
+):
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(_NULL_GRAPH_ROWS, schema_sql=SCHEMA_V2_1)
+    _cap(monkeypatch, rows=2)
+    _refuse_graph_reads(monkeypatch)
+
+    response = _get(client, route, instance_id)
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _rows_refusal(2)
+
+
+def test_null_graph_rows_measure_no_bytes_but_their_rows(measured, graph_bytes):
+    assert measured(_NULL_GRAPH_ROWS).query_captured_graph_extent() == (0, 0, 3)
+
+
+def test_past_the_rows_and_the_largest_graph_the_rows_are_named(
+    app, client, make_report, monkeypatch
+):
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
+    _cap(monkeypatch, _TOTAL, 1, 1)
+
+    response = _get(client, "/api/operations", instance_id)
+
+    assert response.get_json()["error"] == _rows_refusal(1)
 
 
 @_EACH_ROUTE
@@ -199,7 +276,7 @@ def test_a_local_read_past_the_hosted_caps_is_answered(
 ):
     app.config["SERVER_MODE"] = False
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     assert _get(client, route, instance_id).status_code == HTTPStatus.OK
 
@@ -268,7 +345,7 @@ def test_a_generated_graph_column_is_refused_unevaluated(
     """Refused before any read, so its expression, which would fail, never runs; and
     in every mode, as any generated column is (`read_only_connection`)."""
     app.config["SERVER_MODE"] = server_mode
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     response = _get(client, route, generated_graph_report)
 
@@ -290,6 +367,24 @@ def test_a_graph_table_without_its_column_is_read_as_empty(
     assert _get(client, route, instance_id).status_code == HTTPStatus.OK
 
 
+def test_rows_of_a_graph_table_without_its_column_are_counted(
+    app, client, make_report, monkeypatch
+):
+    # The reads take such a table row by row, each graph as empty.
+    app.config["SERVER_MODE"] = True
+    instance_id = make_report(
+        _OPERATIONS + "INSERT INTO captured_graph VALUES (1), (2);",
+        schema_sql=_with_graph_table("CREATE TABLE captured_graph (operation_id int);"),
+    )
+    _cap(monkeypatch, rows=1)
+    _refuse_graph_reads(monkeypatch)
+
+    response = _get(client, "/api/operations", instance_id)
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _rows_refusal(1)
+
+
 # Rank 1's graph is the larger, so a cap that holds rank 0's whole graph refuses it.
 _RANKED_REPORT = (
     _device()
@@ -302,7 +397,7 @@ _RANKED_REPORT = (
 
 @pytest.mark.parametrize(
     "route",
-    [route.replace("/2", "/1") for route, _, _ in _ROUTES.values()],
+    [route.replace("/2", "/1") for route, *_ in _ROUTES.values()],
     ids=_ROUTES.keys(),
 )
 def test_each_read_is_measured_at_its_own_rank(
@@ -338,17 +433,17 @@ def test_an_operation_not_in_the_report_is_not_found_before_it_is_measured(
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     response = _get(client, "/api/operations/999", instance_id)
 
     assert response.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_past_both_bounds_the_total_is_named(app, client, make_report, monkeypatch):
+def test_past_every_bound_the_total_is_named(app, client, make_report, monkeypatch):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     response = _get(client, "/api/operations", instance_id)
 
@@ -362,13 +457,13 @@ _UNSWEPT_ROUTES = {"/api/latest-version"}
 def test_no_other_hosted_route_reads_a_captured_graph(
     app, client, make_report, monkeypatch
 ):
-    """Every GET route under /api, past both bounds, with each graph read recorded: the
+    """Every GET route under /api, past every bound, with each graph read recorded: the
     routes answering 413 are exactly `_ROUTES`, and none reads a graph. A route reading
     `captured_graph` through its own SQL, rather than `query_device_operations` or
     `iter_device_operations`, is not caught here."""
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
     reads: List[str] = []
 
     def _query(*_args, **_kwargs):
@@ -398,7 +493,7 @@ def test_no_other_hosted_route_reads_a_captured_graph(
 
     assert read == set()
     assert refused == {
-        route.replace("/2", "/<operation_id>") for route, _, _ in _ROUTES.values()
+        route.replace("/2", "/<operation_id>") for route, *_ in _ROUTES.values()
     }
 
 
@@ -506,8 +601,10 @@ def _assert_discarded(app, client, instance_id: str) -> None:
     [
         ((_TOTAL - 1, 1 << 30), _total_refusal(_TOTAL - 1)),
         ((_TOTAL, len(_LARGE_GRAPH) - 1), _graph_refusal(len(_LARGE_GRAPH) - 1)),
+        ((_TOTAL, 1 << 30, 1), _rows_refusal(1)),
+        ((_TOTAL - 1, 1 << 30, 1), _total_refusal(_TOTAL - 1)),
     ],
-    ids=["total", "largest-graph"],
+    ids=["total", "largest-graph", "rows", "total-before-rows"],
 )
 def test_a_hosted_upload_past_the_caps_is_refused_and_discarded(
     app, client, monkeypatch, report_bytes, caps, refusal, mode
@@ -542,7 +639,7 @@ def test_a_hosted_upload_at_the_caps_is_saved_as_it_was(
     app, client, monkeypatch, report_bytes, mode
 ):
     app.config["SERVER_MODE"] = True
-    _cap(monkeypatch, _TOTAL, len(_LARGE_GRAPH))
+    _cap(monkeypatch, _TOTAL, len(_LARGE_GRAPH), 2)
     database = report_bytes(_REPORT, mode=mode)
 
     response = _upload(client, "mine", database)
@@ -574,6 +671,55 @@ def test_a_hosted_upload_is_measured_by_its_largest_rank(
     )
 
     assert response.status_code == status
+
+
+@pytest.mark.parametrize("mode", _JOURNAL_MODES.values(), ids=_JOURNAL_MODES.keys())
+def test_a_hosted_upload_of_null_graph_rows_is_refused_and_discarded(
+    app, client, monkeypatch, report_bytes, mode
+):
+    # The issue's own report: rows that hold no graph pass the byte bounds. #2725
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, rows=2)
+
+    response = _upload(client, "mine", report_bytes(_NULL_GRAPH_ROWS, mode=mode))
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _rows_refusal(2)
+    _assert_discarded(app, client, "mine")
+
+
+# Rank 0 holds the graph; rank 1 holds the most rows, none with a graph.
+_ROWS_APART_FROM_BYTES = (
+    "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);"
+    "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 1);"
+    "INSERT INTO captured_graph VALUES (1, printf('%.*c', 150, 'x'), 0);"
+    "INSERT INTO captured_graph VALUES (1, NULL, 1), (2, NULL, 1), (3, NULL, 1);"
+)
+
+
+@pytest.mark.parametrize("mode", _JOURNAL_MODES.values(), ids=_JOURNAL_MODES.keys())
+@pytest.mark.parametrize(
+    "rows, status",
+    [(3, HTTPStatus.OK), (2, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)],
+    ids=["each-rank-fits", "a-rank-is-past"],
+)
+def test_a_hosted_upload_is_measured_by_its_rank_with_the_most_rows(
+    app, client, monkeypatch, report_bytes, mode, rows, status
+):
+    # Rank 0 holds the most graph, so measuring that rank alone would save this.
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, 150, 150, rows)
+
+    response = _upload(
+        client,
+        "mine",
+        report_bytes(_ROWS_APART_FROM_BYTES, schema=_FULLY_RANKED_SCHEMA, mode=mode),
+    )
+
+    assert response.status_code == status
+    if status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+        assert response.get_json()["error"] == _rows_refusal(rows)
+        _assert_discarded(app, client, "mine")
 
 
 def test_a_hosted_upload_is_opened_read_only(app, client, monkeypatch, report_bytes):
@@ -644,7 +790,7 @@ def test_a_hosted_upload_sqlite_cannot_read_is_saved_as_before(
     app, client, monkeypatch
 ):
     app.config["SERVER_MODE"] = True
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     response = _upload(client, "mine", b"not a database")
 
@@ -655,7 +801,7 @@ def test_a_local_upload_is_saved_without_measuring(
     app, client, monkeypatch, report_bytes
 ):
     app.config["SERVER_MODE"] = False
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
     _refuse(
         monkeypatch, "query_captured_graph_extent", "query_largest_rank_graph_extent"
     )
@@ -712,10 +858,11 @@ def measured(make_report, app):
         db.query_runner.close()
 
 
-def test_the_extent_is_the_total_and_the_largest_graph(measured, graph_bytes):
+def test_the_extent_is_the_total_the_largest_graph_and_the_rows(measured, graph_bytes):
     assert measured(_REPORT).query_captured_graph_extent() == (
         _TOTAL,
         len(_LARGE_GRAPH),
+        2,
     )
 
 
@@ -725,6 +872,7 @@ def test_the_extent_follows_the_filters(measured, graph_bytes):
     assert db.query_captured_graph_extent({"rank": 0}) == (
         len(_SMALL_GRAPH),
         len(_SMALL_GRAPH),
+        1,
     )
 
 
@@ -746,10 +894,12 @@ def test_the_extent_is_kept_per_list_of_operations(measured, monkeypatch):
     assert db.query_captured_graph_extent({"operation_id": [1]}) == (
         len(_SMALL_GRAPH),
         len(_SMALL_GRAPH),
+        1,
     )
     assert db.query_captured_graph_extent({"operation_id": [2]}) == (
         len(_LARGE_GRAPH),
         len(_LARGE_GRAPH),
+        1,
     )
     assert measures == [[1], [2]]
 
@@ -760,9 +910,9 @@ def test_the_extent_is_kept_per_list_of_operations(measured, monkeypatch):
         (
             _RANKED_REPORT,
             _FULLY_RANKED_SCHEMA,
-            (len(_LARGE_GRAPH), len(_LARGE_GRAPH)),
+            (len(_LARGE_GRAPH), len(_LARGE_GRAPH), 1),
         ),
-        (_REPORT, SCHEMA_V2_1, (_TOTAL, len(_LARGE_GRAPH))),
+        (_REPORT, SCHEMA_V2_1, (_TOTAL, len(_LARGE_GRAPH), 2)),
     ],
     ids=["ranked", "unranked-is-one-rank"],
 )
@@ -773,15 +923,15 @@ def test_the_largest_rank_is_what_one_read_could_hold(
 
 
 @pytest.mark.parametrize(
-    "inserts",
-    ["", "INSERT INTO captured_graph VALUES (1, NULL);"],
+    "inserts, rows",
+    [("", 0), ("INSERT INTO captured_graph VALUES (1, NULL);", 1)],
     ids=["no-rows", "null-graph"],
 )
-def test_no_graph_measures_nothing(measured, graph_bytes, inserts):
+def test_no_graph_measures_no_bytes(measured, graph_bytes, inserts, rows):
     db = measured(inserts)
 
-    assert db.query_captured_graph_extent() == (0, 0)
-    assert db.query_largest_rank_graph_extent() == (0, 0)
+    assert db.query_captured_graph_extent() == (0, 0, rows)
+    assert db.query_largest_rank_graph_extent() == (0, 0, rows)
 
 
 @pytest.mark.parametrize(
@@ -795,15 +945,16 @@ def test_no_graph_measures_nothing(measured, graph_bytes, inserts):
 def test_a_report_without_graphs_to_read_measures_nothing(measured, schema):
     db = measured("", schema=schema)
 
-    assert db.query_captured_graph_extent() == (0, 0)
-    assert db.query_largest_rank_graph_extent() == (0, 0)
+    assert db.query_captured_graph_extent() == (0, 0, 0)
+    assert db.query_largest_rank_graph_extent() == (0, 0, 0)
 
 
-def test_a_generated_graph_column_measures_nothing(generated_graph_report, app):
+def test_a_generated_graph_column_measures_no_bytes(generated_graph_report, app):
+    # Its expression would fail here, so counting its rows must not evaluate it.
     path = _stored_instance(app, generated_graph_report).profiler_path
     with DatabaseQueries(connection=sqlite3.connect(path)) as db:
-        assert db.query_captured_graph_extent() == (0, 0)
-        assert db.query_largest_rank_graph_extent() == (0, 0)
+        assert db.query_captured_graph_extent() == (0, 0, 2)
+        assert db.query_largest_rank_graph_extent() == (0, 0, 2)
 
 
 def test_the_extent_counts_bytes_past_a_nul(measured, graph_bytes):
@@ -813,7 +964,7 @@ def test_the_extent_counts_bytes_past_a_nul(measured, graph_bytes):
         "INSERT INTO captured_graph VALUES (3, X'00010203');"
     )
 
-    assert measured(inserts).query_captured_graph_extent() == (14, 6)
+    assert measured(inserts).query_captured_graph_extent() == (14, 6, 3)
 
 
 def test_the_agent_bound_counts_bytes_past_a_nul(measured, monkeypatch):
@@ -859,7 +1010,7 @@ def _index_graphs_apart_from_their_rows(path: str) -> None:
 
 @_ROUTE_PARAMS
 def test_the_measure_counts_the_rows_not_an_index(
-    app, client, make_report, monkeypatch, route, total, largest
+    app, client, make_report, monkeypatch, route, total, largest, rows
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
@@ -901,9 +1052,9 @@ def test_the_largest_rank_is_measured_without_sorting_graphs(measured, monkeypat
     statements: List[str] = []
     iter_query = LocalQueryRunner.iter_query
 
-    def _recording(self, query, params=None):
+    def _recording(self, query, params=None, **options):
         statements.append(query)
-        return iter_query(self, query, params)
+        return iter_query(self, query, params, **options)
 
     monkeypatch.setattr(LocalQueryRunner, "iter_query", _recording)
 
@@ -928,7 +1079,13 @@ def test_the_largest_rank_and_the_largest_graph_can_differ(measured, graph_bytes
         schema=_FULLY_RANKED_SCHEMA,
     )
 
-    assert db.query_largest_rank_graph_extent() == (300, 200)
+    assert db.query_largest_rank_graph_extent() == (300, 200, 2)
+
+
+def test_the_largest_rank_counts_null_graph_rows(measured, graph_bytes):
+    db = measured(_ROWS_APART_FROM_BYTES, schema=_FULLY_RANKED_SCHEMA)
+
+    assert db.query_largest_rank_graph_extent() == (150, 150, 3)
 
 
 # `captured_graph` ranked, `operations` not: the agent's reads then take every rank.
@@ -958,7 +1115,28 @@ def test_an_upload_whose_operations_carry_no_rank_is_measured_whole(
     assert response.get_json()["error"] == _total_refusal(len(_LARGE_GRAPH))
 
 
-def test_a_ranked_generated_graph_column_measures_nothing(make_report, app):
+def test_an_upload_whose_operations_carry_no_rank_has_its_rows_counted_whole(
+    app, client, monkeypatch, report_bytes
+):
+    # One row at each rank: counted apart, each would fit.
+    app.config["SERVER_MODE"] = True
+    _cap(monkeypatch, rows=1)
+
+    response = _upload(
+        client,
+        "mine",
+        report_bytes(
+            _OPERATIONS
+            + "INSERT INTO captured_graph VALUES (1, NULL, 0), (2, NULL, 1);",
+            schema=_RANKED_GRAPHS_ONLY_SCHEMA,
+        ),
+    )
+
+    assert response.status_code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+    assert response.get_json()["error"] == _rows_refusal(1)
+
+
+def test_a_ranked_generated_graph_column_measures_no_bytes(make_report, app):
     instance_id = make_report(
         "INSERT INTO operations VALUES (1, 'ttnn.add', 1.0, 0);",
         schema_sql=_RANKED_SCHEMA.replace(
@@ -976,7 +1154,7 @@ def test_a_ranked_generated_graph_column_measures_nothing(make_report, app):
     writer.close()
 
     with DatabaseQueries(connection=sqlite3.connect(path)) as db:
-        assert db.query_largest_rank_graph_extent() == (0, 0)
+        assert db.query_largest_rank_graph_extent() == (0, 0, 1)
 
 
 def test_the_l1_peak_measures_before_it_needs_a_device(
@@ -984,7 +1162,7 @@ def test_the_l1_peak_measures_before_it_needs_a_device(
 ):
     app.config["SERVER_MODE"] = True
     instance_id = make_report(_REPORT.replace(_device(), ""), schema_sql=SCHEMA_V2_1)
-    _cap(monkeypatch, 1, 1)
+    _cap(monkeypatch, 1, 1, 1)
 
     response = _get(client, "/api/l1-peak", instance_id)
 
