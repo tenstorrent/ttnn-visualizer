@@ -773,7 +773,7 @@ def _l1_peak_case(
 
 
 def _l1_peak_cases(rng: random.Random) -> List[Dict]:
-    allocate = {
+    allocate: Dict = {
         "node_type": "buffer_allocate",
         "params": {"address": "100", "type": "L1", "size": "1000", "num_cores": "1"},
     }
@@ -781,10 +781,11 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
         "node_type": "buffer_deallocate",
         "params": {"address": "100", "type": "L1"},
     }
-    over_no_banks = {
+    # `allocate` with no core count, so a bank count splits it.
+    allocation_by_size = {
         size: {
-            "node_type": "buffer_allocate",
-            "params": {"address": "100", "type": "L1", "size": size, "num_cores": "0"},
+            **allocate,
+            "params": {**allocate["params"], "size": size, "num_cores": "0"},
         }
         for size in ("1000", "0")
     }
@@ -894,7 +895,7 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
         # A bank count of 0 stays a 0 in both ports. 1000 bytes over no banks give Infinity,
         # past the capacity; 0 bytes give NaN, seen once an operation starts holding them.
         _l1_peak_case(
-            [{"id": 1, "device_operations": [over_no_banks["1000"]]}],
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
             {},
             {},
             0,
@@ -902,7 +903,7 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
         ),
         _l1_peak_case(
             [
-                {"id": 1, "device_operations": [over_no_banks["0"]]},
+                {"id": 1, "device_operations": [allocation_by_size["0"]]},
                 {"id": 2, "device_operations": []},
             ],
             {},
@@ -1413,6 +1414,13 @@ def test_the_golden_exercises_every_branch():
         case["unattributableStaleAddressCount"] for case in golden["addressLifetimes"]
     )
     assert any(case["result"]["exceedsCapacity"] for case in golden["l1Peak"])
+    l1_peak_totals = [
+        entry["totalBytes"]
+        for case in golden["l1Peak"]
+        for _, entry in case["result"]["byOperationId"]
+    ]
+    assert any(total == "NaN" for total in l1_peak_totals)
+    assert any(total == "Infinity" for total in l1_peak_totals)
     assert any(
         entry["reconciledAwayCount"]
         for case in golden["l1Peak"]
