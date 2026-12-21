@@ -684,7 +684,8 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
     it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
         const allocate = bufferNode(NodeType.buffer_allocate);
         const deallocate = bufferNode(NodeType.buffer_deallocate);
-        const footprint = { perCoreSize: 3072, numCores: 2 };
+        // Three cores where the nodes record two, so each row must take the footprint's.
+        const footprint = { perCoreSize: 3072, numCores: 3 };
         const container = renderGraph(
             [captureStart(), functionStart('Op'), allocate, deallocate, functionEnd('Op')],
             false,
@@ -700,8 +701,8 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
 
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
-            'x 2 cores',
-            'x 2 cores',
+            'x 3 cores',
+            'x 3 cores',
         ]);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
         expect(peakLoad(container)).toBe('3 KiB');

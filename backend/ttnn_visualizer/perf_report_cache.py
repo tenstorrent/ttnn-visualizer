@@ -42,13 +42,8 @@ from typing import (
 import orjson
 import zstd
 from ttnn_visualizer.event_logging import get_application_version
-from ttnn_visualizer.file_locks import take_flock
+from ttnn_visualizer.file_locks import can_flock, take_flock
 from ttnn_visualizer.file_source import FileSource
-
-try:
-    import fcntl
-except ImportError:  # Windows, where every write scans the cache as before #2648.
-    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +73,8 @@ CACHE_FORMAT_VERSION = 1
 # An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
 # compresses ~13.8x), with a gzip body of similar size beside it, so this keeps
 # roughly 75 large reports or far more small ones.
+# Quoted in .env.sample's MIN_HOSTED_FREE_BYTES text and in CONVENTIONS.md, "Hosted
+# uploads reserve room as their body arrives".
 MAX_PERFORMANCE_REPORT_CACHE_BYTES = 1 << 30
 
 # Entries are written once per build and read on every hit, so a fast level: the
@@ -654,7 +651,8 @@ def _size_ledger(directory: Path) -> Iterator[Optional[int]]:
     already holds its build lock, and nothing holding the ledger takes one, so the
     two can't deadlock.
     """
-    if fcntl is None:
+    if not can_flock():
+        # Windows, where every write scans the cache as before #2648.
         yield None
         return
     try:

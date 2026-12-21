@@ -249,7 +249,7 @@ def save_uploaded_files(
                     saved_paths.append(dest_path)
             finally:
                 # Those already moved are gone; the rest would otherwise stay in the
-                # system temp directory for good.
+                # spool until this worker has gone, or locally in the temp dir for good.
                 for temp_path in temp_paths:
                     Path(temp_path).unlink(missing_ok=True)
         else:
@@ -265,8 +265,9 @@ def save_uploaded_files(
 
     # Once every part is in place: a local re-upload lands in the folder of the earlier
     # one, and that one's `-wal` would be read with this one's database.
+    arrived = set(dest_paths)
     for saved_path in saved_paths:
-        remove_stale_side_files(saved_path, dest_paths)
+        remove_stale_side_files(saved_path, arrived)
 
     for saved_path in saved_paths:
         # Update the modified time of the parent directory (for sorting purposes)

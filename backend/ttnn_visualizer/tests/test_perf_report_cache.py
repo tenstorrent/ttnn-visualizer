@@ -12,7 +12,7 @@ from pathlib import Path
 import orjson
 import pytest
 import zstd
-from ttnn_visualizer import perf_report_cache
+from ttnn_visualizer import file_locks, perf_report_cache
 from ttnn_visualizer.csv_queries import (
     LINKED_VIEW_OPTIONS,
     REPORT_ROW_ID_OFFSET,
@@ -866,7 +866,7 @@ def test_a_frame_over_the_whole_budget_is_served_but_never_stored(
 
 
 _needs_fcntl = pytest.mark.skipif(
-    perf_report_cache.fcntl is None, reason="no size ledger without fcntl"
+    not file_locks.can_flock(), reason="no size ledger without fcntl"
 )
 
 
@@ -1024,7 +1024,7 @@ def test_a_ledger_held_too_long_falls_back_to_a_scan(
     counted = _ledger(cache_directory)
     holder = os.open(ledger, os.O_RDWR)
     try:
-        perf_report_cache.fcntl.flock(holder, perf_report_cache.fcntl.LOCK_EX)
+        file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_EX)
         scans = _count_scans(monkeypatch, cache_directory)
 
         _report_json(cache_directory, instance, group_by="second")
@@ -1073,7 +1073,7 @@ def test_a_replacement_is_measured_under_the_ledger(cache_directory, monkeypatch
 def test_without_fcntl_every_write_scans(cache_directory, tmp_path, monkeypatch):
     instance, _ = _performance_source(tmp_path)
     _capture_uncached_generations(monkeypatch)
-    monkeypatch.setattr(perf_report_cache, "fcntl", None)
+    monkeypatch.setattr(perf_report_cache, "can_flock", lambda: False)
     scans = _count_scans(monkeypatch, cache_directory)
 
     _report_json(cache_directory, instance, group_by="first")
@@ -1100,7 +1100,7 @@ def _hold_ledger(cache_directory, monkeypatch):
     """Hold the size ledger as a stuck writer would; the caller closes it."""
     monkeypatch.setattr(perf_report_cache, "MAX_SIZE_LEDGER_WAIT_SECONDS", 0)
     holder = os.open(cache_directory / perf_report_cache.SIZE_LEDGER_NAME, os.O_RDWR)
-    perf_report_cache.fcntl.flock(holder, perf_report_cache.fcntl.LOCK_EX)
+    file_locks.fcntl.flock(holder, file_locks.fcntl.LOCK_EX)
     return holder
 
 
@@ -1147,7 +1147,7 @@ def test_a_scan_under_the_budget_evicts_nothing(cache_directory, monkeypatch):
 
 
 def test_without_fcntl_a_write_evicts_only_to_the_budget(cache_directory, monkeypatch):
-    monkeypatch.setattr(perf_report_cache, "fcntl", None)
+    monkeypatch.setattr(perf_report_cache, "can_flock", lambda: False)
     _write_alike(cache_directory, "a", "b")
     entry_bytes = _stored_bytes(cache_directory) // 2
     _age_entry(_entry_of(cache_directory, "a"), seconds=10)
@@ -1462,7 +1462,7 @@ def test_removing_a_report_removes_its_failure_records_outside_the_ledger(
         perf_report_cache.write_failure(
             cache_directory, key, "invalid_signpost_range", "x"
         )
-    has_ledger = perf_report_cache.fcntl is not None
+    has_ledger = file_locks.can_flock()
     ledger_before = _ledger(cache_directory) if has_ledger else None
 
     perf_report_cache.remove_report_entries(cache_directory, deleted)

@@ -165,6 +165,15 @@ describe('getL1BufferFootprints', () => {
         expect(getPerCoreSizes(graph)).toEqual([RECORDED, EVEN_SPLIT]);
     });
 
+    it("leaves an allocation live past a free without an address, so the snapshot's size stands", () => {
+        const { allocate, free } = createBuilders();
+
+        expect(getPerCoreSizes([allocate(), free({ address: undefined })], [snapshotRow()])).toEqual([
+            RECORDED,
+            EVEN_SPLIT,
+        ]);
+    });
+
     describe('interleaved nodes, which record no core count', () => {
         const INTERLEAVED = FIXTURE_INTERLEAVED_L1_PARAMS;
 

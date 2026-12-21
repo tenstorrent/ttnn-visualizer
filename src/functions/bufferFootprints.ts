@@ -98,6 +98,7 @@ export const getL1BufferFootprints = (
         }
 
         const address = getGraphNodeAddress(node.params);
+        // Pairing needs an address: a free without one can't say what it frees, so its allocation stays live.
         const key =
             address === null
                 ? null

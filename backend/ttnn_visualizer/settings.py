@@ -7,7 +7,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Set, TypeVar, Union
+from typing import Any, Callable, List, Mapping, Optional, Set, TypeVar, Union, overload
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -442,21 +442,37 @@ _DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
 
 
 def _require_positive_byte_count(env_value: str) -> int:
-    """Strict half of a byte cap, for the override loop: a whole number of bytes above
-    zero, else ``ValueError``, which the loop reports before keeping the declared cap.
+    """Strict half of a byte count, a cap or a floor, for the override loop: a whole
+    number of bytes above zero, else ``ValueError``, which the loop reports before
+    keeping the declared value.
     """
     return _require_whole_number_at_least(env_value, 1, "bytes")
 
 
-def _parse_byte_cap(env_value: Optional[str], default: int) -> int:
-    """Lenient half of a byte cap, for the class body: anything unusable is `default`,
-    which still caps, so a typo can't lift the cap."""
+@overload
+def _parse_byte_count(env_value: Optional[str], default: int) -> int: ...
+
+
+@overload
+def _parse_byte_count(
+    env_value: Optional[str], default: None = None
+) -> Optional[int]: ...
+
+
+def _parse_byte_count(
+    env_value: Optional[str], default: Optional[int] = None
+) -> Optional[int]:
+    """Lenient half of a byte count, for the class body: anything unusable is `default`,
+    so a typo can't remove the cap or floor it sets. A None default is one the caller
+    derives instead, such as the hosted floor from its volume's size."""
     return _parse_or_default(env_value, _require_positive_byte_count, default)
 
 
 # Most bytes of NPE trace indexes kept under the app data directory, for the traces of
 # performance reports (#2461). An index is about the size of its trace's JSON, so this
 # keeps several of the largest traces: an 845 MiB trace's index is about 0.9 GB.
+# Quoted in .env.sample's MIN_HOSTED_FREE_BYTES text and in CONVENTIONS.md, "Hosted
+# uploads reserve room as their body arrives".
 _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
@@ -476,18 +492,6 @@ def get_min_hosted_free_bytes(configured: Optional[int], volume_bytes: int) -> i
     return max(
         _DEFAULT_MIN_HOSTED_FREE_BYTES, volume_bytes // _DEFAULT_MIN_HOSTED_FREE_DIVISOR
     )
-
-
-def _require_min_hosted_free_bytes(env_value: str) -> int:
-    """Strict half, for the override loop: a whole number of bytes above zero, else
-    ``ValueError``, which the loop reports before keeping the declared floor."""
-    return _require_positive_byte_count(env_value)
-
-
-def _parse_min_hosted_free_bytes(env_value: Optional[str]) -> Optional[int]:
-    """Lenient half, for the class body: anything unusable leaves the floor to the
-    volume's size, which still holds one back, so a typo can't remove it."""
-    return _parse_or_default(env_value, _require_min_hosted_free_bytes, None)
 
 
 # How long a SERVER_MODE upload is kept, counted from when it was saved. A week: long
@@ -536,7 +540,7 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
     "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
     "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
-    "MIN_HOSTED_FREE_BYTES": _require_min_hosted_free_bytes,
+    "MIN_HOSTED_FREE_BYTES": _require_positive_byte_count,
     "HOSTED_UPLOAD_RETENTION_HOURS": _require_hosted_upload_retention_hours,
 }
 
@@ -779,19 +783,17 @@ class DefaultConfig(object):
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
     # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
-    MAX_NPE_TRACE_BYTES = _parse_byte_cap(
+    MAX_NPE_TRACE_BYTES = _parse_byte_count(
         os.getenv("MAX_NPE_TRACE_BYTES"), _DEFAULT_MAX_NPE_TRACE_BYTES
     )
     # Most bytes the app data directory's NPE trace indexes may hold before the least
     # recently used are removed. #2461
-    NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_cap(
+    NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_count(
         os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
     )
-    # Free space SERVER_MODE uploads must leave on their volume; None derives it from the
-    # volume's size (`get_min_hosted_free_bytes`).
-    MIN_HOSTED_FREE_BYTES = _parse_min_hosted_free_bytes(
-        os.getenv("MIN_HOSTED_FREE_BYTES")
-    )
+    # Free space SERVER_MODE uploads must leave on their volume; None, the default for an
+    # unusable value too, derives it from the volume's size (`get_min_hosted_free_bytes`).
+    MIN_HOSTED_FREE_BYTES = _parse_byte_count(os.getenv("MIN_HOSTED_FREE_BYTES"))
     # Hours a SERVER_MODE upload is kept before the retention sweep removes it
     # (`hosted_retention.py`); local installs keep theirs until the user deletes them.
     HOSTED_UPLOAD_RETENTION_HOURS = _parse_hosted_upload_retention_hours(
