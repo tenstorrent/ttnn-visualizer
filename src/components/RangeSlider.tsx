@@ -224,7 +224,10 @@ function Range() {
                             <InputGroup
                                 value={shownPerformanceRange![0].toString()}
                                 onValueChange={(value) =>
-                                    typePerformanceRange([parseInt(value, 10) || perfMin!, selectedPerformanceRange[1]])
+                                    typePerformanceRange([
+                                        getTypedHandle(value, perfMin, selectedPerformanceRange[0]),
+                                        selectedPerformanceRange[1],
+                                    ])
                                 }
                                 fill={false}
                                 disabled={!isPerformanceRoute}
@@ -234,7 +237,10 @@ function Range() {
                             <InputGroup
                                 value={shownPerformanceRange![1].toString()}
                                 onValueChange={(value) =>
-                                    typePerformanceRange([selectedPerformanceRange[0], parseInt(value, 10) || perfMax!])
+                                    typePerformanceRange([
+                                        selectedPerformanceRange[0],
+                                        getTypedHandle(value, perfMax, selectedPerformanceRange[1]),
+                                    ])
                                 }
                                 fill={false}
                                 disabled={!isPerformanceRoute}
@@ -292,10 +298,7 @@ function Range() {
                                 value={shownOperationRange![0].toString()}
                                 onValueChange={(value) =>
                                     typeOperationRange([
-                                        // `operationRange` can be null while a selection from the
-                                        // previous report is still in the atom, so fall back to the
-                                        // current handle rather than writing `undefined` into it.
-                                        parseInt(value, 10) || opMin || selectedOperationRange[0],
+                                        getTypedHandle(value, opMin, selectedOperationRange[0]),
                                         selectedOperationRange[1],
                                     ])
                                 }
@@ -309,7 +312,7 @@ function Range() {
                                 onValueChange={(value) =>
                                     typeOperationRange([
                                         selectedOperationRange[0],
-                                        parseInt(value, 10) || opMax || selectedOperationRange[1],
+                                        getTypedHandle(value, opMax, selectedOperationRange[1]),
                                     ])
                                 }
                                 fill={false}
@@ -367,6 +370,11 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
     current[0] === next[0] && current[1] === next[1] ? current : next;
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
+
+// A cleared, unparseable or zero value sends the handle to its end of the track, or leaves it in place
+// while there is no track, as when the view report reloads or a selection outlives its report
+const getTypedHandle = (value: string, trackEnd: number | undefined, current: number): number =>
+    parseInt(value, 10) || (trackEnd ?? current);
 
 const getOperationLabel = (
     selectedId: number,
