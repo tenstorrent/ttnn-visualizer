@@ -199,6 +199,7 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
+    performance_report_cache_max_bytes,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
@@ -2359,6 +2360,7 @@ def get_performance_results_report(instance: Instance):
     _apply_requested_performance_name(instance)
 
     cache_directory = performance_report_cache_directory(current_app.config)
+    max_bytes = performance_report_cache_max_bytes(current_app.config)
     options = dict(
         start_signpost=start_signpost,
         print_signposts=print_signposts,
@@ -2374,7 +2376,7 @@ def get_performance_results_report(instance: Instance):
 
     def _report() -> ReportFrame:
         return OpsPerformanceReportQueries.generate_report_frame(
-            instance, cache_directory, **options
+            instance, cache_directory, max_bytes=max_bytes, **options
         )
 
     refused = not_acceptable()
@@ -2387,7 +2389,7 @@ def get_performance_results_report(instance: Instance):
         )
         if unchanged is not None:
             return unchanged
-        return report_response(_report(), cache_directory, _report)
+        return report_response(_report(), cache_directory, _report, max_bytes=max_bytes)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:

@@ -2460,7 +2460,7 @@ class OpsPerformanceReportQueries:
 
     @classmethod
     def generate_report_frame(
-        cls, instance, cache_directory: Path, **kwargs
+        cls, instance, cache_directory: Path, *, max_bytes: int, **kwargs
     ) -> ReportFrame:
         """The performance report as a zstd frame, stored in `cache_directory`.
 
@@ -2482,6 +2482,7 @@ class OpsPerformanceReportQueries:
             cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
+            max_bytes=max_bytes,
         )
 
     @classmethod
@@ -2493,7 +2494,9 @@ class OpsPerformanceReportQueries:
         return entry_key(source, cls._range_checked_options(source, **kwargs))
 
     @staticmethod
-    def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
+    def prebuild_linked_view(
+        performance_path: str, cache_directory: Path, max_bytes: int
+    ) -> bool:
         """Start building the view a newly opened report first shows, if large.
 
         Returns whether a build started; see `start_prebuild`.
@@ -2508,6 +2511,7 @@ class OpsPerformanceReportQueries:
             cache_directory,
             entry_key(source, LINKED_VIEW_OPTIONS),
             lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+            max_bytes=max_bytes,
         )
 
     @classmethod

@@ -59,6 +59,7 @@ from ttnn_visualizer.npe_index import (
     get_index_path,
 )
 from ttnn_visualizer.report_removal import remove_npe_upload
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
 from ttnn_visualizer.tests.test_device_log_columns import (
     MODERN_HEADER,
     MODERN_ROWS,
@@ -976,7 +977,7 @@ def test_a_local_delete_removes_a_performance_report_and_what_was_derived_from_i
     index.write_bytes(b"index")
     cache = perf_report_cache.performance_report_cache_directory(local_app.config)
     key = f"{perf_report_cache.report_prefix(report.resolve())}-{'0' * 64}"
-    perf_report_cache.write_entry(cache, key, b"{}")
+    perf_report_cache.write_entry(cache, key, b"{}", max_bytes=CACHE_BYTES)
     assert list(cache.glob(f"{key}*"))
 
     response = local_app.test_client().delete(
@@ -1401,6 +1402,7 @@ def test_a_build_child_whose_results_file_went_answers_not_found(tmp_path):
         source=orjson.dumps(dataclasses.asdict(source)),
         options=orjson.dumps(dataclasses.asdict(options)),
         cache_directory=tmp_path / "cache",
+        cache_max_bytes=CACHE_BYTES,
         key=key,
         workspace=workspace,
     )

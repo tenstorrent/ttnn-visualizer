@@ -29,6 +29,7 @@ from ttnn_visualizer.perf_report_cache import (
     read_gzip,
     write_gzip,
 )
+from ttnn_visualizer.read_only_sqlite import off_the_hub
 
 logger = logging.getLogger(__name__)
 
@@ -102,14 +103,19 @@ def not_modified(key: str) -> Optional[Response]:
 
 
 def report_response(
-    report: ReportFrame, directory: Path, rebuild: Callable[[], ReportFrame]
+    report: ReportFrame,
+    directory: Path,
+    rebuild: Callable[[], ReportFrame],
+    *,
+    max_bytes: int,
 ) -> Response:
     """`report` in the best encoding the client accepts, or a 304 if the client
     holds it: for `*`, or for a tag naming `report.key`. `not_modified` has already
     answered a tag naming the key the route asked for, so a named tag matches here
     only when the report was found under another: a range a CSV ignores. #2620
 
-    `rebuild` builds it again if its stored entry turns out damaged. A degraded
+    `rebuild` builds it again if its stored entry turns out damaged. `max_bytes` is
+    the cache's budget, for a gzip body stored beside its entry; 0 stores none. A degraded
     report (no key) is compressed for this response alone and carries no tag.
     """
     if_none_match = request.if_none_match
@@ -123,7 +129,7 @@ def report_response(
         report = _sound_frame(report, directory, rebuild)
         body = report.frame
     elif encoding == "gzip":
-        report, body = _gzip_body(report, directory, rebuild)
+        report, body = _gzip_body(report, directory, rebuild, max_bytes)
     else:
         report, body = decoded_report(report, directory, rebuild)
 
@@ -151,7 +157,10 @@ def _sound_frame(
 
 
 def _gzip_body(
-    report: ReportFrame, directory: Path, rebuild: Callable[[], ReportFrame]
+    report: ReportFrame,
+    directory: Path,
+    rebuild: Callable[[], ReportFrame],
+    max_bytes: int,
 ) -> Tuple[ReportFrame, bytes]:
     report = _sound_frame(report, directory, rebuild)
     if report.key is not None:
@@ -165,11 +174,12 @@ def _gzip_body(
                 report.key,
             )
     # An entry whose body could not be stored, or was damaged: compressed once
-    # here, then stored beside it.
+    # here, then stored beside it. With the cache off, compressed for every response,
+    # so off the hub: a large report's gzip would hold up the worker's other requests.
     report, report_json = decoded_report(report, directory, rebuild)
-    body = gzip_report(report_json)
+    body = off_the_hub(lambda: gzip_report(report_json))
     if report.key is not None:
-        write_gzip(directory, report.key, body)
+        write_gzip(directory, report.key, body, max_bytes=max_bytes)
     return report, body
 
 

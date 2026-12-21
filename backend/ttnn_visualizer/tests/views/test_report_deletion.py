@@ -40,7 +40,7 @@ from ttnn_visualizer.perf_report_cache import (
     performance_report_cache_directory,
     write_entry,
 )
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES, base_test_settings
 from ttnn_visualizer.utils import create_path_resolver
 
 API = "/api"
@@ -124,7 +124,7 @@ def _cache_report(report_directory, cache_directory):
     csv_path = report_directory / "ops_perf_results.csv"
     csv_path.write_text("OP TYPE,OP CODE\n")
     key = entry_key(FileSource.at(csv_path), LINKED_VIEW_OPTIONS)
-    write_entry(cache_directory, key, b'{"report": []}')
+    write_entry(cache_directory, key, b'{"report": []}', max_bytes=CACHE_BYTES)
     return key
 
 

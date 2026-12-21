@@ -4,6 +4,10 @@
 
 """Performance reports kept on disk as zstd frames and gzip bodies, bounded by bytes.
 
+The bound is `PERFORMANCE_REPORT_CACHE_MAX_BYTES`, passed to every write as
+`max_bytes`; 0 stores nothing. A write is also skipped while it would leave less than
+`MIN_FREE_BYTES_AFTER_WRITE` free on the cache's volume. #2647
+
 A report costs seconds to build and its JSON is tens of megabytes, so an entry
 outlives the worker that built it and is shared by every worker of the data
 directory. Its key names everything the bytes depend on, so a rewritten CSV, an
@@ -21,6 +25,7 @@ import gzip
 import hashlib
 import logging
 import os
+import shutil
 import tempfile
 import time
 from importlib.metadata import PackageNotFoundError
@@ -67,15 +72,19 @@ def performance_report_cache_directory(config: Mapping[str, Any]) -> Path:
     return Path(config["APP_DATA_DIRECTORY"]) / PERFORMANCE_REPORT_CACHE_DIRECTORY_NAME
 
 
+def performance_report_cache_max_bytes(config: Mapping[str, Any]) -> int:
+    """The most bytes an app with `config` keeps there; 0 keeps none."""
+    return config["PERFORMANCE_REPORT_CACHE_MAX_BYTES"]
+
+
 # Bump by hand to drop every entry, for a change the code digest below can't see.
 CACHE_FORMAT_VERSION = 1
 
-# An 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it
-# compresses ~13.8x), with a gzip body of similar size beside it, so this keeps
-# roughly 75 large reports or far more small ones.
-# Quoted in .env.sample's MIN_HOSTED_FREE_BYTES text and in CONVENTIONS.md, "Hosted
-# uploads reserve room as their body arrives".
-MAX_PERFORMANCE_REPORT_CACHE_BYTES = 1 << 30
+# The cache shares its volume with the app's SQLite database, so a write that would
+# leave less than this free evicts older entries to make room, and is skipped if
+# they can't: the entry costs a rebuild later, while a database write that fails
+# costs the request. Quoted in .env.sample's PERFORMANCE_REPORT_CACHE_MAX_BYTES text.
+MIN_FREE_BYTES_AFTER_WRITE = 1 << 30
 
 # Entries are written once per build and read on every hit, so a fast level: the
 # ratio gained past it is a few percent for several times the build-path cost.
@@ -452,14 +461,19 @@ def discard_entry(directory: Path, key: str) -> None:
             )
 
 
-def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
+def write_entry(
+    directory: Path, key: str, json_bytes: bytes, *, max_bytes: int
+) -> bytes:
     """Compress `json_bytes`, store it under `key` and return the frame.
 
     The gzip body is stored beside it, so serving a client without zstd never
     compresses on the server's loop. A directory that can't be written (read-only
-    data directory, full disk) costs the entry, not the report.
+    data directory, full disk) costs the entry, not the report. With a `max_bytes`
+    of 0 nothing is stored, so the gzip body isn't made either.
     """
     frame = compress_report(json_bytes)
+    if max_bytes == 0:
+        return frame
     # The gzip body first: a reader that finds the frame then finds it too.
     _store(
         directory,
@@ -468,23 +482,27 @@ def write_entry(directory: Path, key: str, json_bytes: bytes) -> bytes:
             (_gzip_path(directory, key), gzip_report(json_bytes)),
             (_entry_path(directory, key), frame),
         ],
+        max_bytes=max_bytes,
     )
     return frame
 
 
-def write_gzip(directory: Path, key: str, body: bytes) -> None:
+def write_gzip(directory: Path, key: str, body: bytes, *, max_bytes: int) -> None:
     """Store the gzip body of an entry whose own could not be stored or was damaged.
 
     Only beside its frame, and only if the pair fits the budget: a body alone is
-    never read, since a request finds its report by the frame.
+    never read, since a request finds its report by the frame. A frame stored before
+    the cache was turned off is still served, but gets no body.
     """
+    if max_bytes == 0:
+        return
     try:
         frame_bytes = _entry_path(directory, key).stat().st_size
     except OSError:
         return
-    if frame_bytes + len(body) > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+    if frame_bytes + len(body) > max_bytes:
         return
-    _store(directory, key, [(_gzip_path(directory, key), body)])
+    _store(directory, key, [(_gzip_path(directory, key), body)], max_bytes=max_bytes)
     if not _entry_path(directory, key).exists():
         # Another worker evicted the frame meanwhile; the body would be an orphan.
         with contextlib.suppress(OSError):
@@ -556,21 +574,27 @@ def _gzip_path(directory: Path, key: str) -> Path:
     return directory / f"{key}{GZIP_SUFFIX}"
 
 
-def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
+def _store(
+    directory: Path, key: str, files: List[Tuple[Path, bytes]], *, max_bytes: int
+) -> None:
     """Write each of `key`'s `files` in turn, stopping at the first that fails.
 
-    `key`'s own files are never evicted to make room for them.
+    `key`'s own files are never evicted to make room for them. Nothing is written
+    with a `max_bytes` of 0, nor while the write would leave less than
+    `MIN_FREE_BYTES_AFTER_WRITE` free on the volume.
     """
+    if max_bytes == 0:
+        return
     incoming_bytes = sum(len(data) for _, data in files)
     path = files[-1][0]
-    if incoming_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES:
+    if incoming_bytes > max_bytes:
         # Storing it would evict every other entry and then this one itself.
         logger.warning(
             "Not storing performance report cache entry %s: %d bytes is over the "
             "cache's %d",
             path,
             incoming_bytes,
-            MAX_PERFORMANCE_REPORT_CACHE_BYTES,
+            max_bytes,
         )
         return
     try:
@@ -580,21 +604,57 @@ def _store(directory: Path, key: str, files: List[Tuple[Path, bytes]]) -> None:
             # needs room. Measured under the ledger, so a writer replacing the
             # same file meanwhile can't make the ledger count its bytes twice.
             added_bytes = incoming_bytes - sum(_size_of(path) for path, _ in files)
+            # Under the ledger too, so two cache writers can't both take the last of
+            # the room; without it, each writer racing for the last of it may pass
+            # the floor by its entry.
+            if not _has_room_after(directory, key, added_bytes, ledger, path):
+                return
             if ledger is None:
                 _evict_to_budget(
                     directory,
                     incoming_bytes=added_bytes,
                     keep=key,
-                    target_bytes=MAX_PERFORMANCE_REPORT_CACHE_BYTES,
+                    max_bytes=max_bytes,
+                    target_bytes=max_bytes,
                 )
                 for path, data in files:
                     _swap_in(directory, path, data)
             else:
-                _store_counted(directory, key, files, added_bytes, ledger)
+                _store_counted(directory, key, files, added_bytes, ledger, max_bytes)
     except OSError:
         logger.warning(
             "Could not store performance report cache entry %s", path, exc_info=True
         )
+
+
+def _has_room_after(
+    directory: Path, key: str, added_bytes: int, ledger: Optional[int], path: Path
+) -> bool:
+    """Whether the volume keeps `MIN_FREE_BYTES_AFTER_WRITE` free once `added_bytes`
+    land, evicting the least recently used entries but `key`'s to make it so.
+
+    Without that eviction, a full cache on a volume near the floor would refuse
+    every write, and so never evict, staying on its old entries for good. Nothing
+    is evicted when evicting every other entry still wouldn't make room: that would
+    empty the cache and store nothing. Raises `OSError` if the volume can't be
+    measured, which `_store` takes as no room.
+    """
+    shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - added_bytes)
+    if shortfall > 0 and _evict_for_room(directory, key, shortfall):
+        if ledger is not None:
+            # Its count no longer matches the entries: the write's scan corrects it.
+            _write_ledger(ledger, b"")
+        shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - added_bytes)
+    if shortfall <= 0:
+        return True
+    logger.warning(
+        "Not storing performance report cache entry %s: it would leave less than %d "
+        "bytes free on its volume, %d short",
+        path,
+        MIN_FREE_BYTES_AFTER_WRITE,
+        shortfall,
+    )
+    return False
 
 
 def _store_counted(
@@ -603,6 +663,7 @@ def _store_counted(
     files: List[Tuple[Path, bytes]],
     added_bytes: int,
     ledger: int,
+    max_bytes: int,
 ) -> None:
     """`_store`'s write while it holds the size ledger, scanning only when needed.
 
@@ -616,7 +677,7 @@ def _store_counted(
             counted is None
             or stale
             or counted[1] >= WRITES_BETWEEN_SCANS
-            or counted[0] + added_bytes > MAX_PERFORMANCE_REPORT_CACHE_BYTES
+            or counted[0] + added_bytes > max_bytes
         ):
             # Room is made, and stale temporary files swept, before this write
             # needs the space they hold.
@@ -624,9 +685,8 @@ def _store_counted(
                 directory,
                 incoming_bytes=added_bytes,
                 keep=key,
-                target_bytes=int(
-                    MAX_PERFORMANCE_REPORT_CACHE_BYTES * EVICTION_LOW_WATER_FRACTION
-                ),
+                max_bytes=max_bytes,
+                target_bytes=int(max_bytes * EVICTION_LOW_WATER_FRACTION),
             )
             writes = 0
         else:
@@ -715,6 +775,13 @@ def _write_ledger(descriptor: int, contents: bytes) -> None:
     os.pwrite(descriptor, contents, 0)
 
 
+def _free_bytes(directory: Path) -> int:
+    """Bytes free on `directory`'s volume to an unprivileged writer, as `statvfs`'s
+    `f_bavail`: the room this app can use. Raises `OSError` if it can't be measured,
+    which `_store` takes as no room."""
+    return shutil.disk_usage(directory).free
+
+
 def _size_of(path: Path) -> int:
     try:
         return path.stat().st_size
@@ -740,14 +807,56 @@ def _swap_in(directory: Path, path: Path, data: bytes) -> None:
 
 
 def _evict_to_budget(
-    directory: Path, incoming_bytes: int, keep: str, target_bytes: int
+    directory: Path, incoming_bytes: int, keep: str, max_bytes: int, target_bytes: int
 ) -> int:
-    """Scan the cache and, if it would pass its budget, evict to `target_bytes`.
+    """Scan the cache and, if it would pass `max_bytes`, evict to `target_bytes`.
 
     Returns its size once the incoming write lands. An entry's frame and gzip body
     are counted and evicted together, as recently used as the later of the two.
     Stale temporary files are swept on the way.
     """
+    entries = _scan_entries(directory)
+    total = incoming_bytes + sum(size for _, size, _ in entries.values())
+    if total <= max_bytes:
+        return total
+    for _, size, paths in _least_recently_used(entries, keep):
+        if total <= target_bytes:
+            break
+        # Another worker may have evicted it first, which serves the same end.
+        for path in paths:
+            path.unlink(missing_ok=True)
+        total -= size
+    return total
+
+
+def _evict_for_room(directory: Path, keep: str, shortfall: int) -> bool:
+    """Evict the least recently used entries but `keep`'s until `shortfall` bytes
+    are gone, unless all of them together come to less; returns whether it did."""
+    evictable = _least_recently_used(_scan_entries(directory), keep)
+    if sum(size for _, size, _ in evictable) < shortfall:
+        return False
+    freed = 0
+    for _, size, paths in evictable:
+        if freed >= shortfall:
+            break
+        for path in paths:
+            path.unlink(missing_ok=True)
+        freed += size
+    return True
+
+
+def _least_recently_used(
+    entries: Dict[str, Tuple[float, int, List[Path]]], keep: str
+) -> List[Tuple[float, int, List[Path]]]:
+    return sorted(
+        (entry for key, entry in entries.items() if key != keep),
+        key=lambda entry: entry[0],
+    )
+
+
+def _scan_entries(directory: Path) -> Dict[str, Tuple[float, int, List[Path]]]:
+    """Each entry's last use, bytes and files, by key; stale temporary files and
+    expired failure records are swept on the way."""
     entries: Dict[str, Tuple[float, int, List[Path]]] = {}
     now = time.time()
     for path in directory.iterdir():
@@ -764,19 +873,7 @@ def _evict_to_budget(
             # A failure record replaced since the stat goes too: see
             # `_sweep_failures`.
             path.unlink(missing_ok=True)
-
-    total = incoming_bytes + sum(size for _, size, _ in entries.values())
-    if total <= MAX_PERFORMANCE_REPORT_CACHE_BYTES:
-        return total
-    evictable = [entry for key, entry in entries.items() if key != keep]
-    for _, size, paths in sorted(evictable, key=lambda entry: entry[0]):
-        if total <= target_bytes:
-            break
-        # Another worker may have evicted it first, which serves the same end.
-        for path in paths:
-            path.unlink(missing_ok=True)
-        total -= size
-    return total
+    return entries
 
 
 def _sweep_age(name: str) -> float:
