@@ -11,6 +11,12 @@ import { getGraphNodeAddress } from './graphNodeParams';
 
 type BufferEventNode = BufferAllocateNode | BufferDeallocateNode;
 
+interface LiveAllocation {
+    node: BufferEventNode;
+    footprint: BufferFootprint;
+    recorded: number | null;
+}
+
 // tt-metal writes an L1 Small buffer's `type` as 'L1' too.
 export const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
     (node.node_type === NodeType.buffer_allocate || node.node_type === NodeType.buffer_deallocate) &&
@@ -43,14 +49,17 @@ const toFootprint = (
 const getDeviceAddressKey = (deviceId: number | undefined, address: number): string => `${deviceId ?? ''}:${address}`;
 
 // A report can write 0, or nothing, where it has no figure, as the L1 Memory plot reads it. Peak composition's
-// `perBankBytes` (l1PeakDecomposition.ts, agent/l1_peak.py) keeps a 0 on purpose; its parity golden pins that.
+// `perBankBytes` keeps a 0, and its parity golden pins that.
 const getRecordedSize = (value: unknown): number | null => {
     const size = Number(value);
 
     return Number.isFinite(size) && size > 0 ? size : null;
 };
 
-/** The post-op snapshot's L1 size at each device and address, taking the largest of duplicates as L1 pressure does. */
+/**
+ * The post-op snapshot's L1 size at each device and address. Duplicates take the largest, as
+ * `summariseOperationBuffers` and L1 pressure's `dedupeAndClipBuffers` do.
+ */
 const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, number> => {
     const snapshotSizeByKey = new Map<string, number>();
 
@@ -79,7 +88,7 @@ export const getL1BufferFootprints = (
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
     const soleDeviceId = snapshotDeviceIds.size === 1 ? [...snapshotDeviceIds][0] : undefined;
-    const liveAllocationByKey = new Map<string, { node: BufferEventNode; footprint: BufferFootprint }>();
+    const liveAllocationByKey = new Map<string, LiveAllocation>();
     const footprintByNodeId = new Map<number, BufferFootprint>();
 
     graph.forEach((node) => {
@@ -92,11 +101,12 @@ export const getL1BufferFootprints = (
             address === null
                 ? null
                 : getDeviceAddressKey(normaliseDeviceId(node.params.device_id) ?? soleDeviceId, address);
-        let footprint = toFootprint(node.params, getRecordedSize(node.params.max_size_per_bank), l1BankCount);
+        const recorded = getRecordedSize(node.params.max_size_per_bank);
+        let footprint = toFootprint(node.params, recorded, l1BankCount);
 
         if (node.node_type === NodeType.buffer_allocate) {
             if (key !== null) {
-                liveAllocationByKey.set(key, { node, footprint });
+                liveAllocationByKey.set(key, { node, footprint, recorded });
             }
         } else if (key !== null) {
             // A free takes its allocation's footprint, so the running totals balance.
@@ -109,10 +119,10 @@ export const getL1BufferFootprints = (
 
     const snapshotSizeByKey = getSnapshotSizeByKey(snapshot);
 
-    liveAllocationByKey.forEach(({ node }, key) => {
+    liveAllocationByKey.forEach(({ node, recorded }, key) => {
         const size = snapshotSizeByKey.get(key);
 
-        if (size !== undefined && getRecordedSize(node.params.max_size_per_bank) === null) {
+        if (size !== undefined && recorded === null) {
             footprintByNodeId.set(node.id, toFootprint(node.params, size, l1BankCount));
         }
     });

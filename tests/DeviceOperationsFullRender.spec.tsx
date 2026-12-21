@@ -726,6 +726,25 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
         expect(peakLoad(container)).toBe('3 KiB');
     });
+
+    it('draws an allocation the operation leaves live at the size its buffers snapshot records', () => {
+        const operationDetails = buildOperationDetails({
+            data: {
+                device_operations: [
+                    captureStart(),
+                    functionStart('Op'),
+                    bufferNode(NodeType.buffer_allocate),
+                    functionEnd('Op'),
+                ],
+                buffers: [buildBufferData({ address: 4096, max_size_per_bank: 3072 })],
+            },
+        });
+        const container = renderGraph(operationDetails.device_operations, false, operationDetails);
+
+        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB']);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
 });
 
 describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {

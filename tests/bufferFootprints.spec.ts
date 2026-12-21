@@ -240,6 +240,8 @@ describe('getL1BufferFootprints', () => {
     it.each([
         ["'0'", '0'],
         ['a blank', ''],
+        ["'-1'", '-1'],
+        ["'abc'", 'abc'],
     ])("reads %s on the node as no figure, so the snapshot's size stands", (_label, recorded) => {
         const { allocate } = createBuilders();
 
@@ -285,6 +287,17 @@ describe('getL1BufferFootprints', () => {
             expect(getPerCoreSizes([allocate({ device_id: '1' })], [snapshotRow({ device_id: 1 })])).toEqual([
                 RECORDED,
             ]);
+        });
+
+        it('pairs a free with an allocation that gives no device id only when the snapshot holds one device', () => {
+            const { allocate, free } = createBuilders();
+            const graph = [
+                allocate({ device_id: undefined, max_size_per_bank: String(RECORDED) }),
+                free({ device_id: '0' }),
+            ];
+
+            expect(getPerCoreSizes(graph, [snapshotRow()])).toEqual([RECORDED, RECORDED]);
+            expect(getPerCoreSizes(graph)).toEqual([RECORDED, EVEN_SPLIT]);
         });
 
         it("pairs no free on one device with another device's allocation at its address", () => {
