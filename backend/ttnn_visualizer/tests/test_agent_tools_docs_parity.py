@@ -664,6 +664,24 @@ def test_the_page_names_the_tt_perf_report_architecture_answer_key():
         assert f"`{named}`" in page, named
 
 
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "top_ops",
+        "operation_detail",
+        "core_spread",
+        "hw_utilisation",
+        "stall_breakdown",
+    ],
+)
+def test_each_answer_naming_the_architecture_says_so_in_its_description(tool):
+    """The page's list of the answers carrying it, as the agent reads each before it
+    calls the tool. #2528"""
+    table = server._tool_table(ReportRegistry())
+
+    assert "tt_perf_report_architecture" in table[tool]["description"]
+
+
 def test_the_page_names_each_hardware_counter_sort_key():
     """A renamed key the page still spells the old way is one an agent cannot pass."""
     page = _read(_AGENT_DOCS)

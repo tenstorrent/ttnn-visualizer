@@ -19,6 +19,7 @@ on, rather than taken from the enum: the values on the wire are what these pin.
 import contextlib
 import csv
 import dataclasses
+import inspect
 import io
 import json
 import os
@@ -569,18 +570,27 @@ def _log_rewritten_during_the_build(rewritten: str) -> Iterator[List[Optional[st
 def _around_the_check(
     before: Callable[[], object] = lambda: None,
     after: Callable[[], object] = lambda: None,
-) -> Iterator[None]:
-    """`before` and `after` run either side of each capture check."""
+) -> Iterator[List[Tuple[bool, bool]]]:
+    """`before` and `after` run either side of each capture check. Yields the checks as
+    they ran: whether each was given its caller's first line, and whether it refused."""
     check = tools._require_same_source
+    ran: List[Tuple[bool, bool]] = []
 
     def _checked(*args: Any, **kwargs: Any) -> object:
+        bound = inspect.signature(check).bind(*args, **kwargs).arguments
+        given = bound.get("timed") is not None
         before()
-        pinned = check(*args, **kwargs)
+        try:
+            pinned = check(*args, **kwargs)
+        except ValueError:
+            ran.append((given, True))
+            raise
+        ran.append((given, False))
         after()
         return pinned
 
     with mock.patch.object(tools, "_require_same_source", side_effect=_checked):
-        yield
+        yield ran
 
 
 class TestAgentTools:
@@ -681,7 +691,7 @@ class TestAgentTools:
     def test_core_spread_reads_the_device_logs_first_line_once(self, tmp_path):
         """For its clock, its capture check and its index's architecture alike: on a
         network-mounted folder each read is a round trip. A first call also reads it
-        to pin the capture and in the report build's own check."""
+        to pin the capture and in the report build's own check, three in all."""
         _, performance = _linked_capture(tmp_path)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(performance))["handle"]
@@ -698,28 +708,33 @@ class TestAgentTools:
             assert answer["arch"] == "blackhole"
             reads.append(reader.call_count)
 
-        assert reads[1] == 1
-        assert reads[0] <= 3
+        assert reads == [3, 1]
 
     @pytest.mark.parametrize(
-        "load",
+        "load, checks",
         [
-            # The check pins the capture as it finds it then, the rewritten log.
+            # Its own check pins the capture as it finds it then, the rewritten log,
+            # and refuses the line it was given.
             pytest.param(
                 lambda registry, directory: load_report(
                     registry, performance_path=str(directory)
                 )["handle"],
+                [(True, True)],
                 id="pinned-by-the-check",
             ),
-            # The report is not built yet, and its build checks the log again.
-            pytest.param(_agent_loaded, id="pinned-at-load"),
+            # Its own check passes the line it was given, read before the rewrite; the
+            # report is not built yet, and its build's check refuses the log it reads.
+            pytest.param(
+                _agent_loaded, [(True, False), (False, True)], id="pinned-at-load"
+            ),
         ],
     )
     def test_core_spread_refuses_a_log_rewritten_after_it_read_the_clock(
-        self, tmp_path, load
+        self, tmp_path, load, checks
     ):
         """It answers with the clock and architecture of the line it read first, so
-        that line must be the capture's."""
+        that line must be the capture's. `checks` are the capture checks as they ran:
+        given that line or not, and refused or not."""
         _, performance = _linked_capture(tmp_path)
         registry = ReportRegistry()
         handle = load(registry, performance)
@@ -728,11 +743,12 @@ class TestAgentTools:
 
         with _around_the_check(
             before=lambda: log.write_text(f"{WORMHOLE_PREAMBLE}\n{zones}")
-        ):
+        ) as ran:
             refused, _ = tool_call(registry, "core_spread", {"handle": handle})
 
         assert refused["isError"] is True
         assert "load_report again" in refused["content"][0]["text"]
+        assert ran == checks
 
     def test_a_csv_naming_its_architecture_is_refused_on_a_log_naming_another(
         self, tmp_path

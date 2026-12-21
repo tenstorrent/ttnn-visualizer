@@ -471,11 +471,22 @@ def _pinned_build(capture: Optional[_Capture]) -> _PinnedBuild:
     return {"source": capture.csv, "log_architecture": capture.log_architecture}
 
 
+def _raw_architecture(meta: Optional[DeviceLogMeta]) -> Optional[str]:
+    """The architecture a device log's first line names, as it spells it, or None: not
+    tt-perf-report's name for it, which `perf_report_architecture_of` gives."""
+    return meta.architecture if meta is not None else None
+
+
 class _TimedLine(NamedTuple):
     """A device log's first line, and the clock it names."""
 
     meta: DeviceLogMeta
     clock_mhz: int
+
+    @property
+    def arch(self) -> Optional[str]:
+        """The `arch` `zone_intervals` and `core_spread` answer with."""
+        return _raw_architecture(self.meta)
 
 
 def _source_now(
@@ -969,14 +980,6 @@ def counters_architecture(
     return device_architecture(registry, handle)
 
 
-def _raw_log_architecture(instance: Instance) -> Optional[str]:
-    """The architecture the device log's first line names, as it spells it, or None:
-    not tt-perf-report's name for it, which
-    `DeviceLogProfilerQueries.perf_report_architecture` gives."""
-    meta = DeviceLogProfilerQueries.read_device_meta(instance)
-    return meta.architecture if meta is not None else None
-
-
 def read_flag_inputs(
     registry: ReportRegistry, handle: str, groups: Sequence[perf_detail.DetailGroup]
 ) -> Optional[perf_flags.FlagInputs]:
@@ -1208,9 +1211,8 @@ def _zone_timings_read(registry: ReportRegistry, handle: str) -> _ZoneTimingsRea
             summary = queries.query_zone_summary()
         return _ZoneTimingsRead(
             summary,
-            # The first line's own spelling, which `zone_intervals` and `core_spread`
-            # give too, so the tools cannot differ.
-            _raw_log_architecture(instance),
+            # As `_TimedLine.arch` spells it, so the zone tools cannot differ.
+            _raw_architecture(DeviceLogProfilerQueries.read_device_meta(instance)),
             finite_number(metadata.get("CHIP_FREQ[MHz]")),
         )
 
@@ -1742,7 +1744,7 @@ def _core_spread_index(
             malformed=read.malformed,
             rows_per_run=dict(Counter(request.run for request in requests)),
             clock_mhz=timed.clock_mhz,
-            arch=timed.meta.architecture,
+            arch=timed.arch,
         )
 
     return registry.cached_report(handle, build, variant=CacheVariant.CORE_SPREAD)
@@ -1987,12 +1989,16 @@ class _ZoneIntervalsRead:
     arch: Optional[str]
 
 
-def _zone_intervals_read(registry: ReportRegistry, handle: str) -> _ZoneIntervalsRead:
+def _zone_intervals_read(
+    registry: ReportRegistry, handle: str, timed: _TimedLine
+) -> _ZoneIntervalsRead:
+    """Every zone's intervals, read at `timed`'s clock and architecture where the
+    handle has read none yet."""
+
     def read(instance: Instance) -> _ZoneIntervalsRead:
-        timed = _require_timed_line(handle, instance, "zones to time")
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             zones = queries.query_every_zone_intervals()
-        return _ZoneIntervalsRead(zones, timed.clock_mhz, timed.meta.architecture)
+        return _ZoneIntervalsRead(zones, timed.clock_mhz, timed.arch)
 
     return _per_handle(registry, handle, CacheVariant.ZONE_INTERVALS, read)
 
@@ -2004,13 +2010,13 @@ def _zone_read(
     handle's read of every zone, or alone at ``timed``'s where that cannot hold it."""
     instance = registry.get(handle)
     with _as_refusal():
-        kept = _zone_intervals_read(registry, handle)
+        kept = _zone_intervals_read(registry, handle, timed)
         found = kept.zones.intervals(zone) if kept.zones is not None else None
         if found is not None:
             return found, kept.clock_mhz, kept.arch
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             read = queries.query_zone_intervals(zone)
-    return read, timed.clock_mhz, timed.meta.architecture
+    return read, timed.clock_mhz, timed.arch
 
 
 def _unreadable_zone(zone: str, read: ZoneIntervals) -> str:
