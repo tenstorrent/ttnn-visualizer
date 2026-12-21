@@ -66,6 +66,8 @@ def local_app(app):
 def _post_upload(client, route, headers=None, **kwargs):
     return client.post(
         route,
+        # Named, as the SPA's requests are: an upload naming no instance is refused.
+        query_string={"instanceId": "pytest-cross-site"},
         data={"files": _upload_files(route)},
         content_type="multipart/form-data",
         headers=headers or {},

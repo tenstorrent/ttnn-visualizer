@@ -136,23 +136,26 @@ def session_owns_hosted_instance(instance_id: str) -> bool:
 
 
 def hosted_instance_owner_required(func):
-    """Refuse a hosted request naming no instance, or one this session may not use.
+    """Refuse a request naming no instance, or, hosted, one this session may not use.
 
     For routes that read `instanceId` themselves, only once their upload is saved.
-    Locally there is one user, so every instance is theirs.
+    Locally there is one user, so every instance is theirs, but one must still be
+    named: otherwise the upload is saved and attached to nothing (#2746).
     """
 
     @wraps(func)
     def wrapper(*args, **kwargs):
         from flask import current_app
 
+        instance_id = request.args.get("instanceId")
         if current_app.config["SERVER_MODE"]:
-            instance_id = request.args.get("instanceId")
             if instance_id is None:
                 abort(400, description=MISSING_INSTANCE_ID)
             _, refusal = _owned_hosted_instance(instance_id)
             if refusal is not None:
                 return refusal
+        elif not instance_id:
+            abort(400, description=MISSING_INSTANCE_ID)
 
         return func(*args, **kwargs)
 

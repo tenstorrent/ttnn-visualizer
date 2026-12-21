@@ -32,7 +32,7 @@ from types import SimpleNamespace
 import orjson
 import pytest
 from flask import request
-from ttnn_visualizer import hosted_uploads, views
+from ttnn_visualizer import file_uploads, hosted_uploads, views
 from ttnn_visualizer.decorators import is_local_only
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import DataFormatError
@@ -2090,6 +2090,37 @@ def test_a_scanned_part_is_saved_by_rename_so_it_adds_no_copy(
     assert _ok(response), response.get_data(as_text=True)
     (saved,) = _upload_directory(hosted_app, "profiler").glob("*/db.sqlite")
     assert int(record.read_text()) == saved.stat().st_ino
+
+
+def test_a_scanned_upload_is_named_for_when_its_scan_finished(
+    hosted_app, volume, monkeypatch
+):
+    # Retention reads an upload's age from its name: one named before a slow scan would
+    # reach removal that much sooner.
+    taken = []
+
+    def prefix():
+        taken.append(f"{1_900_000_000 + len(taken)}_{len(taken):08x}_")
+        return taken[-1]
+
+    def scan(files, scanner):
+        scanned_after.append(len(taken))
+        return real_scan(files, scanner)
+
+    scanned_after: list[int] = []
+    real_scan = file_uploads.scan_uploaded_files
+    monkeypatch.setattr(file_uploads, "_upload_prefix", prefix)
+    monkeypatch.setattr(file_uploads, "scan_uploaded_files", scan)
+    hosted_app.config["MALWARE_SCANNER"] = "true"
+
+    response = _post(
+        hosted_app.test_client(), "profiler", _multipart(_UPLOADS["profiler"])
+    )
+
+    assert _ok(response), response.get_data(as_text=True)
+    (saved,) = _upload_directory(hosted_app, "profiler").glob("*/db.sqlite")
+    assert saved.parent.name.startswith(taken[-1])
+    assert len(taken) > scanned_after[0]
 
 
 def test_only_the_scanner_copies_of_workers_that_have_gone_are_swept(

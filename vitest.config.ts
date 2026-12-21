@@ -3,7 +3,6 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { configDefaults, defineConfig, mergeConfig } from 'vitest/config';
-import path from 'path';
 import viteConfig from './vite.config.ts';
 
 export default defineConfig((configEnv) =>
@@ -37,10 +36,6 @@ export default defineConfig((configEnv) =>
                     jsdom: {
                         resources: 'usable',
                     },
-                },
-                alias: {
-                    'styles/': `${path.resolve(import.meta.dirname, 'src/scss')}/`,
-                    '@blueprintjs': path.resolve(import.meta.dirname, './node_modules/@blueprintjs'),
                 },
             },
         }),

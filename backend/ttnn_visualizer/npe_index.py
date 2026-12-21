@@ -39,6 +39,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     NoReturn,
     Optional,
@@ -59,6 +60,14 @@ except (
     fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+
+def _open_index(db_path: Path) -> sqlite3.Connection:
+    """An index this app built, opened read-only. No deadline: its tables are the
+    app's own, and reading every timestep of a large local trace may take SQLite
+    longer than a report's read may."""
+    return read_only_connection(db_path, deadline=False)
+
 
 # Serialises index builds within a single process; the file lock below extends
 # that across gunicorn worker processes.
@@ -164,6 +173,11 @@ CACHED_INDEX_DIRECTORY_NAME = "npe-indexes"
 _CACHED_INDEX_NAME_LENGTH = 16
 
 
+def cached_index_directory(config: Mapping[str, Any]) -> Path:
+    """Where an app with `config` keeps the indexes of performance reports' traces."""
+    return Path(config["APP_DATA_DIRECTORY"]) / CACHED_INDEX_DIRECTORY_NAME
+
+
 def get_cached_index_path(npe_path: Path, cache_directory: Path) -> Path:
     """Where the index of `npe_path` goes when it is not written beside the trace.
 
@@ -197,10 +211,10 @@ def cached_index_paths(trace_folder: Path, cache_directory: Path) -> List[Path]:
 
 def remove_cached_indexes(db_paths: Iterable[Path]) -> None:
     """Remove these cached indexes with their build locks and temporary files. Never
-    raises: the report they belonged to is already gone, and a file left behind only
-    holds space.
+    raises: called as the report they belong to is removed, before it goes, and a file
+    left behind only holds space.
 
-    One still being read or built goes too, as its trace is gone, though its lock stays
+    One still being read or built goes too, as its trace is going, though its lock stays
     for an eviction to sweep once released (see `_unlink_index_files`). A build still
     running for one of them fails to swap its index in.
     """
@@ -229,7 +243,7 @@ def _lock_path(db_path: Path) -> Path:
     return Path(f"{db_path}{_LOCK_SUFFIX}")
 
 
-def _index_name_of(name: str) -> Optional[str]:
+def index_name_of(name: str) -> Optional[str]:
     """The name of the index a file of an index folder belongs to: the index itself,
     its lock, or a build's temporary file. None for any other file."""
     if name.endswith(INDEX_SUFFIX):
@@ -270,7 +284,7 @@ def _evict_cached_indexes(directory: Path, max_bytes: int, keep: Path) -> None:
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
-                name = _index_name_of(entry.name)
+                name = index_name_of(entry.name)
                 if name is None:
                     continue
                 try:
@@ -755,7 +769,7 @@ def _is_index_fresh(db_path: Path, source_identity: str) -> bool:
     if not db_path.exists():
         return False
     try:
-        conn = read_only_connection(db_path)
+        conn = _open_index(db_path)
         try:
             version = conn.execute(
                 "SELECT value FROM meta WHERE key = 'index_version'"
@@ -1021,7 +1035,7 @@ def indexed_link_demand(npe_path: Path) -> Iterator[Optional[LinkDemand]]:
     if db_path is None:
         yield None
         return
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         common_info = orjson.loads(meta["common_info"])
@@ -1359,7 +1373,7 @@ def _mark_used(db_path: Path) -> None:
 
 def read_summary(db_path: Path) -> dict:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         # _SUMMARY_COLUMNS are hardcoded constants, not user input — safe to inline.
@@ -1391,7 +1405,7 @@ def read_summary(db_path: Path) -> dict:
 
 def read_window(db_path: Path, t: int) -> Optional[dict]:
     # Read-only, so an index removed since it was found fails, not reappears empty.
-    conn = read_only_connection(db_path)
+    conn = _open_index(db_path)
     try:
         row = conn.execute(
             "SELECT avg_link_demand, avg_link_util, max_link_demand, "
