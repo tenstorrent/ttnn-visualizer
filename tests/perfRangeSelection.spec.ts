@@ -143,6 +143,14 @@ describe('mapOperationRangeToPerf', () => {
         expect(mapOperationRangeToPerf([12, 16], index, PERF_TRACK, [3, 7])).toEqual([3, 7]);
     });
 
+    // A device-op-level graph capture numbers its ops from 0
+    it('maps op 0 at either handle to its perf id', () => {
+        const index = buildIndex([link(0, 2), link(5, 4)]);
+
+        expect(mapOperationRangeToPerf([0, 5], index, PERF_TRACK, [3, 9])).toEqual([2, 4]);
+        expect(mapOperationRangeToPerf([0, 0], index, PERF_TRACK, [3, 9])).toEqual([2, 2]);
+    });
+
     it('clamps a mapped id that lands outside a narrowed perf track', () => {
         expect(mapOperationRangeToPerf([11, 18], fullIndex, [4, 6], [4, 6])).toEqual([4, 6]);
     });

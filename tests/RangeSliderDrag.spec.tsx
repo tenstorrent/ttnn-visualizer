@@ -139,6 +139,9 @@ const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operatio
 // Ops 10 to 19 map to perf ids 1 to 10, with gaps where a test needs the nearest-match fallback
 const buildMapping = (opIds: number[]) => opIds.map((opId) => ({ opId, perfId: String(opId - 9) }));
 
+// Ops 0 to 9 belong to perf ids 1 to 10, as a device-op-level graph capture numbers its ops from 0
+const mappingFromOpZero = Array.from({ length: 10 }, (_, opId) => ({ opId, perfId: String(opId + 1) }));
+
 beforeEach(() => {
     installCapturingResizeObserver();
     mocks.performanceRange = [1, 10];
@@ -339,10 +342,7 @@ it('carries a typed operation value onto the linked performance range', async ()
 });
 
 it('carries a typed performance value onto op 0 of a linked report that numbers its ops from 0', async () => {
-    // Ops 0 to 9 belong to perf ids 1 to 10
-    const mapping = Array.from({ length: 10 }, (_, opId) => ({ opId, perfId: String(opId + 1) }));
-
-    mockLinkedReports(mapping, [0, 9]);
+    mockLinkedReports(mappingFromOpZero, [0, 9]);
 
     renderRange();
     expect(await screen.findByText('operation: 0-9')).toBeInTheDocument();
@@ -355,6 +355,21 @@ it('carries a typed performance value onto op 0 of a linked report that numbers 
 
     fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '1' } });
     expect(await screen.findByText('operation: 0-0')).toBeInTheDocument();
+});
+
+it('carries a typed op 0 onto the linked performance range', async () => {
+    mockLinkedReports(mappingFromOpZero, [0, 9]);
+
+    renderRange(ROUTES.OPERATIONS);
+
+    fireEvent.change(await screen.findByLabelText('Operation min value'), { target: { value: '3' } });
+    // Op 3 belongs to perf id 4
+    expect(await screen.findByText('performance: 4-10')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '0' } });
+
+    expect(await screen.findByText('operation: 0-9')).toBeInTheDocument();
+    expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
 });
 
 it('carries a typed performance value onto the linked operation range as clamped', async () => {
@@ -470,6 +485,15 @@ const TRACKS = [
     ['operation', 'Operation', ROUTES.OPERATIONS],
 ] as const;
 
+it('disables the operation inputs on the performance route', async () => {
+    mocks.operationRange = [10, 19];
+
+    renderRange(ROUTES.PERFORMANCE);
+
+    expect(await screen.findByLabelText('Operation min value')).toBeDisabled();
+    expect(screen.getByLabelText('Operation max value')).toBeDisabled();
+});
+
 it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track, label, route) => {
     mocks[`${track}Range` as const] = [0, 10];
     renderRange(route);
@@ -536,6 +560,22 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         },
     );
 
+    it('commit a negative min typed while the report reloads, until the new track resets it', async () => {
+        const { reload } = renderRange(route);
+
+        await typeInto('min', '5');
+        await expectSelection('5-10');
+
+        reload(range);
+
+        await typeInto('min', '-5');
+        await expectSelection('-5-10');
+
+        reload(range, [1, 10]);
+
+        await expectSelection('1-10');
+    });
+
     it.each([
         ['min', '5-10', '1'],
         ['max', '1-5', '10'],
@@ -591,6 +631,8 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     it.each([
         ['min', 'x', '5-10'],
         ['max', 'x', '1-5'],
+        ['min', '+7', '5-10'],
+        ['max', '+7', '1-5'],
         ['min', '7abc', '5-10'],
         ['max', '7abc', '1-5'],
         ['min', '1.5', '5-10'],
@@ -632,12 +674,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     );
 
     it.each([
-        ['min', '7-10'],
-        ['max', '1-7'],
-    ])('read a %s value typed with spaces around it', async (input, typedRange) => {
+        ['min', ' 7 ', '7-10'],
+        ['max', ' 7 ', '1-7'],
+        ['min', '007', '7-10'],
+        ['max', '007', '1-7'],
+    ])('read a %s value typed as %j as 7', async (input, typed, typedRange) => {
         renderRange(route);
 
-        await typeInto(input, ' 7 ');
+        await typeInto(input, typed);
 
         await expectSelection(typedRange);
     });
