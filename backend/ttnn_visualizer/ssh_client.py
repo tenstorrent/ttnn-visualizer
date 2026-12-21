@@ -34,6 +34,17 @@ from ttnn_visualizer.remote_command import (
 
 logger = logging.getLogger(__name__)
 
+# How `ssh` and `scp` output is decoded wherever it is captured as text. OpenSSH quotes
+# config values, such as a `HostKeyAlias` or a `UserKnownHostsFile` path, and the
+# server's pre-auth banner on stderr byte for byte, so it need not be UTF-8. Text mode
+# would decode it strictly, with the locale's encoding, and raise before the failure
+# could be classified: a host-key failure answered 500 instead of offering the key.
+# Replaced rather than escaped, so no lone surrogate reaches a message, log or
+# response from these calls. The sync listing escapes instead, to keep remote names
+# intact, and the SFTP batch decodes with its own encoding.
+SSH_OUTPUT_ENCODING = "utf-8"
+SSH_OUTPUT_ERRORS = "replace"
+
 # User-facing message for SSH auth failures (key-based auth required, no password).
 SSH_AUTH_FAILURE_MESSAGE = (
     "SSH authentication failed. This application requires SSH key-based authentication. "
@@ -438,7 +449,13 @@ class SSHClient:
 
         try:
             subprocess.run(
-                scp_cmd, capture_output=True, text=True, check=True, timeout=timeout
+                scp_cmd,
+                capture_output=True,
+                text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
+                check=True,
+                timeout=timeout,
             )
         except subprocess.CalledProcessError as e:
             if e.returncode == 255:

@@ -41,10 +41,12 @@ from ttnn_visualizer.sftp_operations import (
     RemoteSearchRootState,
     _get_remote_file_list_without_sizes,
     _remote_directory_mtimes,
+    _remote_file_exists,
     _remote_transfer_key,
     _search_report_path,
     _sftp_subsystem_unavailable,
     check_remote_path_for_reports,
+    download_single_file_scp,
     find_folders_by_files,
     get_remote_directory_list,
     get_remote_file_list,
@@ -54,6 +56,7 @@ from ttnn_visualizer.sftp_operations import (
     sync_files_and_directories,
 )
 from ttnn_visualizer.sockets import FileStatus
+from ttnn_visualizer.ssh_client import SSHClient
 
 
 @pytest.fixture
@@ -2204,3 +2207,165 @@ class TestReadRemoteReportLastModified:
 
         assert value == self._FOLDER.lastModified
         read_mtimes.assert_not_called()
+
+
+# OpenSSH quotes config values such as a `HostKeyAlias`, and the server's pre-auth
+# banner, on stderr byte for byte. Latin-1 here, as `ssh` writes it for a config saved
+# that way.
+_NON_UTF8_HOST_KEY_STDERR = (
+    b"No ED25519 host key is known for b\xfcro and you have requested strict "
+    b"checking.\r\nHost key verification failed.\r\n"
+)
+
+
+def _run_raw_children(monkeypatch, answer):
+    """Answer every command from a real child writing the bytes ``answer`` picks.
+
+    ``answer(argv)`` returns ``(stdout, stderr, returncode)``. The real
+    `subprocess.run` does the decoding, so each call's own `encoding` and `errors` are
+    what is tested: a stub returning `str` would pass whatever they are. Patched
+    globally, so `host_key_status`'s own `ssh -G` is answered too, with an empty
+    success, leaving the verdict to the failure under test. Returns each call's stderr
+    as decoded, so a test can check how it was read whatever the locale.
+    """
+    real_run = subprocess.run
+    decoded_stderr: list = []
+
+    def run(argv, *args, **kwargs):
+        stdout, stderr, returncode = (b"", b"", 0) if "-G" in argv else answer(argv)
+        child = (
+            f"import sys; sys.stdout.buffer.write({stdout!r}); "
+            f"sys.stderr.buffer.write({stderr!r}); sys.exit({returncode})"
+        )
+        try:
+            result = real_run([sys.executable, "-c", child], *args, **kwargs)
+        except subprocess.CalledProcessError as error:
+            decoded_stderr.append(error.stderr)
+            raise
+        decoded_stderr.append(result.stderr)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return decoded_stderr
+
+
+def _assert_read_as_replaced(decoded_stderr: list, error: BaseException) -> None:
+    """The byte was replaced, not escaped: no lone surrogate reaches the message.
+
+    Holds under any locale, unlike "nothing raised": Latin-1 decodes every byte, so a
+    locale-dependent decode would pass the other assertions there.
+    """
+    assert any("b\ufffdro" in (stderr or "") for stderr in decoded_stderr)
+    assert not any("\udc80" <= character <= "\udcff" for character in str(error))
+
+
+class TestNonUtf8SshStderr:
+    """A host-key failure whose stderr is not UTF-8 still reaches the host-key verdict.
+
+    Each of these captured `ssh` or `scp` output with a strict decode, so the
+    `UnicodeDecodeError` escaped before the failure was classified: a 500, or a
+    misleading `FileNotFoundError`, instead of the dialog that offers the key.
+    """
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(
+                lambda connection, tmp_path: resolve_file_path(
+                    connection, "/remote/*.csv"
+                ),
+                id="resolve_file_path",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: download_single_file_scp(
+                    connection, "/remote/file.csv", tmp_path / "file.csv"
+                ),
+                id="download_single_file_scp",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: (
+                    get_remote_profiler_folder_from_config_path(
+                        connection, "/remote/report/config_1_of_1.json"
+                    )
+                ),
+                id="profiler_config_paths",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: _remote_directory_mtimes(
+                    connection, ["/remote/report"]
+                ),
+                id="_remote_directory_mtimes",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: find_folders_by_files(
+                    connection, "/remote", ["db.sqlite"]
+                ),
+                id="find_folders_by_files",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: SSHClient(connection).upload_file(
+                    _local_file(tmp_path), "/remote/model.mlir"
+                ),
+                id="SSHClient.upload_file",
+            ),
+        ],
+    )
+    def test_the_host_key_failure_is_classified(
+        self, monkeypatch, connection, tmp_path, call
+    ):
+        decoded_stderr = _run_raw_children(
+            monkeypatch, lambda argv: (b"", _NON_UTF8_HOST_KEY_STDERR, 255)
+        )
+
+        with pytest.raises(HostKeyVerificationException) as raised:
+            call(connection, tmp_path)
+
+        _assert_read_as_replaced(decoded_stderr, raised.value)
+
+    def test_reading_the_config_after_it_is_found_is_classified(
+        self, monkeypatch, connection
+    ):
+        """The config exists (`test -f` succeeds), so only the `cat` that reads it fails."""
+        config = "/remote/report/config_1_of_1.json"
+
+        def answer(argv):
+            if argv[-1].startswith("cat"):
+                return b"", _NON_UTF8_HOST_KEY_STDERR, 255
+            return b"", b"", 0
+
+        decoded_stderr = _run_raw_children(monkeypatch, answer)
+
+        with pytest.raises(HostKeyVerificationException) as raised:
+            get_remote_profiler_folder_from_config_path(connection, config)
+
+        _assert_read_as_replaced(decoded_stderr, raised.value)
+
+    def test_an_existence_check_answers_no_rather_than_raising(
+        self, monkeypatch, connection
+    ):
+        _run_raw_children(
+            monkeypatch, lambda argv: (b"", _NON_UTF8_HOST_KEY_STDERR, 255)
+        )
+
+        assert _remote_file_exists(connection, "/remote/file.csv") is False
+
+    def test_an_scp_failure_other_than_ssh_is_an_upload_error(
+        self, monkeypatch, connection, tmp_path
+    ):
+        """Exit 1 is scp's own failure, logged from the same stderr before raising."""
+        decoded_stderr = _run_raw_children(
+            monkeypatch, lambda argv: (b"", b"scp: /remote/b\xfcro: No such file\n", 1)
+        )
+
+        with pytest.raises(SSHException) as raised:
+            SSHClient(connection).upload_file(
+                _local_file(tmp_path), "/remote/model.mlir"
+            )
+
+        _assert_read_as_replaced(decoded_stderr, raised.value)
+
+
+def _local_file(tmp_path: Path) -> str:
+    local = tmp_path / "model.mlir"
+    local.write_text("x")
+    return str(local)
