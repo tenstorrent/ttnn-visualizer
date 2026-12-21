@@ -16,7 +16,7 @@ import {
     OperationRecord,
     Tensor,
 } from './APIData';
-import { BufferType, StringBufferType } from './BufferType';
+import { BufferType } from './BufferType';
 import { DRAM_MEMORY_SIZE } from '../definitions/DRAMMemorySize';
 import { CONDENSED_PLOT_CHUNK_COLOR, PlotDataOverrides } from '../definitions/PlotConfigurations';
 import { PlotDataCustom } from './PlotData';
@@ -28,7 +28,7 @@ import { BufferFootprint } from './MemoryAllocations';
 import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
-import { getBufferFootprint, getL1BufferFootprints } from '../functions/bufferFootprints';
+import { getBufferFootprint, getL1BufferFootprints, isL1BufferEventNode } from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
@@ -314,7 +314,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                         const deviceOp = deviceOperationById.get(deviceOpNode.id);
 
                         if (deviceOp) {
-                            if (node.params.type === StringBufferType.L1) {
+                            if (isL1BufferEventNode(node)) {
                                 deviceOp.bufferList.push({
                                     address: parseInt(node.params.address, 10),
                                     size: getBufferFootprint(node, this.l1BufferFootprintByNodeId).perCoreSize,

@@ -63,8 +63,8 @@ interface ResidentTensor {
  * 10x13 grids with `l1_num_banks` of 120.
  */
 const perBankBytes = (params: GraphMemoryParams, bankCount: number): number => {
-    // Differs on purpose from Operation details' `getL1BufferFootprints`, which reads a 0 as no figure to follow the
-    // L1 Memory plot; the parity golden pins this rule.
+    // Differs on purpose from Operation details' `getL1BufferFootprints`, which reads a 0 as no figure, following
+    // the L1 Memory plot, and splits interleaved buffers evenly until #2501. The parity golden pins this rule.
     if (params.max_size_per_bank !== undefined) {
         return Number(params.max_size_per_bank);
     }
