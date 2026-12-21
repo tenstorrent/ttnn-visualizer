@@ -19,7 +19,6 @@ from urllib.parse import unquote
 
 import pytest
 from socketio import packet
-from ttnn_visualizer import sockets
 from ttnn_visualizer.decorators import (
     INSTANCE_ID_MALFORMED,
     INVALID_HOSTED_INSTANCE_ID,
@@ -28,6 +27,7 @@ from ttnn_visualizer.decorators import (
 from ttnn_visualizer.extensions import db, socketio
 from ttnn_visualizer.instances import create_random_instance_id
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.tests.socket_rooms import room_sids, socket_sid
 from ttnn_visualizer.utils import (
     MAX_HOSTED_INSTANCE_ID_LENGTH,
     is_valid_hosted_instance_id,
@@ -104,14 +104,6 @@ def _upload_files(route):
 def _written_files(app):
     root = Path(app.config["LOCAL_DATA_DIRECTORY"])
     return sorted(path for path in root.rglob("*") if path.is_file())
-
-
-@pytest.fixture
-def tab_clients():
-    """The module-global map of joined sockets, empty before and after the test."""
-    sockets.tab_clients.clear()
-    yield sockets.tab_clients
-    sockets.tab_clients.clear()
 
 
 def test_a_hosted_instance_id_may_be_up_to_64_characters():
@@ -254,7 +246,7 @@ def test_the_message_names_the_shape_an_id_must_have():
     ],
 )
 def test_a_socket_joins_only_with_an_id_the_app_could_make(
-    app, tab_clients, caplog, server_mode, instance_id, connected
+    app, caplog, server_mode, instance_id, connected
 ):
     caplog.set_level(logging.DEBUG)
     app.config["SERVER_MODE"] = server_mode
@@ -270,7 +262,7 @@ def test_a_socket_joins_only_with_an_id_the_app_could_make(
     try:
         assert sio.is_connected("/") is connected
         received = unquote(instance_id)
-        assert (received in tab_clients) is connected
+        assert (socket_sid(sio) in room_sids(received)) is connected
         if not connected:
             assert not [r for r in caplog.records if received in r.getMessage()]
     finally:
