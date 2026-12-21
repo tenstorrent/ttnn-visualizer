@@ -169,6 +169,8 @@ def test_the_release_version_is_read_from_package_json():
 def test_a_ref_that_looks_like_an_option_is_read_as_a_ref(tmp_path):
     """A ``--base`` or ``--head`` value must never reach git as one of its options."""
     target = tmp_path / "written"
+    # Without a working git in a checkout, nothing would be written either way.
+    assert diff.release_version("HEAD") is not None
 
     assert diff.release_version(f"--output={target}") is None
     assert not list(tmp_path.iterdir())
