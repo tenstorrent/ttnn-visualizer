@@ -78,8 +78,8 @@ class CacheVariant(str, Enum):
     OPERATION_LINK = "operation_link"
     # Which signposts the performance CSV holds, read without generating a report.
     SIGNPOSTS = "signposts"
-    # The performance CSV `tools._pin_source` pins, so a later read can tell whether it
-    # is still reading the same capture.
+    # The performance CSV and its device log's architecture, which `tools._pin_source`
+    # pins, so a later read can tell whether it is still reading the same capture.
     SOURCE = "source"
     # Each CSV row's tensor signature, which `diff_reports` matches on when asked.
     OP_SIGNATURES = "op_signatures"
@@ -375,7 +375,7 @@ def read_once(
     variant: CacheVariant,
     share_key: Hashable,
     refusals: Tuple[Type[Exception], ...],
-    check: Callable[[Instance], None] = lambda _: None,
+    check: Callable[[Instance], object] = lambda _: None,
 ) -> Cached:
     """`read` of a handle's source once per `share_key`, a `refusals` raise cached too,
     since the same bytes fail the same way. On a miss `check` may refuse, uncached.
