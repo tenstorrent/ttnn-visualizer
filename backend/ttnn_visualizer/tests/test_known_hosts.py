@@ -108,6 +108,29 @@ def _patch_raw_programs(monkeypatch, outputs):
     return seen
 
 
+def _record_argv(monkeypatch):
+    """Wrap the patched `subprocess.run`, returning each call's argv keyed by program."""
+    import ttnn_visualizer.known_hosts as known_hosts_module
+
+    patched_run = known_hosts_module.subprocess.run
+    argvs: dict = {}
+
+    def recording_run(argv, *args, **kwargs):
+        argvs.setdefault(argv[0], []).append(list(argv))
+        return patched_run(argv, *args, **kwargs)
+
+    _patch_run(monkeypatch, recording_run)
+    return argvs
+
+
+@pytest.fixture
+def latin1_filesystem(monkeypatch):
+    """The module's `os.fsdecode` as a Linux host with a Latin-1 locale has it."""
+    monkeypatch.setattr(
+        "ttnn_visualizer.known_hosts.os.fsdecode", lambda raw: raw.decode("latin-1")
+    )
+
+
 def _patch_ssh_g_raw(monkeypatch, raw: bytes):
     """Answer `ssh -G` from a real child that writes ``raw`` to stdout, bytes and all."""
     return _patch_raw_programs(monkeypatch, {"ssh": raw})
@@ -1513,21 +1536,68 @@ class TestNonUtf8BytesInSshConfig:
 
         assert resolve_ssh_target(_target()).write_target == Path("/tmp/kh")
 
-    def test_accepted_names_re_encode_to_the_bytes_ssh_printed(self, monkeypatch):
+    def test_accepted_paths_re_encode_to_the_bytes_ssh_printed(
+        self, monkeypatch, latin1_filesystem
+    ):
         """Under a Latin-1 filesystem encoding, `café` must not reach OpenSSH as `caf\\xe9`."""
-        monkeypatch.setattr(
-            "ttnn_visualizer.known_hosts.os.fsdecode", lambda raw: raw.decode("latin-1")
-        )
         raw_path = "/tmp/kh_café".encode()
         _patch_ssh_g_raw(
             monkeypatch,
-            b"hostname caf\xc3\xa9.example\nuserknownhostsfile " + raw_path + b"\n",
+            b"hostname caf\xc3\xa9.example\nhostkeyalias caf\xc3\xa9\n"
+            b"userknownhostsfile " + raw_path + b"\n",
         )
 
         resolved = resolve_ssh_target(_target())
 
-        assert resolved.scan_host.encode("latin-1") == b"caf\xc3\xa9.example"
         assert str(resolved.write_target).encode("latin-1") == raw_path
+        # Names are shown and written into `known_hosts` as decoded.
+        assert resolved.scan_host == "café.example"
+        assert resolved.entry_name == "café"
+
+    def test_names_reach_the_programs_as_the_bytes_ssh_printed(
+        self, monkeypatch, latin1_filesystem
+    ):
+        _patch_raw_programs(
+            monkeypatch,
+            {"ssh-keygen": (b"", b"", 1), "ssh-keyscan": b""},
+        )
+        argvs = _record_argv(monkeypatch)
+
+        search_known_hosts("café", [Path("/kh")])
+        scan_host_keys("café.example", SCAN_PORT)
+
+        assert argvs["ssh-keygen"][0][-1].encode("latin-1") == "café".encode()
+        assert argvs["ssh-keyscan"][0][-1].encode("latin-1") == "café.example".encode()
+
+    def test_the_trust_route_shows_and_writes_a_unicode_alias_as_utf8(
+        self, app, client, monkeypatch, latin1_filesystem, tmp_path
+    ):
+        """Under Latin-1, `café` was shown and saved as `cafÃ©`, a name OpenSSH never reads."""
+        app.config["SERVER_MODE"] = False
+        known_hosts = tmp_path / "known_hosts"
+        _patch_raw_programs(
+            monkeypatch,
+            {
+                "ssh": (
+                    f"hostname {SCAN_HOST}\nport {SCAN_PORT}\n"
+                    f"hostkeyalias café\nuserknownhostsfile {known_hosts}\n"
+                ).encode(),
+                "ssh-keygen": (b"", b"", 1),
+                "ssh-keyscan": f"{_offer_line(ED25519_BLOB)}\n".encode(),
+            },
+        )
+
+        response = client.post(
+            HOST_KEY_TRUST_ENDPOINT,
+            json={"target": _payload(), "fingerprints": [ED25519_FINGERPRINT]},
+        )
+
+        assert response.status_code == HTTPStatus.OK
+        assert known_hosts.read_bytes() == (
+            f"café ssh-ed25519 {ED25519_BLOB}\n".encode()
+        )
+        offer = client.post(HOST_KEY_ENDPOINT, json=_payload()).get_json()
+        assert offer["entryName"] == "café"
 
     def test_a_trailing_unicode_space_stays_in_the_path(self, monkeypatch):
         """`str.strip()` ate a trailing U+2028 or U+00A0, naming a different file."""

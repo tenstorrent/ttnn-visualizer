@@ -94,6 +94,13 @@ _RESOLVED_KEYS_NAMING_TARGETS = (
     _RESOLVED_USER_KNOWN_HOSTS_KEY,
     _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY,
 )
+# Those of them that become paths, held in the filesystem's spelling from the start.
+# The names stay as decoded: they are shown to the user and written into `known_hosts`
+# as UTF-8, and only take that spelling when passed to a program.
+_RESOLVED_KEYS_NAMING_FILES = (
+    _RESOLVED_USER_KNOWN_HOSTS_KEY,
+    _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY,
+)
 
 # `ssh -G` spells an unset ProxyCommand, and an intentionally empty known-hosts
 # file list, as the literal string "none".
@@ -237,7 +244,7 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
         if _has_undecodable_bytes(resolved.get(key, "")):
             logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
             raise UnreadableSshConfigValue(target.host, key)
-        if key in resolved:
+        if key in _RESOLVED_KEYS_NAMING_FILES and key in resolved:
             resolved[key] = _as_os_name(resolved[key])
 
     scan_host = resolved.get(_RESOLVED_HOSTNAME_KEY) or target.host
@@ -402,7 +409,13 @@ def search_known_hosts(
             # included, as raw bytes. Only the key material is compared, and it is
             # base64, so a replaced byte elsewhere changes nothing.
             result = _run_openssh_tool(
-                ["ssh-keygen", "-f", str(known_hosts), "-F", entry_name],
+                [
+                    "ssh-keygen",
+                    "-f",
+                    str(known_hosts),
+                    "-F",
+                    _as_os_name(entry_name),
+                ],
                 timeout=KNOWN_HOSTS_LOOKUP_TIMEOUT,
                 errors="replace",
             )
@@ -518,7 +531,14 @@ def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
         # so the host decides whether stdout is UTF-8. Those lines are dropped by
         # `_key_lines`; key lines are ASCII.
         result = _run_openssh_tool(
-            ["ssh-keyscan", "-T", str(HOST_KEY_SCAN_TIMEOUT), "-p", str(port), host],
+            [
+                "ssh-keyscan",
+                "-T",
+                str(HOST_KEY_SCAN_TIMEOUT),
+                "-p",
+                str(port),
+                _as_os_name(host),
+            ],
             timeout=HOST_KEY_SCAN_TIMEOUT + 5,
             errors="replace",
         )
@@ -669,13 +689,16 @@ def _has_undecodable_bytes(value: str) -> bool:
 
 
 def _as_os_name(value: str) -> str:
-    """``value``, held so that passing it to a program or the filesystem gives back
-    the bytes ``ssh -G`` printed.
+    """``value``, spelled so that passing it to a program or the filesystem gives its
+    UTF-8 bytes: those ``ssh -G`` printed, and those a name is written into
+    ``known_hosts`` with.
 
     Argv and paths are encoded with the filesystem encoding, which on Linux follows the
     locale: under Latin-1, a ``café`` read as UTF-8 would reach ``ssh-keygen`` and
-    ``known_hosts`` as different bytes, naming a file OpenSSH never reads. An identity
-    wherever that encoding is UTF-8, as on macOS.
+    ``known_hosts`` as different bytes, naming a host or file OpenSSH never reads. Only
+    for argv and paths: a name shown to the user or written into ``known_hosts`` stays
+    as decoded, or it would read and be stored as ``cafÃ©``. An identity wherever that
+    encoding is UTF-8, as on macOS.
     """
     return os.fsdecode(value.encode("utf-8"))
 
