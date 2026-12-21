@@ -28,6 +28,7 @@ import { BufferFootprint } from './MemoryAllocations';
 import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
+import { getGraphNodeAddress } from '../functions/graphNodeParams';
 import { getBufferFootprint, getL1BufferFootprints, isL1BufferEventNode } from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
@@ -289,7 +290,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                             const rawGlobalFlag = node.params.globally_allocated as unknown;
                             const globallyAllocated = rawGlobalFlag === '1' || rawGlobalFlag === 1;
                             deviceOp.cbList.push({
-                                address: parseInt(node.params.address, 10),
+                                address: getGraphNodeAddress(node.params) ?? NaN,
                                 size: parseInt(node.params.size, 10),
                                 core_range_set: node.params.core_range_set,
                                 num_cores: getCoresInRange(node.params.core_range_set),
@@ -316,7 +317,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                         if (deviceOp) {
                             if (isL1BufferEventNode(node)) {
                                 deviceOp.bufferList.push({
-                                    address: parseInt(node.params.address, 10),
+                                    address: getGraphNodeAddress(node.params) ?? NaN,
                                     size: getBufferFootprint(node, this.l1BufferFootprintByNodeId).perCoreSize,
                                     layout: node.params.layout,
                                     type: node.params.type,

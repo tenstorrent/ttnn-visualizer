@@ -63,7 +63,8 @@ interface ResidentTensor {
  * 10x13 grids with `l1_num_banks` of 120.
  */
 const perBankBytes = (params: GraphMemoryParams, bankCount: number): number => {
-    // Keeps a recorded 0, unlike Operation details: see `getRecordedSize` in bufferFootprints.ts.
+    // Keeps a recorded 0, and splits over the device's bank count where Operation details takes 64: see
+    // `getRecordedSize` and `getEvenSplit` in bufferFootprints.ts.
     if (params.max_size_per_bank !== undefined) {
         return Number(params.max_size_per_bank);
     }

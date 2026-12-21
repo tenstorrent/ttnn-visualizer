@@ -97,7 +97,8 @@ def _param(params: Dict, key: str) -> float:
 
 
 def _per_bank_bytes(params: Dict, bank_count: int) -> float:
-    # Keeps a recorded 0 on purpose: see `getRecordedSize` in bufferFootprints.ts.
+    # Keeps a recorded 0, and splits over the device's bank count where Operation
+    # details takes 64: see `getRecordedSize` and `getEvenSplit` in bufferFootprints.ts.
     if "max_size_per_bank" in params:
         return js_number(params["max_size_per_bank"])
     cores = _param(params, "num_cores")
