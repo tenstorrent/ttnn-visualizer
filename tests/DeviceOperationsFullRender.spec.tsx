@@ -22,6 +22,7 @@ import { DeviceOperationPerf } from '../src/hooks/useDeviceOperationPerf';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
+import { PERF_PENDING } from './helpers/operationDetailsPageMocks';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -41,16 +42,6 @@ const mockUseDeviceOperationPerf = vi.fn();
 vi.mock('../src/hooks/useDeviceOperationPerf', () => ({
     useDeviceOperationPerf: () => mockUseDeviceOperationPerf(),
 }));
-
-// Unless a case says otherwise, the linked performance report never arrives and no perf renders.
-const PERF_LOADING: DeviceOperationPerf = {
-    linkStatus: ReportLinkMatchResult.PENDING,
-    hasPerformanceReport: false,
-    rowByStartNodeId: new Map(),
-    totalDeviceTimeUs: 0,
-    hasHardwareCounters: false,
-    isMultiDeviceReport: false,
-};
 
 // Unsorted, as a real capture emits them, so nothing here can lean on ascending
 // order. The sequence recorded in #1844.
@@ -145,7 +136,7 @@ const peakLoad = (container: HTMLElement) => container.querySelector('.peak-load
 beforeEach(() => {
     nextId = 0;
     mockUseDevices.mockReturnValue({ data: [{ num_x_cores: 2, num_y_cores: 2, worker_l1_size: 1_000_000 }] });
-    mockUseDeviceOperationPerf.mockReturnValue(PERF_LOADING);
+    mockUseDeviceOperationPerf.mockReturnValue(PERF_PENDING);
     mockUseOperationHardwareCounters.mockReturnValue({ data: undefined, error: null, isLoading: true });
 });
 
@@ -774,7 +765,7 @@ describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
         const accumulation = functionStart('AccumulationDeviceOperation');
         const secondPermute = functionStart('PermuteDeviceOperation');
         mockUseDeviceOperationPerf.mockReturnValue({
-            ...PERF_LOADING,
+            ...PERF_PENDING,
             linkStatus: ReportLinkMatchResult.LINKED,
             hasPerformanceReport: true,
             totalDeviceTimeUs: BGE_M3_DEVICE_TIME_US,
@@ -814,7 +805,7 @@ describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
         row: ReturnType<typeof perfRow>,
         hasHardwareCounters = false,
     ): DeviceOperationPerf => ({
-        ...PERF_LOADING,
+        ...PERF_PENDING,
         linkStatus: ReportLinkMatchResult.LINKED,
         hasPerformanceReport: true,
         totalDeviceTimeUs: 50_000,
@@ -945,7 +936,7 @@ describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
     });
 
     it('says so above the list when no performance report is loaded', () => {
-        mockUseDeviceOperationPerf.mockReturnValue({ ...PERF_LOADING, linkStatus: ReportLinkMatchResult.UNAVAILABLE });
+        mockUseDeviceOperationPerf.mockReturnValue({ ...PERF_PENDING, linkStatus: ReportLinkMatchResult.UNAVAILABLE });
 
         const container = renderGraph([captureStart(), functionStart('Matmul'), functionEnd('Matmul')]);
 
@@ -954,7 +945,7 @@ describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
     });
 
     it('says nothing about perf for an operation with only host-side scopes', () => {
-        mockUseDeviceOperationPerf.mockReturnValue({ ...PERF_LOADING, linkStatus: ReportLinkMatchResult.UNAVAILABLE });
+        mockUseDeviceOperationPerf.mockReturnValue({ ...PERF_PENDING, linkStatus: ReportLinkMatchResult.UNAVAILABLE });
 
         const container = renderGraph([
             captureStart(),
