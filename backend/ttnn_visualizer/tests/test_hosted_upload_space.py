@@ -931,6 +931,7 @@ def _watch_syncs(monkeypatch) -> _SyncWatch:
     return _SyncWatch(held, synced)
 
 
+@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
 def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     hosted_app, volume, monkeypatch
 ):
