@@ -727,8 +727,7 @@ _UNMEASURABLE_GRAPHS = (
 
 
 def _captured_graph_refusal(extent: GraphExtent) -> Optional[str]:
-    """Why a read of `extent`'s bytes of captured graph, the most in one graph, and
-    rows, is past what a hosted read takes; else None."""
+    """Why a hosted read of `extent` is refused; else None."""
     if extent.total > MAX_HOSTED_CAPTURED_GRAPH_BYTES:
         refused = (
             f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_BYTES:,} "
@@ -738,7 +737,7 @@ def _captured_graph_refusal(extent: GraphExtent) -> Optional[str]:
     elif extent.rows > MAX_HOSTED_CAPTURED_GRAPH_ROWS:
         refused = (
             f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_ROWS:,} "
-            "captured graphs"
+            "captured graph rows"
         )
         to_open = "it"
     elif extent.largest > MAX_GRAPH_LENGTH:
