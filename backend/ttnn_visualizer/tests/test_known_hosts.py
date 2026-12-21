@@ -1503,6 +1503,56 @@ class TestNonUtf8BytesFromTheOtherTools:
         # The pinned key matches the one offered, so there is nothing to fix.
         assert response.get_json()["issue"] is None
 
+    def test_a_keyscan_failure_with_a_bad_byte_on_stderr_offers_nothing(
+        self, monkeypatch
+    ):
+        _patch_raw_programs(
+            monkeypatch, {"ssh-keyscan": (b"", b"getaddrinfo h\xff: x\n", 0)}
+        )
+
+        assert scan_host_keys(SCAN_HOST, SCAN_PORT) == []
+
+    def _unknown_host_tools(self):
+        return {
+            "ssh": f"hostname {SCAN_HOST}\nport {SCAN_PORT}\n".encode(),
+            # Exit 1: nothing recorded for this host.
+            "ssh-keygen": (b"", b"", 1),
+            "ssh-keyscan": self._KEYSCAN_STDOUT,
+        }
+
+    def test_an_unknown_host_is_offered_past_a_bad_banner(
+        self, app, client, monkeypatch
+    ):
+        _open_local_gate(app, monkeypatch)
+        _patch_raw_programs(monkeypatch, self._unknown_host_tools())
+
+        response = client.post(HOST_KEY_ENDPOINT, json=_payload())
+
+        assert response.status_code == HTTPStatus.OK
+        body = response.get_json()
+        assert body["issue"] == HostKeyIssue.UNKNOWN.value
+        assert body["scanFailed"] is False
+        assert [offer["fingerprint"] for offer in body["offers"]] == [
+            ED25519_FINGERPRINT
+        ]
+        assert "\ufffd" not in response.get_data(as_text=True)
+
+    def test_an_unknown_host_is_trusted_past_a_bad_banner(
+        self, app, client, monkeypatch, isolated_known_hosts
+    ):
+        calls = _open_local_gate(app, monkeypatch)
+        _patch_raw_programs(monkeypatch, self._unknown_host_tools())
+
+        response = client.post(
+            HOST_KEY_TRUST_ENDPOINT,
+            json={"target": _payload(), "fingerprints": [ED25519_FINGERPRINT]},
+        )
+
+        assert response.status_code == HTTPStatus.OK
+        assert calls["appended"] == [
+            ([_offer_line(ED25519_BLOB)], isolated_known_hosts)
+        ]
+
     @pytest.mark.parametrize(
         ("program", "call"),
         [
