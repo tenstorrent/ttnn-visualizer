@@ -7,7 +7,7 @@ import { cleanup, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
-import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
 import { ReportLinkMatchResult } from '../src/definitions/ReportLinks';
 import { FIXTURE_INTERLEAVED_L1_PARAMS, FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
 import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
@@ -115,13 +115,13 @@ describe('OperationDetailsComponent L1 bank count', () => {
         operationDetailsApi.deviceOperations = [deviceOperation, interleavedBuffer];
         const { container, rerenderPage } = renderOperationDetailsPage();
 
-        expect(screen.getByText(`x ${L1_NUM_CORES} cores`)).toBeInTheDocument();
+        expect(screen.getByText(`x ${L1_DEFAULT_BANK_COUNT} cores`)).toBeInTheDocument();
 
         devices.l1BankCount = FIXTURE_L1_BANK_COUNT;
         rerenderPage();
 
         expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
-        expect(screen.queryByText(`x ${L1_NUM_CORES} cores`)).not.toBeInTheDocument();
+        expect(screen.queryByText(`x ${L1_DEFAULT_BANK_COUNT} cores`)).not.toBeInTheDocument();
         expect(
             container.querySelector('.device-operations-full-render-wrap .peak-load .format-numbers'),
         ).toHaveTextContent('1 KiB');

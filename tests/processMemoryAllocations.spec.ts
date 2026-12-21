@@ -4,7 +4,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
-import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
 import { ScopeOutcomes, getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
@@ -255,7 +255,7 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
     const getTotals = (
         allocateParams: Record<string, string>,
         deallocateParams: Record<string, string>,
-        { size = 4096, numCores = 2, l1BankCount = L1_NUM_CORES } = {},
+        { size = 4096, numCores = 2, l1BankCount = L1_DEFAULT_BANK_COUNT } = {},
     ) => {
         const graph = [
             captureStart(),

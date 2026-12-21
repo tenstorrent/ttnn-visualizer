@@ -5,7 +5,7 @@
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../model/APIData';
 import { StringBufferType, isL1BufferType } from '../model/BufferType';
 import { BufferFootprint } from '../model/MemoryAllocations';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
 import { normaliseDeviceId } from './cbDeviceSlots';
 import { getGraphNodeAddress } from './graphNodeParams';
 
@@ -26,12 +26,13 @@ export const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
 export const normaliseL1BankCount = (value: unknown): number | null =>
     typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 
-// An interleaved buffer records no core count: it spreads over every L1 bank, L1_NUM_CORES unless the device says.
+// An interleaved buffer records no core count: it spreads over every L1 bank, L1_DEFAULT_BANK_COUNT unless the device says.
 const getEvenSplit = (
     { size, num_cores: numCores, type }: BufferEventNode['params'],
     l1BankCount: number | null = null,
 ): BufferFootprint => {
-    const bankCount = normaliseL1BankCount(l1BankCount) ?? L1_NUM_CORES;
+    // useGetL1BankCount already normalises the page's count; doing it again here guards a direct caller.
+    const bankCount = normaliseL1BankCount(l1BankCount) ?? L1_DEFAULT_BANK_COUNT;
     const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? bankCount : 1);
 
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };
@@ -84,7 +85,7 @@ const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, numb
 export const getL1BufferFootprints = (
     graph: readonly Node[],
     snapshot: readonly BufferData[],
-    l1BankCount: number | null = null,
+    l1BankCount: number | null,
 ): Map<number, BufferFootprint> => {
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
@@ -133,10 +134,10 @@ export const getL1BufferFootprints = (
 };
 
 /**
- * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks (not L1, or no map) takes the
- * even split over L1_NUM_CORES, since no bank count reaches this fallback.
+ * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks, as a non-L1 one is, takes the
+ * even split over L1_DEFAULT_BANK_COUNT, since no bank count reaches this fallback.
  */
 export const getBufferFootprint = (
     node: BufferEventNode,
-    footprintByNodeId?: ReadonlyMap<number, BufferFootprint>,
-): BufferFootprint => footprintByNodeId?.get(node.id) ?? getEvenSplit(node.params);
+    footprintByNodeId: ReadonlyMap<number, BufferFootprint>,
+): BufferFootprint => footprintByNodeId.get(node.id) ?? getEvenSplit(node.params);

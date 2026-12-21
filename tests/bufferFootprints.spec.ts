@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from '../src/functions/bufferFootprints';
-import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
 import {
@@ -187,25 +187,25 @@ describe('getL1BufferFootprints', () => {
             expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({ perCoreSize, numCores: bankCount });
         });
 
-        it('splits one over L1_NUM_CORES when given no bank count', () => {
+        it('splits one over L1_DEFAULT_BANK_COUNT when given no bank count', () => {
             const { allocate } = createBuilders();
-            const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
+            const node = allocate({ num_cores: '0', size: String(SIZE * L1_DEFAULT_BANK_COUNT) });
 
-            expect(getL1BufferFootprints([node], []).get(node.id)).toEqual({
+            expect(getL1BufferFootprints([node], [], null).get(node.id)).toEqual({
                 perCoreSize: SIZE,
-                numCores: L1_NUM_CORES,
+                numCores: L1_DEFAULT_BANK_COUNT,
             });
         });
 
         it.each([0, -4, 1.5])(
-            'splits one over L1_NUM_CORES for a bank count of %s, which no device gives',
+            'splits one over L1_DEFAULT_BANK_COUNT for a bank count of %s, which no device gives',
             (bankCount) => {
                 const { allocate } = createBuilders();
-                const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
+                const node = allocate({ num_cores: '0', size: String(SIZE * L1_DEFAULT_BANK_COUNT) });
 
                 expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({
                     perCoreSize: SIZE,
-                    numCores: L1_NUM_CORES,
+                    numCores: L1_DEFAULT_BANK_COUNT,
                 });
             },
         );
@@ -224,9 +224,9 @@ describe('getL1BufferFootprints', () => {
             const { allocate } = createBuilders();
             const node = allocate({ num_cores: '', size: '65536', max_size_per_bank: '1536' });
 
-            expect(getFootprints([node], [], L1_NUM_CORES).get(node.id)).toEqual({
+            expect(getFootprints([node], [], L1_DEFAULT_BANK_COUNT).get(node.id)).toEqual({
                 perCoreSize: 1536,
-                numCores: L1_NUM_CORES,
+                numCores: L1_DEFAULT_BANK_COUNT,
             });
         });
 
@@ -364,19 +364,20 @@ describe('normaliseL1BankCount', () => {
 });
 
 describe('getBufferFootprint', () => {
-    it('splits an interleaved node over L1_NUM_CORES without the map', () => {
+    it('splits an interleaved node the map lacks over L1_DEFAULT_BANK_COUNT', () => {
         const { allocate } = createBuilders();
+        const node = allocate({ num_cores: '0', size: String(SIZE * L1_DEFAULT_BANK_COUNT) });
 
-        expect(getBufferFootprint(allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) }))).toEqual({
+        expect(getBufferFootprint(node, new Map())).toEqual({
             perCoreSize: SIZE,
-            numCores: L1_NUM_CORES,
+            numCores: L1_DEFAULT_BANK_COUNT,
         });
     });
 
-    it('takes the even split without the map, as callers that have none do', () => {
+    it('takes the even split for a node the map lacks, whatever it records', () => {
         const { allocate } = createBuilders();
 
-        expect(getBufferFootprint(allocate({ max_size_per_bank: String(RECORDED) }))).toEqual({
+        expect(getBufferFootprint(allocate({ max_size_per_bank: String(RECORDED) }), new Map())).toEqual({
             perCoreSize: EVEN_SPLIT,
             numCores: 2,
         });

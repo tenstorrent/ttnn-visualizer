@@ -292,7 +292,7 @@ describe('useGetL1BankCount', () => {
         await waitFor(() => expect(result.current).toBe(120));
     });
 
-    // The even split then takes L1_NUM_CORES.
+    // The even split then takes L1_DEFAULT_BANK_COUNT.
     it.each([
         ['no devices', []],
         ['a device without one', [{ device_id: 0 }]],

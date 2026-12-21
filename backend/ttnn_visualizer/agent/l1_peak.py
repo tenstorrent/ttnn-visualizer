@@ -36,7 +36,7 @@ from ttnn_visualizer.agent.late_deallocations import (
 )
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType
 
-# `L1_NUM_CORES`: the bank count a node without `max_size_per_bank` falls back to.
+# The app's `L1_DEFAULT_BANK_COUNT`: a node without `max_size_per_bank` splits over it.
 DEFAULT_BANK_COUNT = 64
 
 _CPP_ENUM_PREFIX = "BufferType::"
@@ -97,7 +97,8 @@ def _param(params: Dict, key: str) -> float:
 
 
 def _per_bank_bytes(params: Dict, bank_count: int) -> float:
-    # Keeps a recorded 0 on purpose: see `getRecordedSize` in bufferFootprints.ts.
+    # Keeps a recorded 0 and a non-positive bank count on purpose: see
+    # `getRecordedSize` and `getEvenSplit` in bufferFootprints.ts.
     if "max_size_per_bank" in params:
         return js_number(params["max_size_per_bank"])
     cores = _param(params, "num_cores")

@@ -12,7 +12,7 @@ import {
 } from '../model/L1PeakDecomposition';
 import { Buffer, Node, NodeType, OperationDescription, Tensor } from '../model/APIData';
 import { BufferType, isL1BufferType, isL1StringBufferType } from '../model/BufferType';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
 import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
 /**
@@ -63,7 +63,8 @@ interface ResidentTensor {
  * 10x13 grids with `l1_num_banks` of 120.
  */
 const perBankBytes = (params: GraphMemoryParams, bankCount: number): number => {
-    // Keeps a recorded 0, unlike Operation details: see `getRecordedSize` in bufferFootprints.ts.
+    // Keeps a recorded 0 and a non-positive bank count as given, unlike Operation details: see `getRecordedSize` and
+    // `getEvenSplit` in bufferFootprints.ts.
     if (params.max_size_per_bank !== undefined) {
         return Number(params.max_size_per_bank);
     }
@@ -328,7 +329,7 @@ export function buildL1PeakDecomposition({
 }: L1PeakDecompositionParams): L1PeakDecompositionResult {
     const context: ReplayContext = {
         // Only a missing count falls back, as in build_l1_peak (agent/l1_peak.py): keep the two ports alike.
-        bankCount: bankCount ?? L1_NUM_CORES,
+        bankCount: bankCount ?? L1_DEFAULT_BANK_COUNT,
         intermediates: findIntermediates(operations),
     };
     const byOperationId = new Map<number, L1PeakDecomposition>();
