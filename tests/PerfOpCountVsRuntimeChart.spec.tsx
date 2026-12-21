@@ -14,7 +14,12 @@ import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { getPerfChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
+import {
+    OpCountVsRuntimeColumn,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getPerfChartOpCodePickerName,
+} from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
 import {
     TORCH_HOST_OP_CODE,
@@ -291,15 +296,16 @@ describe('PerfOpCountVsRuntimeChart', () => {
 
         const traces = getPlotInstances()[0]?.data as { x: string[]; customdata: string[]; y: number[] }[];
         const deviceTimeShares = traces
-            .filter((trace) => trace.x[0].startsWith('Device Time %'))
+            .filter((trace) => trace.x[0].startsWith(OpCountVsRuntimeColumn.DeviceTime))
             .map((trace) => [trace.x[0], trace.customdata[0], trace.y[0]]);
+        const deviceTimeColumn = (report: number) => `${OpCountVsRuntimeColumn.DeviceTime} (${report})`;
 
         // Conv2d isn't selected, but its 30 is in the first report's total.
         expect(deviceTimeShares).toEqual([
-            ['Device Time % (1)', 'Matmul', 0.25],
-            ['Device Time % (1)', TORCH_HOST_OP_CODE, 0],
-            ['Device Time % (2)', 'Matmul', 1],
-            ['Device Time % (2)', TORCH_HOST_OP_CODE, 0],
+            [deviceTimeColumn(1), 'Matmul', 0.25],
+            [deviceTimeColumn(1), TORCH_HOST_OP_CODE, 0],
+            [deviceTimeColumn(2), 'Matmul', 1],
+            [deviceTimeColumn(2), TORCH_HOST_OP_CODE, 0],
         ]);
     });
 
