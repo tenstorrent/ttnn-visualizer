@@ -609,140 +609,130 @@ def sync_files_and_directories(
             sid,
         )
 
-    for remote_file, remote_file_size, local_file in files_to_download:
-        relative_path = local_file.relative_to(destination_dir)
-        try:
-            if should_emit_progress:
-                emit_file_status(
-                    FileProgress(
-                        current_file_name=str(relative_path),
-                        number_of_files=total_files,
-                        percent_of_current=0,
-                        finished_files=finished_files,
-                        bytes_transferred=bytes_transferred,
-                        bytes_total=total_bytes,
-                        current_file_size=remote_file_size,
-                        status=FileStatus.DOWNLOADING,
-                    ),
-                    sid,
-                )
-
-            # Download the file using SFTP (or scp fallback)
-            methods_used.add(
-                download_single_file_sftp(remote_connection, remote_file, local_file)
-            )
-            # A `-wal` or `-journal` an earlier sync left beside this file would be
-            # read with the copy that has just replaced it.
-            remove_stale_side_files(local_file, synced_this_run)
-
-            finished_files += 1
-            bytes_transferred += remote_file_size
-
-            # Emit progress
-            progress = FileProgress(
-                current_file_name=str(relative_path),
-                number_of_files=total_files,
-                percent_of_current=100,  # We don't get per-file progress with SFTP
-                finished_files=finished_files,
-                bytes_transferred=bytes_transferred,
-                bytes_total=total_bytes,
-                current_file_size=remote_file_size,
-                status=FileStatus.DOWNLOADING,
-            )
-
-            if should_emit_progress:
-                emit_file_status(progress, sid)
-
-            if finished_files % 10 == 0:  # Log every 10 files
-                logger.info(f"Downloaded {finished_files}/{total_files} files")
-
-        except (
-            HostKeyVerificationException,
-            AuthenticationException,
-            NoValidConnectionsError,
-            SSHException,
-        ):
-            # Fatal SSH errors must not be swallowed — the decorator maps host-key
-            # and auth failures to actionable 422 responses; connectivity
-            # (NoValidConnectionsError) surfaces as a 500. FAILED goes out first:
-            # without a terminal status, a DOWNLOADING the debounce has queued can
-            # land after the client has cleared the overlay on the failed response,
-            # reopening it, and the instance's debounce entry is never dropped.
-            if should_emit_progress:
-                emit_file_status(
-                    FileProgress(
-                        current_file_name=str(relative_path),
-                        number_of_files=total_files,
-                        percent_of_current=0,
-                        finished_files=finished_files,
-                        bytes_transferred=bytes_transferred,
-                        bytes_total=total_bytes,
-                        current_file_size=remote_file_size,
-                        status=FileStatus.FAILED,
-                    ),
-                    sid,
-                )
-            raise
-        except Exception as e:
-            last_download_error = f"{remote_file}: {e}"
-            logger.error("Failed to download %s: %s", remote_file, e)
-            failed_count += 1
-            # Best-effort: try remaining files, but do not report success if any fail.
-            continue
-
-    # scp wins the label if any file needed the fallback; otherwise sftp.
-    run_sync_method = (
-        SyncMethod.SCP if SyncMethod.SCP in methods_used else SyncMethod.SFTP
-    )
-
-    sync_incomplete = total_files > 0 and finished_files < total_files
-    if sync_incomplete:
-        sync_method = run_sync_method
-        logger.error(
-            "%s sync incomplete: downloaded %s/%s files (%s failed). Last error: %s",
-            sync_method.value,
-            finished_files,
-            total_files,
-            failed_count,
-            last_download_error or "unknown",
-        )
-        if current_app.config["USE_WEBSOCKETS"]:
-            emit_file_status(
-                FileProgress(
-                    current_file_name="",
-                    number_of_files=total_files,
-                    percent_of_current=0,
-                    finished_files=finished_files,
-                    bytes_transferred=bytes_transferred,
-                    bytes_total=total_bytes,
-                    current_file_size=0,
-                    status=FileStatus.FAILED,
-                ),
-                sid,
-            )
-        message = (
-            f"Sync incomplete: downloaded {finished_files} of {total_files} "
-            f"file(s) ({failed_count} failed) via {sync_method.value}."
-        )
-        if last_download_error:
-            message = f"{message} Last error: {last_download_error}"
-        raise RemoteConnectionException(
-            message=message,
-            status=ConnectionTestStates.FAILED,
-            http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail=last_download_error,
-            sync_method=sync_method.value,
-        )
-
-    # Only stamp success after every queued file downloaded.
+    # One guard from STARTED to FINISHED: however the sync ends without FINISHED
+    # (a fatal SSH error, failed downloads, the stamp failing, or a BaseException
+    # such as a gevent timeout that `except Exception` lets past), it sends one
+    # FAILED on the way out. Without a terminal status, a DOWNLOADING the debounce
+    # has queued can land after the client has cleared the overlay on the failed
+    # response and reopen it. Failures before STARTED send their own FAILED above.
+    finished = False
     try:
+        for remote_file, remote_file_size, local_file in files_to_download:
+            relative_path = local_file.relative_to(destination_dir)
+            try:
+                if should_emit_progress:
+                    emit_file_status(
+                        FileProgress(
+                            current_file_name=str(relative_path),
+                            number_of_files=total_files,
+                            percent_of_current=0,
+                            finished_files=finished_files,
+                            bytes_transferred=bytes_transferred,
+                            bytes_total=total_bytes,
+                            current_file_size=remote_file_size,
+                            status=FileStatus.DOWNLOADING,
+                        ),
+                        sid,
+                    )
+
+                # Download the file using SFTP (or scp fallback)
+                methods_used.add(
+                    download_single_file_sftp(
+                        remote_connection, remote_file, local_file
+                    )
+                )
+                # A `-wal` or `-journal` an earlier sync left beside this file would be
+                # read with the copy that has just replaced it.
+                remove_stale_side_files(local_file, synced_this_run)
+
+                finished_files += 1
+                bytes_transferred += remote_file_size
+
+                # Emit progress
+                progress = FileProgress(
+                    current_file_name=str(relative_path),
+                    number_of_files=total_files,
+                    percent_of_current=100,  # We don't get per-file progress with SFTP
+                    finished_files=finished_files,
+                    bytes_transferred=bytes_transferred,
+                    bytes_total=total_bytes,
+                    current_file_size=remote_file_size,
+                    status=FileStatus.DOWNLOADING,
+                )
+
+                if should_emit_progress:
+                    emit_file_status(progress, sid)
+
+                if finished_files % 10 == 0:  # Log every 10 files
+                    logger.info(f"Downloaded {finished_files}/{total_files} files")
+
+            except (
+                HostKeyVerificationException,
+                AuthenticationException,
+                NoValidConnectionsError,
+                SSHException,
+            ):
+                # Fatal SSH errors must not be swallowed — the decorator maps host-key
+                # and auth failures to actionable 422 responses; connectivity
+                # (NoValidConnectionsError) surfaces as a 500. The guard below sends
+                # FAILED on the way out.
+                raise
+            except Exception as e:
+                last_download_error = f"{remote_file}: {e}"
+                logger.error("Failed to download %s: %s", remote_file, e)
+                failed_count += 1
+                # Best-effort: try remaining files, but do not report success if any fail.
+                continue
+
+        # scp wins the label if any file needed the fallback; otherwise sftp.
+        run_sync_method = (
+            SyncMethod.SCP if SyncMethod.SCP in methods_used else SyncMethod.SFTP
+        )
+
+        sync_incomplete = total_files > 0 and finished_files < total_files
+        if sync_incomplete:
+            sync_method = run_sync_method
+            logger.error(
+                "%s sync incomplete: downloaded %s/%s files (%s failed). Last error: %s",
+                sync_method.value,
+                finished_files,
+                total_files,
+                failed_count,
+                last_download_error or "unknown",
+            )
+            message = (
+                f"Sync incomplete: downloaded {finished_files} of {total_files} "
+                f"file(s) ({failed_count} failed) via {sync_method.value}."
+            )
+            if last_download_error:
+                message = f"{message} Last error: {last_download_error}"
+            raise RemoteConnectionException(
+                message=message,
+                status=ConnectionTestStates.FAILED,
+                http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+                detail=last_download_error,
+                sync_method=sync_method.value,
+            )
+
+        # Only stamp success after every queued file downloaded.
         update_last_synced(destination_dir)
-    except Exception:
-        # Every file arrived but the sync cannot be marked as done, so it has
-        # failed: FINISHED must not go out, and FAILED must, or a DOWNLOADING
-        # the debounce queued can land after the client has cleared the overlay
-        # on the failed response and reopen it.
+
+        final_progress = FileProgress(
+            current_file_name="",
+            number_of_files=total_files,
+            percent_of_current=100,
+            finished_files=finished_files,
+            bytes_transferred=bytes_transferred,
+            bytes_total=total_bytes,
+            current_file_size=0,
+            status=FileStatus.FINISHED,
+        )
+
         if should_emit_progress:
+            emit_file_status(final_progress, sid)
+        finished = True
+    finally:
+        if should_emit_progress and not finished:
             emit_file_status(
                 FileProgress(
                     current_file_name="",
@@ -756,21 +746,6 @@ def sync_files_and_directories(
                 ),
                 sid,
             )
-        raise
-
-    final_progress = FileProgress(
-        current_file_name="",
-        number_of_files=total_files,
-        percent_of_current=100,
-        finished_files=finished_files,
-        bytes_transferred=bytes_transferred,
-        bytes_total=total_bytes,
-        current_file_size=0,
-        status=FileStatus.FINISHED,
-    )
-
-    if should_emit_progress:
-        emit_file_status(final_progress, sid)
 
     logger.info(
         "%s sync completed. Downloaded %s/%s files.",

@@ -23,6 +23,8 @@ _PARSE_MEMORY_CONFIG_DEVICE = (
 )
 
 # This timing harness is mirrored in tests/parseMemoryConfigDevice.spec.ts; change both.
+# expectLinearTime, in tests/parseAllocationFailure.spec.ts, deliberately times its
+# samples differently.
 
 # Small enough that a parse whose cost grows with the square of the length fails each
 # check in seconds.
