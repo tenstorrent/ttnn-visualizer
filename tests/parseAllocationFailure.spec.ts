@@ -230,11 +230,24 @@ const CRAFTED_MESSAGE_COUNT = 20_000;
 const MAX_FRAGMENTS_PER_MESSAGE = 14;
 const CRAFTED_MESSAGE_SEED = 2195;
 
-// Small enough that a parse whose cost grows with the square of the length fails these cases in about a second each.
+// Deliberately unlike the other linear-time harnesses, in tests/parseMemoryConfigDevice.spec.ts and the backend's
+// test_memory_config_parsing.py and allocation_failure_messages.py, this one reads its short message more often.
+
+// Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
+// Lowering it loosens the bound: the fixed cost of the short message's extra calls weighs more as messages shrink, as
+// it does on a cheap parse; on the cheapest here it lets a quadratic part reach about 1.8 times the linear, not 4/3.
 const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
-// Enough reads that a full-length timed sample takes a millisecond or two, well above the timer's noise.
-const READS_PER_SAMPLE = 50;
-const TIMED_SAMPLES = 5;
+// The short message is this many times shorter and is read this many times as often, so both samples parse as much.
+const SHORT_MESSAGE_DIVISOR = 8;
+// Reads of the whole message: few enough that a sample often runs within one time slice on a busy runner. That makes
+// a sample last well under a millisecond: fine for Node's performance.now(), which vitest keeps under jsdom, but too
+// short for a browser's clamped timer.
+const READS_PER_SAMPLE = 5;
+const TIMED_SAMPLES = 25;
+// A sample of the whole takes as long as the short message's in linear time, up to SHORT_MESSAGE_DIVISOR times as long
+// in quadratic (about 5.8 and 2.75 for the self-checks' two quadratic reads), so keep this below both. At 2 it fails a
+// parse once its quadratic part outgrows about 4/3 of its linear part; milder growth passes.
+const MAX_SAMPLE_RATIO = 2;
 
 type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
 
@@ -289,32 +302,83 @@ const getCraftedMessages = (count: number): string[] => {
 const getRepeated = (unit: string, length: number, prefix = ''): string =>
     prefix + unit.repeat(Math.floor(length / unit.length));
 
-const getSampleMs = (error: ReturnType<typeof operationError>): number => {
+type TimedRead = (error: ReturnType<typeof operationError>) => unknown;
+
+const getSampleMs = (read: TimedRead, error: ReturnType<typeof operationError>, reads: number): number => {
     const start = performance.now();
 
-    for (let read = 0; read < READS_PER_SAMPLE; read += 1) {
-        parseAllocationFailure(error);
+    for (let index = 0; index < reads; index++) {
+        read(error);
     }
 
     return performance.now() - start;
 };
 
-// Holds the parse to linear time by how it grows from a quarter of the length to all of it, whatever the runner's speed.
-const expectLinearTime = (getMessage: (length: number) => string): void => {
-    const quarter = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / 4));
+// Holds a read to linear time by how it grows from a short message to the whole one, whatever the runner's speed.
+const expectLinearTime = (getMessage: (length: number) => string, read: TimedRead = parseAllocationFailure): void => {
+    const short = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR));
     const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
-    let quarterMs = Infinity;
+    let shortMs = Infinity;
     let wholeMs = Infinity;
 
-    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down.
-    for (let sample = 0; sample < TIMED_SAMPLES; sample += 1) {
-        quarterMs = Math.min(quarterMs, getSampleMs(quarter));
-        wholeMs = Math.min(wholeMs, getSampleMs(whole));
+    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. As
+    // both samples parse as many characters, load is as likely to delay either.
+    for (let sample = 0; sample < TIMED_SAMPLES; sample++) {
+        shortMs = Math.min(shortMs, getSampleMs(read, short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
+        wholeMs = Math.min(wholeMs, getSampleMs(read, whole, READS_PER_SAMPLE));
     }
 
-    // Four times the input takes four times as long in linear time, 16 in quadratic.
-    expect(wholeMs, `a quarter in ${quarterMs} ms, the whole in ${wholeMs} ms`).toBeLessThan(8 * quarterMs);
+    expect(wholeMs, `the short message's sample in ${shortMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(
+        MAX_SAMPLE_RATIO * shortMs,
+    );
 };
+
+// Keeps the bound able to tell a linear read from a quadratic one should its constants be retuned. Neither read is the
+// parse, so when these fail, the bound is at fault.
+describe('expectLinearTime', () => {
+    // The searches add up what they find here, or V8 drops them as unused.
+    const searches = { found: 0 };
+
+    // Searches for the character from every 16th position on: in a message of nothing else each search ends at once,
+    // and in one without it each runs to the end, so the cost then grows with the square of the length.
+    const getReadSearchingFor =
+        (character: string): TimedRead =>
+        ({ error }) => {
+            const message = error?.error_message ?? '';
+
+            for (let start = 0; start < message.length; start += 16) {
+                searches.found += message.indexOf(character, start);
+            }
+        };
+
+    it('passes a read whose cost grows with the length', () => {
+        expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('x'));
+    });
+
+    it('fails a read whose cost grows with the square of the length', () => {
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('\0'))).toThrow(
+            "the short message's sample in",
+        );
+    });
+
+    // The pair starts with the message's only character, so V8 tests it at every position in turn and a search's fixed
+    // cost is lost in its scan, unlike a single character's. The first search starts at the second position, or V8 may
+    // merge it with the loop's from the first.
+    it('fails a read whose quadratic part is nearly three times its linear part', () => {
+        const stride = WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR;
+        const read: TimedRead = ({ error }) => {
+            const message = error?.error_message ?? '';
+
+            searches.found += message.indexOf('xy', 1);
+
+            for (let start = 0; start < message.length; start += stride) {
+                searches.found += message.indexOf('xy', start);
+            }
+        };
+
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), read)).toThrow("the short message's sample in");
+    });
+});
 
 // The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
 describe('parseAllocationFailure on crafted circular-buffer messages', () => {
@@ -450,7 +514,7 @@ const getMessageWithFigure = (template: string, field: number, figure: string): 
     let index = 0;
 
     return template.replace(/\{\}/g, () => {
-        index += 1;
+        index++;
 
         return index === field ? figure : '1';
     });

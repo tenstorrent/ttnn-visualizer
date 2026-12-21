@@ -18,6 +18,7 @@ import {
 } from './helpers/deviceOperationArguments';
 
 // This timing harness is mirrored in backend/ttnn_visualizer/tests/test_memory_config_parsing.py; change both.
+// expectLinearTime, in tests/parseAllocationFailure.spec.ts, deliberately times its samples differently.
 
 // Small enough that a read whose cost grows with the square of the length fails in a few seconds.
 const WORST_CASE_LENGTH = 64 * 1024;

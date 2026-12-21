@@ -79,7 +79,9 @@ def assert_reads_in_linear_time(
     read: Callable[[_Input], object], input_of_size: Callable[[int], _Input]
 ) -> None:
     """Holds a read to linear time by how it grows from a quarter of the length to all
-    of it, which does not depend on the runner's speed."""
+    of it, which does not depend on the runner's speed. The frontend's check,
+    expectLinearTime in tests/parseAllocationFailure.spec.ts, deliberately times its
+    samples differently."""
     quarter_input = input_of_size(WORST_CASE_LENGTH // 4)
     whole_input = input_of_size(WORST_CASE_LENGTH)
     quarter = whole = math.inf
