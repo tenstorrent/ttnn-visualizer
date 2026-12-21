@@ -56,6 +56,11 @@ export const makeRawHostOpRow = (overrides: Partial<PerfTableRow> = {}): PerfTab
         ...overrides,
     });
 
+export const makeRawMatmulAndHostOpRows = (matmulDeviceTime: string): PerfTableRow[] => [
+    makeRawPerfRow({ device_time: matmulDeviceTime }),
+    makeRawHostOpRow({ id: '2' }),
+];
+
 // bge_m3's untraced ttnn.cumsum: no matmul, so no roofline, and gaps dwarf device time, so Total % rounds to 0.
 const BGE_M3_CUMSUM_COLUMNS: Partial<PerfTableRow> = {
     bound: '' as PerfTableRow['bound'],

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { groupPerfRowsByOpCode } from '../src/functions/groupPerfRowsByOpCode';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
-import { TORCH_HOST_OP_CODE, makeRawHostOpRow, makeRawPerfRow } from './helpers/perfRowFixtures';
+import { TORCH_HOST_OP_CODE, makeRawMatmulAndHostOpRows } from './helpers/perfRowFixtures';
 
 const row = (rawOpCode: string | null | undefined, deviceTime: number | null = null): TypedPerfTableRow =>
     ({ raw_op_code: rawOpCode, device_time: deviceTime }) as unknown as TypedPerfTableRow;
@@ -44,8 +44,19 @@ describe('groupPerfRowsByOpCode', () => {
         expect(totalDeviceTime).toBe(6);
     });
 
+    it('treats a non-finite device time as zero', () => {
+        const { byOpCode, totalDeviceTime } = groupPerfRowsByOpCode([
+            row('Matmul', NaN),
+            row('Matmul', Infinity),
+            row('Matmul', 6),
+        ]);
+
+        expect(byOpCode.get('Matmul')).toEqual({ count: 3, deviceTime: 6 });
+        expect(totalDeviceTime).toBe(6);
+    });
+
     it('counts an enriched host op with a blank device time as zero (#2523)', () => {
-        const rows = enrichRowData([makeRawPerfRow({ device_time: '10' }), makeRawHostOpRow({ id: '2' })], [], null);
+        const rows = enrichRowData(makeRawMatmulAndHostOpRows('10'), [], null);
         const { byOpCode, totalDeviceTime } = groupPerfRowsByOpCode(rows);
 
         expect(totalDeviceTime).toBe(10);
