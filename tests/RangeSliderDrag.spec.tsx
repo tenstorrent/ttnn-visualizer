@@ -48,16 +48,17 @@ vi.mock('../src/hooks/useAPI', () => ({
     usePerformanceReport: () => ({ data: mocks.performanceReport, error: null }),
 }));
 
-// The operation range object the probe last rendered, for cases that check its identity
-let probedOperationRange: unknown = null;
+// The range objects the probe last rendered, for cases that check their identity
+const probedRanges: Record<'performance' | 'operation', unknown> = { performance: null, operation: null };
 
 function RangeProbe() {
     const performanceRange = useAtomValue(selectedPerformanceRangeAtom);
     const operationRange = useAtomValue(selectedOperationRangeAtom);
 
     useEffect(() => {
-        probedOperationRange = operationRange;
-    }, [operationRange]);
+        probedRanges.performance = performanceRange;
+        probedRanges.operation = operationRange;
+    }, [performanceRange, operationRange]);
 
     return (
         <>
@@ -369,13 +370,13 @@ it('keeps the linked range object when a drag step maps to the same linked value
     renderRange();
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    const operationRangeBeforeDrag = probedOperationRange;
+    const operationRangeBeforeDrag = probedRanges.operation;
 
     fireEvent.keyDown(getPerformanceMinHandle(), { key: 'ArrowRight' });
     expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
 
     expect(screen.getByText('operation: 10-19')).toBeInTheDocument();
-    expect(probedOperationRange).toBe(operationRangeBeforeDrag);
+    expect(probedRanges.operation).toBe(operationRangeBeforeDrag);
 });
 
 it('leaves the operation range alone for a performance value typed while the view report reloads', async () => {
@@ -571,6 +572,20 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(await screen.findByText(`${track}: 0-10`)).toBeInTheDocument();
         expect(screen.getByLabelText(`${label} min value`)).toHaveValue('0');
+    });
+
+    it('keep the selection object when a typed value clamps to it', async () => {
+        renderRange(route);
+
+        const input = await screen.findByLabelText(`${label} min value`);
+
+        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        const selectionBeforeTyping = probedRanges[track];
+
+        fireEvent.change(input, { target: { value: '-5' } });
+
+        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(probedRanges[track]).toBe(selectionBeforeTyping);
     });
 
     it('show the text typed into a focused input while committing it clamped', async () => {

@@ -352,7 +352,7 @@ function Range() {
     );
 }
 
-// The linked track's views re-derive on a new range object, so an unchanged mapping keeps the old one
+// A track's views re-derive on a new range object, so an unchanged range keeps the old one
 const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
     current[0] === next[0] && current[1] === next[1] ? current : next;
 
@@ -360,11 +360,11 @@ const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RAN
 
 // A cleared value stands for its end of the track, so it has none while there is no track, as when the view
 // report reloads or a selection outlives its report. Text that is not a whole number has none either.
-const getTypedValue = (text: string, trackEnd: number | undefined): number | null => {
+const getTypedValue = (text: string, trackEnd: number | null): number | null => {
     const typed = text.trim();
 
     if (typed === '') {
-        return trackEnd ?? null;
+        return trackEnd;
     }
 
     return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
@@ -375,21 +375,29 @@ const getTypedValue = (text: string, trackEnd: number | undefined): number | nul
 const getTypedRange = (
     text: string,
     handle: RangeHandle,
-    [min, max]: NumberRange,
+    selected: NumberRange,
     track: NumberRange | null,
 ): NumberRange | null => {
-    const value = getTypedValue(text, track?.[handle]);
+    const value = getTypedValue(text, track?.[handle] ?? null);
 
     if (value === null) {
         return null;
     }
 
-    if (handle === RangeHandle.MIN) {
-        return [Math.min(Math.max(value, track?.[0] ?? -Infinity), max), max];
-    }
+    const [min, max] = selected;
+    const typedRange: NumberRange =
+        handle === RangeHandle.MIN
+            ? [Math.min(Math.max(value, track?.[0] ?? -Infinity), max), max]
+            : [min, Math.max(Math.min(value, track?.[1] ?? Infinity), min)];
 
-    return [min, Math.max(Math.min(value, track?.[1] ?? Infinity), min)];
+    return keepIfUnchanged(selected, typedRange) === selected ? null : typedRange;
 };
+
+interface TypedText {
+    text: string;
+    // The track it was typed against: once that reloads, the input shows the new selection
+    track: NumberRange | null;
+}
 
 interface RangeValueInputProps {
     value: number;
@@ -397,12 +405,6 @@ interface RangeValueInputProps {
     onValueChange: (text: string) => void;
     disabled: boolean;
     label: string;
-}
-
-interface TypedText {
-    text: string;
-    // The track it was typed against: once that reloads, the input shows the new selection
-    track: NumberRange | null;
 }
 
 // While it has focus the input shows what was typed, not the clamped value each keystroke commits:
