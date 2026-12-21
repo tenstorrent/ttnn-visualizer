@@ -855,6 +855,35 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             64,
             None,
         ),
+        # A recorded 0 is a figure here, as a string or a number, though Operation
+        # details' `getL1BufferFootprints` reads it as none.
+        _l1_peak_case(
+            [
+                {
+                    "id": 1,
+                    "device_operations": [
+                        {
+                            "node_type": "buffer_allocate",
+                            "params": {
+                                "address": address,
+                                "type": "L1",
+                                "size": "1000",
+                                "num_cores": num_cores,
+                                "max_size_per_bank": recorded,
+                            },
+                        }
+                        for address, num_cores, recorded in (
+                            ("100", "2", "0"),
+                            ("200", "0", 0),
+                        )
+                    ],
+                }
+            ],
+            {},
+            {},
+            64,
+            None,
+        ),
     ]
     for _ in range(30):
         operations: List[Dict] = [

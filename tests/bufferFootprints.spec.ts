@@ -71,10 +71,24 @@ describe('getL1BufferFootprints', () => {
         expect(getPerCoreSizes([allocate()], [snapshotRow({ buffer_type: bufferType })])).toEqual([RECORDED]);
     });
 
+    it("takes the size a live allocation records over the snapshot's", () => {
+        const { allocate } = createBuilders();
+        const node = allocate({ max_size_per_bank: String(RECORDED) });
+
+        expect(getPerCoreSizes([node], [snapshotRow({ max_size_per_bank: RECORDED * 2 })])).toEqual([RECORDED]);
+    });
+
     it('ignores a DRAM snapshot row at the same address', () => {
         const { allocate } = createBuilders();
 
         expect(getPerCoreSizes([allocate()], [snapshotRow({ buffer_type: BufferType.DRAM })])).toEqual([EVEN_SPLIT]);
+    });
+
+    it('takes the largest of snapshot rows at one device and address, as L1 pressure does', () => {
+        const { allocate } = createBuilders();
+        const snapshot = [snapshotRow({ max_size_per_bank: RECORDED * 2 }), snapshotRow()];
+
+        expect(getPerCoreSizes([allocate()], snapshot)).toEqual([RECORDED * 2]);
     });
 
     it('keeps the even split for an allocation the graph frees, though the snapshot holds its address', () => {
@@ -90,6 +104,17 @@ describe('getL1BufferFootprints', () => {
             EVEN_SPLIT,
             EVEN_SPLIT,
             RECORDED,
+        ]);
+    });
+
+    it('takes the later of two allocations at one address, with no free between, as the one left live', () => {
+        const { allocate, free } = createBuilders();
+
+        expect(getPerCoreSizes([allocate(), allocate()], [snapshotRow()])).toEqual([EVEN_SPLIT, RECORDED]);
+        expect(getPerCoreSizes([allocate({ max_size_per_bank: String(RECORDED) }), allocate(), free()])).toEqual([
+            RECORDED,
+            EVEN_SPLIT,
+            EVEN_SPLIT,
         ]);
     });
 
@@ -117,6 +142,16 @@ describe('getL1BufferFootprints', () => {
         expect(getPerCoreSizes([free({ max_size_per_bank: String(RECORDED) })])).toEqual([RECORDED]);
     });
 
+    it('pairs no free with an allocation when neither carries an address', () => {
+        const { allocate, free } = createBuilders();
+        const graph = [
+            allocate({ address: undefined, max_size_per_bank: String(RECORDED) }),
+            free({ address: undefined }),
+        ];
+
+        expect(getPerCoreSizes(graph)).toEqual([RECORDED, EVEN_SPLIT]);
+    });
+
     it('keeps the even split over L1_NUM_CORES for an interleaved node, which records no core count', () => {
         const { allocate } = createBuilders();
         const node = allocate({
@@ -126,6 +161,14 @@ describe('getL1BufferFootprints', () => {
         });
 
         expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: SIZE, numCores: L1_NUM_CORES });
+    });
+
+    it('keeps the even split for an interleaved allocation left live, though the snapshot records its size', () => {
+        const { allocate } = createBuilders();
+
+        expect(
+            getPerCoreSizes([allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) })], [snapshotRow()]),
+        ).toEqual([SIZE]);
     });
 
     it.each([
@@ -176,6 +219,13 @@ describe('getL1BufferFootprints', () => {
             expect(getPerCoreSizes([allocate({ device_id: '1' })], [snapshotRow({ device_id: 1 })])).toEqual([
                 RECORDED,
             ]);
+        });
+
+        it("pairs no free on one device with another device's allocation at its address", () => {
+            const { allocate, free } = createBuilders();
+            const graph = [allocate({ device_id: '0', max_size_per_bank: String(RECORDED) }), free({ device_id: '1' })];
+
+            expect(getPerCoreSizes(graph)).toEqual([RECORDED, EVEN_SPLIT]);
         });
     });
 });

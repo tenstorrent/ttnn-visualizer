@@ -668,17 +668,20 @@ describe('DeviceOperationsFullRender - tensors at a shared L1/DRAM address (#207
 });
 
 describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
+    // 4 KiB over two cores would split evenly into 2 KiB a core.
+    const bufferNode = (nodeType: NodeType, params: Record<string, string> = {}) =>
+        mkNode({
+            node_type: nodeType,
+            params: { address: '4096', size: '4096', num_cores: '2', type: 'L1', ...params },
+        } as unknown as Partial<Node>);
+    const getRunningBufferTotals = (container: HTMLElement) =>
+        [...container.querySelectorAll('.device-operation .title .memory-info')].map(
+            (info) => info.children[1].textContent,
+        );
+
     it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
-        // 4 KiB over two cores would split evenly into 2 KiB a core.
-        const bufferParams = { address: '4096', size: '4096', num_cores: '2', type: 'L1' };
-        const allocate = mkNode({
-            node_type: NodeType.buffer_allocate,
-            params: bufferParams,
-        } as unknown as Partial<Node>);
-        const deallocate = mkNode({
-            node_type: NodeType.buffer_deallocate,
-            params: bufferParams,
-        } as unknown as Partial<Node>);
+        const allocate = bufferNode(NodeType.buffer_allocate);
+        const deallocate = bufferNode(NodeType.buffer_deallocate);
         const footprint = { perCoreSize: 3072, numCores: 2 };
         const container = renderGraph(
             [captureStart(), functionStart('Op'), allocate, deallocate, functionEnd('Op')],
@@ -692,16 +695,35 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
             } as unknown as OperationDetails,
         );
         const rows = [...legendRows(container)];
-        const runningBufferTotals = [...container.querySelectorAll('.device-operation .title .memory-info')].map(
-            (info) => info.children[1].textContent,
-        );
 
         expect(rows.map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB', '3 KiB']);
         expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
             'x 2 cores',
             'x 2 cores',
         ]);
-        expect(runningBufferTotals).toEqual(['3 KiB', '0 B']);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
+
+    it("balances a free against its allocation's recorded size in the model Operation details builds", () => {
+        const operationDetails = buildOperationDetails({
+            data: {
+                device_operations: [
+                    captureStart(),
+                    functionStart('Op'),
+                    bufferNode(NodeType.buffer_allocate, { max_size_per_bank: '3072' }),
+                    bufferNode(NodeType.buffer_deallocate),
+                    functionEnd('Op'),
+                ],
+            },
+        });
+        const container = renderGraph(operationDetails.device_operations, false, operationDetails);
+
+        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual([
+            '3 KiB',
+            '3 KiB',
+        ]);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
         expect(peakLoad(container)).toBe('3 KiB');
     });
 });
