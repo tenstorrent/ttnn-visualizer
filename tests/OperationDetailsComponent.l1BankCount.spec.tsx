@@ -16,7 +16,7 @@ import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage
 const l1PlotsProps = vi.hoisted(() => ({ previousOperationDetails: null as OperationDetails | null }));
 // What useGetL1BankCount gives: the devices' bank count, or null until they load.
 const devices = vi.hoisted(() => ({ l1BankCount: null as number | null }));
-// Each operation's details, handed back unchanged on every render as react-query does.
+// Handed back unchanged on every render, as react-query does, so a later memo on this data can't hide a stale count.
 const operationDetailsById = vi.hoisted(() => new Map<number, unknown>());
 
 vi.mock('../src/hooks/useAPI', async () => {
@@ -113,7 +113,7 @@ describe('OperationDetailsComponent L1 bank count', () => {
     it('redraws an interleaved L1 buffer over the bank count once the devices load', () => {
         devices.l1BankCount = null;
         operationDetailsApi.deviceOperations = [deviceOperation, interleavedBuffer];
-        const { rerenderPage } = renderOperationDetailsPage();
+        const { container, rerenderPage } = renderOperationDetailsPage();
 
         expect(screen.getByText(`x ${L1_NUM_CORES} cores`)).toBeInTheDocument();
 
@@ -122,5 +122,8 @@ describe('OperationDetailsComponent L1 bank count', () => {
 
         expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
         expect(screen.queryByText(`x ${L1_NUM_CORES} cores`)).not.toBeInTheDocument();
+        expect(
+            container.querySelector('.device-operations-full-render-wrap .peak-load .format-numbers'),
+        ).toHaveTextContent('1 KiB');
     });
 });

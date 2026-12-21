@@ -197,15 +197,18 @@ describe('getL1BufferFootprints', () => {
             });
         });
 
-        it.each([0, -4])('splits one over L1_NUM_CORES for a bank count of %i, which no device gives', (bankCount) => {
-            const { allocate } = createBuilders();
-            const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
+        it.each([0, -4, 1.5])(
+            'splits one over L1_NUM_CORES for a bank count of %s, which no device gives',
+            (bankCount) => {
+                const { allocate } = createBuilders();
+                const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
 
-            expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({
-                perCoreSize: SIZE,
-                numCores: L1_NUM_CORES,
-            });
-        });
+                expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({
+                    perCoreSize: SIZE,
+                    numCores: L1_NUM_CORES,
+                });
+            },
+        );
 
         it('takes the size one records over its even split', () => {
             const { allocate } = createBuilders();
