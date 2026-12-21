@@ -29,7 +29,7 @@ import { TypedPerfTableRow, signpostRowDefaults } from '../src/model/PerfTable';
 import { activePerformanceReportAtom, mergeDevicesAtom } from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { CONCAT, MATMUL, UNRECORDED } from './helpers/hardwareCounterFixtures';
-import { makeTypedPerfRow } from './helpers/perfRowFixtures';
+import { TORCH_HOST_OP_CODE, makeTypedPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
@@ -63,7 +63,7 @@ const opRow = (id: number | null, rawOpCode: string, overrides: Partial<TypedPer
 const matmul = opRow(MATMUL.perf_id, 'Matmul');
 const concat = opRow(CONCAT.perf_id, 'Concat');
 // tt-perf-report bounds a "(torch)" op HOST; a CPU op without the marker gets no bound.
-const torchOp = opRow(3, '(torch) torch.Tensor.__getitem__', { op_type: OpType.PYTHON_OP, bound: BoundType.HOST });
+const torchOp = opRow(3, TORCH_HOST_OP_CODE, { op_type: OpType.PYTHON_OP, bound: BoundType.HOST });
 const cpuOp = opRow(5, 'CpuOperation', { op_type: OpType.CPU_OP });
 const UNMARKED_OP_ID = 6;
 const unmarkedOp = opRow(UNMARKED_OP_ID, 'CustomOperation', { op_type: OpType.UNKNOWN });

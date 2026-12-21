@@ -123,6 +123,12 @@ export const PERF_CHART_LABELS: Record<PerfChartId, string> = {
     [PerfChartId.OperationTypes]: 'Operation Types',
 };
 
+/** The Operation Count vs Device Time chart's bar columns, each followed by a report number when there are several. */
+export enum OpCountVsRuntimeColumn {
+    OpCount = 'Op Count %',
+    DeviceTime = 'Device Time %',
+}
+
 /** The line under each chart's title naming the source of every figure it plots. */
 export const PERF_CHART_SOURCES: Record<PerfChartId, string> = {
     [PerfChartId.OpDurationHistogram]: getSourceLine(DEVICE_TIME_SOURCE, OP_TYPE_SOURCE),

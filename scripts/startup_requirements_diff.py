@@ -66,9 +66,12 @@ def _read_at_ref(ref: str, path: str) -> Optional[str]:
     page, not an error — every requirement is then new. An unreadable base ref lands in
     the same branch and reports everything as new, which is noise rather than silence:
     this control exists because a missed requirement is the expensive direction.
+
+    ``--end-of-options`` keeps a ref that starts with ``-`` a ref: without it git
+    would read ``--output=<file>:<path>`` as an option and write a file.
     """
     result = subprocess.run(
-        ["git", "show", f"{ref}:{path}"],
+        ["git", "show", "--end-of-options", f"{ref}:{path}"],
         capture_output=True,
         text=True,
         check=False,
