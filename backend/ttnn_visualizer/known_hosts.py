@@ -80,6 +80,10 @@ _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY = "globalknownhostsfile"
 # valid UTF-8, nothing that decoded cleanly can produce one.
 _UNDECODABLE_BYTE_RANGE = ("\udc80", "\udcff")
 
+# What OpenSSH itself treats as blanks around a keyword and its value; also the `\r`
+# of a line that ended `\r\n`.
+_ASCII_BLANKS = " \t\r"
+
 # Keys whose value names the host to scan, the entry to record or a file to read or
 # write. A replaced byte in one names something `ssh` never uses, so the key would be
 # scanned from, or recorded for, the wrong place. The proxy keys are left out: a
@@ -392,16 +396,13 @@ def search_known_hosts(
 
     for known_hosts in search_paths:
         try:
-            result = subprocess.run(
+            # `-F` prints the whole matching line, other host patterns and the comment
+            # included, as raw bytes. Only the key material is compared, and it is
+            # base64, so a replaced byte elsewhere changes nothing.
+            result = _run_openssh_tool(
                 ["ssh-keygen", "-f", str(known_hosts), "-F", entry_name],
-                capture_output=True,
-                text=True,
-                # `-F` prints the whole matching line, other host patterns and the
-                # comment included, as raw bytes. Only the key material is compared,
-                # and it is base64, so a replaced byte elsewhere changes nothing.
-                encoding="utf-8",
-                errors="replace",
                 timeout=KNOWN_HOSTS_LOOKUP_TIMEOUT,
+                errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("Could not search %s for %s", known_hosts, entry_name)
@@ -511,16 +512,13 @@ def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
     having parsed at least one key line, never by the exit code.
     """
     try:
-        result = subprocess.run(
+        # The `#` banner lines echo the remote server's version string byte for byte,
+        # so the host decides whether stdout is UTF-8. Those lines are dropped by
+        # `_key_lines`; key lines are ASCII.
+        result = _run_openssh_tool(
             ["ssh-keyscan", "-T", str(HOST_KEY_SCAN_TIMEOUT), "-p", str(port), host],
-            capture_output=True,
-            text=True,
-            # The `#` banner lines echo the remote server's version string byte for
-            # byte, so the host decides whether stdout is UTF-8. Those lines are
-            # dropped by `_key_lines`; key lines are ASCII.
-            encoding="utf-8",
-            errors="replace",
             timeout=HOST_KEY_SCAN_TIMEOUT + 5,
+            errors="replace",
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not scan host keys for %s:%s", host, port)
@@ -611,18 +609,10 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     argv.append(target.host)
 
     try:
-        # `ssh -G` echoes config values as raw bytes, so a strict decode raises
-        # UnicodeDecodeError on one that is not UTF-8. The keywords are ASCII; only a
+        # `ssh -G` echoes config values as raw bytes. The keywords are ASCII; only a
         # stray byte inside a value is escaped, which `resolve_ssh_target` checks.
-        # UTF-8 rather than the locale's encoding: under a Latin-1 locale every byte
-        # decodes to something and that check never fires.
-        result = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="surrogateescape",
-            timeout=SSH_CONFIG_RESOLVE_TIMEOUT,
+        result = _run_openssh_tool(
+            argv, timeout=SSH_CONFIG_RESOLVE_TIMEOUT, errors="surrogateescape"
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not resolve SSH config for %s", target.host)
@@ -640,12 +630,34 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     # `split("\n")`, not `splitlines()`: OpenSSH ends a line at `\n` only, while
     # `splitlines()` also breaks on characters such as U+2028 that a value may hold,
     # which would cut a path short and hide whatever followed from the check above.
+    # Likewise only ASCII blanks are stripped: `str.strip()` would also eat a U+2028
+    # or U+00A0 at the end of a path, naming a file OpenSSH never reads.
     for line in result.stdout.split("\n"):
-        keyword, _, value = line.strip().partition(" ")
+        keyword, _, value = line.strip(_ASCII_BLANKS).partition(" ")
         if not keyword:
             continue
-        resolved.setdefault(keyword.lower(), value.strip())
+        resolved.setdefault(keyword.lower(), value.strip(_ASCII_BLANKS))
     return resolved
+
+
+def _run_openssh_tool(
+    argv: List[str], timeout: float, errors: str
+) -> "subprocess.CompletedProcess[str]":
+    """Run an OpenSSH tool, decoding its output as UTF-8 with ``errors``.
+
+    Captured as bytes and decoded here rather than with ``text=True``, for two
+    reasons. Text mode decodes with the locale's encoding, under which (Latin-1, say)
+    every byte decodes and no bad one is ever marked. And it turns a lone ``\r`` into
+    ``\n``, so a carriage return inside a value would end its line early, as
+    ``splitlines()`` did.
+    """
+    result = subprocess.run(argv, capture_output=True, timeout=timeout)
+    return subprocess.CompletedProcess(
+        argv,
+        result.returncode,
+        stdout=(result.stdout or b"").decode("utf-8", errors),
+        stderr=(result.stderr or b"").decode("utf-8", errors),
+    )
 
 
 def _has_undecodable_bytes(value: str) -> bool:
@@ -678,7 +690,7 @@ def _known_hosts_paths(resolved: Dict[str, str], keyword: str) -> List[Path]:
     than ``str.split`` so a quoted path containing a space survives; ``none`` is
     OpenSSH's way of saying "no file", so it is dropped rather than treated as one.
     """
-    value = (resolved.get(keyword) or "").strip()
+    value = (resolved.get(keyword) or "").strip(_ASCII_BLANKS)
     if not value:
         return []
 

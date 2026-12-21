@@ -3309,7 +3309,7 @@ def trust_remote_host_key():
     if resolved.is_proxied:
         return response_unprocessable_entity(
             f"{resolved.scan_host} is reached through a jump host, so its key cannot "
-            "be fetched. Accept it in a terminal instead."
+            "be fetched. Connect from a terminal to review and verify the key there."
         )
 
     existing = search_known_hosts(resolved.entry_name, resolved.known_hosts_files)

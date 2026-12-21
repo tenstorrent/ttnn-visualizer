@@ -46,8 +46,12 @@ def _target(**overrides) -> HostKeyTarget:
 
 
 def _completed(stdout: str = "", stderr: str = "", returncode: int = 0):
+    """A finished OpenSSH tool. Bytes, as the module captures them and decodes itself."""
     return subprocess.CompletedProcess(
-        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+        args=[],
+        returncode=returncode,
+        stdout=stdout.encode(),
+        stderr=stderr.encode(),
     )
 
 
@@ -1462,6 +1466,22 @@ class TestNonUtf8BytesInSshConfig:
         assert "m\ufffdller" in message
         message.encode("utf-8")  # raises on a lone surrogate
 
+    @pytest.mark.parametrize("bad", [b"\x80", b"\xff"], ids=["lowest", "highest"])
+    def test_every_undecodable_byte_is_refused(self, monkeypatch, bad):
+        """The two ends of the range surrogateescape maps undecodable bytes to."""
+        _patch_ssh_g_raw(monkeypatch, b"hostkeyalias b" + bad + b"ro\n")
+
+        with pytest.raises(UnreadableSshConfigValue):
+            resolve_ssh_target(_target())
+
+    def test_the_refusal_sends_the_user_to_verify_the_key_in_a_terminal(self):
+        """The app has not seen the key, so it must not suggest accepting it."""
+        message = str(UnreadableSshConfigValue(SCAN_HOST, "hostkeyalias"))
+
+        assert "hostkeyalias" in message and SCAN_HOST in message
+        assert "terminal" in message and "verify" in message
+        assert "Accept" not in message
+
     def test_a_replacement_character_the_config_really_holds_is_kept(self, monkeypatch):
         """U+FFFD written as UTF-8 is a valid name: only undecodable bytes are refused."""
         _patch_ssh_g_raw(monkeypatch, "hostkeyalias b\ufffdro\n".encode())
@@ -1479,6 +1499,26 @@ class TestNonUtf8BytesInSshConfig:
 
         with pytest.raises(UnreadableSshConfigValue):
             resolve_ssh_target(_target())
+
+    def test_a_carriage_return_inside_a_path_does_not_hide_a_bad_byte(
+        self, monkeypatch
+    ):
+        """Text mode turned a lone CR into a line end, cutting the path short."""
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /tmp/kh\r\xfcx\n")
+
+        with pytest.raises(UnreadableSshConfigValue):
+            resolve_ssh_target(_target())
+
+    def test_a_crlf_line_end_is_not_part_of_the_value(self, monkeypatch):
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /tmp/kh\r\n")
+
+        assert resolve_ssh_target(_target()).write_target == Path("/tmp/kh")
+
+    def test_a_trailing_unicode_space_stays_in_the_path(self, monkeypatch):
+        """`str.strip()` ate a trailing U+2028 or U+00A0, naming a different file."""
+        _patch_ssh_g_raw(monkeypatch, "userknownhostsfile /tmp/kh\u00a0\n".encode())
+
+        assert resolve_ssh_target(_target()).write_target == Path("/tmp/kh\u00a0")
 
     def test_a_line_separator_inside_a_path_keeps_the_path_whole(self, monkeypatch):
         _patch_ssh_g_raw(monkeypatch, "userknownhostsfile /tmp/kh\u2028tail\n".encode())
@@ -1602,7 +1642,9 @@ class TestNonUtf8BytesFromTheOtherTools:
 
         match = search_known_hosts(SCAN_ENTRY, [Path("/home/u/.ssh/known_hosts")])
 
-        assert bool(match) is False
+        assert match.lines == []
+        assert match.revoked_lines == []
+        assert match.location is None
 
     def test_a_separator_in_a_banner_does_not_start_a_key_line(self, monkeypatch):
         """The banner is the server's text, so a key after a separator in it is not one."""
@@ -1615,33 +1657,42 @@ class TestNonUtf8BytesFromTheOtherTools:
         assert scan_host_keys(SCAN_HOST, SCAN_PORT) == []
 
     @pytest.mark.parametrize(
-        ("program", "call", "errors"),
+        ("program", "call"),
         [
-            # Escaped rather than replaced, so a bad byte is told apart from a U+FFFD
-            # the config really holds.
-            ("ssh", lambda: resolve_ssh_target(_target()), "surrogateescape"),
-            (
-                "ssh-keygen",
-                lambda: search_known_hosts(SCAN_ENTRY, [Path("/kh")]),
-                "replace",
-            ),
-            ("ssh-keyscan", lambda: scan_host_keys(SCAN_HOST, SCAN_PORT), "replace"),
+            ("ssh", lambda: resolve_ssh_target(_target())),
+            ("ssh-keygen", lambda: search_known_hosts(SCAN_ENTRY, [Path("/kh")])),
+            ("ssh-keyscan", lambda: scan_host_keys(SCAN_HOST, SCAN_PORT)),
         ],
         ids=["ssh-G", "ssh-keygen-F", "ssh-keyscan"],
     )
-    def test_output_is_decoded_as_utf8_whatever_the_locale(
-        self, monkeypatch, program, call, errors
+    def test_output_is_captured_as_bytes_and_decoded_by_the_module(
+        self, monkeypatch, program, call
     ):
-        """Under a Latin-1 locale every byte decodes, so none would be marked as bad.
+        """Text mode decodes with the locale's encoding and ends a line at a lone CR.
 
-        Patching the locale does not reach `subprocess`'s decode, so the arguments are
+        Under a Latin-1 locale every byte decodes, so none would be marked as bad, and
+        patching the locale does not reach `subprocess`'s decode, so the arguments are
         checked instead.
         """
         seen = _patch_raw_programs(monkeypatch, {program: b""})
 
         call()
 
-        assert seen[program] and all(
-            kwargs.get("encoding") == "utf-8" and kwargs.get("errors") == errors
-            for kwargs in seen[program]
+        text_mode = ("text", "encoding", "errors", "universal_newlines")
+        assert seen[program] and not any(
+            key in kwargs for kwargs in seen[program] for key in text_mode
         )
+
+    def test_a_carriage_return_in_a_comment_does_not_start_a_pin(self, monkeypatch):
+        """Text mode turned the CR into a line end, and the tail read as a pinned key."""
+        stdout = (
+            f"# Host {SCAN_ENTRY} found: line 1 CA\n"
+            f"@cert-authority * ssh-ed25519 {ED25519_BLOB} note"
+            f"\r{SCAN_ENTRY} ssh-ed25519 {ED25519_BLOB}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/home/u/.ssh/known_hosts")])
+
+        assert match.lines == []
+        assert match.location is None
