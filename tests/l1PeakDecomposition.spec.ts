@@ -78,13 +78,14 @@ const paramsFor = (operations: { id: number; device_operations: Node[] }[]) => (
     operations,
     snapshotByOperationId: new Map<number, readonly Buffer[]>(),
     lastUseByAddress: new Map<number, number>(),
+    bankCount: null,
 });
 
 const build = (
     operations: { id: number; device_operations: Node[] }[],
     snapshot: Record<number, Buffer[]> = {},
     lastUse: Record<number, number> = {},
-    bankCount?: number | null,
+    bankCount: number | null = null,
 ) =>
     buildL1PeakDecomposition({
         operations,

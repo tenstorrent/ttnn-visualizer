@@ -31,7 +31,7 @@ const getEvenSplit = (
     { size, num_cores: numCores, type }: BufferEventNode['params'],
     l1BankCount: number | null = null,
 ): BufferFootprint => {
-    const bankCount = l1BankCount !== null && l1BankCount > 0 ? l1BankCount : L1_NUM_CORES;
+    const bankCount = normaliseL1BankCount(l1BankCount) ?? L1_NUM_CORES;
     const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? bankCount : 1);
 
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };

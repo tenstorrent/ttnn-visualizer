@@ -13,6 +13,7 @@ import {
     resolveAddressLifetimes,
 } from '../src/functions/l1PeakDecomposition';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
+import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
 import { AllocationFailure } from '../src/model/AllocationFailure';
 import { Buffer, Node, Operation, OperationDescription } from '../src/model/APIData';
 import { L1PeakDecomposition } from '../src/model/L1PeakDecomposition';
@@ -101,7 +102,7 @@ describe('buildL1PeakDecomposition', () => {
                 operations: operations as unknown as { id: number; device_operations: Node[] }[],
                 snapshotByOperationId: new Map(snapshot as unknown as [number, Buffer[]][]),
                 lastUseByAddress: new Map(lastUseByAddress as [number, number][]),
-                bankCount: bankCount ?? undefined,
+                bankCount,
                 capacityBytes: capacityBytes ?? undefined,
             });
 
@@ -164,7 +165,8 @@ describe('processMemoryAllocations circular-buffer snapshots', () => {
 
     it.each(indexedCases(golden.circularBuffers))('case %i matches the agent', (_, { nodes, snapshots }) => {
         // Cloned because it writes the allocating operation onto each node's params.
-        const { cbPressureByOpId } = processMemoryAllocations(structuredClone(nodes) as Node[]);
+        const graph = structuredClone(nodes) as Node[];
+        const { cbPressureByOpId } = processMemoryAllocations(graph, getL1BufferFootprints(graph, [], null));
 
         expect([...cbPressureByOpId.entries()].map(([opId, snapshot]) => [opId, projected(snapshot)])).toEqual(
             snapshots,

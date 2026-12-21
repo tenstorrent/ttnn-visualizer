@@ -327,6 +327,7 @@ export function buildL1PeakDecomposition({
     capacityBytes,
 }: L1PeakDecompositionParams): L1PeakDecompositionResult {
     const context: ReplayContext = {
+        // Only a missing count falls back, as in build_l1_peak (agent/l1_peak.py): keep the two ports alike.
         bankCount: bankCount ?? L1_NUM_CORES,
         intermediates: findIntermediates(operations),
     };

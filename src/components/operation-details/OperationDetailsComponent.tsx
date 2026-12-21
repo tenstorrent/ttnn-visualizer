@@ -20,7 +20,7 @@ import {
 import 'styles/components/OperationDetailsComponent.scss';
 import StackTrace from './StackTrace';
 import OperationDetailsNavigation from '../OperationDetailsNavigation';
-import { OperationDetails } from '../../model/OperationDetails';
+import { OperationDetails, OperationMemoryConfig } from '../../model/OperationDetails';
 import { L1RenderZoomoutConfiguration } from '../../definitions/PlotConfigurations';
 import { PlotMouseEventCustom } from '../../model/PlotData';
 import {
@@ -144,12 +144,13 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
 
     if (hasOperationDetails) {
         const deallocationReport = lateDeallocationsByOperation.get(operationId) ?? [];
+        const memoryConfig: OperationMemoryConfig = { l1start, l1end, l1BankCount };
 
         details = new OperationDetails(
             operationDetails,
             operations,
             deallocationReport,
-            { l1start, l1end, l1BankCount },
+            memoryConfig,
             {
                 renderPattern: renderMemoryLayoutPattern,
                 lateDeallocation: showDeallocationReport,
@@ -162,7 +163,7 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
             previousOperationDetails,
             operations,
             [],
-            { l1start, l1end, l1BankCount },
+            memoryConfig,
             undefined,
             l1SmallTensors ?? [],
         );
