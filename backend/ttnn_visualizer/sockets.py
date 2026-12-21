@@ -6,12 +6,12 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
 from flask import current_app
-from flask_socketio import join_room, leave_room
+from flask_socketio import join_room
 from ttnn_visualizer.decorators import session_owns_hosted_instance
 from ttnn_visualizer.utils import SerializeableDataclass, is_valid_hosted_instance_id
 
@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 
 # Set in register_handlers; may be None when websockets are disabled
 socketio: Any | None = None
+
+
+def _utc_timestamp() -> str:
+    """Now in UTC as a naive ISO 8601 string, the format clients already parse."""
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
 class Messages(object):
@@ -51,7 +56,7 @@ class FileProgress(SerializeableDataclass):
     bytes_transferred: int = 0
     bytes_total: int = 0
     current_file_size: int = 0
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = field(default_factory=_utc_timestamp)
 
     def __post_init__(self):
         self.percent_of_current = round(self.percent_of_current, 2)
@@ -64,26 +69,38 @@ class ReportGenerated(SerializeableDataclass):
     performance_path: str | None = None
     exit_status: ExitStatus | None = None
     message_type: str = "report_generated"
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    timestamp: str = field(default_factory=_utc_timestamp)
 
 
-# For tracking connected clients subscriber ID (instance_id -> socket sid)
-tab_clients: dict[str, str] = {}
+# Long enough to collapse a burst of per-file updates on a fast multi-file sync,
+# short enough that the progress bar still moves.
+debounce_delay = 0.5
 
-# Global variables for debouncing
-debounce_timer = None
-debounce_delay = 0.5  # Delay in seconds (adjust as needed)
-last_emit_time = 0
 
-# Single lock guards every read/write of `debounce_timer` and
-# `last_emit_time`, plus the body of the deferred `emit_now`. Without it,
-# a worker calling `emit_file_status(FINISHED, ...)` can cancel the timer
-# *after* `Timer.run()` has already begun executing the queued callback,
-# so the client would see FINISHED followed by a stale DOWNLOADING.
-# Holding the lock in both the cancel/flush path and inside the timer
-# callback collapses that window: the timer callback either runs to
-# completion before the terminal flush, or sees that `debounce_timer` has
-# been replaced/cleared and bails out.
+@dataclass
+class _DebounceState:
+    """One instance's pending intermediate emit and when it last emitted."""
+
+    timer: threading.Timer | None = None
+    last_emit_time: float = 0.0
+
+
+# Debounce state is per instance: several instances (tabs, or windows on the
+# same install) can sync at once in one process, and a shared timer would let
+# one instance's progress cancel or delay another's. An instance's entry is
+# dropped when it emits a terminal status, so only a transfer that never
+# reported one leaves an entry.
+_debounce_states: dict[str | None, _DebounceState] = {}
+
+# Single lock guards every read/write of `_debounce_states`, plus the body of
+# the deferred `emit_now`. Without it, a worker calling
+# `emit_file_status(FINISHED, ...)` can cancel the timer *after*
+# `Timer.run()` has already begun executing the queued callback, so the
+# client would see FINISHED followed by a stale DOWNLOADING. Holding the lock
+# in both the cancel/flush path and inside the timer callback collapses that
+# window: the timer callback either runs to completion before the terminal
+# flush, or sees that its instance's timer has been replaced/cleared and
+# bails out.
 _emit_lock = threading.Lock()
 
 # Terminal statuses bypass debouncing: a delayed FINISHED/FAILED can land
@@ -93,83 +110,80 @@ _TERMINAL_STATUSES = frozenset({FileStatus.FINISHED, FileStatus.FAILED})
 
 
 def emit_file_status(progress: FileProgress, instance_id=None):
-    """Debounced emit for file status updates.
+    """Emit a file status update, debounced per instance.
 
     Intermediate progress (STARTED/DOWNLOADING) is debounced to avoid
     flooding the socket on fast multi-file syncs. Terminal updates
     (FINISHED/FAILED) flush immediately and cancel any pending debounce so
     the client sees the final state before its own post-request reset.
     """
-    global debounce_timer, last_emit_time
 
     def emit_now():
-        global last_emit_time
-        last_emit_time = time.time()
         data = progress.to_dict()
         data.update({"instance_id": instance_id})
-        try:
-            if socketio is not None and hasattr(socketio, "emit"):
-                socketio.emit(Messages.FILE_TRANSFER_PROGRESS, data, to=instance_id)
-        except NameError:
-            pass  # Can silently pass since we know the NameError is from sockets being disabled
+        _emit(Messages.FILE_TRANSFER_PROGRESS, data, to=instance_id)
 
     # Holder lets the deferred callback identify *its own* timer instance
     # without a forward reference. If the callback enters the lock and
-    # finds `debounce_timer` no longer matches, a newer caller has
+    # finds its instance's timer no longer matches, a newer caller has
     # already superseded it and the queued payload is stale.
     scheduled: list[threading.Timer | None] = [None]
 
     def deferred_emit():
         with _emit_lock:
-            if debounce_timer is not scheduled[0]:
+            state = _debounce_states.get(instance_id)
+            if state is None or state.timer is not scheduled[0]:
                 return
-            _clear_timer_locked()
+            state.timer = None
+            state.last_emit_time = time.time()
             emit_now()
 
     with _emit_lock:
-        # Cancel any existing debounce timer if it exists and is still
-        # active. We do this for *all* emits — the pending payload is now
-        # stale relative to either the new intermediate update or the
-        # incoming terminal one. `Timer.cancel()` only prevents a not-yet-
-        # started callback; the identity check inside `deferred_emit`
-        # handles the case where `run()` already entered the callback
-        # before we acquired the lock.
-        _clear_timer_locked()
-
+        # Cancel this instance's pending debounce timer, if any. We do this
+        # for *all* emits — the pending payload is now stale relative to
+        # either the new intermediate update or the incoming terminal one.
+        # `Timer.cancel()` only prevents a not-yet-started callback; the
+        # identity check inside `deferred_emit` handles the case where
+        # `run()` already entered the callback before we acquired the lock.
         if progress.status in _TERMINAL_STATUSES:
+            _cancel_timer_locked(_debounce_states.pop(instance_id, None))
             emit_now()
             return
 
-        # Check if the last emit was longer than debounce_delay
-        if time.time() - last_emit_time > debounce_delay:
+        state = _debounce_states.setdefault(instance_id, _DebounceState())
+        _cancel_timer_locked(state)
+
+        # Check if this instance last emitted longer than debounce_delay ago
+        now = time.time()
+        if now - state.last_emit_time > debounce_delay:
+            state.last_emit_time = now
             emit_now()
         else:
             new_timer = threading.Timer(debounce_delay, deferred_emit)
             scheduled[0] = new_timer
-            debounce_timer = new_timer
+            state.timer = new_timer
             new_timer.start()
 
 
-def _clear_timer_locked():
-    """Cancel and forget any pending debounce timer. Caller must hold `_emit_lock`."""
-    global debounce_timer
-    if debounce_timer is not None and isinstance(debounce_timer, threading.Timer):
-        debounce_timer.cancel()
-    debounce_timer = None
+def _cancel_timer_locked(state: _DebounceState | None):
+    """Cancel and forget an instance's pending timer. Caller must hold `_emit_lock`."""
+    if state is not None and state.timer is not None:
+        state.timer.cancel()
+        state.timer = None
+
+
+def _emit(event: str, data: dict[str, Any], **kwargs: Any) -> bool:
+    """Emit through the registered server; False when websockets are disabled."""
+    if socketio is None or not hasattr(socketio, "emit"):
+        return False
+    socketio.emit(event, data, **kwargs)
+    return True
 
 
 def emit_report_generated(report_generated: ReportGenerated):
     """Emit a report update notification to all connected clients."""
-    try:
-        if socketio is not None and hasattr(socketio, "emit"):
-            data = report_generated.to_dict()
-            socketio.emit(Messages.REPORT_GENERATED, data)
-            logger.info(
-                "Report update notification sent: %r", report_generated.report_name
-            )
-    except NameError:
-        logger.warning("SocketIO not available - skipping report update notification")
-        pass  # Can silently pass since we know the NameError is from sockets being disabled
+    if _emit(Messages.REPORT_GENERATED, report_generated.to_dict()):
+        logger.info("Report update notification sent: %r", report_generated.report_name)
 
 
 def register_handlers(socketio_instance):
@@ -204,27 +218,8 @@ def register_handlers(socketio_instance):
             return False
 
         logger.info(f"Received instanceId: {instance_id}, socket ID: {sid}")
-        join_room(instance_id)  # Join the room identified by the instanceId
-        tab_clients[instance_id] = (
-            sid  # Store the socket ID associated with this instanceId
-        )
+        # Socket.IO keeps the room's membership and drops this sid from every room it
+        # joined when it disconnects, so other tabs on the instance stay in the room
+        # and no disconnect handler needs to track or leave it.
+        join_room(instance_id)
         logger.info(f"Joined room: {instance_id}")
-
-    @socketio.on("disconnect")
-    def handle_disconnect():
-        from flask import request
-
-        instance_id = None
-        # Find and remove the socket ID associated with this instanceId
-        sid = getattr(request, "sid", "")
-        for key, value in tab_clients.items():
-
-            if value == sid:
-                instance_id = key
-                break
-        if instance_id:
-            leave_room(instance_id)
-            del tab_clients[instance_id]
-            logger.info(
-                f"Client disconnected from instanceId: {instance_id}, Socket ID: {sid}"
-            )
