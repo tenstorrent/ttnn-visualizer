@@ -36,7 +36,7 @@ from ttnn_visualizer.agent.late_deallocations import (
 )
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType
 
-# The app's `L1_DEFAULT_BANK_COUNT`: a node without `max_size_per_bank` splits over it.
+# The app's `L1_DEFAULT_BANK_COUNT`, for a device that records no bank count.
 DEFAULT_BANK_COUNT = 64
 
 _CPP_ENUM_PREFIX = "BufferType::"

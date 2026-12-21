@@ -50,7 +50,7 @@ export interface L1PeakDecompositionParams {
     lastUseByAddress: ReadonlyMap<number, number>;
     /**
      * Bank count for the `size / num_cores` fallback when a node omits `max_size_per_bank`.
-     * Pass `devices[].l1_num_banks`, or null for 64; it is 120, not 64, on 10x13 grids.
+     * Pass `devices[].l1_num_banks`, or null for `L1_DEFAULT_BANK_COUNT`; it is 120, not 64, on 10x13 grids.
      */
     bankCount: number | null;
     /**

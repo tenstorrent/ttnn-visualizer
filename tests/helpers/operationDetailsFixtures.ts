@@ -20,7 +20,7 @@ import { OperationDetails, OperationMemoryConfig } from '../../src/model/Operati
 export const FIXTURE_L1_SIZE = 1_500_000;
 // A Blackhole demo device's L1 bank count, which the fallback of 64 can't be mistaken for.
 export const FIXTURE_L1_BANK_COUNT = 110;
-// An interleaved L1 buffer that records no size: 1 KiB on each of the fixture device's banks.
+// An interleaved L1 buffer that records no per-bank size or core count: 1 KiB on each of the fixture device's banks.
 export const FIXTURE_INTERLEAVED_L1_PARAMS = { type: 'L1', size: String(1024 * FIXTURE_L1_BANK_COUNT), num_cores: '0' };
 
 export const buildOperationDetailsData = (overrides: Partial<OperationDetailsData> = {}): OperationDetailsData =>

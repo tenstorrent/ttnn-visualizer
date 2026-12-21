@@ -26,10 +26,10 @@ export const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
 export const normaliseL1BankCount = (value: unknown): number | null =>
     typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 
-// An interleaved buffer records no core count: it spreads over every L1 bank, L1_DEFAULT_BANK_COUNT unless the device says.
+// With no core count recorded, an interleaved buffer spreads over the device's L1 banks, else L1_DEFAULT_BANK_COUNT.
 const getEvenSplit = (
     { size, num_cores: numCores, type }: BufferEventNode['params'],
-    l1BankCount: number | null = null,
+    l1BankCount: number | null,
 ): BufferFootprint => {
     // useGetL1BankCount already normalises the page's count; doing it again here guards a direct caller.
     const bankCount = normaliseL1BankCount(l1BankCount) ?? L1_DEFAULT_BANK_COUNT;
@@ -134,10 +134,10 @@ export const getL1BufferFootprints = (
 };
 
 /**
- * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks, as a non-L1 one is, takes the
- * even split over L1_DEFAULT_BANK_COUNT, since no bank count reaches this fallback.
+ * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks takes the even split over its
+ * `num_cores`, else over 1, or over L1_DEFAULT_BANK_COUNT for an L1 node, since no bank count reaches this fallback.
  */
 export const getBufferFootprint = (
     node: BufferEventNode,
     footprintByNodeId: ReadonlyMap<number, BufferFootprint>,
-): BufferFootprint => footprintByNodeId.get(node.id) ?? getEvenSplit(node.params);
+): BufferFootprint => footprintByNodeId.get(node.id) ?? getEvenSplit(node.params, null);
