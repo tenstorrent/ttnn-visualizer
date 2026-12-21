@@ -26,7 +26,7 @@ const parseNullable =
         }
 
         const parsed = parse(value);
-        return Number.isNaN(parsed) ? null : parsed;
+        return Number.isFinite(parsed) ? parsed : null;
     };
 
 const parseNullableInteger = parseNullable((value) => parseInt(value, 10));
