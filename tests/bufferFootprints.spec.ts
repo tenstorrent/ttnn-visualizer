@@ -236,6 +236,16 @@ describe('getL1BufferFootprints', () => {
                 getPerCoreSizes([allocate({ ...INTERLEAVED, max_size_per_bank: String(RECORDED) }), free(INTERLEAVED)]),
             ).toEqual([RECORDED, RECORDED]);
         });
+
+        it('keeps the even split for a free without its allocation, though the snapshot records its address', () => {
+            const { free } = createBuilders();
+            const node = free(INTERLEAVED);
+
+            expect(getFootprints([node], [snapshotRow()]).get(node.id)).toEqual({
+                perCoreSize: 1024,
+                numCores: FIXTURE_L1_BANK_COUNT,
+            });
+        });
     });
 
     it.each([

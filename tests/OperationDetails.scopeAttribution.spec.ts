@@ -167,6 +167,20 @@ describe('OperationDetails device operation L1 buffer sizes', () => {
 
         expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([expected]);
     });
+
+    it('draws an interleaved L1 buffer in the L1 plot at the size it resolves to', () => {
+        const { start, end, interleavedBuffer } = createGraphBuilders();
+        const details = new OperationDetails(
+            buildOperationDetailsData({ device_operations: [start('Op'), interleavedBuffer(), end('Op')] }),
+            [],
+            [],
+            { l1start: 0, l1end: FIXTURE_L1_SIZE, l1BankCount: FIXTURE_L1_BANK_COUNT },
+        );
+        const { bufferMemory, bufferChartDataByOperation } = details.memoryData();
+
+        expect(bufferMemory).toContainEqual(expect.objectContaining({ address: 900, size: 1024 }));
+        expect([...bufferChartDataByOperation.values()].flat().map((trace) => trace.width)).toEqual([[1024]]);
+    });
 });
 
 describe('OperationDetails.sortDeviceOperationsByBufferDeallocation scope closes', () => {
