@@ -85,7 +85,11 @@ function PerfOpCountVsRuntimeChart({
                     (opCode) =>
                         ({
                             x: [`Device Time % ${groupedDatasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
-                            y: [(grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime],
+                            y: [
+                                grouped.totalDeviceTime > 0
+                                    ? (grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime
+                                    : 0,
+                            ],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
                             hovertemplate: `${escapePlotlyTemplateText(opCode)}<br />%{y:.1%}`,
