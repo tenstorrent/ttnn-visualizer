@@ -520,6 +520,62 @@ def test_a_csv_rewritten_between_its_stat_and_open_is_refused(
     assert _entries(cache_directory) == []
 
 
+PINNED_BUILDS = {
+    "strict": lambda cache_directory, instance, source: (
+        OpsPerformanceReportQueries.generate_report_strict(instance, source=source)
+    ),
+    "json": lambda cache_directory, instance, source: (
+        OpsPerformanceReportQueries.generate_report_json(instance, source=source)
+    ),
+    "frame": lambda cache_directory, instance, source: _report_json(
+        cache_directory, instance, source=source
+    ),
+}
+
+
+@pytest.mark.parametrize("build", PINNED_BUILDS)
+def test_a_pinned_csv_rewritten_since_is_refused(
+    build, cache_directory, tmp_path, monkeypatch
+):
+    instance, source_path = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    pinned = OpsPerformanceReportQueries.report_source(instance)
+    source_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Conv2d,extra\n")
+
+    with pytest.raises(PerformanceSourceChanged):
+        PINNED_BUILDS[build](cache_directory, instance, pinned)
+    assert calls == []
+    assert _entries(cache_directory) == []
+
+
+def test_a_strict_report_of_no_pin_or_an_unchanged_one_is_the_report(
+    tmp_path, monkeypatch
+):
+    instance, _ = _performance_source(tmp_path)
+    calls = _capture_uncached_generations(monkeypatch)
+    unchanged = OpsPerformanceReportQueries.report_source(instance)
+
+    report = OpsPerformanceReportQueries.generate_report(instance)
+    unpinned = OpsPerformanceReportQueries.generate_report_strict(instance, source=None)
+    pinned = OpsPerformanceReportQueries.generate_report_strict(
+        instance, source=unchanged
+    )
+
+    assert unpinned == report
+    assert pinned == report
+    assert len({options for _, options in calls}) == 1
+
+
+def test_an_entry_key_is_of_the_pinned_csv(tmp_path):
+    instance, source_path = _performance_source(tmp_path)
+    pinned = OpsPerformanceReportQueries.report_source(instance)
+    key = OpsPerformanceReportQueries.report_entry_key(instance)
+    source_path.write_text("OP TYPE,OP CODE\ntt_dnn_device,Conv2d,extra\n")
+
+    assert OpsPerformanceReportQueries.report_entry_key(instance, source=pinned) == key
+    assert OpsPerformanceReportQueries.report_entry_key(instance) != key
+
+
 def test_an_entry_outlives_the_process_that_wrote_it(
     cache_directory, tmp_path, monkeypatch
 ):

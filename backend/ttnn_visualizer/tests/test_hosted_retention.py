@@ -1275,16 +1275,16 @@ def test_a_device_log_swept_before_a_pass_over_its_zones_is_not_found(
 def test_a_device_log_swept_before_its_first_line_is_read_is_not_found(
     hosted_app, performance_report, monkeypatch
 ):
-    found = csv_queries.DeviceLogProfilerQueries.device_log_path
+    found = csv_queries.DeviceLogProfilerQueries.device_log_in
 
-    def then_delete(instance):
-        path = found(instance)
+    def then_delete(performance_path):
+        path = found(performance_path)
         shutil.rmtree(performance_report)
         return path
 
     monkeypatch.setattr(
         csv_queries.DeviceLogProfilerQueries,
-        "device_log_path",
+        "device_log_in",
         staticmethod(then_delete),
     )
 
@@ -1396,7 +1396,7 @@ def test_a_build_child_whose_results_file_went_answers_not_found(tmp_path):
     csv.unlink()
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    options = csv_queries.LINKED_VIEW_OPTIONS
+    options = csv_queries.linked_view_options(str(tmp_path))
     key = perf_report_cache.entry_key(source, options)
     args = SimpleNamespace(
         source=orjson.dumps(dataclasses.asdict(source)),
