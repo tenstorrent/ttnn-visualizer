@@ -471,12 +471,19 @@ def _pinned_build(capture: Optional[_Capture]) -> _PinnedBuild:
     return {"source": capture.csv, "log_architecture": capture.log_architecture}
 
 
+class _TimedLine(NamedTuple):
+    """A device log's first line, and the clock it names."""
+
+    meta: DeviceLogMeta
+    clock_mhz: int
+
+
 def _source_now(
-    instance: Instance, first_line: Optional[DeviceLogMeta] = None
+    instance: Instance, timed: Optional[_TimedLine] = None
 ) -> Optional[_Capture]:
     """The capture a report would be read from now, or None when it has no CSV. Its
-    architecture is `first_line`'s where the caller has read the device log's first
-    line, so it is not read again.
+    architecture is `timed`'s where `_require_timed_line` has read the device log's
+    first line, so it is not read again; None means not read, never a log naming none.
 
     None leaves nothing to compare, and the read that follows fails on its own.
     """
@@ -486,8 +493,8 @@ def _source_now(
         return None
     log_architecture = (
         DeviceLogProfilerQueries.perf_report_architecture(instance)
-        if first_line is None
-        else DeviceLogProfilerQueries.perf_report_architecture_of(first_line)
+        if timed is None
+        else DeviceLogProfilerQueries.perf_report_architecture_of(timed.meta)
     )
     return _Capture(source, log_architecture)
 
@@ -510,11 +517,11 @@ def _require_same_source(
     registry: ReportRegistry,
     handle: str,
     instance: Instance,
-    first_line: Optional[DeviceLogMeta] = None,
+    timed: Optional[_TimedLine] = None,
 ) -> Optional[_Capture]:
     """Refuse to read a capture other than the one `_pin_source` pinned for the handle,
     and return that pin: None while the handle has found no CSV. A caller that has
-    read the device log's first line passes it, as `_source_now` takes it.
+    read the device log's first line passes `timed`, as `_source_now` takes it.
 
     The whole snapshot and the operation link come from that capture, and rows are
     matched to operations by CSV position. A read of a rewritten or newer CSV would
@@ -524,7 +531,7 @@ def _require_same_source(
     on such a log too, though its figures would not change: the pin never reads the CSV.
     """
     pinned = _pin_source(registry, handle)
-    if pinned is not None and _source_now(instance, first_line) != pinned:
+    if pinned is not None and _source_now(instance, timed) != pinned:
         raise _capture_changed(handle)
     return pinned
 
@@ -1201,7 +1208,8 @@ def _zone_timings_read(registry: ReportRegistry, handle: str) -> _ZoneTimingsRea
             summary = queries.query_zone_summary()
         return _ZoneTimingsRead(
             summary,
-            # As `zone_intervals` and `core_spread` read it, so the tools cannot differ.
+            # The first line's own spelling, which `zone_intervals` and `core_spread`
+            # give too, so the tools cannot differ.
             _raw_log_architecture(instance),
             finite_number(metadata.get("CHIP_FREQ[MHz]")),
         )
@@ -1689,13 +1697,6 @@ def _span_request(row: Dict) -> SpanRequest:
     return SpanRequest(run, window)
 
 
-class _TimedLine(NamedTuple):
-    """A device log's first line, and the clock it names."""
-
-    meta: DeviceLogMeta
-    clock_mhz: int
-
-
 @dataclass(frozen=True)
 class _CoreSpreadIndex:
     """Every device op's spread, kept per handle so drilling in costs one log read.
@@ -1780,7 +1781,7 @@ def core_spread(
     timed = _require_timed_line(handle, instance, "per-core kernel zones to read")
     # A cached report answers without asking where it came from, and the log is
     # read live: rows of a rewritten CSV would be joined to zones they never had.
-    _require_same_source(registry, handle, instance, timed.meta)
+    _require_same_source(registry, handle, instance, timed)
     report = canonical_report(registry, handle)
     report_rows = report.get("report", [])
     rows = _spread_rows(report_rows, perf_id, limit)
@@ -1923,14 +1924,10 @@ ZONE_INTERVALS_NOTE = (
 )
 
 
-def _require_timed_device_log(handle: str, instance: Instance, what: str) -> int:
-    """The clock a handle's device log names; refused, as having no ``what``, without
-    a log or a clock. `_inventory`'s `zones_timed` lists a tool on the same terms."""
-    return _require_timed_line(handle, instance, what).clock_mhz
-
-
 def _require_timed_line(handle: str, instance: Instance, what: str) -> _TimedLine:
-    """`_require_timed_device_log`, with the first line it read the clock from."""
+    """A handle's device log's first line and the clock it names; refused, as having no
+    ``what``, without a log or a clock. `_inventory`'s `zones_timed` lists a tool on
+    the same terms."""
     log = DeviceLogProfilerQueries.DEVICE_LOG_FILE
     if DeviceLogProfilerQueries.device_log_path(instance) is None:
         raise ValueError(
@@ -1992,19 +1989,19 @@ class _ZoneIntervalsRead:
 
 def _zone_intervals_read(registry: ReportRegistry, handle: str) -> _ZoneIntervalsRead:
     def read(instance: Instance) -> _ZoneIntervalsRead:
-        clock_mhz = _require_timed_device_log(handle, instance, "zones to time")
+        timed = _require_timed_line(handle, instance, "zones to time")
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             zones = queries.query_every_zone_intervals()
-        return _ZoneIntervalsRead(zones, clock_mhz, _raw_log_architecture(instance))
+        return _ZoneIntervalsRead(zones, timed.clock_mhz, timed.meta.architecture)
 
     return _per_handle(registry, handle, CacheVariant.ZONE_INTERVALS, read)
 
 
 def _zone_read(
-    registry: ReportRegistry, handle: str, zone: str, clock_mhz: int
+    registry: ReportRegistry, handle: str, zone: str, timed: _TimedLine
 ) -> Tuple[ZoneIntervals, int, Optional[str]]:
     """``zone``'s read, with the clock and architecture it was read at: from the
-    handle's read of every zone, or alone at ``clock_mhz`` where that cannot hold it."""
+    handle's read of every zone, or alone at ``timed``'s where that cannot hold it."""
     instance = registry.get(handle)
     with _as_refusal():
         kept = _zone_intervals_read(registry, handle)
@@ -2013,7 +2010,7 @@ def _zone_read(
             return found, kept.clock_mhz, kept.arch
         with DeviceLogProfilerQueries(instance, stream=True) as queries:
             read = queries.query_zone_intervals(zone)
-    return read, clock_mhz, _raw_log_architecture(instance)
+    return read, timed.clock_mhz, timed.meta.architecture
 
 
 def _unreadable_zone(zone: str, read: ZoneIntervals) -> str:
@@ -2068,10 +2065,7 @@ def zone_intervals(
     count = bounded(limit)
     instance = registry.get(handle)
     read, clock_mhz, arch = _zone_read(
-        registry,
-        handle,
-        name,
-        _require_timed_device_log(handle, instance, "zones to time"),
+        registry, handle, name, _require_timed_line(handle, instance, "zones to time")
     )
     if not read.timelines:
         if read.zone_starts.get(name):

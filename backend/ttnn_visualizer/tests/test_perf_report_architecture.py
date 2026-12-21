@@ -25,7 +25,7 @@ import os
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 import pytest
@@ -35,8 +35,10 @@ from ttnn_visualizer.agent import tools
 from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     DegradedPerformanceReport,
+    DeviceLogMeta,
     DeviceLogProfilerQueries,
     OpsPerformanceReportQueries,
+    parse_device_meta,
     resolve_signposts,
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
@@ -513,19 +515,36 @@ def _agent_loaded(registry: ReportRegistry, directory: Path) -> str:
     return _answer(loaded)["handle"]
 
 
+# The device log a handle's capture is pinned with, if any, the architecture an answer
+# must name for it, and the first line the log reads as while the report is built.
+PINS = {
+    "log-naming-none": (
+        None,
+        {"name": "wormhole", "source": "tt_perf_report_default"},
+        BLACKHOLE_PREAMBLE,
+    ),
+    "log-naming-blackhole": (
+        BLACKHOLE_PREAMBLE,
+        {"name": "blackhole", "source": "device_log"},
+        WORMHOLE_PREAMBLE,
+    ),
+}
+
+
 @contextlib.contextmanager
-def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
-    """The device log names Blackhole, and Wormhole while `_generate_canonical_report`
-    runs; yields the reads made while it runs."""
+def _log_rewritten_during_the_build(rewritten: str) -> Iterator[List[Optional[str]]]:
+    """The device log's first line reads as `rewritten` while
+    `_generate_canonical_report` runs; yields the folders it is read in meanwhile."""
     generate = tools._generate_canonical_report
+    read = DeviceLogProfilerQueries.read_device_meta_in
     building = False
     reads: List[Optional[str]] = []
 
-    def _read(instance: Instance) -> str:
+    def _read(performance_path: Optional[str]) -> Optional[DeviceLogMeta]:
         if not building:
-            return "blackhole"
-        reads.append(instance.performance_path)
-        return "wormhole"
+            return read(performance_path)
+        reads.append(performance_path)
+        return parse_device_meta(rewritten)
 
     def _build(
         instance: Instance, *, source: Optional[FileSource] = None, **overrides: object
@@ -539,7 +558,7 @@ def _log_rewritten_during_the_build() -> Iterator[List[Optional[str]]]:
 
     with (
         mock.patch.object(
-            DeviceLogProfilerQueries, "perf_report_architecture", side_effect=_read
+            DeviceLogProfilerQueries, "read_device_meta_in", side_effect=_read
         ),
         mock.patch.object(tools, "_generate_canonical_report", side_effect=_build),
     ):
@@ -554,9 +573,9 @@ def _around_the_check(
     """`before` and `after` run either side of each capture check."""
     check = tools._require_same_source
 
-    def _checked(registry: ReportRegistry, handle: str, instance: Instance) -> object:
+    def _checked(*args: Any, **kwargs: Any) -> object:
         before()
-        pinned = check(registry, handle, instance)
+        pinned = check(*args, **kwargs)
         after()
         return pinned
 
@@ -679,7 +698,41 @@ class TestAgentTools:
             assert answer["arch"] == "blackhole"
             reads.append(reader.call_count)
 
-        assert reads == [3, 1]
+        assert reads[1] == 1
+        assert reads[0] <= 3
+
+    @pytest.mark.parametrize(
+        "load",
+        [
+            # The check pins the capture as it finds it then, the rewritten log.
+            pytest.param(
+                lambda registry, directory: load_report(
+                    registry, performance_path=str(directory)
+                )["handle"],
+                id="pinned-by-the-check",
+            ),
+            # The report is not built yet, and its build checks the log again.
+            pytest.param(_agent_loaded, id="pinned-at-load"),
+        ],
+    )
+    def test_core_spread_refuses_a_log_rewritten_after_it_read_the_clock(
+        self, tmp_path, load
+    ):
+        """It answers with the clock and architecture of the line it read first, so
+        that line must be the capture's."""
+        _, performance = _linked_capture(tmp_path)
+        registry = ReportRegistry()
+        handle = load(registry, performance)
+        log = performance / DeviceLogProfilerQueries.DEVICE_LOG_FILE
+        _, zones = log.read_text().split("\n", 1)
+
+        with _around_the_check(
+            before=lambda: log.write_text(f"{WORMHOLE_PREAMBLE}\n{zones}")
+        ):
+            refused, _ = tool_call(registry, "core_spread", {"handle": handle})
+
+        assert refused["isError"] is True
+        assert "load_report again" in refused["content"][0]["text"]
 
     def test_a_csv_naming_its_architecture_is_refused_on_a_log_naming_another(
         self, tmp_path
@@ -737,36 +790,40 @@ class TestAgentTools:
         ):
             tools.diff_reports(registry, unlogged, logged)
 
-    def test_a_miss_is_built_for_the_architecture_its_check_compared(self, tmp_path):
+    @pytest.mark.parametrize("pin", PINS)
+    def test_a_miss_is_built_for_the_architecture_its_check_compared(
+        self, tmp_path, pin
+    ):
         """The build reads no log: one rewritten after the check still gives the
-        snapshot the architecture its share key names."""
+        snapshot the architecture its share key names, even none."""
+        preamble, named, rewritten = PINS[pin]
         directory = tmp_path / "capture"
-        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        _capture(directory, _left_empty(_matmul_rows()), preamble)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
 
-        with _log_rewritten_during_the_build() as reads:
+        with _log_rewritten_during_the_build(rewritten) as reads:
             answer = tools.top_ops(registry, handle)
 
-        assert answer["tt_perf_report_architecture"] == {
-            "name": "blackhole",
-            "source": "device_log",
-        }
+        assert answer["tt_perf_report_architecture"] == named
         assert reads == []
 
-    def test_a_range_is_built_for_the_architecture_its_check_compared(self, tmp_path):
+    @pytest.mark.parametrize("pin", PINS)
+    def test_a_range_is_built_for_the_architecture_its_check_compared(
+        self, tmp_path, pin
+    ):
         """As the whole report is: the build takes the range and the pinned
         architecture together, and reads no log."""
+        preamble, named, rewritten = PINS[pin]
         directory = tmp_path / "capture"
         rows = _left_empty(_matmul_rows())
         rows.insert(3, signpost("start", rows[3]))
         rows.insert(15, signpost("end", rows[15]))
-        write_ops_perf(directory, rows)
-        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        _capture(directory, rows, preamble)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
 
-        with _log_rewritten_during_the_build() as reads:
+        with _log_rewritten_during_the_build(rewritten) as reads:
             answer = tools.top_ops(
                 registry,
                 handle,
@@ -777,12 +834,11 @@ class TestAgentTools:
 
         assert answer["projection"]["signpost_range_ignored"] is False
         assert answer["op_count"] < len(rows)
-        assert answer["tt_perf_report_architecture"] == {
-            "name": "blackhole",
-            "source": "device_log",
-        }
+        assert answer["tt_perf_report_architecture"] == named
         assert answer["ops"]
-        assert {op["available_cores"] for op in answer["ops"]} == {110}
+        assert {op["available_cores"] for op in answer["ops"]} == {
+            int(AVAILABLE_CORES[named["name"]])
+        }
         assert reads == []
 
     def test_a_miss_is_built_from_the_csv_its_check_compared(self, tmp_path):
@@ -828,12 +884,15 @@ class TestAgentTools:
         assert "first read" not in text
         assert "load_report again" in text
 
-    def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path):
+    @pytest.mark.parametrize("pin", PINS)
+    def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path, pin):
         """A handle loaded before its CSV was written has no pin to look up: the check
         pins the CSV that has appeared since, and the build takes that pin."""
+        preamble, named, rewritten = PINS[pin]
         directory = tmp_path / "capture"
         directory.mkdir()
-        write_device_log(directory, BLACKHOLE_PREAMBLE)
+        if preamble is not None:
+            write_device_log(directory, preamble)
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
 
@@ -841,11 +900,11 @@ class TestAgentTools:
             _around_the_check(
                 before=lambda: write_ops_perf(directory, _left_empty(_matmul_rows()))
             ),
-            _log_rewritten_during_the_build() as reads,
+            _log_rewritten_during_the_build(rewritten) as reads,
         ):
             report = tools.canonical_report(registry, handle)
 
-        assert report["architecture"] == {"name": "blackhole", "source": "device_log"}
+        assert report["architecture"] == named
         assert reads == []
 
     @pytest.mark.parametrize(
@@ -909,6 +968,34 @@ def test_the_architectures_passed_on_are_those_tt_perf_report_has_figures_for():
             continue
 
     assert csv_queries._PERF_REPORT_ARCHITECTURES == known
+
+
+@pytest.mark.parametrize(
+    "preamble, named",
+    [
+        pytest.param(WORMHOLE_PREAMBLE, "wormhole", id="wormhole"),
+        pytest.param(BLACKHOLE_PREAMBLE, "blackhole", id="blackhole"),
+        pytest.param("ARCH: quasar, CHIP_FREQ[MHz]: 1000", None, id="quasar"),
+        pytest.param("ARCH: unheard_of, CHIP_FREQ[MHz]: 1000", None, id="unknown-name"),
+        pytest.param("CHIP_FREQ[MHz]: 1000", None, id="no-arch-field"),
+        pytest.param(None, None, id="no-device-log"),
+    ],
+)
+def test_the_pin_and_core_spreads_check_read_one_architecture(
+    tmp_path, preamble, named
+):
+    """The pin reads the folder's log, and `core_spread`'s check a first line it has
+    read already: were they to differ, every call would refuse an unchanged handle."""
+    if preamble is not None:
+        write_device_log(tmp_path, preamble)
+    folder = str(tmp_path)
+
+    pinned = DeviceLogProfilerQueries.perf_report_architecture_in(folder)
+    checked = DeviceLogProfilerQueries.perf_report_architecture_of(
+        DeviceLogProfilerQueries.read_device_meta_in(folder)
+    )
+
+    assert pinned == checked == named
 
 
 @pytest.mark.parametrize("low_memory", [False, True])

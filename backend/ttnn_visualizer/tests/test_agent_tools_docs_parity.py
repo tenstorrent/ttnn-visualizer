@@ -46,7 +46,7 @@ from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOSTS,
     MAX_ZONE_TIMELINES,
     PROFILER_ZONE_PREFIX,
-    _ReportArchitectureSource,
+    ReportArchitectureSource,
 )
 from ttnn_visualizer.tests.docs_parity import reject_duplicates
 
@@ -660,7 +660,7 @@ def test_the_page_names_the_tt_perf_report_architecture_answer_key():
     page = _read(_AGENT_DOCS)
     (key,) = tools.tt_perf_report_architecture_field(None)
 
-    for named in (key, *(source.value for source in _ReportArchitectureSource)):
+    for named in (key, *(source.value for source in ReportArchitectureSource)):
         assert f"`{named}`" in page, named
 
 

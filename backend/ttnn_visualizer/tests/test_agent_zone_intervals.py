@@ -1308,6 +1308,37 @@ class TestOneRead:
 
         assert len(reads) == 3
 
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param(_run(0, 1, 1, "BRISC", 0, [100, 1100]), id="a zone it holds"),
+            pytest.param(
+                [
+                    *_run(0, 1, 1, "BRISC", 0, [100, 1100]),
+                    modern_row(0, 1, 1, "BRISC", 1300, LOOP, "TS_DATA"),
+                ],
+                id="a zone it leaves to be read alone",
+            ),
+        ],
+    )
+    def test_a_call_after_the_pass_reads_the_logs_first_line_once(self, tmp_path, rows):
+        """For its clock and its architecture alike. The first call also reads it for
+        the pass, at most twice in all."""
+        registry = self._loaded(tmp_path, rows)
+        meta = csv_queries.DeviceLogProfilerQueries.read_device_meta_in
+
+        reads = []
+        for _ in range(2):
+            with patch.object(
+                csv_queries.DeviceLogProfilerQueries, "read_device_meta_in", wraps=meta
+            ) as reader:
+                answer = tools.zone_intervals(registry, "report-1", LOOP)
+            assert (answer["arch"], answer["clock_mhz"]) == ("wormhole_b0", 1000)
+            reads.append(reader.call_count)
+
+        assert reads[1] == 1
+        assert reads[0] <= 2
+
     def test_a_refusal_for_the_logs_shape_is_kept_too(self, tmp_path):
         registry = self._loaded(tmp_path, UNTYPED_ROWS, header=UNTYPED_HEADER)
 

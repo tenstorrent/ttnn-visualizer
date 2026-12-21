@@ -872,7 +872,7 @@ class _Unheld(Exception):
         self.rows_read = rows_read
 
 
-class _ReportArchitectureSource(str, Enum):
+class ReportArchitectureSource(str, Enum):
     """Where the architecture a report's FLOPs %, DRAM %, bound and available cores are
     worked out for was read. #2528"""
 
@@ -901,7 +901,7 @@ class ReportArchitecture(TypedDict):
     read, which JSON writes as its value."""
 
     name: str
-    source: _ReportArchitectureSource
+    source: ReportArchitectureSource
 
 
 def _report_architecture(
@@ -910,11 +910,11 @@ def _report_architecture(
     """The architecture tt-perf-report worked a report out for, as it names it, and
     where that was read: the CSV's own, else the device log's, else its default."""
     if csv_architecture is not None:
-        source, named = _ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
+        source, named = ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
     elif log_architecture is not None:
-        source, named = _ReportArchitectureSource.DEVICE_LOG, log_architecture
+        source, named = ReportArchitectureSource.DEVICE_LOG, log_architecture
     else:
-        source, named = _ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
+        source, named = ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
     return {
         "name": perf_report.ArchitectureSpec.from_name(named).name,
         "source": source,
@@ -1291,6 +1291,12 @@ def parse_device_meta(line: str) -> DeviceLogMeta:
     )
 
 
+def _architecture_of_meta(meta: Optional[DeviceLogMeta]) -> DeviceArchitecture:
+    """The architecture a device log's first line names, unknown where it names none
+    or there is no log: `architecture_in` and `perf_report_architecture_of` alike."""
+    return architecture_of(meta.architecture if meta is not None else None)
+
+
 class DeviceLogProfilerQueries:
     DEVICE_LOG_FILE = "profile_log_device.csv"
     # What the zone queries index, in the order they index it: they read each row
@@ -1654,8 +1660,8 @@ class DeviceLogProfilerQueries:
         try:
             meta = cls.read_device_meta_in(performance_path)
         except OSError:
-            return DeviceArchitecture.UNKNOWN
-        return architecture_of(meta.architecture if meta is not None else None)
+            meta = None
+        return _architecture_of_meta(meta)
 
     @classmethod
     def perf_report_architecture(cls, instance: Instance) -> Optional[str]:
@@ -1678,9 +1684,7 @@ class DeviceLogProfilerQueries:
     @staticmethod
     def perf_report_architecture_of(meta: Optional[DeviceLogMeta]) -> Optional[str]:
         """`perf_report_architecture` of a first line the caller has read already."""
-        return _perf_report_architecture(
-            architecture_of(meta.architecture if meta is not None else None)
-        )
+        return _perf_report_architecture(_architecture_of_meta(meta))
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
