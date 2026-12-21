@@ -977,9 +977,12 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
     waited, rewritten, spooled = [], [], []
 
     def _syncing_take_flock(descriptor, wait_seconds, poll_seconds):
+        turn_held = hosted_uploads._reservations_turn().locked()
         getattr(os, sync_name)(descriptor)
-        waited.append(descriptor)
-        return real_take_flock(descriptor, wait_seconds, poll_seconds)
+        taken = real_take_flock(descriptor, wait_seconds, poll_seconds)
+        if taken:
+            waited.append((len(watch.held), turn_held))
+        return taken
 
     def _syncing_replace_file(path, contents):
         file_locks.replace_file(path, contents)
@@ -1002,7 +1005,7 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
     # rewrite sync within the watch's window, each spooled write outside it.
     assert _ok(response), response.get_data(as_text=True)
     assert waited and rewritten and spooled
-    assert len(waited) == len(watch.held)
+    assert waited == [(hold, True) for hold in range(len(watch.held))]
     assert watch.synced == [sync_name] * (len(waited) + len(rewritten))
 
 
