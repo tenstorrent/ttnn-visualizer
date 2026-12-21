@@ -545,6 +545,36 @@ describe('PerformanceReport filters across a report reload', () => {
         expectOnlyDroppedValuesPruned();
     });
 
+    // A failed comparison read settles with no rows, so unlike a failed active read it lifts the hold.
+    it('prunes what only the comparison held when its read fails', () => {
+        const { rerenderWith } = renderWithFilters({
+            data: BEFORE_RELOAD.active,
+            comparisonData: [BEFORE_RELOAD.delayed],
+            comparisonReports: [COMPARISON_REPORT],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({
+            data: [],
+            isAwaitingRows: true,
+            comparisonData: [[]],
+            isComparisonLoading: true,
+            comparisonPending: [true],
+        });
+
+        expectEverySelectionHeld();
+
+        rerenderWith({
+            data: AFTER_RELOAD.active,
+            isAwaitingRows: false,
+            isComparisonLoading: false,
+            comparisonPending: [false],
+        });
+
+        expectSelections([OperationCategories.COMPUTE], [1]);
+    });
+
     // The route sets isAwaitingRows with isLoading, but the report holds the filters on isLoading alone too.
     it('holds the filters while only isLoading is set, then prunes what the rows lack', () => {
         const { rerenderWith } = renderWithFilters({ data: [], isLoading: true });

@@ -388,6 +388,14 @@ describe('Performance route', () => {
             range: null,
             expected: true,
         },
+        // Its query is disabled, so it neither loads nor fails: only `!perfData` covers it, not an error check.
+        {
+            state: 'no active report',
+            activeReport: null,
+            report: { data: undefined, isLoading: false, error: null },
+            range: null,
+            expected: true,
+        },
         // Only this row needs the isTableLoading half of isAwaitingRows: 'loading' passes with either half removed.
         {
             state: 'rows with no range yet',
@@ -409,12 +417,12 @@ describe('Performance route', () => {
             range: [1, 1],
             expected: false,
         },
-    ])('passes isAwaitingRows $expected for $state', ({ report, range, expected }) => {
+    ])('passes isAwaitingRows $expected for $state', ({ activeReport = REPORT_A, report, range, expected }) => {
         (usePerformanceReport as Mock).mockReturnValue(report);
         (usePerformanceRange as Mock).mockReturnValue(range);
 
         render(
-            <TestProviders initialAtomValues={[[activePerformanceReportAtom, REPORT_A]]}>
+            <TestProviders initialAtomValues={activeReport ? [[activePerformanceReportAtom, activeReport]] : []}>
                 <Performance />
             </TestProviders>,
         );
