@@ -30,6 +30,7 @@ import tracemalloc
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
+from typing import List, NamedTuple
 
 import orjson
 import pytest
@@ -887,11 +888,21 @@ def test_the_reservations_file_is_replaced_whole_and_never_synced(
     assert path.read_bytes() == b'{"a":[1,0,1,0]}'
 
 
-def _watch_syncs(monkeypatch) -> tuple:
+class _SyncWatch(NamedTuple):
+    """What `_watch_syncs` records: the reservations' path each time they're held, and
+    the name of each sync made while they are."""
+
+    held: List[Path]
+    synced: List[str]
+
+
+def _watch_syncs(monkeypatch) -> _SyncWatch:
     """Each time the reservations are held, and each sync made while they are, from
     waiting for the turn to letting the lock file go. Any other sync is let through."""
     real_held_reservations = hosted_uploads._held_reservations
-    holding, held, synced = [False], [], []
+    holding = [False]
+    held: List[Path] = []
+    synced: List[str] = []
 
     @contextlib.contextmanager
     def _watched_held_reservations(path):
@@ -917,7 +928,7 @@ def _watch_syncs(monkeypatch) -> tuple:
     for name in ("fsync", "fdatasync"):
         if hasattr(os, name):
             monkeypatch.setattr(os, name, _watched(getattr(os, name)))
-    return held, synced
+    return _SyncWatch(held, synced)
 
 
 def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
@@ -941,7 +952,7 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
 def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held(
     hosted_app, volume, monkeypatch
 ):
-    _, synced = _watch_syncs(monkeypatch)
+    synced = _watch_syncs(monkeypatch).synced
     body = _stepped_upload(monkeypatch)
     real_append = hosted_uploads._UploadSpool.append
     rewritten, spooled = [], []
