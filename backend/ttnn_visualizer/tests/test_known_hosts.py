@@ -75,20 +75,39 @@ def _patch_run(monkeypatch, handler):
     monkeypatch.setattr("ttnn_visualizer.known_hosts.subprocess.run", handler)
 
 
-def _patch_ssh_g_raw(monkeypatch, raw: bytes):
-    """Answer `ssh -G` from a real child that writes ``raw`` to stdout, bytes and all.
+def _patch_raw_programs(monkeypatch, outputs):
+    """Answer each OpenSSH tool from a real child that writes raw bytes.
 
-    The real `subprocess.run` does the decoding, so the call's own `errors` argument is
-    what is tested: a stub returning `str` would pass whatever that argument is.
+    ``outputs`` maps a program name to its stdout bytes, or to a
+    ``(stdout, stderr, returncode)`` tuple. The real `subprocess.run` does the
+    decoding, so the call's own `encoding` and `errors` arguments are what is tested: a
+    stub returning `str` would pass whatever they are. Returns the keyword arguments
+    each call was made with, keyed by program.
     """
     real_run = subprocess.run
-    child = f"import sys; sys.stdout.buffer.write({raw!r})"
+    seen: dict = {}
 
     def run_emitting_raw_bytes(argv, *args, **kwargs):
-        assert argv[:2] == ["ssh", "-G"], f"unexpected command {argv!r}"
+        program = argv[0]
+        assert program in outputs, f"unexpected command {argv!r}"
+        seen.setdefault(program, []).append(kwargs)
+        output = outputs[program]
+        stdout, stderr, returncode = (
+            output if isinstance(output, tuple) else (output, b"", 0)
+        )
+        child = (
+            f"import sys; sys.stdout.buffer.write({stdout!r}); "
+            f"sys.stderr.buffer.write({stderr!r}); sys.exit({returncode})"
+        )
         return real_run([sys.executable, "-c", child], *args, **kwargs)
 
     _patch_run(monkeypatch, run_emitting_raw_bytes)
+    return seen
+
+
+def _patch_ssh_g_raw(monkeypatch, raw: bytes):
+    """Answer `ssh -G` from a real child that writes ``raw`` to stdout, bytes and all."""
+    return _patch_raw_programs(monkeypatch, {"ssh": raw})
 
 
 @pytest.fixture(autouse=True)
@@ -1416,3 +1435,96 @@ class TestNonUtf8BytesInSshConfig:
         assert calls["scanned"] == []
         assert calls["appended"] == []
         assert not isolated_known_hosts.exists()
+
+    def test_a_failed_resolution_with_a_bad_byte_on_stderr_falls_back(
+        self, monkeypatch
+    ):
+        """`ssh -G` quotes the offending line on stderr when it rejects the config."""
+        _patch_raw_programs(
+            monkeypatch, {"ssh": (b"", b"Bad configuration option: m\xfcller\n", 255)}
+        )
+
+        resolved = resolve_ssh_target(_target())
+
+        assert resolved.scan_host == SCAN_HOST
+        assert resolved.scan_port == SCAN_PORT
+
+
+class TestNonUtf8BytesFromTheOtherTools:
+    """`ssh-keygen -F` and `ssh-keyscan` output need not be UTF-8 either.
+
+    `-F` echoes the matching `known_hosts` line, other host patterns and comment
+    included, and `ssh-keyscan` echoes the remote server's banner. Either answered 500
+    from both host-key routes under a strict decode.
+    """
+
+    _KEYGEN_STDOUT = (
+        f"# Host {SCAN_ENTRY} found: line 3 \n".encode()
+        + f"{SCAN_ENTRY},caf\xe9host ssh-ed25519 {ED25519_BLOB} note".encode("latin-1")
+        + b"\xff\n"
+    )
+    _KEYSCAN_STDOUT = (
+        f"# {SCAN_HOST}:{SCAN_PORT} SSH-2.0-Odd".encode()
+        + b"\xff\xfe\n"
+        + f"{_offer_line(ED25519_BLOB)}\n".encode()
+    )
+
+    def test_a_known_hosts_line_with_a_bad_byte_is_still_matched(self, monkeypatch):
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": self._KEYGEN_STDOUT})
+        known_hosts = Path("/home/u/.ssh/known_hosts")
+
+        match = search_known_hosts(SCAN_ENTRY, [known_hosts])
+
+        assert match.matches_any([_offer_line(ED25519_BLOB)])
+        assert match.location == f"{known_hosts}:3"
+
+    def test_a_banner_with_a_bad_byte_does_not_cost_the_keys(self, monkeypatch):
+        _patch_raw_programs(monkeypatch, {"ssh-keyscan": self._KEYSCAN_STDOUT})
+
+        offers = scan_host_keys(SCAN_HOST, SCAN_PORT)
+
+        assert [offer.fingerprint for offer in offers] == [ED25519_FINGERPRINT]
+        assert offers[0].line == _offer_line(ED25519_BLOB)
+
+    def test_the_offer_endpoint_reads_through_both(self, app, client, monkeypatch):
+        _open_local_gate(app, monkeypatch)
+        _patch_raw_programs(
+            monkeypatch,
+            {
+                "ssh": f"hostname {SCAN_HOST}\nport {SCAN_PORT}\n".encode(),
+                "ssh-keygen": self._KEYGEN_STDOUT,
+                "ssh-keyscan": self._KEYSCAN_STDOUT,
+            },
+        )
+
+        response = client.post(HOST_KEY_ENDPOINT, json=_payload())
+
+        assert response.status_code == HTTPStatus.OK
+        # The pinned key matches the one offered, so there is nothing to fix.
+        assert response.get_json()["issue"] is None
+
+    @pytest.mark.parametrize(
+        ("program", "call"),
+        [
+            ("ssh", lambda: resolve_ssh_target(_target())),
+            ("ssh-keygen", lambda: search_known_hosts(SCAN_ENTRY, [Path("/kh")])),
+            ("ssh-keyscan", lambda: scan_host_keys(SCAN_HOST, SCAN_PORT)),
+        ],
+        ids=["ssh-G", "ssh-keygen-F", "ssh-keyscan"],
+    )
+    def test_output_is_decoded_as_utf8_whatever_the_locale(
+        self, monkeypatch, program, call
+    ):
+        """Under a Latin-1 locale every byte decodes, so no U+FFFD would mark a bad one.
+
+        Patching the locale does not reach `subprocess`'s decode, so the arguments are
+        checked instead.
+        """
+        seen = _patch_raw_programs(monkeypatch, {program: b""})
+
+        call()
+
+        assert seen[program] and all(
+            kwargs.get("encoding") == "utf-8" and kwargs.get("errors") == "replace"
+            for kwargs in seen[program]
+        )

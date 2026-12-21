@@ -394,6 +394,11 @@ def search_known_hosts(
                 ["ssh-keygen", "-f", str(known_hosts), "-F", entry_name],
                 capture_output=True,
                 text=True,
+                # `-F` prints the whole matching line, other host patterns and the
+                # comment included, as raw bytes. Only the key material is compared,
+                # and it is base64, so a replaced byte elsewhere changes nothing.
+                encoding="utf-8",
+                errors="replace",
                 timeout=KNOWN_HOSTS_LOOKUP_TIMEOUT,
             )
         except (OSError, subprocess.TimeoutExpired):
@@ -506,6 +511,11 @@ def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
             ["ssh-keyscan", "-T", str(HOST_KEY_SCAN_TIMEOUT), "-p", str(port), host],
             capture_output=True,
             text=True,
+            # The `#` banner lines echo the remote server's version string byte for
+            # byte, so the host decides whether stdout is UTF-8. Those lines are
+            # dropped by `_key_lines`; key lines are ASCII.
+            encoding="utf-8",
+            errors="replace",
             timeout=HOST_KEY_SCAN_TIMEOUT + 5,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -600,10 +610,13 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
         # `ssh -G` echoes config values as raw bytes, so a strict decode raises
         # UnicodeDecodeError on one that is not UTF-8. The keywords are ASCII; only a
         # stray byte inside a value becomes U+FFFD, which `resolve_ssh_target` checks.
+        # UTF-8 rather than the locale's encoding: under a Latin-1 locale every byte
+        # decodes to something, no U+FFFD appears, and that check never fires.
         result = subprocess.run(
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="replace",
             timeout=SSH_CONFIG_RESOLVE_TIMEOUT,
         )
