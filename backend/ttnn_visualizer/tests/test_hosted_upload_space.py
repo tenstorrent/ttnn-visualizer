@@ -931,7 +931,10 @@ def _watch_syncs(monkeypatch) -> _SyncWatch:
     return _SyncWatch(held, synced)
 
 
-@pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
+@pytest.mark.skipif(
+    not file_locks.can_flock(),
+    reason="without file locks, no other worker waits on the reservations",
+)
 def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     hosted_app, volume, monkeypatch
 ):
@@ -951,9 +954,9 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
 
 
 @pytest.mark.skipif(not file_locks.can_flock(), reason="needs POSIX file locks")
-# Listed apart from the watch's own names, so dropping one there fails here on Linux.
 @pytest.mark.parametrize(
     "sync_name",
+    # Listed apart from the watch's names, so dropping one there fails here on Linux.
     [
         "fsync",
         pytest.param(
@@ -967,16 +970,19 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
 def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held(
     hosted_app, volume, monkeypatch, sync_name
 ):
-    synced = _watch_syncs(monkeypatch).synced
+    watch = _watch_syncs(monkeypatch)
     body = _stepped_upload(monkeypatch)
     real_take_flock = hosted_uploads.take_flock
     real_append = hosted_uploads._UploadSpool.append
     waited, rewritten, spooled = [], [], []
 
     def _syncing_take_flock(descriptor, wait_seconds, poll_seconds):
+        turn_held = hosted_uploads._reservations_turn().locked()
         getattr(os, sync_name)(descriptor)
-        waited.append(descriptor)
-        return real_take_flock(descriptor, wait_seconds, poll_seconds)
+        taken = real_take_flock(descriptor, wait_seconds, poll_seconds)
+        if taken:
+            waited.append((len(watch.held), turn_held))
+        return taken
 
     def _syncing_replace_file(path, contents):
         file_locks.replace_file(path, contents)
@@ -995,11 +1001,12 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
-    # Each wait for the lock file and each rewrite syncs within the watch's window,
-    # each spooled write outside it.
+    # Each hold waits once for the lock file, after its turn is taken. That wait and each
+    # rewrite sync within the watch's window, each spooled write outside it.
     assert _ok(response), response.get_data(as_text=True)
     assert waited and rewritten and spooled
-    assert synced == [sync_name] * (len(waited) + len(rewritten))
+    assert waited == [(hold, True) for hold in range(len(watch.held))]
+    assert watch.synced == [sync_name] * (len(waited) + len(rewritten))
 
 
 def test_an_empty_reservations_file_holds_none_and_is_logged(
