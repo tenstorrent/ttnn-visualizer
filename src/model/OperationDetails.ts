@@ -45,7 +45,7 @@ export interface OperationMemoryConfig {
     l1start: number;
     l1end: number;
     /** The bank count an interleaved L1 buffer spreads over, as `useGetL1BankCount` normalises it. */
-    l1BankCount?: number | null;
+    l1BankCount: number | null;
 }
 
 export interface OperationDetailsOptions {
@@ -262,7 +262,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
             this.l1BufferFootprintByNodeId = getL1BufferFootprints(
                 this.device_operations,
                 this.deviceBuffers ?? [],
-                memoryConfig.l1BankCount ?? null,
+                memoryConfig.l1BankCount,
             );
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 

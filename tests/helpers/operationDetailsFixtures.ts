@@ -55,6 +55,7 @@ export const buildOperationDetails = ({
     new OperationDetails(buildOperationDetailsData(data), operations, deallocationReport, {
         l1start: 0,
         l1end: FIXTURE_L1_SIZE,
+        l1BankCount: null,
     });
 
 export const buildBufferData = (overrides: Partial<BufferData> = {}): BufferData => ({

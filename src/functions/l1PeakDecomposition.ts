@@ -323,10 +323,13 @@ export function buildL1PeakDecomposition({
     operations,
     snapshotByOperationId,
     lastUseByAddress,
-    bankCount = L1_NUM_CORES,
+    bankCount,
     capacityBytes,
 }: L1PeakDecompositionParams): L1PeakDecompositionResult {
-    const context: ReplayContext = { bankCount, intermediates: findIntermediates(operations) };
+    const context: ReplayContext = {
+        bankCount: bankCount ?? L1_NUM_CORES,
+        intermediates: findIntermediates(operations),
+    };
     const byOperationId = new Map<number, L1PeakDecomposition>();
     const state: ReplayState = { tensors: new Map(), circularBuffers: new Map(), allocationsSeen: new Map() };
     let reconciledAwayCount = 0;
