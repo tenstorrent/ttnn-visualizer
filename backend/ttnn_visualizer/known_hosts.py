@@ -75,8 +75,10 @@ _RESOLVED_PROXY_COMMAND_KEY = "proxycommand"
 _RESOLVED_USER_KNOWN_HOSTS_KEY = "userknownhostsfile"
 _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY = "globalknownhostsfile"
 
-# What a byte that is not UTF-8 decodes to under errors="replace".
-_REPLACEMENT_CHARACTER = "\ufffd"
+# What `errors="surrogateescape"` turns each byte that is not UTF-8 into: one lone
+# surrogate per byte, U+DC80 to U+DCFF. Unlike U+FFFD, which a config may contain as
+# valid UTF-8, nothing that decoded cleanly can produce one.
+_UNDECODABLE_BYTE_RANGE = ("\udc80", "\udcff")
 
 # Keys whose value names the host to scan, the entry to record or a file to read or
 # write. A replaced byte in one names something `ssh` never uses, so the key would be
@@ -228,7 +230,7 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
 
     resolved = _read_ssh_config_resolution(target)
     for key in _RESOLVED_KEYS_NAMING_TARGETS:
-        if _REPLACEMENT_CHARACTER in resolved.get(key, ""):
+        if _has_undecodable_bytes(resolved.get(key, "")):
             logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
             raise UnreadableSshConfigValue(target.host, key)
 
@@ -438,7 +440,9 @@ def _parse_lookup_output(output: str, known_hosts: Path) -> KnownHostsMatch:
     revoked_location: Optional[str] = None
     found_at: Optional[str] = None
 
-    for raw_line in output.splitlines():
+    # `\n` only, as OpenSSH writes it: `splitlines()` also breaks on a form feed or
+    # U+2028 inside a comment, and the tail would then read as a pinned key line.
+    for raw_line in output.split("\n"):
         line = raw_line.strip()
         if not line:
             continue
@@ -609,15 +613,15 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     try:
         # `ssh -G` echoes config values as raw bytes, so a strict decode raises
         # UnicodeDecodeError on one that is not UTF-8. The keywords are ASCII; only a
-        # stray byte inside a value becomes U+FFFD, which `resolve_ssh_target` checks.
+        # stray byte inside a value is escaped, which `resolve_ssh_target` checks.
         # UTF-8 rather than the locale's encoding: under a Latin-1 locale every byte
-        # decodes to something, no U+FFFD appears, and that check never fires.
+        # decodes to something and that check never fires.
         result = subprocess.run(
             argv,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors="surrogateescape",
             timeout=SSH_CONFIG_RESOLVE_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -626,17 +630,33 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
 
     if result.returncode != 0:
         logger.info(
-            "ssh -G failed for %s: %s", target.host, (result.stderr or "").strip()
+            "ssh -G failed for %s: %s",
+            target.host,
+            _printable(result.stderr or "").strip(),
         )
         return {}
 
     resolved: Dict[str, str] = {}
-    for line in result.stdout.splitlines():
+    # `split("\n")`, not `splitlines()`: OpenSSH ends a line at `\n` only, while
+    # `splitlines()` also breaks on characters such as U+2028 that a value may hold,
+    # which would cut a path short and hide whatever followed from the check above.
+    for line in result.stdout.split("\n"):
         keyword, _, value = line.strip().partition(" ")
         if not keyword:
             continue
         resolved.setdefault(keyword.lower(), value.strip())
     return resolved
+
+
+def _has_undecodable_bytes(value: str) -> bool:
+    """Whether ``value`` holds a byte that was not UTF-8, as surrogateescape left it."""
+    low, high = _UNDECODABLE_BYTE_RANGE
+    return any(low <= character <= high for character in value)
+
+
+def _printable(text: str) -> str:
+    """``text`` with any escaped bytes replaced, so it can be logged or shown."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _is_proxied(resolved: Dict[str, str]) -> bool:
@@ -689,10 +709,13 @@ def _key_lines(output: str) -> List[str]:
     kept every non-empty line would treat them as keys. ``ssh-keygen -F`` output goes
     through :func:`_parse_lookup_output` instead, which has marker lines to classify as
     well as comments to drop.
+
+    Split on ``\n`` only, for the reason :func:`_parse_lookup_output` gives: the banner
+    is the remote server's text, and a separator inside it must not start a key line.
     """
     return [
         line.strip()
-        for line in output.splitlines()
+        for line in output.split("\n")
         if line.strip() and not line.lstrip().startswith("#")
     ]
 

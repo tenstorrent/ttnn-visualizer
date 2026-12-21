@@ -1449,6 +1449,44 @@ class TestNonUtf8BytesInSshConfig:
         assert resolved.scan_host == SCAN_HOST
         assert resolved.scan_port == SCAN_PORT
 
+    def test_a_bad_byte_on_stderr_is_logged_printably(self, monkeypatch, caplog):
+        """An escaped byte is a lone surrogate, which a UTF-8 log stream cannot write."""
+        _patch_raw_programs(
+            monkeypatch, {"ssh": (b"", b"Bad configuration option: m\xfcller\n", 255)}
+        )
+
+        with caplog.at_level("INFO", logger="ttnn_visualizer.known_hosts"):
+            resolve_ssh_target(_target())
+
+        message = "\n".join(record.getMessage() for record in caplog.records)
+        assert "m\ufffdller" in message
+        message.encode("utf-8")  # raises on a lone surrogate
+
+    def test_a_replacement_character_the_config_really_holds_is_kept(self, monkeypatch):
+        """U+FFFD written as UTF-8 is a valid name: only undecodable bytes are refused."""
+        _patch_ssh_g_raw(monkeypatch, "hostkeyalias b\ufffdro\n".encode())
+
+        resolved = resolve_ssh_target(_target())
+
+        assert resolved.entry_name == "b\ufffdro"
+
+    def test_a_line_separator_inside_a_path_does_not_hide_a_bad_byte(self, monkeypatch):
+        """`splitlines()` broke at U+2028, cutting the path and dropping its bad tail."""
+        _patch_ssh_g_raw(
+            monkeypatch,
+            "userknownhostsfile /tmp/kh\u2028".encode() + b"m\xfcller\n",
+        )
+
+        with pytest.raises(UnreadableSshConfigValue):
+            resolve_ssh_target(_target())
+
+    def test_a_line_separator_inside_a_path_keeps_the_path_whole(self, monkeypatch):
+        _patch_ssh_g_raw(monkeypatch, "userknownhostsfile /tmp/kh\u2028tail\n".encode())
+
+        resolved = resolve_ssh_target(_target())
+
+        assert resolved.write_target == Path("/tmp/kh\u2028tail")
+
 
 class TestNonUtf8BytesFromTheOtherTools:
     """`ssh-keygen -F` and `ssh-keyscan` output need not be UTF-8 either.
@@ -1553,19 +1591,48 @@ class TestNonUtf8BytesFromTheOtherTools:
             ([_offer_line(ED25519_BLOB)], isolated_known_hosts)
         ]
 
+    def test_a_form_feed_in_a_cert_authority_comment_is_not_a_pin(self, monkeypatch):
+        """`splitlines()` broke at the form feed, and the tail read as a pinned key."""
+        stdout = (
+            f"# Host {SCAN_ENTRY} found: line 1 CA\n"
+            f"@cert-authority * ssh-ed25519 {ED25519_BLOB} note"
+            f"\x0c{SCAN_ENTRY} ssh-ed25519 {ED25519_BLOB}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/home/u/.ssh/known_hosts")])
+
+        assert bool(match) is False
+
+    def test_a_separator_in_a_banner_does_not_start_a_key_line(self, monkeypatch):
+        """The banner is the server's text, so a key after a separator in it is not one."""
+        stdout = (
+            f"# {SCAN_HOST}:{SCAN_PORT} SSH-2.0-x\u2028"
+            f"{_offer_line(ED25519_BLOB)}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keyscan": stdout})
+
+        assert scan_host_keys(SCAN_HOST, SCAN_PORT) == []
+
     @pytest.mark.parametrize(
-        ("program", "call"),
+        ("program", "call", "errors"),
         [
-            ("ssh", lambda: resolve_ssh_target(_target())),
-            ("ssh-keygen", lambda: search_known_hosts(SCAN_ENTRY, [Path("/kh")])),
-            ("ssh-keyscan", lambda: scan_host_keys(SCAN_HOST, SCAN_PORT)),
+            # Escaped rather than replaced, so a bad byte is told apart from a U+FFFD
+            # the config really holds.
+            ("ssh", lambda: resolve_ssh_target(_target()), "surrogateescape"),
+            (
+                "ssh-keygen",
+                lambda: search_known_hosts(SCAN_ENTRY, [Path("/kh")]),
+                "replace",
+            ),
+            ("ssh-keyscan", lambda: scan_host_keys(SCAN_HOST, SCAN_PORT), "replace"),
         ],
         ids=["ssh-G", "ssh-keygen-F", "ssh-keyscan"],
     )
     def test_output_is_decoded_as_utf8_whatever_the_locale(
-        self, monkeypatch, program, call
+        self, monkeypatch, program, call, errors
     ):
-        """Under a Latin-1 locale every byte decodes, so no U+FFFD would mark a bad one.
+        """Under a Latin-1 locale every byte decodes, so none would be marked as bad.
 
         Patching the locale does not reach `subprocess`'s decode, so the arguments are
         checked instead.
@@ -1575,6 +1642,6 @@ class TestNonUtf8BytesFromTheOtherTools:
         call()
 
         assert seen[program] and all(
-            kwargs.get("encoding") == "utf-8" and kwargs.get("errors") == "replace"
+            kwargs.get("encoding") == "utf-8" and kwargs.get("errors") == errors
             for kwargs in seen[program]
         )

@@ -501,7 +501,8 @@ class UnreadableSshConfigValue(Exception):
     def __init__(self, host: str, keyword: str) -> None:
         super().__init__(
             f"The SSH config's {keyword} for {host} is not valid UTF-8, so its host "
-            "key cannot be reviewed from the app. Accept it in a terminal instead."
+            "key cannot be reviewed from the app. Connect from a terminal to review "
+            "and verify the key there."
         )
         self.host = host
         self.keyword = keyword
