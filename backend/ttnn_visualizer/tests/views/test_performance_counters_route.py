@@ -185,7 +185,7 @@ def test_a_device_log_that_cannot_be_read_leaves_the_architecture_unknown(
     """As the agent reads it, so the panel's fill hints and the agent's agree."""
     with patch.object(
         DeviceLogProfilerQueries,
-        "read_device_meta",
+        "read_device_meta_in",
         side_effect=PermissionError("unreadable"),
     ):
         response = _get(client, counted, COUNTED_POSITION + REPORT_ROW_ID_OFFSET)

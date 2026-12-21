@@ -74,6 +74,7 @@ from ttnn_visualizer.agent.op_configurations import (
     read_configurations,
 )
 from ttnn_visualizer.agent.scope_outcomes import completed_scopes, is_device_operation
+from ttnn_visualizer.csv_queries import ReportArchitecture
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.queries import DatabaseQueries
 
@@ -155,6 +156,8 @@ class OperationLink:
     # The rows of a linked pair without an operation. Only `top_ops` returns them:
     # the rows have no operation, so they belong to no one operation's detail.
     unlinked: Optional[UnlinkedRows] = None
+    # What the rows were worked out for, which `operation_detail` names. #2528
+    architecture: Optional[ReportArchitecture] = None
 
     def as_response(self) -> Dict[str, object]:
         response: Dict[str, object] = {"status": self.status.value}
@@ -362,10 +365,6 @@ def _pairable(row: Dict) -> bool:
     return not is_host_op_row(row) and not tools.is_signpost_row(row)
 
 
-def _canonical_rows(registry: ReportRegistry, handle: str) -> List[Dict]:
-    return list(tools.canonical_report(registry, handle).get("report", []))
-
-
 def _unlinked_reason(row: Dict) -> UnlinkedReason:
     if tools.is_signpost_row(row):
         return UnlinkedReason.SIGNPOST
@@ -508,7 +507,7 @@ def _build_link(
         )
 
     try:
-        all_rows = _canonical_rows(registry, handle)
+        report = tools.canonical_report(registry, handle)
     # Broad on purpose: tt-perf-report raises whatever its parse hits, and a CSV it
     # cannot read must cost `operation_detail` its perf rows, not the whole answer
     # about a memory report operation that was read fine. The traceback is logged because
@@ -526,6 +525,7 @@ def _build_link(
             )
         ) from None
 
+    all_rows = list(report.get("report", []))
     orders = device_operation_orders(names_by_operation)
     # The match runs against the app's pinned link view
     # (`LINKED_PERFORMANCE_REPORT_FILTERS`): devices merged, host ops hidden, no
@@ -581,6 +581,7 @@ def _build_link(
             and (device_time := tools.countable_device_time(row)) is not None
         ),
         partitioned_caveat=tools.partitioned_caveat(all_rows),
+        architecture=report.get("architecture"),
     )
 
 
@@ -779,6 +780,7 @@ def operation_detail(
         result.update(
             tools.device_time_header(link.report_device_time_total if rows else None)
         )
+        result.update(tools.tt_perf_report_architecture_field(link.architecture))
         result.update(
             perf_detail.summary(
                 groups, empty, tools.counters_architecture(registry, handle, groups)

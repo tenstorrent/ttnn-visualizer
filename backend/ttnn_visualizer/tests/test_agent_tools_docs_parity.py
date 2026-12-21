@@ -46,6 +46,7 @@ from ttnn_visualizer.csv_queries import (
     MAX_LISTED_SIGNPOSTS,
     MAX_ZONE_TIMELINES,
     PROFILER_ZONE_PREFIX,
+    ReportArchitectureSource,
 )
 from ttnn_visualizer.tests.docs_parity import reject_duplicates
 
@@ -652,6 +653,33 @@ def test_the_page_names_each_stall_breakdown_answer_key():
         *(zone.value for zone in pipeline_stalls.CbWaitZone),
     ):
         assert f"`{key}`" in page, key
+
+
+def test_the_page_names_the_tt_perf_report_architecture_answer_key():
+    """The key the answers give it under, and each `source` it can name. #2528"""
+    page = _read(_AGENT_DOCS)
+    (key,) = tools.tt_perf_report_architecture_field(None)
+
+    for named in (key, *(source.value for source in ReportArchitectureSource)):
+        assert f"`{named}`" in page, named
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "top_ops",
+        "operation_detail",
+        "core_spread",
+        "hw_utilisation",
+        "stall_breakdown",
+    ],
+)
+def test_each_answer_naming_the_architecture_says_so_in_its_description(tool):
+    """The page's list of the answers carrying it, as the agent reads each before it
+    calls the tool. #2528"""
+    table = server._tool_table(ReportRegistry())
+
+    assert "tt_perf_report_architecture" in table[tool]["description"]
 
 
 def test_the_page_names_each_hardware_counter_sort_key():
