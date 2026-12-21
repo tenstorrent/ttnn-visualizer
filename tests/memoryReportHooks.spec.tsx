@@ -283,6 +283,13 @@ describe('useGetL1BankCount', () => {
         return renderForRemoteReport(() => useGetL1BankCount());
     };
 
+    it('gives no bank count while the devices are still loading', () => {
+        vi.mocked(axiosInstance.get).mockImplementation(() => new Promise(() => {}));
+        const { result } = renderForRemoteReport(() => useGetL1BankCount());
+
+        expect(result.current).toBeNull();
+    });
+
     it("reads the first device's l1_num_banks", async () => {
         const { result } = renderBankCount([
             { device_id: 0, l1_num_banks: 120 },

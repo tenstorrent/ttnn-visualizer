@@ -8,8 +8,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
 import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
-import { FIXTURE_INTERLEAVED_L1_PARAMS, FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
-import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
+import {
+    FIXTURE_INTERLEAVED_L1_PARAMS,
+    FIXTURE_L1_BANK_COUNT,
+    createNodeFactory,
+} from './helpers/operationDetailsFixtures';
+import {
+    deviceOperation,
+    getLegendMultipliers,
+    getRunningBufferTotals,
+    operationDetailsApi,
+} from './helpers/operationDetailsPageMocks';
 import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
 const l1PlotsProps = vi.hoisted(() => ({ previousOperationDetails: null as OperationDetails | null }));
@@ -61,24 +70,17 @@ vi.mock('../src/components/operation-details/TensorDetailsList', () => ({ defaul
 vi.mock('../src/components/OperationArguments', () => ({ default: () => null }));
 vi.mock('../src/components/OperationDetailsNavigation', () => ({ default: () => null }));
 
-const interleavedBuffer = {
-    id: 1,
+const mkNode = createNodeFactory();
+const interleavedBuffer = mkNode({
     node_type: NodeType.buffer_allocate,
     params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
-    connections: [],
-    inputs: [],
-    outputs: [],
-} as unknown as Node;
-const interleavedFree = { ...interleavedBuffer, id: 2, node_type: NodeType.buffer_deallocate } as Node;
+} as unknown as Partial<Node>);
+const interleavedFree = mkNode({
+    node_type: NodeType.buffer_deallocate,
+    params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
+} as unknown as Partial<Node>);
 // A real graph opens with one, and the running totals start after it.
-const captureStart = {
-    id: 3,
-    node_type: NodeType.capture_start,
-    params: {},
-    connections: [],
-    inputs: [],
-    outputs: [],
-} as unknown as Node;
+const captureStart = mkNode({ node_type: NodeType.capture_start, params: {} } as unknown as Partial<Node>);
 
 beforeEach(() => {
     devices.l1BankCount = FIXTURE_L1_BANK_COUNT;
@@ -109,14 +111,11 @@ describe('OperationDetailsComponent L1 bank count', () => {
         const { container } = renderOperationDetailsPage();
         const page = container.querySelector('.device-operations-full-render')!;
 
-        expect(
-            [...page.querySelectorAll('.memory-legend-row .legend-multipliers')].map((row) => row.textContent),
-        ).toEqual([`x ${FIXTURE_L1_BANK_COUNT} cores`, `x ${FIXTURE_L1_BANK_COUNT} cores`]);
-        expect(
-            [...page.querySelectorAll('.device-operation .title .memory-info')].map(
-                (info) => info.children[1].textContent,
-            ),
-        ).toEqual(['1 KiB', '0 B']);
+        expect(getLegendMultipliers(page)).toEqual([
+            `x ${FIXTURE_L1_BANK_COUNT} cores`,
+            `x ${FIXTURE_L1_BANK_COUNT} cores`,
+        ]);
+        expect(getRunningBufferTotals(page)).toEqual(['1 KiB', '0 B']);
     });
 
     it("splits the previous operation's interleaved L1 buffer over the same bank count", () => {

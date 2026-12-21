@@ -22,7 +22,7 @@ import { DeviceOperationPerf } from '../src/hooks/useDeviceOperationPerf';
 import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
-import { PERF_PENDING } from './helpers/operationDetailsPageMocks';
+import { PERF_PENDING, getLegendMultipliers, getRunningBufferTotals } from './helpers/operationDetailsPageMocks';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -667,10 +667,6 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         } as unknown as Partial<Node>);
     const getLegendSizes = (container: HTMLElement) =>
         [...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent);
-    const getRunningBufferTotals = (container: HTMLElement) =>
-        [...container.querySelectorAll('.device-operation .title .memory-info')].map(
-            (info) => info.children[1].textContent,
-        );
 
     it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
         const allocate = bufferNode(NodeType.buffer_allocate);
@@ -688,13 +684,8 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
                 ]),
             } as unknown as OperationDetails,
         );
-        const rows = [...legendRows(container)];
-
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
-        expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
-            'x 3 cores',
-            'x 3 cores',
-        ]);
+        expect(getLegendMultipliers(container)).toEqual(['x 3 cores', 'x 3 cores']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
         expect(peakLoad(container)).toBe('3 KiB');
     });
