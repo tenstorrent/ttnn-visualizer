@@ -94,16 +94,21 @@ describe('resolveAddressLifetimes', () => {
     );
 });
 
+// A decomposition's byte fields, in the order the golden's top-operation entries list them after the id.
+const BYTE_FIELDS = [
+    'totalBytes',
+    'circularBufferBytes',
+    'intermediateTensorBytes',
+    'persistentTensorBytes',
+    'staleTensorBytes',
+] as const;
+
 describe('buildL1PeakDecomposition', () => {
     // A bank count of 0 splits over no banks, and the golden carries the NaN and Infinity that gives as strings.
     const goldenNumber = (value: number) => (Number.isFinite(value) ? value : String(value));
     const asGolden = (decomposition: L1PeakDecomposition) => ({
         ...decomposition,
-        totalBytes: goldenNumber(decomposition.totalBytes),
-        circularBufferBytes: goldenNumber(decomposition.circularBufferBytes),
-        intermediateTensorBytes: goldenNumber(decomposition.intermediateTensorBytes),
-        persistentTensorBytes: goldenNumber(decomposition.persistentTensorBytes),
-        staleTensorBytes: goldenNumber(decomposition.staleTensorBytes),
+        ...Object.fromEntries(BYTE_FIELDS.map((field) => [field, goldenNumber(decomposition[field])])),
         contributors: decomposition.contributors.map((contributor) => ({
             ...contributor,
             bytes: goldenNumber(contributor.bytes),
@@ -135,25 +140,13 @@ describe('buildL1PeakDecomposition', () => {
 describe('getTopL1PeakOperations', () => {
     it.each(indexedCases(golden.topOperations))('case %i matches the agent', (_, { entries, count, top }) => {
         // The golden carries NaN and Infinity as the strings `Number()` reads.
-        const decompositions = (entries as (number | string)[][]).map((fields) => {
-            const [
-                operationId,
-                totalBytes,
-                circularBufferBytes,
-                intermediateTensorBytes,
-                persistentTensorBytes,
-                staleTensorBytes,
-            ] = fields.map(Number);
-
-            return {
-                operationId,
-                totalBytes,
-                circularBufferBytes,
-                intermediateTensorBytes,
-                persistentTensorBytes,
-                staleTensorBytes,
-            } as L1PeakDecomposition;
-        });
+        const decompositions = (entries as (number | string)[][]).map(
+            ([operationId, ...bytes]) =>
+                ({
+                    operationId: Number(operationId),
+                    ...Object.fromEntries(BYTE_FIELDS.map((field, index) => [field, Number(bytes[index])])),
+                }) as L1PeakDecomposition,
+        );
 
         expect(
             getTopL1PeakOperations(decompositions, count).map(({ entry, alsoAt }) => [entry.operationId, alsoAt]),

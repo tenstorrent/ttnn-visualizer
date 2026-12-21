@@ -781,6 +781,13 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
         "node_type": "buffer_deallocate",
         "params": {"address": "100", "type": "L1"},
     }
+    over_no_banks = {
+        size: {
+            "node_type": "buffer_allocate",
+            "params": {"address": "100", "type": "L1", "size": size, "num_cores": "0"},
+        }
+        for size in ("1000", "0")
+    }
     # Two operations sharing an id share their intermediates, as `findIntermediates` keys them.
     cases = [
         _l1_peak_case(
@@ -884,23 +891,19 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             64,
             None,
         ),
-        # A bank count of 0 stays a 0 in both ports, so this node splits over no banks.
+        # A bank count of 0 stays a 0 in both ports. 1000 bytes over no banks give Infinity,
+        # past the capacity; 0 bytes give NaN, seen once an operation starts holding them.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [over_no_banks["1000"]]}],
+            {},
+            {},
+            0,
+            1499136,
+        ),
         _l1_peak_case(
             [
-                {
-                    "id": 1,
-                    "device_operations": [
-                        {
-                            "node_type": "buffer_allocate",
-                            "params": {
-                                "address": "100",
-                                "type": "L1",
-                                "size": "1000",
-                                "num_cores": "0",
-                            },
-                        }
-                    ],
-                }
+                {"id": 1, "device_operations": [over_no_banks["0"]]},
+                {"id": 2, "device_operations": []},
             ],
             {},
             {},
@@ -935,7 +938,7 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             for address in (100, 200, 300, 400)
             if rng.random() < 0.5
         }
-        bank_count: Optional[int] = rng.choice([None, 0, 64, 120])
+        bank_count: Optional[int] = rng.choice([None, 64, 120])
         capacity: Optional[int] = rng.choice([None, 1499136, 3000])
         cases.append(
             _l1_peak_case(operations, snapshot, last_use, bank_count, capacity)
