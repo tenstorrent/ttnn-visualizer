@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
-import { buildOperationDetails, createNodeFactory } from './helpers/operationDetailsFixtures';
+import { buildBufferData, buildOperationDetails, createNodeFactory } from './helpers/operationDetailsFixtures';
 
 // The constructor's attribution and the modal's sort close scopes where
 // `getScopeOutcomes` closes them, not on every `function_end`. #2099
@@ -36,6 +36,11 @@ const createGraphBuilders = () => {
             mkNode({
                 node_type: NodeType.buffer_allocate,
                 params: { address: '900', type: 'L1', size: '65536', num_cores: '64' },
+            } as unknown as Partial<Node>),
+        shardedBuffer: (params: Record<string, string> = {}) =>
+            mkNode({
+                node_type: NodeType.buffer_allocate,
+                params: { address: '900', type: 'L1', size: '4096', num_cores: '2', ...params },
             } as unknown as Partial<Node>),
         tensorRecord: (tensorId: number) =>
             mkNode({
@@ -117,6 +122,21 @@ describe('OperationDetails device operation attribution', () => {
             [[1024], 7],
             [[], undefined],
         ]);
+    });
+});
+
+describe('OperationDetails device operation L1 buffer sizes', () => {
+    // 4 KiB over two cores splits evenly into 2 KiB a core, where a padded page records 3 KiB.
+    it.each([
+        ['the node records', { max_size_per_bank: '3072' }, []],
+        ['the post-op snapshot records', {}, [buildBufferData({ address: 900, max_size_per_bank: 3072 })]],
+    ])('sizes a sharded L1 buffer at the per-core size %s', (_label, params, buffers) => {
+        const { start, end, shardedBuffer } = createGraphBuilders();
+        const { deviceOperations } = buildOperationDetails({
+            data: { device_operations: [start('Op'), shardedBuffer(params), end('Op')], buffers },
+        });
+
+        expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([3072]);
     });
 });
 

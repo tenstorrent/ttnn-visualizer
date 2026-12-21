@@ -27,10 +27,11 @@ import { selectedAddressAtom } from '../../store/app';
 import Collapsible, { COLLAPSIBLE_EMPTY_CLASS } from '../Collapsible';
 import { AllocationDetails, CBPressureSnapshot } from '../../model/MemoryAllocations';
 import { processMemoryAllocations } from '../../functions/processMemoryAllocations';
+import { getBufferFootprint } from '../../functions/bufferFootprints';
 import { formatMemorySize, prettyPrintAddress } from '../../functions/math';
 import CircularBufferPressureModal from './CircularBufferPressureModal';
 import DeviceOperationArgument from './DeviceOperationArgument';
-import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { getBufferColor, getTensorColor } from '../../functions/colorGenerator';
 import MemoryTag from '../MemoryTag';
 import { toReadableLayout, toReadableShape, toReadableType } from '../../functions/formatting';
@@ -275,8 +276,8 @@ function useDeviceOperationsFullRenderModel(args: {
     );
     // Takes the tree's closes, so the snapshots and rows close the scopes it draws.
     const { memoryAllocationList, peakMemoryLoad, cbPressureByOpId, cbFanout } = useMemo(
-        () => processMemoryAllocations(deviceOperations, scopeOutcomes),
-        [deviceOperations, scopeOutcomes],
+        () => processMemoryAllocations(deviceOperations, scopeOutcomes, details.l1BufferFootprintByNodeId),
+        [deviceOperations, scopeOutcomes, details.l1BufferFootprintByNodeId],
     );
     // A linear scan per node is quadratic over a graph with one entry per node.
     const memoryDetailsByNodeId = useMemo(
@@ -482,9 +483,10 @@ function useDeviceOperationsFullRenderModel(args: {
 
                 if (nodeType === NodeType.buffer_allocate) {
                     const buffer = node.params;
-                    const defaultNumberCores = buffer.type === StringBufferType.L1 ? L1_NUM_CORES : 1;
-                    const cores = parseInt(buffer.num_cores, 10) || defaultNumberCores;
-                    const bufferSize = parseInt(buffer.size, 10) / cores;
+                    const { perCoreSize: bufferSize, numCores: cores } = getBufferFootprint(
+                        node,
+                        details.l1BufferFootprintByNodeId,
+                    );
 
                     operationContent = (
                         <DeviceOperationNodeComponent
@@ -522,10 +524,10 @@ function useDeviceOperationsFullRenderModel(args: {
                     );
                 } else if (nodeType === NodeType.buffer_deallocate) {
                     const buffer = node.params;
-                    const size = parseInt(buffer.size, 10);
-                    const defaultNumberCores = buffer.type === StringBufferType.L1 ? L1_NUM_CORES : 1;
-                    const cores = parseInt(buffer.num_cores, 10) || defaultNumberCores;
-                    const bufferSize = size / cores;
+                    const { perCoreSize: bufferSize, numCores: cores } = getBufferFootprint(
+                        node,
+                        details.l1BufferFootprintByNodeId,
+                    );
 
                     operationContent = (
                         <DeviceOperationNodeComponent
