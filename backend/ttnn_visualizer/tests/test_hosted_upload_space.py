@@ -969,8 +969,14 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
 ):
     synced = _watch_syncs(monkeypatch).synced
     body = _stepped_upload(monkeypatch)
+    real_take_flock = hosted_uploads.take_flock
     real_append = hosted_uploads._UploadSpool.append
-    rewritten, spooled = [], []
+    waited, rewritten, spooled = [], [], []
+
+    def _syncing_take_flock(descriptor, wait_seconds, poll_seconds):
+        getattr(os, sync_name)(descriptor)
+        waited.append(descriptor)
+        return real_take_flock(descriptor, wait_seconds, poll_seconds)
 
     def _syncing_replace_file(path, contents):
         file_locks.replace_file(path, contents)
@@ -983,15 +989,17 @@ def test_the_sync_watch_records_only_a_sync_made_while_the_reservations_are_held
         spooled.append(len(data))
         getattr(os, sync_name)(spool._file.fileno())
 
+    monkeypatch.setattr(hosted_uploads, "take_flock", _syncing_take_flock)
     monkeypatch.setattr(hosted_uploads, "replace_file", _syncing_replace_file)
     monkeypatch.setattr(hosted_uploads._UploadSpool, "append", _syncing_append)
 
     response = _post(hosted_app.test_client(), "profiler", body)
 
-    # Each rewrite syncs under the reservations' lock, each spooled write outside it.
+    # Each wait for the lock file and each rewrite syncs within the watch's window,
+    # each spooled write outside it.
     assert _ok(response), response.get_data(as_text=True)
-    assert rewritten and spooled
-    assert synced == [sync_name] * len(rewritten)
+    assert waited and rewritten and spooled
+    assert synced == [sync_name] * (len(waited) + len(rewritten))
 
 
 def test_an_empty_reservations_file_holds_none_and_is_logged(
