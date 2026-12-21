@@ -490,6 +490,23 @@ class InvalidProfilerPath(Exception):
     pass
 
 
+class UnreadableSshConfigValue(Exception):
+    """An ``ssh -G`` value that names a host or file but was not valid UTF-8.
+
+    OpenSSH reads config bytes as they are, so once the stray bytes are replaced the
+    value names a host, ``known_hosts`` entry or file that ``ssh`` never uses. The value
+    is left out of the message: it is mangled, and may be a local path.
+    """
+
+    def __init__(self, host: str, keyword: str) -> None:
+        super().__init__(
+            f"The SSH config's {keyword} for {host} is not valid UTF-8, so its host "
+            "key cannot be reviewed from the app. Accept it in a terminal instead."
+        )
+        self.host = host
+        self.keyword = keyword
+
+
 class SSHException(Exception):
     """Base SSH exception for subprocess SSH operations"""
 

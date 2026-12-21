@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from ttnn_visualizer.enums import HostKeyIssue
+from ttnn_visualizer.exceptions import UnreadableSshConfigValue
 from ttnn_visualizer.models import HostKeyOffer, HostKeyStatus, HostKeyTarget
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,20 @@ _RESOLVED_PROXY_JUMP_KEY = "proxyjump"
 _RESOLVED_PROXY_COMMAND_KEY = "proxycommand"
 _RESOLVED_USER_KNOWN_HOSTS_KEY = "userknownhostsfile"
 _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY = "globalknownhostsfile"
+
+# What a byte that is not UTF-8 decodes to under errors="replace".
+_REPLACEMENT_CHARACTER = "\ufffd"
+
+# Keys whose value names the host to scan, the entry to record or a file to read or
+# write. A replaced byte in one names something `ssh` never uses, so the key would be
+# scanned from, or recorded for, the wrong place. The proxy keys are left out: a
+# replaced value still reads as proxied, which is the right verdict.
+_RESOLVED_KEYS_NAMING_TARGETS = (
+    _RESOLVED_HOSTNAME_KEY,
+    _RESOLVED_HOST_KEY_ALIAS_KEY,
+    _RESOLVED_USER_KNOWN_HOSTS_KEY,
+    _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY,
+)
 
 # `ssh -G` spells an unset ProxyCommand, and an intentionally empty known-hosts
 # file list, as the literal string "none".
@@ -190,6 +205,9 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
     either wrong records a key under a name the real connection never looks up:
     ``-F os.devnull`` when an identity file is set, so the alias stays literal, and
     ``-p`` only for a non-default port, so config's ``Port`` still applies otherwise.
+
+    Raises :class:`UnreadableSshConfigValue` when a value that names the target held a
+    byte that is not UTF-8: guessing would scan or record the wrong host or file.
     """
     if (target.identityFile or "").strip():
         # With `-F os.devnull` the connection reads no config, so resolution is the
@@ -209,6 +227,11 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
         )
 
     resolved = _read_ssh_config_resolution(target)
+    for key in _RESOLVED_KEYS_NAMING_TARGETS:
+        if _REPLACEMENT_CHARACTER in resolved.get(key, ""):
+            logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
+            raise UnreadableSshConfigValue(target.host, key)
+
     scan_host = resolved.get(_RESOLVED_HOSTNAME_KEY) or target.host
     scan_port = _coerce_port(resolved.get(_RESOLVED_PORT_KEY), target.port)
     # HostKeyAlias exists precisely to decouple the stored key from the address, so it
@@ -574,8 +597,15 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     argv.append(target.host)
 
     try:
+        # `ssh -G` echoes config values as raw bytes, so a strict decode raises
+        # UnicodeDecodeError on one that is not UTF-8. The keywords are ASCII; only a
+        # stray byte inside a value becomes U+FFFD, which `resolve_ssh_target` checks.
         result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=SSH_CONFIG_RESOLVE_TIMEOUT
+            argv,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SSH_CONFIG_RESOLVE_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not resolve SSH config for %s", target.host)

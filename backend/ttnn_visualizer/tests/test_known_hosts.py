@@ -3,11 +3,13 @@
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import subprocess
+import sys
 from http import HTTPStatus
 from pathlib import Path
 
 import pytest
 from ttnn_visualizer.enums import HostKeyIssue
+from ttnn_visualizer.exceptions import UnreadableSshConfigValue
 from ttnn_visualizer.known_hosts import (
     append_host_keys,
     host_key_fingerprint,
@@ -71,6 +73,22 @@ _REVOKED_STDOUT = (
 def _patch_run(monkeypatch, handler):
     """Route `subprocess.run` in this module by the program being invoked."""
     monkeypatch.setattr("ttnn_visualizer.known_hosts.subprocess.run", handler)
+
+
+def _patch_ssh_g_raw(monkeypatch, raw: bytes):
+    """Answer `ssh -G` from a real child that writes ``raw`` to stdout, bytes and all.
+
+    The real `subprocess.run` does the decoding, so the call's own `errors` argument is
+    what is tested: a stub returning `str` would pass whatever that argument is.
+    """
+    real_run = subprocess.run
+    child = f"import sys; sys.stdout.buffer.write({raw!r})"
+
+    def run_emitting_raw_bytes(argv, *args, **kwargs):
+        assert argv[:2] == ["ssh", "-G"], f"unexpected command {argv!r}"
+        return real_run([sys.executable, "-c", child], *args, **kwargs)
+
+    _patch_run(monkeypatch, run_emitting_raw_bytes)
 
 
 @pytest.fixture(autouse=True)
@@ -1292,3 +1310,109 @@ class TestMarkerLinesReachingTheEndpoints:
         body = response.get_json()
         assert body["issue"] == HostKeyIssue.UNKNOWN.value
         assert body["offers"][0]["fingerprint"] == ECDSA_FINGERPRINT
+
+
+class TestNonUtf8BytesInSshConfig:
+    """`ssh -G` echoes config values as raw bytes, which need not be UTF-8.
+
+    A strict decode answered 500 from both host-key routes. A replaced byte in a value
+    that names the target would scan, or record the key for, something `ssh` never
+    uses, so resolution refuses instead.
+    """
+
+    def test_a_bad_byte_in_an_unread_value_does_not_abort_resolution(self, monkeypatch):
+        _patch_ssh_g_raw(
+            monkeypatch, b"user m\xfcller\nhostname ssh.example.com\nport 443\n"
+        )
+
+        resolved = resolve_ssh_target(_target(port=22))
+
+        assert resolved.scan_host == "ssh.example.com"
+        assert resolved.scan_port == 443
+
+    @pytest.mark.parametrize(
+        "keyword",
+        ["hostname", "hostkeyalias", "userknownhostsfile", "globalknownhostsfile"],
+    )
+    def test_a_bad_byte_in_a_value_that_names_a_target_is_refused(
+        self, monkeypatch, keyword
+    ):
+        _patch_ssh_g_raw(monkeypatch, keyword.encode() + b" /tmp/b\xfcro\nport 22\n")
+
+        with pytest.raises(UnreadableSshConfigValue) as raised:
+            resolve_ssh_target(_target(port=22))
+
+        assert raised.value.keyword == keyword
+        assert "\ufffd" not in str(raised.value)
+
+    def test_a_bad_byte_in_a_later_known_hosts_path_is_refused(self, monkeypatch):
+        _patch_ssh_g_raw(
+            monkeypatch,
+            b"userknownhostsfile /home/u/.ssh/known_hosts /tmp/kh_m\xfcller\n",
+        )
+
+        with pytest.raises(UnreadableSshConfigValue):
+            resolve_ssh_target(_target())
+
+    def test_a_bad_byte_in_a_jump_host_still_reads_as_proxied(self, monkeypatch):
+        _patch_ssh_g_raw(monkeypatch, b"hostname ssh.example.com\nproxyjump j\xfcmp\n")
+
+        resolved = resolve_ssh_target(_target())
+
+        assert resolved.is_proxied is True
+
+    def test_the_verdict_falls_back_to_the_typed_host(self, monkeypatch):
+        from ttnn_visualizer.known_hosts import host_key_status
+
+        _patch_ssh_g_raw(monkeypatch, b"hostkeyalias b\xfcro\n")
+
+        status = host_key_status(_target(), HostKeyIssue.UNKNOWN)
+
+        assert status.issue == HostKeyIssue.UNKNOWN.value
+        assert status.host == SCAN_HOST
+        assert status.entryName == SCAN_ENTRY
+
+    def test_the_offer_endpoint_refuses_without_searching_or_scanning(
+        self, app, client, monkeypatch, offered_key
+    ):
+        from ttnn_visualizer.known_hosts import KnownHostsMatch
+
+        calls = _open_local_gate(
+            app,
+            monkeypatch,
+            existing=KnownHostsMatch(lines=[]),
+            offers=[offered_key],
+        )
+        _patch_ssh_g_raw(monkeypatch, b"hostkeyalias b\xfcro\n")
+
+        response = client.post(HOST_KEY_ENDPOINT, json=_payload())
+
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "hostkeyalias" in response.get_json()["error"]
+        assert "\ufffd" not in response.get_data(as_text=True)
+        assert calls["searched"] == []
+        assert calls["scanned"] == []
+
+    def test_the_trust_endpoint_refuses_without_writing(
+        self, app, client, monkeypatch, offered_key, isolated_known_hosts
+    ):
+        from ttnn_visualizer.known_hosts import KnownHostsMatch
+
+        calls = _open_local_gate(
+            app,
+            monkeypatch,
+            existing=KnownHostsMatch(lines=[]),
+            offers=[offered_key],
+        )
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /tmp/kh_m\xfcller\n")
+
+        response = client.post(
+            HOST_KEY_TRUST_ENDPOINT,
+            json={"target": _payload(), "fingerprints": [ED25519_FINGERPRINT]},
+        )
+
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "userknownhostsfile" in response.get_json()["error"]
+        assert calls["scanned"] == []
+        assert calls["appended"] == []
+        assert not isolated_known_hosts.exists()

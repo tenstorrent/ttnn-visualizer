@@ -3222,6 +3222,9 @@ def read_remote_host_key():
     machine. This half only reads, but it names local SSH config and so is gated with
     it. POST rather than GET because the body carries ``identityFile``, a local key
     path that has no business in a query string.
+
+    An SSH config value naming the target that is not UTF-8 answers 422, through the
+    app's ``UnreadableSshConfigValue`` handler.
     """
     if not request.json:
         return response_bad_request("Missing host key target")
@@ -3288,6 +3291,9 @@ def trust_remote_host_key():
     meaningful is that the user made it with the fingerprint in front of them — not
     that we verified anything. Hence the two refusals below, which are the difference
     between reproducing OpenSSH's prompt and quietly disabling verification.
+
+    An SSH config value naming the target that is not UTF-8 answers 422, as the offer
+    does, so nothing is scanned or written for a host or file the config never names.
     """
     if not request.json:
         return response_bad_request("Missing host key trust request")
