@@ -482,7 +482,7 @@ export const useGetL1Size = (): number => {
 };
 
 /** The L1 bank count an interleaved buffer spreads over, if the devices record one. Assumes identical devices. */
-export const useGetL1BankCount = (): number | undefined => {
+export const useGetL1BankCount = (): number | null => {
     const { data: devices } = useDevices();
 
     return normaliseL1BankCount(devices?.[0]?.l1_num_banks);

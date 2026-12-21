@@ -23,15 +23,15 @@ export const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
     node.params?.type === StringBufferType.L1;
 
 /** A report's `l1_num_banks` as a bank count: anything but a positive integer is no figure. */
-export const normaliseL1BankCount = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+export const normaliseL1BankCount = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 
 // An interleaved buffer records no core count: it spreads over every L1 bank, L1_NUM_CORES unless the device says.
 const getEvenSplit = (
     { size, num_cores: numCores, type }: BufferEventNode['params'],
-    l1BankCount = L1_NUM_CORES,
+    l1BankCount: number | null = null,
 ): BufferFootprint => {
-    const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? l1BankCount : 1);
+    const cores = parseInt(numCores, 10) || (type === StringBufferType.L1 ? (l1BankCount ?? L1_NUM_CORES) : 1);
 
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };
 };
@@ -39,7 +39,7 @@ const getEvenSplit = (
 const toFootprint = (
     params: BufferEventNode['params'],
     recorded: number | null,
-    l1BankCount?: number,
+    l1BankCount: number | null,
 ): BufferFootprint => {
     const evenSplit = getEvenSplit(params, l1BankCount);
 
@@ -83,7 +83,7 @@ const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, numb
 export const getL1BufferFootprints = (
     graph: readonly Node[],
     snapshot: readonly BufferData[],
-    l1BankCount?: number,
+    l1BankCount: number | null = null,
 ): Map<number, BufferFootprint> => {
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
@@ -130,7 +130,10 @@ export const getL1BufferFootprints = (
     return footprintByNodeId;
 };
 
-/** A buffer node's footprint as `getL1BufferFootprints` resolved it, or the even split for a node it does not hold. */
+/**
+ * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks (not L1, or no map) takes the
+ * even split over L1_NUM_CORES, since no bank count reaches this fallback.
+ */
 export const getBufferFootprint = (
     node: BufferEventNode,
     footprintByNodeId?: ReadonlyMap<number, BufferFootprint>,

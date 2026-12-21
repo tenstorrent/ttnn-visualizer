@@ -322,7 +322,7 @@ describe('normaliseL1BankCount', () => {
         ['a string', '110'],
         ['nothing', undefined],
     ])('reads %s as no bank count', (_label, value) => {
-        expect(normaliseL1BankCount(value)).toBeUndefined();
+        expect(normaliseL1BankCount(value)).toBeNull();
     });
 });
 

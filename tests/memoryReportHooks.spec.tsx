@@ -315,6 +315,6 @@ describe('useGetL1BankCount', () => {
         const { result, queryClient } = renderBankCount(devices);
 
         await waitFor(() => expect(queryClient.getQueryState(DEVICES_QUERY_KEY)?.status).toBe('success'));
-        expect(result.current).toBeUndefined();
+        expect(result.current).toBeNull();
     });
 });

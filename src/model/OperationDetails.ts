@@ -28,12 +28,7 @@ import { BufferFootprint } from './MemoryAllocations';
 import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
-import {
-    getBufferFootprint,
-    getL1BufferFootprints,
-    isL1BufferEventNode,
-    normaliseL1BankCount,
-} from '../functions/bufferFootprints';
+import { getBufferFootprint, getL1BufferFootprints, isL1BufferEventNode } from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
@@ -49,8 +44,8 @@ export type OperationDetailsListEntry = Pick<
 export interface OperationMemoryConfig {
     l1start: number;
     l1end: number;
-    /** `l1_num_banks`, which an interleaved L1 buffer spreads over. */
-    l1BankCount?: number;
+    /** The bank count an interleaved L1 buffer spreads over, as `useGetL1BankCount` normalises it. */
+    l1BankCount?: number | null;
 }
 
 export interface OperationDetailsOptions {
@@ -267,7 +262,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
             this.l1BufferFootprintByNodeId = getL1BufferFootprints(
                 this.device_operations,
                 this.deviceBuffers ?? [],
-                normaliseL1BankCount(memoryConfig.l1BankCount),
+                memoryConfig.l1BankCount ?? null,
             );
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 
