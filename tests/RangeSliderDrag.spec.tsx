@@ -484,6 +484,13 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
 describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     const range = `${track}Range` as const;
 
+    const getInput = (input: string) => screen.getByLabelText(`${label} ${input} value`);
+    // Waits for the footer to render the input first
+    const typeInto = async (input: string, value: string) =>
+        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value } });
+    const expectSelection = async (selection: string) =>
+        expect(await screen.findByText(`${track}: ${selection}`)).toBeInTheDocument();
+
     beforeEach(() => {
         mocks[range] = [1, 10];
     });
@@ -496,15 +503,15 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, typedRange) => {
         const { reload } = renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        await typeInto(input, '5');
+        await expectSelection(typedRange);
 
         reload(range);
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+        await typeInto(input, typed);
+        fireEvent.blur(getInput(input));
 
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+        expect(getInput(input)).toHaveValue('5');
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
     });
 
@@ -516,16 +523,16 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         async (input, typedRange, typed, committedRange, zeroRange) => {
             const { reload } = renderRange(route);
 
-            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+            await typeInto(input, '5');
+            await expectSelection(typedRange);
 
             reload(range);
 
-            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-            expect(await screen.findByText(`${track}: ${committedRange}`)).toBeInTheDocument();
+            await typeInto(input, typed);
+            await expectSelection(committedRange);
 
-            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '0' } });
-            expect(await screen.findByText(`${track}: ${zeroRange}`)).toBeInTheDocument();
+            await typeInto(input, '0');
+            await expectSelection(zeroRange);
         },
     );
 
@@ -535,14 +542,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('send a cleared %s value to its end of the track', async (input, typedRange, trackEnd) => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        await typeInto(input, '5');
+        await expectSelection(typedRange);
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: '' } });
-        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+        await typeInto(input, '');
+        fireEvent.blur(getInput(input));
 
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(trackEnd);
+        await expectSelection('1-10');
+        expect(getInput(input)).toHaveValue(trackEnd);
     });
 
     it.each([
@@ -555,14 +562,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep a %s value of %s inside the track', async (input, typed, typedRange, clampedRange, shownValue) => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        await typeInto(input, '5');
+        await expectSelection(typedRange);
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+        await typeInto(input, typed);
+        fireEvent.blur(getInput(input));
 
-        expect(await screen.findByText(`${track}: ${clampedRange}`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue(shownValue);
+        await expectSelection(clampedRange);
+        expect(getInput(input)).toHaveValue(shownValue);
     });
 
     it.each([
@@ -571,14 +578,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('stop a %s value of %s at the %s', async (input, typed, otherInput, otherRange) => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${otherInput} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${otherRange}`)).toBeInTheDocument();
+        await typeInto(otherInput, '5');
+        await expectSelection(otherRange);
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+        await typeInto(input, typed);
+        fireEvent.blur(getInput(input));
 
-        expect(await screen.findByText(`${track}: 5-5`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+        await expectSelection('5-5');
+        expect(getInput(input)).toHaveValue('5');
     });
 
     it.each([
@@ -593,14 +600,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep the %s value when %s is typed', async (input, typed, typedRange) => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        await typeInto(input, '5');
+        await expectSelection(typedRange);
 
-        fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-        fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+        await typeInto(input, typed);
+        fireEvent.blur(getInput(input));
 
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('5');
+        expect(getInput(input)).toHaveValue('5');
     });
 
     it.each([
@@ -613,14 +620,14 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
             mocks[range] = [0, 10];
             renderRange(route);
 
-            fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: '5' } });
-            expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+            await typeInto(input, '5');
+            await expectSelection(typedRange);
 
-            fireEvent.change(screen.getByLabelText(`${label} ${input} value`), { target: { value: typed } });
-            fireEvent.blur(screen.getByLabelText(`${label} ${input} value`));
+            await typeInto(input, typed);
+            fireEvent.blur(getInput(input));
 
-            expect(await screen.findByText(`${track}: ${committedRange}`)).toBeInTheDocument();
-            expect(screen.getByLabelText(`${label} ${input} value`)).toHaveValue('0');
+            await expectSelection(committedRange);
+            expect(getInput(input)).toHaveValue('0');
         },
     );
 
@@ -630,20 +637,18 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('read a %s value typed with spaces around it', async (input, typedRange) => {
         renderRange(route);
 
-        fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value: ' 7 ' } });
+        await typeInto(input, ' 7 ');
 
-        expect(await screen.findByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+        await expectSelection(typedRange);
     });
 
     it('keep the selection object when a typed value clamps to it', async () => {
         renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
-
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
+        await expectSelection('1-10');
         const selectionBeforeTyping = probedRanges[track];
 
-        fireEvent.change(input, { target: { value: '-5' } });
+        await typeInto('min', '-5');
 
         expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
         expect(probedRanges[track]).toBe(selectionBeforeTyping);
@@ -653,85 +658,75 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         mocks[range] = [10, 19];
         renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
-
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: '12' } });
-        expect(await screen.findByText(`${track}: 12-19`)).toBeInTheDocument();
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '12');
+        await expectSelection('12-19');
 
         // Retyped as 15: its 1 is below the track, so it commits the track start
-        fireEvent.change(input, { target: { value: '1' } });
-        expect(input).toHaveValue('1');
-        expect(await screen.findByText(`${track}: 10-19`)).toBeInTheDocument();
+        await typeInto('min', '1');
+        expect(getInput('min')).toHaveValue('1');
+        await expectSelection('10-19');
 
-        fireEvent.change(input, { target: { value: '15' } });
-        expect(input).toHaveValue('15');
-        expect(await screen.findByText(`${track}: 15-19`)).toBeInTheDocument();
+        await typeInto('min', '15');
+        expect(getInput('min')).toHaveValue('15');
+        await expectSelection('15-19');
     });
 
     it('show the committed value once a focused input loses focus', async () => {
         renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '-5');
+        expect(getInput('min')).toHaveValue('-5');
 
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: '-5' } });
-        expect(input).toHaveValue('-5');
+        fireEvent.blur(getInput('min'));
 
-        fireEvent.blur(input);
-
-        expect(input).toHaveValue('1');
+        expect(getInput('min')).toHaveValue('1');
         expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
     });
 
     it('show the new selection when the track reloads while an input has focus', async () => {
         const { reload } = renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
-
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: '-5' } });
-        expect(input).toHaveValue('-5');
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '-5');
+        expect(getInput('min')).toHaveValue('-5');
 
         reload(range, [20, 29]);
 
-        expect(await screen.findByText(`${track}: 20-29`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} min value`)).toHaveValue('20');
+        await expectSelection('20-29');
+        expect(getInput('min')).toHaveValue('20');
     });
 
     it('show the reset selection when the track reloads with the same ends while an input has focus', async () => {
         const { reload } = renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
-
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: '5' } });
-        expect(await screen.findByText(`${track}: 5-10`)).toBeInTheDocument();
-        expect(input).toHaveValue('5');
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '5');
+        await expectSelection('5-10');
+        expect(getInput('min')).toHaveValue('5');
 
         reload(range, [1, 10]);
 
-        expect(await screen.findByText(`${track}: 1-10`)).toBeInTheDocument();
-        expect(screen.getByLabelText(`${label} min value`)).toHaveValue('1');
+        await expectSelection('1-10');
+        expect(getInput('min')).toHaveValue('1');
     });
 
     it('show the committed value after the route disables an input that has focus', async () => {
         renderRange(route);
 
-        const input = await screen.findByLabelText(`${label} min value`);
-
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: '-5' } });
-        expect(input).toHaveValue('-5');
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '-5');
+        expect(getInput('min')).toHaveValue('-5');
 
         // No blur, as when the browser's Back changes the route
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
-        expect(screen.getByLabelText(`${label} min value`)).toBeDisabled();
+        expect(getInput('min')).toBeDisabled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
 
-        expect(screen.getByLabelText(`${label} min value`)).toBeEnabled();
-        expect(screen.getByLabelText(`${label} min value`)).toHaveValue('1');
+        expect(getInput('min')).toBeEnabled();
+        expect(getInput('min')).toHaveValue('1');
     });
 
     it('show the text typed after the route enables an input that kept focus', async () => {
@@ -741,16 +736,16 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         const input = await screen.findByLabelText(`${label} min value`);
 
         input.focus();
-        fireEvent.change(input, { target: { value: '12' } });
+        await typeInto('min', '12');
 
         // A browser that leaves focus on a disabled input fires no focus event when the route enables it again
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
         fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
         expect(input).toHaveFocus();
 
-        fireEvent.change(input, { target: { value: '1' } });
+        await typeInto('min', '1');
 
         expect(input).toHaveValue('1');
-        expect(await screen.findByText(`${track}: 10-19`)).toBeInTheDocument();
+        await expectSelection('10-19');
     });
 });
