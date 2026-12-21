@@ -1067,6 +1067,117 @@ class TestSyncFilesAndDirectoriesPartialFailure:
         terminal = emit_status.call_args_list[-1][0][0]
         assert terminal.status == FileStatus.FINISHED
 
+    def test_a_failed_last_synced_stamp_emits_failed_before_it_propagates(
+        self, app, tmp_path, connection
+    ):
+        """Every file downloaded but the stamp could not be written: the sync has
+        failed, so FINISHED must not go out, and FAILED must, or a DOWNLOADING
+        the debounce queued can reopen the overlay the client has cleared."""
+        files = [("/remote/reports/a.txt", 10), ("/remote/reports/b.txt", 20)]
+        stamp_error = OSError(28, "No space left on device")
+
+        with (
+            app.app_context(),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_file_list",
+                return_value=files,
+            ),
+            patch(
+                "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+                return_value=["/remote/reports"],
+            ),
+            patch("ttnn_visualizer.sftp_operations.download_single_file_sftp"),
+            patch(
+                "ttnn_visualizer.sftp_operations.update_last_synced",
+                side_effect=stamp_error,
+            ),
+            patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
+        ):
+            # Undecorated, so the stamp's own error must come out unchanged.
+            with pytest.raises(OSError) as excinfo:
+                sync_files_and_directories.__wrapped__(
+                    connection,
+                    "/remote/reports",
+                    tmp_path,
+                    exclude_patterns=[],
+                    sid="tab-1",
+                )
+
+        assert excinfo.value is stamp_error
+        statuses = [call.args[0].status for call in emit_status.call_args_list]
+        assert FileStatus.FINISHED not in statuses
+        terminal, sid = emit_status.call_args_list[-1].args
+        assert sid == "tab-1"
+        assert terminal.status == FileStatus.FAILED
+        assert terminal.finished_files == 2
+        assert terminal.number_of_files == 2
+        assert terminal.bytes_transferred == 30
+
+
+class _Interrupted(BaseException):
+    """Stands in for what `except Exception` lets past: a gevent `Timeout`, a
+    `GreenletExit` or `KeyboardInterrupt` ending the request mid-download."""
+
+
+def _second_download_raises(error):
+    def download(_conn, remote_file, _local_file):
+        if remote_file.endswith("b.txt"):
+            raise error
+
+    return download
+
+
+@pytest.mark.parametrize(
+    "download, stamp, raised",
+    [
+        (_second_download_raises(SSHException("reset")), None, SSHException),
+        (_second_download_raises(RuntimeError("io")), None, RemoteConnectionException),
+        (None, OSError(28, "No space left on device"), OSError),
+        (_second_download_raises(_Interrupted()), None, _Interrupted),
+    ],
+    ids=["fatal SSH error", "a download failed", "stamp failed", "interrupted"],
+)
+def test_every_failed_sync_after_started_ends_with_exactly_one_failed(
+    app, tmp_path, connection, download, stamp, raised
+):
+    """Once STARTED has opened the overlay, however the sync ends without FINISHED
+    it must send one FAILED, last, or a DOWNLOADING the debounce queued can land
+    after the client has cleared the overlay and reopen it."""
+    files = [("/remote/reports/a.txt", 10), ("/remote/reports/b.txt", 20)]
+
+    with (
+        app.app_context(),
+        patch(
+            "ttnn_visualizer.sftp_operations.get_remote_file_list",
+            return_value=files,
+        ),
+        patch(
+            "ttnn_visualizer.sftp_operations.get_remote_directory_list",
+            return_value=["/remote/reports"],
+        ),
+        patch(
+            "ttnn_visualizer.sftp_operations.download_single_file_sftp",
+            side_effect=download,
+        ),
+        patch("ttnn_visualizer.sftp_operations.update_last_synced", side_effect=stamp),
+        patch("ttnn_visualizer.sftp_operations.emit_file_status") as emit_status,
+    ):
+        with pytest.raises(raised):
+            sync_files_and_directories.__wrapped__(
+                connection,
+                "/remote/reports",
+                tmp_path,
+                exclude_patterns=[],
+                sid="tab-1",
+            )
+
+    statuses = [call.args[0].status for call in emit_status.call_args_list]
+    assert statuses[0] == FileStatus.STARTED
+    assert statuses.count(FileStatus.FAILED) == 1
+    assert FileStatus.FINISHED not in statuses
+    terminal, sid = emit_status.call_args_list[-1].args
+    assert (terminal.status, sid) == (FileStatus.FAILED, "tab-1")
+
 
 def _find_exits(stdout: bytes, stderr: str = "", exit_code: int = 0) -> list[str]:
     """An argv standing in for ssh running `find`: it prints, may complain, and exits.
