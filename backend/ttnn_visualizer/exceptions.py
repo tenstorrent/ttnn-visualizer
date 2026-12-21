@@ -357,6 +357,20 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
     DEFAULT_MESSAGE = "No performance report loaded for this instance"
 
 
+class PerformanceReportFilesNotFoundException(
+    ReportNotLoadedException, FileNotFoundError
+):
+    """The instance's performance report is set but its files are not on disk.
+
+    A hosted upload goes when its retention ends (`hosted_retention.py`), and a tab may
+    still be open on it. Answered with the same 404 as a report that was never loaded;
+    also a `FileNotFoundError`, which callers of the lookups already catch. Carries no
+    path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = "Performance report not found."
+
+
 class DataFormatError(Exception):
     pass
 
@@ -438,6 +452,20 @@ class DescriptorTooLarge(FileTooLarge):
 
 class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
+
+
+class InstanceUpdateFailed(Exception):
+    """An instance's report selection could not be stored.
+
+    Raised rather than returned so a route can't carry on and answer as if the
+    report were attached: the session has already been rolled back. Carries no
+    database detail, since hosted error bodies reach untrusted callers. #2746
+    """
+
+    DEFAULT_MESSAGE = "Failed to update tab instance"
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
 
 
 class InvalidReportPath(Exception):

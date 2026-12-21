@@ -294,7 +294,7 @@ The Blueprint packages are pinned to `~` ranges and upgraded together. On a mino
 
 ### Stylesheet imports go through the `styles/` alias
 
-The `styles/` alias is wired up in four places that must stay in sync — `tsconfig.json`, `vite.config.ts`, `vitest.config.ts`, and the Sass importer in `tests/helpers/compiledStylesheets.ts`. Relative paths still resolve, but they drift when files move and look noisy in long import blocks.
+The `styles/` alias is wired up in three places that must stay in sync — `paths` in `tsconfig.json` (ESLint's `import/*` rules, through the TypeScript import resolver; `tsc` doesn't resolve side-effect imports), `resolve.alias` in `vite.config.ts` (build, dev server and Vitest), and the Sass importer in `tests/helpers/compiledStylesheets.ts` (stylesheet tests). `vitest.config.ts` inherits Vite's aliases through `mergeConfig`, so don't redefine them under `test.alias`; nor add an `import/resolver.alias` entry to `eslint.config.cjs`. Relative paths still resolve, but they drift when files move and look noisy in long import blocks.
 
 `src/components/SearchField.tsx`
 
@@ -446,6 +446,7 @@ For HTTP API calls going through `axiosInstance`, the frontend never embeds the 
 | `instanceId` present, instance has no `profiler_path` | **404** | `No memory report loaded for this instance` (`ProfilerReportNotLoadedException`) |
 | `instanceId` present, instance has no `performance_path` | **404** | `No performance report loaded for this instance` (`PerformanceReportNotLoadedException`) |
 | `profiler_path` set but `db.sqlite` missing on disk | **404** | `Memory report database not found.` (`DatabaseFileNotFoundException`); the path goes to the server log only, as hosted error bodies reach untrusted callers |
+| `performance_path` set but its device log or `ops_perf_results` CSV missing on disk | **404** | `Performance report not found.` (`PerformanceReportFilesNotFoundException`); the path goes to the server log only. A hosted upload past its retention is the usual cause ([Hosted uploads are removed](#hosted-uploads-are-removed)) |
 | `db.sqlite` can only be read by writing to it first: a `db.sqlite-journal` sits beside it, or it is in WAL mode with no `-wal` or `-shm` in a folder the server cannot write to | **409** | `The memory report's database cannot be read as it is: …` (`ReportDatabaseNeedsRecovery`). Not 422, which the frontend reads from `/api/report-metadata` as a legacy report that still opens. See [A report's database is opened read-only](#a-reports-database-is-opened-read-only) |
 | `db.sqlite` holds a view, trigger, virtual table or generated column | **409** | `The memory report's database cannot be read: it holds a view, trigger, virtual table or generated column, …` (`ReportDatabaseRefused`). A hosted upload of one, or of a damaged database, is refused as a 422 and discarded. See [A report's database is read within bounds](#a-reports-database-is-read-within-bounds) |
 | One request's reads took SQLite longer than half the worker's timeout, up to `HOSTED_REPORT_QUERY_SECONDS` (30 s), under `SERVER_MODE`, or `REPORT_QUERY_SECONDS` (120 s) elsewhere | **503** | `Reading the memory report's database took longer than a request may, so the read was stopped.` (`ReportQueryDeadlineExceeded`) |
@@ -756,7 +757,7 @@ Rule of thumb: **if it mirrors a backend response (or a persisted domain record)
 
 ### `src/routes/`
 
-Page components and React Router configuration live under **`src/routes/`** (`Home.tsx`, `Operations.tsx`, `routeObjectList.tsx`, …). Absolute path strings stay in **`src/definitions/Routes.ts`** (`ROUTES`); `routeObjectList` maps those paths to page elements and `RouteRequirements`. Don't put page modules under `definitions/` or inline router trees in `main.tsx` outside `routeObjectList`.
+Page components and React Router configuration live under **`src/routes/`** (`Home.tsx`, `Operations.tsx`, `routeObjectList.tsx`, …). Absolute path strings stay in **`src/definitions/Routes.ts`** (`ROUTES`); `routeObjectList` maps those paths to page elements, and `RouteRequirements` derives each route's report requirement from `NAVIGATION_ITEMS`. Don't put page modules under `definitions/` or inline router trees in `main.tsx` outside `routeObjectList`.
 
 ### Centralize URLs in `Endpoints`
 
@@ -800,7 +801,9 @@ export const routeObjectList = [
 ];
 ```
 
-New routes add an entry to `routeObjectList` and (if they require an active report) a matching entry to `RouteRequirements` in the same file. `main.tsx` consumes `routeObjectList` and nothing else — don't hardcode routes into `createBrowserRouter` separately.
+New routes add an entry to `routeObjectList`. `main.tsx` consumes `routeObjectList` and nothing else — don't hardcode routes into `createBrowserRouter` separately.
+
+If the page needs an active report, set the `requirement` on its `NAVIGATION_ITEMS` entry in `src/definitions/NavigationItems.ts`. `RouteRequirements` is derived from those descriptors, so the rail's enabled state and `ProtectedRoute`'s redirect come from one statement and can't drift; never add to it by hand. A report-backed page with no rail item (`/operations/:operationId`), and any URL other than a guarded item's exact path, isn't guarded by `ProtectedRoute` — see the comment at its lookup — so such a page has to handle a missing report itself.
 
 ### Page titles via `react-helmet-async`; layout sets the template, routes set the title
 
@@ -1478,6 +1481,29 @@ So:
 
 `tests/test_hosted_upload_space.py` pins each part.
 
+### Hosted uploads are removed
+
+The floor above stops the volume filling; on its own it also means that once anonymous uploads reach it, every later upload is refused until someone clears the volume by hand. So under `SERVER_MODE` a saved upload is deleted in two ways (`hosted_retention.py`), and local installs in neither:
+
+- **When its session's list drops it.** `SESSION_MAX_UPLOADED_REPORTS` keeps a session's newest uploads of each kind; one that falls off (`_record_hosted_upload`, `_trim_session_report_lists`) is deleted at once by `_remove_unreachable_hosted_uploads`, unless an instance still has it open (`any_instance_reads`), which leaves it to the sweep. No other session ever held its name, so the list and the session's instances were the only ways to it. Entries the event log's cookie trim drops are left to the sweep.
+- **When its retention ends.** `_sweep_aged_hosted_uploads` runs before every hosted API request and deletes each upload saved more than `HOSTED_UPLOAD_RETENTION_HOURS` ago (a week by default, never under an hour nor over a million hours), whoever uploaded it and whether or not a tab has it open. It runs at most once per `SWEEP_INTERVAL_SECONDS`, in a worker and across them: the time the next interval counts from is kept in `<APP_DATA_DIRECTORY>/upload-retention.lock`, which a sweep holds by `flock` while it runs, so a second worker stands aside and looks again `SWEEP_RETRY_SECONDS` later. Uploads saved before v0.115.0 are named `<seconds>_<name>`, which can't be told from an operator's folder, so neither a sweep nor a trim removes them: an operator removes them by hand once. An NPE trace's index files carry its name, so they age with it; one left behind goes as an index's removal takes it, leaving a lock a reader holds to that reader. Running before the request means an upload is admitted against the room the sweep just gave back.
+- **A sweep is bounded.** It runs inside a request, and its file work holds a gevent worker's whole loop, which gunicorn kills after `GUNICORN_TIMEOUT` of silence. So it removes the oldest it has found first, sleeps 1 ms between uploads so the worker's other requests run (`sleep(0)` under gevent lets none in), and starts no removal after `SWEEP_BUDGET_SECONDS` (2); what is left, the backlog on a first deploy above all, is taken up `SWEEP_RETRY_SECONDS` (30) later instead of a whole interval. Listing may take half the budget, yields every 500 names, and stops once it holds `SWEEP_BATCH` (1000) aged uploads, so a backlog of any size costs a sweep bounded time and memory. Each worker keeps its open listing from one sweep to its next, so every sweep goes on past what the last one listed instead of listing the same names again; it starts a new round once the last one is listed and tried. What could never be removed (a demo report, a link, the wrong kind of entry) is left out as it is listed, and an upload whose removal fails is not tried again that round, so neither holds up the uploads behind it. A folder that can't be listed, or that resolves outside the local data directory, is logged and the others still swept.
+
+**Age is the second in the upload's name**, which `_upload_prefix` wrote and `hosted_upload_time` reads back. Not the folder's times on disk: anything written in a folder moves them, and a visitor who could move them could keep an upload for good. Reading a report therefore never extends its life, by design: sessions cost nothing to make, so an upload that activity kept alive could hold the volume at its floor indefinitely.
+
+**What may be deleted** is decided in one place, `removable_upload`, and everything else stays:
+- the name reads as a hosted upload (`<10-digit seconds>_<8 hex>_<name>`) and is not a demo report's; demo reports, the spool and anything an operator put beside them have other names;
+- its upload folder resolves to inside `LOCAL_DATA_DIRECTORY`, and is not that directory itself;
+- it is a real folder (a report) or a real file (an NPE trace, or the index beside one) directly in that folder, never a link. `shutil.rmtree` removes a link inside a report without following it.
+
+**Deleting goes through `report_removal.py`**, which the local delete routes use too, so a performance report's cached reports and trace indexes, and the index beside an uploaded trace, go with it, and go first: once the folder has gone nothing leads back to them, so a removal cut short between the two would leave them for good. Don't add another `rmtree` of a report. A removal never raises into the request it ran in: one that fails, or meets another worker's, is left for the next sweep.
+
+**An instance may point at an upload that is gone**, since rows outlive uploads. The read answers 404 from the handlers that already cover an unloaded report: `DatabaseFileNotFoundException` for a memory report, `PerformanceReportFilesNotFoundException` for a performance report, and the NPE routes' own `FileNotFoundError` handling. A request already reading the upload when it goes keeps the files it has open. One that has found a performance report's file but not yet opened it, or reopens the device log for another pass, gets the same 404: every such step in `csv_queries.py` runs inside `_reading_performance_file`, which turns a `FileNotFoundError` into `PerformanceReportFilesNotFoundException`; wrap a new one in it too. `test_a_tab_left_open_on_a_swept_upload_is_never_answered_with_a_500` walks every GET route that takes only an instance; a new route that opens a report's files by another path needs the same answer.
+
+There is no per-session byte quota: a session is a cookie anyone can discard, so a quota on one bounds nothing, and the cap on its list already bounds what one session keeps. Limiting how fast one client can upload belongs to the reverse proxy.
+
+`tests/test_hosted_retention.py` pins each part.
+
 ---
 
 ## Toolchain and package management
@@ -1695,7 +1721,7 @@ When raising or catching application errors, use the dedicated classes:
 
 - `RemoteConnectionException` and `AuthenticationFailedException` for SSH-flavoured failures (they carry HTTP status as a property).
 - `DataFormatError`, `InvalidReportPath`, `InvalidProfilerPath` for content/structure problems.
-- `DatabaseFileNotFoundException`, `RemoteFileReadException` for specific not-found cases.
+- `DatabaseFileNotFoundException`, `PerformanceReportFilesNotFoundException`, `RemoteFileReadException` for specific not-found cases.
 - `ReportDatabaseNeedsRecovery` for a report database left part-way through a write (409).
 - `ReportDatabaseRefused` (409) and `ReportQueryDeadlineExceeded` (503) for a report database `read_only_connection` will not read; both are raised there, not by callers.
 - `DescriptorTooLarge` for a cluster or mesh descriptor past the hosted cap (413). It and `NPEManifestTooLarge` are `FileTooLarge`s, raised by `read_capped`.
