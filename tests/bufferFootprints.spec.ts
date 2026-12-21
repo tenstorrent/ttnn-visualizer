@@ -7,7 +7,12 @@ import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from 
 import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
-import { FIXTURE_L1_BANK_COUNT, buildBufferData, createNodeFactory } from './helpers/operationDetailsFixtures';
+import {
+    FIXTURE_INTERLEAVED_L1_PARAMS,
+    FIXTURE_L1_BANK_COUNT,
+    buildBufferData,
+    createNodeFactory,
+} from './helpers/operationDetailsFixtures';
 
 // 4 KiB sharded over two cores splits evenly into 2 KiB a core, where a padded page records 3 KiB.
 const SIZE = 4096;
@@ -161,8 +166,7 @@ describe('getL1BufferFootprints', () => {
     });
 
     describe('interleaved nodes, which record no core count', () => {
-        // Over the device's banks, this splits evenly into 1 KiB a bank.
-        const INTERLEAVED = { num_cores: '0', size: String(1024 * FIXTURE_L1_BANK_COUNT) };
+        const INTERLEAVED = FIXTURE_INTERLEAVED_L1_PARAMS;
 
         it.each([
             [32, 65536, 2048],
@@ -179,6 +183,16 @@ describe('getL1BufferFootprints', () => {
             const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
 
             expect(getL1BufferFootprints([node], []).get(node.id)).toEqual({
+                perCoreSize: SIZE,
+                numCores: L1_NUM_CORES,
+            });
+        });
+
+        it.each([0, -4])('splits one over L1_NUM_CORES for a bank count of %i, which no device gives', (bankCount) => {
+            const { allocate } = createBuilders();
+            const node = allocate({ num_cores: '0', size: String(SIZE * L1_NUM_CORES) });
+
+            expect(getFootprints([node], [], bankCount).get(node.id)).toEqual({
                 perCoreSize: SIZE,
                 numCores: L1_NUM_CORES,
             });

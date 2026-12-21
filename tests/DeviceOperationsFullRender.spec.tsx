@@ -674,6 +674,8 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
             node_type: nodeType,
             params: { address: '4096', size: '4096', num_cores: '2', type: 'L1', ...params },
         } as unknown as Partial<Node>);
+    const getLegendSizes = (container: HTMLElement) =>
+        [...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent);
     const getRunningBufferTotals = (container: HTMLElement) =>
         [...container.querySelectorAll('.device-operation .title .memory-info')].map(
             (info) => info.children[1].textContent,
@@ -696,7 +698,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         );
         const rows = [...legendRows(container)];
 
-        expect(rows.map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB', '3 KiB']);
+        expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
             'x 2 cores',
             'x 2 cores',
@@ -719,10 +721,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         });
         const container = renderGraph(operationDetails.device_operations, false, operationDetails);
 
-        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual([
-            '3 KiB',
-            '3 KiB',
-        ]);
+        expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
         expect(peakLoad(container)).toBe('3 KiB');
     });
@@ -741,7 +740,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         });
         const container = renderGraph(operationDetails.device_operations, false, operationDetails);
 
-        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB']);
+        expect(getLegendSizes(container)).toEqual(['3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
         expect(peakLoad(container)).toBe('3 KiB');
     });

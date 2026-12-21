@@ -9,22 +9,32 @@ import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
 import { L1_NUM_CORES } from '../src/definitions/L1MemorySize';
 import { ReportLinkMatchResult } from '../src/definitions/ReportLinks';
-import { FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
+import { FIXTURE_INTERLEAVED_L1_PARAMS, FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
 import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
 import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
 const l1PlotsProps = vi.hoisted(() => ({ previousOperationDetails: null as OperationDetails | null }));
 // What useGetL1BankCount gives: the devices' bank count, or null until they load.
 const devices = vi.hoisted(() => ({ l1BankCount: null as number | null }));
+// Each operation's details, handed back unchanged on every render as react-query does.
+const operationDetailsById = vi.hoisted(() => new Map<number, unknown>());
 
 vi.mock('../src/hooks/useAPI', async () => {
     const { useAPIMock } = await import('./helpers/operationDetailsPageMocks');
+    const useOperationDetails = (operationId: number) => {
+        if (!operationDetailsById.has(operationId)) {
+            operationDetailsById.set(operationId, useAPIMock.useOperationDetails(operationId));
+        }
+
+        return operationDetailsById.get(operationId);
+    };
 
     return {
         ...useAPIMock,
         useGetL1BankCount: () => devices.l1BankCount,
+        useOperationDetails,
         // The previous operation runs the same graph, so its details hold the same buffer.
-        usePreviousOperationDetails: (operationId: number) => useAPIMock.useOperationDetails(operationId - 1),
+        usePreviousOperationDetails: (operationId: number) => useOperationDetails(operationId - 1),
         // Device operations' own hooks.
         useDevices: () => ({ data: [{ num_x_cores: 2, num_y_cores: 2, worker_l1_size: 1_500_000 }] }),
         useOperationHardwareCounters: () => ({ data: undefined, error: null, isLoading: true }),
@@ -60,8 +70,7 @@ vi.mock('../src/components/OperationDetailsNavigation', () => ({ default: () => 
 const interleavedBuffer = {
     id: 1,
     node_type: NodeType.buffer_allocate,
-    // No recorded size: 1 KiB on each bank.
-    params: { address: '900', type: 'L1', size: String(1024 * FIXTURE_L1_BANK_COUNT), num_cores: '0' },
+    params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
     connections: [],
     inputs: [],
     outputs: [],
@@ -74,17 +83,21 @@ beforeEach(() => {
 afterEach(() => {
     cleanup();
     operationDetailsApi.deviceOperations = [];
+    operationDetailsById.clear();
     l1PlotsProps.previousOperationDetails = null;
 });
 
 describe('OperationDetailsComponent L1 bank count', () => {
-    it("draws an interleaved L1 buffer split over the bank count of the report's devices", () => {
+    it("draws an interleaved L1 buffer and the peak over the bank count of the report's devices", () => {
         operationDetailsApi.deviceOperations = [deviceOperation, interleavedBuffer];
         const { container } = renderOperationDetailsPage();
 
         const row = container.querySelector('.device-operations-full-render .memory-legend-row');
         expect(row?.querySelector('.nowrap')).toHaveTextContent('1 KiB');
         expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
+        expect(
+            container.querySelector('.device-operations-full-render-wrap .peak-load .format-numbers'),
+        ).toHaveTextContent('1 KiB');
     });
 
     it("splits the previous operation's interleaved L1 buffer over the same bank count", () => {

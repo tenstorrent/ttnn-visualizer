@@ -11,7 +11,7 @@ import {
 } from '../../src/model/APIData';
 import { BufferType } from '../../src/model/BufferType';
 import { TensorDeallocationReport } from '../../src/model/BufferSummary';
-import { OperationDetails } from '../../src/model/OperationDetails';
+import { OperationDetails, OperationMemoryConfig } from '../../src/model/OperationDetails';
 
 /**
  * Shared builders for `OperationDetails`, so specs don't each hand-roll the
@@ -20,6 +20,8 @@ import { OperationDetails } from '../../src/model/OperationDetails';
 export const FIXTURE_L1_SIZE = 1_500_000;
 // A Blackhole demo device's L1 bank count, which the fallback of 64 can't be mistaken for.
 export const FIXTURE_L1_BANK_COUNT = 110;
+// An interleaved L1 buffer that records no size: 1 KiB on each of the fixture device's banks.
+export const FIXTURE_INTERLEAVED_L1_PARAMS = { type: 'L1', size: String(1024 * FIXTURE_L1_BANK_COUNT), num_cores: '0' };
 
 export const buildOperationDetailsData = (overrides: Partial<OperationDetailsData> = {}): OperationDetailsData =>
     ({
@@ -45,17 +47,20 @@ interface BuildOperationDetailsOptions {
     // to name each buffer's tensor, so a spec that needs tensors resolved must
     // include the operation itself.
     operations?: OperationDescription[];
+    memoryConfig?: Partial<OperationMemoryConfig>;
 }
 
 export const buildOperationDetails = ({
     data,
     deallocationReport = [],
     operations = [],
+    memoryConfig = {},
 }: BuildOperationDetailsOptions = {}): OperationDetails =>
     new OperationDetails(buildOperationDetailsData(data), operations, deallocationReport, {
         l1start: 0,
         l1end: FIXTURE_L1_SIZE,
         l1BankCount: null,
+        ...memoryConfig,
     });
 
 export const buildBufferData = (overrides: Partial<BufferData> = {}): BufferData => ({
