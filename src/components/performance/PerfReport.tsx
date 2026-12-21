@@ -88,8 +88,16 @@ interface PerformanceReportProps {
     signposts?: Signpost[];
     hasL1PressureData?: boolean;
     isLoading?: boolean;
+    /**
+     * Whether `data` is still an empty stand-in for rows the active report has yet to return for this view.
+     * Unlike `isLoading`, it stays true after a failed read.
+     */
+    isAwaitingRows?: boolean;
     isComparisonLoading?: boolean;
-    /** Lined up with `comparisonData`: whether each comparison is still being read for the first time. */
+    /**
+     * Lined up with `comparisonData`: whether each comparison is still being read for the first time.
+     * A failed read settles it, so the filters then prune values only that comparison would hold.
+     */
     comparisonPending?: boolean[];
     maxCores: number;
     comparisonMaxCores?: number[];
@@ -134,6 +142,7 @@ const PerformanceReport = ({
     signposts,
     hasL1PressureData = false,
     isLoading = false,
+    isAwaitingRows = false,
     isComparisonLoading = false,
     comparisonPending = EMPTY_COMPARISON_PENDING,
     maxCores,
@@ -211,6 +220,9 @@ const PerformanceReport = ({
     const comparisonIndex = (activeComparisonReportList ?? []).findIndex((value) => value === selectedTabId);
     // A comparison added beside loaded ones leaves the set not loading, so its own tab says so itself
     const isTableLoading = isLoading || isComparisonLoading || !!comparisonPending[comparisonIndex];
+    // Pruning waits on every tab's report, not only the selected one: a report still being read offers no
+    // values, so pruning then would drop selections its rows still hold when they arrive (#2498).
+    const isAwaitingAnyRows = isTableLoading || isAwaitingRows || comparisonPending.some(Boolean);
     const isGroupedByMemory = stackedGroupBy === StackedGroupBy.MEMORY;
     const isSourceLineShown = isStackedView && stackedGroupBy === StackedGroupBy.SOURCE_LINE;
     const filterScopeHelperText =
@@ -432,16 +444,25 @@ const PerformanceReport = ({
         }
     }, [selectedTabId, processedComparisonRows, comparisonIndex, isNormalisationApplied, comparisonPending]);
 
+    // Both prunes below share the isAwaitingAnyRows gate, which any filter pruned to the rows' values needs.
     useEffect(() => {
+        if (isAwaitingAnyRows) {
+            return;
+        }
+
         prunePerfChipFilters(chipFilterValidValues);
-    }, [chipFilterValidValues, prunePerfChipFilters]);
+    }, [isAwaitingAnyRows, chipFilterValidValues, prunePerfChipFilters]);
 
     useEffect(() => {
+        if (isAwaitingAnyRows) {
+            return;
+        }
+
         // A bucket that no longer exists would filter every row out with no visible tag to explain it
         setActiveDurationBucketFilterList((currentFilters) =>
             pruneToValidValues(validDurationBucketValues, currentFilters),
         );
-    }, [validDurationBucketValues, setActiveDurationBucketFilterList]);
+    }, [isAwaitingAnyRows, validDurationBucketValues, setActiveDurationBucketFilterList]);
 
     const renderActivePanel = () => {
         if (isSourceLineShown) {

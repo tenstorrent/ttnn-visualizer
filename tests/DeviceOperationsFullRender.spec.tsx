@@ -667,6 +667,87 @@ describe('DeviceOperationsFullRender - tensors at a shared L1/DRAM address (#207
     });
 });
 
+describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
+    // 4 KiB over two cores would split evenly into 2 KiB a core.
+    const bufferNode = (nodeType: NodeType, params: Record<string, string> = {}) =>
+        mkNode({
+            node_type: nodeType,
+            params: { address: '4096', size: '4096', num_cores: '2', type: 'L1', ...params },
+        } as unknown as Partial<Node>);
+    const getRunningBufferTotals = (container: HTMLElement) =>
+        [...container.querySelectorAll('.device-operation .title .memory-info')].map(
+            (info) => info.children[1].textContent,
+        );
+
+    it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
+        const allocate = bufferNode(NodeType.buffer_allocate);
+        const deallocate = bufferNode(NodeType.buffer_deallocate);
+        // Three cores where the nodes record two, so each row must take the footprint's.
+        const footprint = { perCoreSize: 3072, numCores: 3 };
+        const container = renderGraph(
+            [captureStart(), functionStart('Op'), allocate, deallocate, functionEnd('Op')],
+            false,
+            {
+                ...details,
+                l1BufferFootprintByNodeId: new Map([
+                    [allocate.id, footprint],
+                    [deallocate.id, footprint],
+                ]),
+            } as unknown as OperationDetails,
+        );
+        const rows = [...legendRows(container)];
+
+        expect(rows.map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB', '3 KiB']);
+        expect(rows.map((row) => row.querySelector('.legend-multipliers')?.textContent)).toEqual([
+            'x 3 cores',
+            'x 3 cores',
+        ]);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
+
+    it("balances a free against its allocation's recorded size in the model Operation details builds", () => {
+        const operationDetails = buildOperationDetails({
+            data: {
+                device_operations: [
+                    captureStart(),
+                    functionStart('Op'),
+                    bufferNode(NodeType.buffer_allocate, { max_size_per_bank: '3072' }),
+                    bufferNode(NodeType.buffer_deallocate),
+                    functionEnd('Op'),
+                ],
+            },
+        });
+        const container = renderGraph(operationDetails.device_operations, false, operationDetails);
+
+        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual([
+            '3 KiB',
+            '3 KiB',
+        ]);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
+
+    it('draws an allocation the operation leaves live at the size its buffers snapshot records', () => {
+        const operationDetails = buildOperationDetails({
+            data: {
+                device_operations: [
+                    captureStart(),
+                    functionStart('Op'),
+                    bufferNode(NodeType.buffer_allocate),
+                    functionEnd('Op'),
+                ],
+                buffers: [buildBufferData({ address: 4096, max_size_per_bank: 3072 })],
+            },
+        });
+        const container = renderGraph(operationDetails.device_operations, false, operationDetails);
+
+        expect([...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent)).toEqual(['3 KiB']);
+        expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
+        expect(peakLoad(container)).toBe('3 KiB');
+    });
+});
+
 describe('DeviceOperationsFullRender - device operation perf (#1512)', () => {
     const typed = (row: PerfTableRow) => enrichRowData([row], [], null)[0];
     const perfRow = (id: string, rawOpCode: string, deviceTimeUs: string, cores: string) =>
