@@ -210,12 +210,14 @@ describe('getL1BufferFootprints', () => {
             expect(getFootprints([node]).get(node.id)).toEqual({ perCoreSize: 1024, numCores: L1_BANK_COUNT });
         });
 
-        it("takes the snapshot's size for one the graph leaves live", () => {
+        it("takes the snapshot's size for one the graph leaves live, still over the device's banks", () => {
             const { allocate } = createBuilders();
+            const node = allocate(INTERLEAVED);
 
-            expect(getPerCoreSizes([allocate(INTERLEAVED)], [snapshotRow({ max_size_per_bank: 2048 })])).toEqual([
-                2048,
-            ]);
+            expect(getFootprints([node], [snapshotRow({ max_size_per_bank: 2048 })]).get(node.id)).toEqual({
+                perCoreSize: 2048,
+                numCores: L1_BANK_COUNT,
+            });
         });
 
         it("takes the snapshot's size for the one left live at a reused address", () => {
