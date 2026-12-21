@@ -86,6 +86,10 @@ CACHE_FORMAT_VERSION = 1
 # costs the request. Quoted in .env.sample's PERFORMANCE_REPORT_CACHE_MAX_BYTES text.
 MIN_FREE_BYTES_AFTER_WRITE = 1 << 30
 
+# A file's space is taken in whole blocks of its volume; this, where the volume's
+# own block size can't be read.
+_DEFAULT_BLOCK_BYTES = 4096
+
 # Entries are written once per build and read on every hit, so a fast level: the
 # ratio gained past it is a few percent for several times the build-path cost.
 ENTRY_ZSTD_LEVEL = 3
@@ -607,7 +611,9 @@ def _store(
             # Under the ledger too, so two cache writers can't both take the last of
             # the room; without it, each writer racing for the last of it may pass
             # the floor by its entry.
-            if not _has_room_after(directory, key, added_bytes, ledger, path):
+            if not _has_room_after(
+                directory, key, _peak_bytes(directory, files), ledger, path
+            ):
                 return
             if ledger is None:
                 _evict_to_budget(
@@ -628,10 +634,11 @@ def _store(
 
 
 def _has_room_after(
-    directory: Path, key: str, added_bytes: int, ledger: Optional[int], path: Path
+    directory: Path, key: str, peak_bytes: int, ledger: Optional[int], path: Path
 ) -> bool:
-    """Whether the volume keeps `MIN_FREE_BYTES_AFTER_WRITE` free once `added_bytes`
-    land, evicting the least recently used entries but `key`'s to make it so.
+    """Whether the volume keeps `MIN_FREE_BYTES_AFTER_WRITE` free while a write
+    taking up to `peak_bytes` lands, evicting the least recently used entries but
+    `key`'s to make it so.
 
     Without that eviction, a full cache on a volume near the floor would refuse
     every write, and so never evict, staying on its old entries for good. Nothing
@@ -639,12 +646,12 @@ def _has_room_after(
     empty the cache and store nothing. Raises `OSError` if the volume can't be
     measured, which `_store` takes as no room.
     """
-    shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - added_bytes)
+    shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - peak_bytes)
     if shortfall > 0 and _evict_for_room(directory, key, shortfall):
         if ledger is not None:
             # Its count no longer matches the entries: the write's scan corrects it.
             _write_ledger(ledger, b"")
-        shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - added_bytes)
+        shortfall = MIN_FREE_BYTES_AFTER_WRITE - (_free_bytes(directory) - peak_bytes)
     if shortfall <= 0:
         return True
     logger.warning(
@@ -780,6 +787,23 @@ def _free_bytes(directory: Path) -> int:
     `f_bavail`: the room this app can use. Raises `OSError` if it can't be measured,
     which `_store` takes as no room."""
     return shutil.disk_usage(directory).free
+
+
+def _peak_bytes(directory: Path, files: List[Tuple[Path, bytes]]) -> int:
+    """The most of the volume a write of `files` takes at once: each file whole, in
+    whole blocks, since `_swap_in` writes its temporary copy beside the file it
+    replaces before that one goes. A file it replaces only gives space back, so
+    their sum bounds every step. Raises `OSError` if the volume can't be measured."""
+    block = _block_bytes(directory)
+    return sum(-(-len(data) // block) * block for _, data in files)
+
+
+def _block_bytes(directory: Path) -> int:
+    """The unit `directory`'s volume allocates in, as `statvfs`'s `f_frsize`."""
+    statvfs = getattr(os, "statvfs", None)
+    if statvfs is None:  # Windows
+        return _DEFAULT_BLOCK_BYTES
+    return statvfs(directory).f_frsize or _DEFAULT_BLOCK_BYTES
 
 
 def _size_of(path: Path) -> int:

@@ -1649,6 +1649,52 @@ class TestCacheOff:
 
         assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PerformanceReportBuildFailed("exited with 1"),
+            DataFormatError("The performance report could not be read"),
+            InvalidSignpostRange("No signpost named 'end'"),
+        ],
+    )
+    def test_a_request_after_a_failed_build_builds_again(
+        self, tmp_path, in_child, monkeypatch, error
+    ):
+        """A passing failure, or a CSV fixed in place, is recovered from on the
+        next request, as with the cache on."""
+        outcomes = [error, None]
+        calls = []
+
+        def _build_in_child(source, options, directory, key, max_bytes):
+            calls.append(max_bytes)
+            failure = outcomes.pop(0)
+            if failure is not None:
+                raise failure
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.write_entry(directory, key, b"{}", max_bytes=0),
+                key,
+            )
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        def _request():
+            return perf_report_builder.report_frame(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                lambda: (b"", True),
+                max_bytes=0,
+            )
+
+        with pytest.raises(type(error)):
+            _request()
+        report = _request()
+
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert calls == [0, 0]
+        assert _entries(tmp_path / "cache") == []
+
     def test_requests_in_one_worker_still_share_a_build(
         self, tmp_path, in_child, monkeypatch
     ):

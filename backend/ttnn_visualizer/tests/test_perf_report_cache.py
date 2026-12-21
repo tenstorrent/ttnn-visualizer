@@ -1580,7 +1580,13 @@ def test_the_free_space_floor_is_1_gib():
     assert perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE == 1_073_741_824
 
 
+def _byte_blocks(monkeypatch):
+    """A volume allocating byte by byte, so the floor's arithmetic is the files'."""
+    monkeypatch.setattr(perf_report_cache, "_block_bytes", lambda directory: 1)
+
+
 def _free_space(monkeypatch, free_bytes):
+    _byte_blocks(monkeypatch)
     monkeypatch.setattr(perf_report_cache, "_free_bytes", lambda directory: free_bytes)
 
 
@@ -1594,6 +1600,7 @@ def _entry_bytes(json_bytes):
 def _volume_of(monkeypatch, cache_directory, room):
     """A volume with `room` bytes for the cache: what entries take comes off it, so
     evicting one gives its bytes back."""
+    _byte_blocks(monkeypatch)
     monkeypatch.setattr(
         perf_report_cache,
         "_free_bytes",
@@ -1754,18 +1761,43 @@ def test_nothing_is_evicted_when_evicting_everything_would_not_make_room(
     assert "Not storing performance report cache entry" in caplog.text
 
 
-def test_a_replacement_that_adds_nothing_is_stored_at_the_floor(
-    cache_directory, monkeypatch
+@pytest.mark.parametrize("room", [-1, 0])
+def test_a_replacement_needs_room_for_its_new_copy_beside_the_old(
+    cache_directory, monkeypatch, room
 ):
-    """The bytes a write replaces are already gone from the volume's free space."""
+    """A replacement's temporary files land whole before the files they replace go,
+    so one adding nothing still needs room for all of it at its peak."""
     _write_alike(cache_directory, "a")
-    _free_space(monkeypatch, perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE)
     entry = _entry_of(cache_directory, "a")
-    entry.write_bytes(b"x" * (entry.stat().st_size + 100))
+    entry.write_bytes(b"x" * entry.stat().st_size)
+    _free_space(
+        monkeypatch,
+        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE
+        + _entry_bytes(_ALIKE_REPORT)
+        + room,
+    )
 
     _write_alike(cache_directory, "a")
 
-    assert zstd.uncompress(entry.read_bytes()) == _ALIKE_REPORT
+    replaced = entry.read_bytes() != b"x" * len(entry.read_bytes())
+    assert replaced == (room == 0)
+
+
+def test_the_floor_counts_whole_blocks(cache_directory, monkeypatch):
+    """A file takes its volume's space in whole blocks, past its own bytes."""
+    block = 1 << 16
+    monkeypatch.setattr(perf_report_cache, "_block_bytes", lambda directory: block)
+    peak = 2 * block  # A small report's frame and gzip body, a block each.
+    free = {"bytes": perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + peak - 1}
+    monkeypatch.setattr(
+        perf_report_cache, "_free_bytes", lambda directory: free["bytes"]
+    )
+
+    _write_alike(cache_directory, "a")
+    free["bytes"] += 1
+    _write_alike(cache_directory, "b")
+
+    assert _entries(cache_directory) == [_entry_of(cache_directory, "b")]
 
 
 def test_an_unmeasurable_volume_skips_the_write(cache_directory, monkeypatch, caplog):
