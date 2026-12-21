@@ -8,18 +8,31 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Layout } from 'plotly.js';
 import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import PerfOpCountVsRuntimeChart from '../src/components/performance/PerfOpCountVsRuntimeChart';
+import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { MarkerColours } from '../src/definitions/PerfTable';
 import { TypedPerfTableRow } from '../src/model/PerfTable';
 import { OpType } from '../src/definitions/Performance';
 import { getPerfChartLayout } from '../src/definitions/PlotConfigurations';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { PERF_CHART_LABELS, PerfChartId, getPerfChartOpCodePickerName } from '../src/definitions/PerformanceCharts';
+import {
+    OpCountVsRuntimeColumn,
+    PERF_CHART_LABELS,
+    PerfChartId,
+    getPerfChartOpCodePickerName,
+} from '../src/definitions/PerformanceCharts';
 import { TestProviders } from './helpers/TestProviders';
+import {
+    TORCH_HOST_OP_CODE,
+    makeRawHostOpRow,
+    makeRawMatmulAndHostOpRows,
+    makeRawPerfRow,
+} from './helpers/perfRowFixtures';
 
 const PICKER_NAME = getPerfChartOpCodePickerName(PERF_CHART_LABELS[PerfChartId.OpCountVsRuntime]);
 
 const matmulMarker = { opCode: 'Matmul', colour: MarkerColours[0] };
 const convMarker = { opCode: 'Conv2d', colour: MarkerColours[1] };
+const hostMarker = { opCode: TORCH_HOST_OP_CODE, colour: MarkerColours[2] };
 
 const row = (rawOpCode: string): TypedPerfTableRow =>
     ({
@@ -224,6 +237,76 @@ describe('PerfOpCountVsRuntimeChart', () => {
                 convMarker,
             ].map((marker) => marker.colour),
         );
+    });
+
+    // Built through enrichRowData, so the host op's blank cell reaches the chart as the app reads it.
+    it('keeps the Device Time % shares when a host op has no device time (#2523)', () => {
+        const rows = enrichRowData(makeRawMatmulAndHostOpRows('10'), [], null);
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[rows]}
+                    selectedOpCodes={[matmulMarker, hostMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as { customdata: string[]; y: number[] }[];
+
+        // Op count traces, then device time traces.
+        expect(traces.map((trace) => [trace.customdata[0], trace.y[0]])).toEqual([
+            ['Matmul', 0.5],
+            [TORCH_HOST_OP_CODE, 0.5],
+            ['Matmul', 1],
+            [TORCH_HOST_OP_CODE, 0],
+        ]);
+    });
+
+    it('reads every Device Time % share as 0 when a dataset has no device time', () => {
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[enrichRowData([makeRawHostOpRow()], [], null)]}
+                    selectedOpCodes={[hostMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as { y: number[] }[];
+
+        // The op count trace, then the device time trace.
+        expect(traces.map((trace) => trace.y[0])).toEqual([1, 0]);
+    });
+
+    it("divides each report's Device Time % by its own total when the comparison has a host op", () => {
+        const conv = makeRawPerfRow({ id: '2', op_code: 'Conv2d', raw_op_code: 'Conv2d', device_time: '30' });
+
+        render(
+            <TestProviders>
+                <PerfOpCountVsRuntimeChart
+                    datasets={[
+                        enrichRowData([makeRawPerfRow({ device_time: '10' }), conv], [], null),
+                        enrichRowData(makeRawMatmulAndHostOpRows('20'), [], null),
+                    ]}
+                    selectedOpCodes={[matmulMarker, hostMarker]}
+                />
+            </TestProviders>,
+        );
+
+        const traces = getPlotInstances()[0]?.data as { x: string[]; customdata: string[]; y: number[] }[];
+        const deviceTimeShares = traces
+            .filter((trace) => trace.x[0].startsWith(OpCountVsRuntimeColumn.DeviceTime))
+            .map((trace) => [trace.x[0], trace.customdata[0], trace.y[0]]);
+        const deviceTimeColumn = (report: number) => `${OpCountVsRuntimeColumn.DeviceTime} (${report})`;
+
+        // Conv2d isn't selected, but its 30 is in the first report's total.
+        expect(deviceTimeShares).toEqual([
+            [deviceTimeColumn(1), 'Matmul', 0.25],
+            [deviceTimeColumn(1), TORCH_HOST_OP_CODE, 0],
+            [deviceTimeColumn(2), 'Matmul', 1],
+            [deviceTimeColumn(2), TORCH_HOST_OP_CODE, 0],
+        ]);
     });
 
     it('uses the shared chart layout margins rather than a zero margin override', () => {
