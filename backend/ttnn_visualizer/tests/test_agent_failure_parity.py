@@ -855,8 +855,7 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             64,
             None,
         ),
-        # A recorded 0 is a figure here, as a string or a number, though Operation
-        # details' `getL1BufferFootprints` reads it as none.
+        # A recorded 0 stays a size here: see `getRecordedSize` in bufferFootprints.ts.
         _l1_peak_case(
             [
                 {
