@@ -222,7 +222,7 @@ const PerformanceReport = ({
     const isTableLoading = isLoading || isComparisonLoading || !!comparisonPending[comparisonIndex];
     // Pruning waits on every tab's report, not only the selected one: a report still being read offers no
     // values, so pruning then would drop selections its rows still hold when they arrive (#2498).
-    const isAwaitingAnyRows = isLoading || isAwaitingRows || isComparisonLoading || comparisonPending.some(Boolean);
+    const isAwaitingAnyRows = isTableLoading || isAwaitingRows || comparisonPending.some(Boolean);
     const isGroupedByMemory = stackedGroupBy === StackedGroupBy.MEMORY;
     const isSourceLineShown = isStackedView && stackedGroupBy === StackedGroupBy.SOURCE_LINE;
     const filterScopeHelperText =
