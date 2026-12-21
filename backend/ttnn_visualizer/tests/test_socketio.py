@@ -16,6 +16,7 @@ from http import HTTPStatus
 import pytest
 from ttnn_visualizer.extensions import db, socketio
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.tests.socket_rooms import room_sids, socket_sid
 
 
 def test_socketio_connect_runs_handler(app):
@@ -148,3 +149,37 @@ def test_a_hosted_page_load_is_what_lets_its_socket_join(make_page_shell_app):
     other_page = page_app.test_client()
     other_page.get(page_app.config["BASE_PATH"])
     assert _connects(page_app, other_page, "new-tab") is False
+
+
+@pytest.mark.parametrize("disconnecting", ["first", "second"])
+def test_disconnecting_one_of_two_sockets_on_an_instance_keeps_the_other(
+    app, disconnecting
+):
+    """Two tabs on one instance: closing either leaves the other in the room."""
+    app.config["SERVER_MODE"] = True
+    http = _hosted_session(app)
+    first, second = (
+        socketio.test_client(
+            app, query_string="instanceId=shared", flask_test_client=http
+        )
+        for _ in range(2)
+    )
+    leaving, staying = (first, second) if disconnecting == "first" else (second, first)
+    try:
+        assert first.is_connected("/") and second.is_connected("/")
+        assert room_sids("shared") == {socket_sid(first), socket_sid(second)}
+        staying_sid = socket_sid(staying)
+
+        leaving.disconnect()
+
+        assert room_sids("shared") == {staying_sid}
+        staying.get_received()
+        socketio.emit("probe", {"ok": True}, to="shared")
+        assert [event["name"] for event in staying.get_received()] == ["probe"]
+
+        staying.disconnect()
+        assert room_sids("shared") == set()
+    finally:
+        for sio in (first, second):
+            if sio.is_connected("/"):
+                sio.disconnect()
