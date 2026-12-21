@@ -30,7 +30,7 @@ import tracemalloc
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, NamedTuple
+from typing import NamedTuple
 
 import orjson
 import pytest
@@ -892,8 +892,8 @@ class _SyncWatch(NamedTuple):
     """What `_watch_syncs` records: the reservations' path each time they're held, and
     the name of each sync made while they are."""
 
-    held: List[Path]
-    synced: List[str]
+    held: list[Path]
+    synced: list[str]
 
 
 def _watch_syncs(monkeypatch) -> _SyncWatch:
@@ -901,8 +901,8 @@ def _watch_syncs(monkeypatch) -> _SyncWatch:
     waiting for the turn to letting the lock file go. Any other sync is let through."""
     real_held_reservations = hosted_uploads._held_reservations
     holding = [False]
-    held: List[Path] = []
-    synced: List[str] = []
+    held: list[Path] = []
+    synced: list[str] = []
 
     @contextlib.contextmanager
     def _watched_held_reservations(path):
@@ -934,7 +934,7 @@ def _watch_syncs(monkeypatch) -> _SyncWatch:
 def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     hosted_app, volume, monkeypatch
 ):
-    held, synced = _watch_syncs(monkeypatch)
+    watch = _watch_syncs(monkeypatch)
     body = _stepped_upload(monkeypatch)
     grown = _record_growth(monkeypatch)
 
@@ -944,8 +944,8 @@ def test_a_hosted_upload_never_syncs_while_it_holds_the_reservations(
     # syncs today: this guards against a sync added while they're held.
     assert _ok(response), response.get_data(as_text=True)
     assert grown and all(granted for _, granted in grown)
-    assert len(held) == 1 + len(grown) + 1
-    assert synced == []
+    assert len(watch.held) == 1 + len(grown) + 1
+    assert watch.synced == []
     assert _reservations(hosted_app) == {}
 
 
