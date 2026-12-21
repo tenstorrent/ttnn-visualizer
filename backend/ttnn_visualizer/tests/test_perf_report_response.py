@@ -328,9 +328,7 @@ class TestStoredEntries:
 
         assert list(tmp_path.iterdir()) == []
 
-    def test_a_gzip_body_is_not_stored_when_the_pair_is_over_budget(
-        self, tmp_path, monkeypatch
-    ):
+    def test_a_gzip_body_is_not_stored_when_the_pair_is_over_budget(self, tmp_path):
         frame = perf_report_cache.write_entry(
             tmp_path, "key", b"{}", max_bytes=CACHE_BYTES
         )
@@ -345,7 +343,7 @@ class TestStoredEntries:
         assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
         assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
 
-    def test_a_pair_over_budget_stores_neither(self, tmp_path, monkeypatch):
+    def test_a_pair_over_budget_stores_neither(self, tmp_path):
         frame = perf_report_cache.compress_report(b"{}")
         budget = len(frame)
 
@@ -391,9 +389,7 @@ class TestStoredEntries:
 
         assert _stored(tmp_path) == []
 
-    def test_replacing_a_gzip_body_evicts_nothing_at_a_full_cache(
-        self, tmp_path, monkeypatch
-    ):
+    def test_replacing_a_gzip_body_evicts_nothing_at_a_full_cache(self, tmp_path):
         """The body being replaced is already counted: an equal-size repair needs
         no room from other entries."""
         perf_report_cache.write_entry(
@@ -403,18 +399,17 @@ class TestStoredEntries:
             tmp_path, "newer", b'{"b":2}', max_bytes=CACHE_BYTES
         )
         full = sum(path.stat().st_size for path in _stored(tmp_path))
-        budget = full
         body_path = tmp_path / f"newer{perf_report_cache.GZIP_SUFFIX}"
         body = body_path.read_bytes()
         body_path.write_bytes(bytes(len(body)))  # damaged, same size
 
-        perf_report_cache.write_gzip(tmp_path, "newer", body, max_bytes=budget)
+        perf_report_cache.write_gzip(tmp_path, "newer", body, max_bytes=full)
 
         assert body_path.read_bytes() == body
         assert (tmp_path / f"older{perf_report_cache.ENTRY_SUFFIX}").exists()
         assert (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").exists()
 
-    def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path, monkeypatch):
+    def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path):
         """Under budget pressure, room for the body comes from other entries."""
         older = perf_report_cache.write_entry(
             tmp_path, "older", b'{"a":1}', max_bytes=CACHE_BYTES

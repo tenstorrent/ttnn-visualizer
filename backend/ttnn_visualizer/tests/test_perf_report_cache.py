@@ -1188,7 +1188,7 @@ def test_a_write_scans_once_it_passes_the_limit_by_a_byte(
 
 
 @_needs_fcntl
-def test_a_scan_under_the_budget_evicts_nothing(cache_directory, monkeypatch):
+def test_a_scan_under_the_budget_evicts_nothing(cache_directory):
     """So the ledger's over-count of a discarded entry never costs another."""
     _write_alike(cache_directory, "a", "b", "c")
     stored = _stored_bytes(cache_directory)

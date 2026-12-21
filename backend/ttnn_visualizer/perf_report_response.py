@@ -115,8 +115,8 @@ def report_response(
     only when the report was found under another: a range a CSV ignores. #2620
 
     `rebuild` builds it again if its stored entry turns out damaged. `max_bytes` is
-    the cache's budget, for a gzip body stored beside its entry; 0 stores none. A degraded
-    report (no key) is compressed for this response alone and carries no tag.
+    the cache's budget, for a gzip body stored beside its entry; 0 stores none. A
+    degraded report (no key) is compressed for this response alone and carries no tag.
     """
     if_none_match = request.if_none_match
     if report.key is not None and (
