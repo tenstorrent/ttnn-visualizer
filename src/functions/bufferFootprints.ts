@@ -12,7 +12,7 @@ import { getGraphNodeAddress } from './graphNodeParams';
 type BufferEventNode = BufferAllocateNode | BufferDeallocateNode;
 
 // tt-metal writes an L1 Small buffer's `type` as 'L1' too.
-const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
+export const isL1BufferEventNode = (node: Node): node is BufferEventNode =>
     (node.node_type === NodeType.buffer_allocate || node.node_type === NodeType.buffer_deallocate) &&
     node.params?.type === StringBufferType.L1;
 
@@ -30,60 +30,41 @@ const getEvenSplit = (
     return { perCoreSize: parseInt(size, 10) / cores, numCores: cores };
 };
 
+const toFootprint = (
+    params: BufferEventNode['params'],
+    recorded: number | null,
+    l1BankCount?: number,
+): BufferFootprint => {
+    const evenSplit = getEvenSplit(params, l1BankCount);
+
+    return recorded !== null ? { ...evenSplit, perCoreSize: recorded } : evenSplit;
+};
+
 const getDeviceAddressKey = (deviceId: number | undefined, address: number): string => `${deviceId ?? ''}:${address}`;
 
-// A report can write 0, or nothing, where it has no figure.
+// A report can write 0, or nothing, where it has no figure, as the L1 Memory plot reads it. Peak composition's
+// `perBankBytes` (l1PeakDecomposition.ts, agent/l1_peak.py) keeps a 0 on purpose; its parity golden pins that.
 const getRecordedSize = (value: unknown): number | null => {
     const size = Number(value);
 
     return Number.isFinite(size) && size > 0 ? size : null;
 };
 
-type GetNodeKey = (params: BufferEventNode['params']) => string | null;
-
-/** The post-op snapshot's size for each allocation still live when the graph ends, by node id. */
-const getSurvivingSizeByNodeId = (
-    graph: readonly Node[],
-    snapshot: readonly BufferData[],
-    getNodeKey: GetNodeKey,
-): Map<number, number> => {
+/** The post-op snapshot's L1 size at each device and address, taking the largest of duplicates as L1 pressure does. */
+const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, number> => {
     const snapshotSizeByKey = new Map<string, number>();
 
     snapshot.forEach((buffer) => {
         const size = getRecordedSize(buffer.max_size_per_bank);
 
         if (isL1BufferType(buffer.buffer_type) && size !== null) {
-            snapshotSizeByKey.set(getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address), size);
+            const key = getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address);
+
+            snapshotSizeByKey.set(key, Math.max(size, snapshotSizeByKey.get(key) ?? 0));
         }
     });
 
-    const liveNodeIdByKey = new Map<string, number>();
-
-    graph.forEach((node) => {
-        const key = isL1BufferEventNode(node) ? getNodeKey(node.params) : null;
-
-        if (key === null) {
-            return;
-        }
-
-        if (node.node_type === NodeType.buffer_allocate) {
-            liveNodeIdByKey.set(key, node.id);
-        } else {
-            liveNodeIdByKey.delete(key);
-        }
-    });
-
-    const survivingSizeByNodeId = new Map<number, number>();
-
-    liveNodeIdByKey.forEach((nodeId, key) => {
-        const size = snapshotSizeByKey.get(key);
-
-        if (size !== undefined) {
-            survivingSizeByNodeId.set(nodeId, size);
-        }
-    });
-
-    return survivingSizeByNodeId;
+    return snapshotSizeByKey;
 };
 
 /**
@@ -98,15 +79,7 @@ export const getL1BufferFootprints = (
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
     const soleDeviceId = snapshotDeviceIds.size === 1 ? [...snapshotDeviceIds][0] : undefined;
-    const getNodeKey: GetNodeKey = (params) => {
-        const address = getGraphNodeAddress(params);
-
-        return address === null
-            ? null
-            : getDeviceAddressKey(normaliseDeviceId(params.device_id) ?? soleDeviceId, address);
-    };
-    const survivingSizeByNodeId = getSurvivingSizeByNodeId(graph, snapshot, getNodeKey);
-    const liveFootprintByKey = new Map<string, BufferFootprint>();
+    const liveAllocationByKey = new Map<string, { node: BufferEventNode; footprint: BufferFootprint }>();
     const footprintByNodeId = new Map<number, BufferFootprint>();
 
     graph.forEach((node) => {
@@ -114,24 +87,34 @@ export const getL1BufferFootprints = (
             return;
         }
 
-        const key = getNodeKey(node.params);
-        const evenSplit = getEvenSplit(node.params, l1BankCount);
-        // Differs on purpose from Peak composition's `perBankBytes` (l1PeakDecomposition.ts, agent/l1_peak.py): that
-        // keeps a recorded 0, and its parity golden pins it, while this follows the L1 Memory plot.
-        const recorded = getRecordedSize(node.params.max_size_per_bank) ?? survivingSizeByNodeId.get(node.id) ?? null;
-        let footprint = recorded !== null ? { ...evenSplit, perCoreSize: recorded } : evenSplit;
+        const address = getGraphNodeAddress(node.params);
+        const key =
+            address === null
+                ? null
+                : getDeviceAddressKey(normaliseDeviceId(node.params.device_id) ?? soleDeviceId, address);
+        let footprint = toFootprint(node.params, getRecordedSize(node.params.max_size_per_bank), l1BankCount);
 
         if (node.node_type === NodeType.buffer_allocate) {
             if (key !== null) {
-                liveFootprintByKey.set(key, footprint);
+                liveAllocationByKey.set(key, { node, footprint });
             }
         } else if (key !== null) {
             // A free takes its allocation's footprint, so the running totals balance.
-            footprint = liveFootprintByKey.get(key) ?? footprint;
-            liveFootprintByKey.delete(key);
+            footprint = liveAllocationByKey.get(key)?.footprint ?? footprint;
+            liveAllocationByKey.delete(key);
         }
 
         footprintByNodeId.set(node.id, footprint);
+    });
+
+    const snapshotSizeByKey = getSnapshotSizeByKey(snapshot);
+
+    liveAllocationByKey.forEach(({ node }, key) => {
+        const size = snapshotSizeByKey.get(key);
+
+        if (size !== undefined && getRecordedSize(node.params.max_size_per_bank) === null) {
+            footprintByNodeId.set(node.id, toFootprint(node.params, size, l1BankCount));
+        }
     });
 
     return footprintByNodeId;

@@ -276,6 +276,26 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         expect(afterDealloc?.total_buffer).toBe(0);
     });
 
+    it('counts what the graph records when given no footprints, and balances each free against its allocation', () => {
+        // 4 KiB over two cores splits evenly into 2 KiB a core, where the node records 3 KiB.
+        const at = { address: '100', device_id: '0' };
+        const graph = [
+            captureStart(),
+            functionStart('op'),
+            bufferAllocate(StringBufferType.L1, 4096, 2, { ...at, max_size_per_bank: '3072' }),
+            bufferDeallocate(StringBufferType.L1, 4096, 2, at),
+            functionEnd('op'),
+        ];
+
+        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(graph);
+
+        const afterAlloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_allocate);
+        const afterDealloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_deallocate);
+        expect(afterAlloc?.total_buffer).toBe(3072);
+        expect(afterDealloc?.total_buffer).toBe(0);
+        expect(peakMemoryLoad).toBe(3072);
+    });
+
     it('ignores DRAM allocations when computing L1 peak', () => {
         const cbSize = 1024;
         const graph = [

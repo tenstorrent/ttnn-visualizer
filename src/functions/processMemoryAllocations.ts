@@ -3,7 +3,6 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
-import { StringBufferType } from '../model/BufferType';
 import {
     AllocationDetails,
     BufferFootprint,
@@ -11,7 +10,7 @@ import {
     CBDeviceFanout,
     CBPressureSnapshot,
 } from '../model/MemoryAllocations';
-import { getBufferFootprint } from './bufferFootprints';
+import { getBufferFootprint, getL1BufferFootprints, isL1BufferEventNode } from './bufferFootprints';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getCoresInRangeList } from './math';
 import { ScopeClose, ScopeOutcomes, getScopeOutcomes } from './scopeOutcomes';
@@ -27,11 +26,11 @@ export { SINGLE_DEVICE_KEY } from './cbDeviceSlots';
 // Scopes close where `getScopeOutcomes` closes them, so a stray end or a scope a failed
 // launch left open cannot unwind the wrong op. A caller that already holds the outcomes
 // for `graph` passes them, so both read the same closes. #2099
-// L1 buffers count `bufferFootprintByNodeId`'s per-core size, and their even split without one.
+// L1 buffers count `bufferFootprintByNodeId`'s per-core sizes: by default, what the graph alone records.
 export function processMemoryAllocations(
     graph: Node[],
     scopeOutcomes: ScopeOutcomes = getScopeOutcomes(graph, false),
-    bufferFootprintByNodeId?: ReadonlyMap<number, BufferFootprint>,
+    bufferFootprintByNodeId: ReadonlyMap<number, BufferFootprint> = getL1BufferFootprints(graph, []),
 ): {
     peakMemoryLoad: number;
     memoryAllocationList: AllocationDetails[];
@@ -242,18 +241,14 @@ export function processMemoryAllocations(
             resetLiveCBs();
         }
 
-        if (node.node_type === NodeType.buffer_allocate && node.params.type === StringBufferType.L1) {
-            totalBuffer += getBufferFootprint(node, bufferFootprintByNodeId).perCoreSize;
+        if (isL1BufferEventNode(node)) {
+            const { perCoreSize } = getBufferFootprint(node, bufferFootprintByNodeId);
+
+            totalBuffer += node.node_type === NodeType.buffer_allocate ? perCoreSize : -perCoreSize;
         }
 
         if (node.node_type === NodeType.function_end) {
             scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
-        }
-
-        if (node.node_type === NodeType.buffer_deallocate) {
-            if (node.params.type === StringBufferType.L1) {
-                totalBuffer -= getBufferFootprint(node, bufferFootprintByNodeId).perCoreSize;
-            }
         }
 
         const cbPeak = cbPeakPerCore;
