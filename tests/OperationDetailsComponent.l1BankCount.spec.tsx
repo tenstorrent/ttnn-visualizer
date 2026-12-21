@@ -13,12 +13,8 @@ import {
     FIXTURE_L1_BANK_COUNT,
     createNodeFactory,
 } from './helpers/operationDetailsFixtures';
-import {
-    deviceOperation,
-    getLegendMultipliers,
-    getRunningBufferTotals,
-    operationDetailsApi,
-} from './helpers/operationDetailsPageMocks';
+import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
+import { getLegendMultipliers, getRunningBufferTotals } from './helpers/deviceOperationsRows';
 import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
 const l1PlotsProps = vi.hoisted(() => ({ previousOperationDetails: null as OperationDetails | null }));

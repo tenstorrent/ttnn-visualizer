@@ -51,16 +51,6 @@ export const PERF_PENDING: DeviceOperationPerf = {
     isMultiDeviceReport: false,
 };
 
-// The Buffers column of each buffer row's running totals, which read CBs, Buffers, Total.
-export const getRunningBufferTotals = (container: Element) =>
-    [...container.querySelectorAll('.device-operation .title .memory-info')].map(
-        (info) => info.children[1].textContent,
-    );
-
-// Each legend row's core count, as `x N cores`.
-export const getLegendMultipliers = (container: Element) =>
-    [...container.querySelectorAll('.memory-legend-row .legend-multipliers')].map((row) => row.textContent);
-
 export const deviceOperation = {
     id: 0,
     node_type: NodeType.function_start,

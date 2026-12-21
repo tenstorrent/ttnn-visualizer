@@ -283,10 +283,11 @@ describe('useGetL1BankCount', () => {
         return renderForRemoteReport(() => useGetL1BankCount());
     };
 
-    it('gives no bank count while the devices are still loading', () => {
+    it('gives no bank count while the devices are still loading', async () => {
         vi.mocked(axiosInstance.get).mockImplementation(() => new Promise(() => {}));
-        const { result } = renderForRemoteReport(() => useGetL1BankCount());
+        const { result, queryClient } = renderForRemoteReport(() => useGetL1BankCount());
 
+        await waitFor(() => expect(queryClient.getQueryState(devicesQueryKey)?.fetchStatus).toBe('fetching'));
         expect(result.current).toBeNull();
     });
 
