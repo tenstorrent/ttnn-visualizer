@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { MAX_PERCENT, clampPercent, nsToUs, sumOptional, tensorBytes } from '../src/functions/math';
+import { MAX_PERCENT, clampPercent, finiteOrZero, nsToUs, sumOptional, tensorBytes } from '../src/functions/math';
 
 describe('nsToUs', () => {
     it('converts a nanosecond string to microseconds', () => {
@@ -46,6 +46,16 @@ describe('clampPercent', () => {
         expect(clampPercent(null)).toBe(0);
         expect(clampPercent(Number.NaN)).toBe(0);
         expect(clampPercent(Number.POSITIVE_INFINITY)).toBe(0);
+    });
+});
+
+describe('finiteOrZero', () => {
+    it.each([null, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('reads %s as 0', (value) => {
+        expect(finiteOrZero(value)).toBe(0);
+    });
+
+    it.each([0, -3, 7.5])('passes %s through', (value) => {
+        expect(finiteOrZero(value)).toBe(value);
     });
 });
 
