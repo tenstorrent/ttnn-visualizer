@@ -4,12 +4,10 @@
 
 """Opt-in configuration for exporting aggregate usage metrics."""
 
-import errno
 import json
 import logging
 import os
 import tempfile
-import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -18,6 +16,7 @@ from typing import IO, Any, Dict, Iterator, Optional
 from urllib.parse import urlsplit
 
 from ttnn_visualizer.event_logging import get_event_log_root
+from ttnn_visualizer.file_locks import take_flock
 from ttnn_visualizer.utils import is_loopback_host
 
 logger = logging.getLogger(__name__)
@@ -355,7 +354,9 @@ def usage_file_lock(name: str, *, timeout_seconds: float) -> Iterator[bool]:
     with lock_file:
         unavailable: Optional[OSError] = None
         try:
-            acquired = _acquire_lock(fcntl, lock_file, timeout_seconds)
+            acquired = take_flock(
+                lock_file.fileno(), timeout_seconds, _LOCK_POLL_SECONDS
+            )
         except OSError as error:
             # Not contention but a home where flock cannot work, such as ``ENOLCK`` on
             # an NFS mount without a lock manager. Run unserialised, as on Windows,
@@ -386,23 +387,3 @@ def _open_lock_file(name: str) -> IO[str]:
         directory / name, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE_FILE_MODE
     )
     return os.fdopen(descriptor, "a", encoding="utf-8")
-
-
-# What ``flock`` raises under ``LOCK_NB`` when another holder has the lock. Anything
-# else means locking itself is unavailable.
-_LOCK_HELD_ERRNOS = frozenset({errno.EWOULDBLOCK, errno.EAGAIN})
-
-
-def _acquire_lock(fcntl: Any, lock_file: IO[str], timeout_seconds: float) -> bool:
-    # Polled because flock has no timeout of its own.
-    deadline = time.monotonic() + timeout_seconds
-    while True:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError as error:
-            if error.errno not in _LOCK_HELD_ERRNOS:
-                raise
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(_LOCK_POLL_SECONDS)
