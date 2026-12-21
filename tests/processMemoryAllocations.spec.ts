@@ -295,6 +295,28 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         expect(peakMemoryLoad).toBe(3072);
     });
 
+    it('pairs a free with its allocation from an earlier scope of the same graph', () => {
+        const at = { address: '100', device_id: '0' };
+        const allocate = bufferAllocate(StringBufferType.L1, 4096, 2, { ...at, max_size_per_bank: '3072' });
+        const free = bufferDeallocate(StringBufferType.L1, 4096, 2, at);
+        const graph = [
+            captureStart(),
+            functionStart('first'),
+            allocate,
+            functionEnd('first'),
+            functionStart('second'),
+            free,
+            functionEnd('second'),
+        ];
+
+        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(graph);
+        const totalAfter = (node: Node) => memoryAllocationList.find((row) => row.id === node.id)?.total_buffer;
+
+        expect(totalAfter(allocate)).toBe(3072);
+        expect(totalAfter(free)).toBe(0);
+        expect(peakMemoryLoad).toBe(3072);
+    });
+
     it('ignores DRAM allocations when computing L1 peak', () => {
         const cbSize = 1024;
         const graph = [
