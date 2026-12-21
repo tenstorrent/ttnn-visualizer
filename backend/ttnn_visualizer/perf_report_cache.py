@@ -793,9 +793,16 @@ def _peak_bytes(directory: Path, files: List[Tuple[Path, bytes]]) -> int:
     """The most of the volume a write of `files` takes at once: each file whole, in
     whole blocks, since `_swap_in` writes its temporary copy beside the file it
     replaces before that one goes. A file it replaces only gives space back, so
-    their sum bounds every step. Raises `OSError` if the volume can't be measured."""
+    their sum bounds every step. Plus a block for the size ledger, which a write
+    may find new or emptied and fill again. Raises `OSError` if the volume can't be
+    measured."""
     block = _block_bytes(directory)
-    return sum(-(-len(data) // block) * block for _, data in files)
+    return block + sum(_in_blocks(len(data), block) for _, data in files)
+
+
+def _in_blocks(size: int, block: int) -> int:
+    """The space `size` bytes take on a volume allocating `block` bytes at a time."""
+    return -(-size // block) * block
 
 
 def _block_bytes(directory: Path) -> int:
@@ -855,17 +862,23 @@ def _evict_to_budget(
 
 def _evict_for_room(directory: Path, keep: str, shortfall: int) -> bool:
     """Evict the least recently used entries but `keep`'s until `shortfall` bytes
-    are gone, unless all of them together come to less; returns whether it did."""
-    evictable = _least_recently_used(_scan_entries(directory), keep)
-    if sum(size for _, size, _ in evictable) < shortfall:
+    of the volume are free again, unless all of them together hold less; returns
+    whether it did. Counted in whole blocks, as `_peak_bytes` counts the write:
+    a small entry frees far more of the volume than its bytes."""
+    block = _block_bytes(directory)
+    evictable = [
+        (sum(_in_blocks(_size_of(path), block) for path in paths), paths)
+        for _, _, paths in _least_recently_used(_scan_entries(directory), keep)
+    ]
+    if sum(held for held, _ in evictable) < shortfall:
         return False
     freed = 0
-    for _, size, paths in evictable:
+    for held, paths in evictable:
         if freed >= shortfall:
             break
         for path in paths:
             path.unlink(missing_ok=True)
-        freed += size
+        freed += held
     return True
 
 

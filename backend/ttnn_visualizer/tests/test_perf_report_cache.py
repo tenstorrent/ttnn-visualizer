@@ -1637,9 +1637,10 @@ def test_the_free_space_floor_is_1_gib():
     assert perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE == 1_073_741_824
 
 
-def _byte_blocks(monkeypatch):
-    """A volume allocating byte by byte, so the floor's arithmetic is the files'."""
-    monkeypatch.setattr(perf_report_cache, "_block_bytes", lambda directory: 1)
+def _byte_blocks(monkeypatch, block=1):
+    """A volume allocating `block` bytes at a time; byte by byte by default, so the
+    floor's arithmetic is the files'."""
+    monkeypatch.setattr(perf_report_cache, "_block_bytes", lambda directory: block)
 
 
 def _free_space(monkeypatch, free_bytes):
@@ -1654,15 +1655,28 @@ def _entry_bytes(json_bytes):
     )
 
 
-def _volume_of(monkeypatch, cache_directory, room):
-    """A volume with `room` bytes for the cache: what entries take comes off it, so
-    evicting one gives its bytes back."""
-    _byte_blocks(monkeypatch)
-    monkeypatch.setattr(
-        perf_report_cache,
-        "_free_bytes",
-        lambda directory: room - _stored_bytes(cache_directory),
-    )
+def _peak_bytes(json_bytes):
+    """What a write of `json_bytes` needs free on a byte-by-byte volume: its frame,
+    its gzip body and a block (a byte) for the size ledger."""
+    return _entry_bytes(json_bytes) + 1
+
+
+def _volume_of(monkeypatch, cache_directory, room, block=1):
+    """A volume with `room` bytes for the cache, allocating `block` bytes at a time:
+    what entries hold comes off it, so evicting one gives its blocks back."""
+    _byte_blocks(monkeypatch, block)
+
+    def _free_bytes(directory):
+        held = sum(
+            -(-path.stat().st_size // block) * block
+            for path in cache_directory.iterdir()
+            if path.name.endswith(
+                (perf_report_cache.ENTRY_SUFFIX, perf_report_cache.GZIP_SUFFIX)
+            )
+        )
+        return room - held
+
+    monkeypatch.setattr(perf_report_cache, "_free_bytes", _free_bytes)
 
 
 @_needs_fcntl
@@ -1700,7 +1714,7 @@ def test_the_floor_is_measured_under_the_size_ledger(cache_directory, monkeypatc
 def test_a_write_that_leaves_exactly_the_floor_is_stored(cache_directory, monkeypatch):
     _free_space(
         monkeypatch,
-        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _entry_bytes(_ALIKE_REPORT),
+        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _peak_bytes(_ALIKE_REPORT),
     )
 
     _write_alike(cache_directory, "a")
@@ -1714,7 +1728,8 @@ def test_a_write_that_would_leave_less_than_the_floor_is_skipped_with_a_warning(
     _volume_of(
         monkeypatch,
         cache_directory,
-        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _entry_bytes(_ALIKE_REPORT) - 1,
+        # Room for the entry, but not for the block a new size ledger takes.
+        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _peak_bytes(_ALIKE_REPORT) - 1,
     )
 
     with caplog.at_level(logging.WARNING):
@@ -1862,7 +1877,7 @@ def test_a_replacement_needs_room_for_its_new_copy_beside_the_old(
     _free_space(
         monkeypatch,
         perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE
-        + _entry_bytes(_ALIKE_REPORT)
+        + _peak_bytes(_ALIKE_REPORT)
         + room,
     )
 
@@ -1872,11 +1887,55 @@ def test_a_replacement_needs_room_for_its_new_copy_beside_the_old(
     assert replaced == (room == 0)
 
 
+@pytest.mark.parametrize("room", [-1, 0])
+def test_a_write_after_floor_eviction_still_needs_the_ledgers_block(
+    cache_directory, monkeypatch, room
+):
+    """Floor eviction empties the size ledger, which the write then fills again."""
+    entry_bytes = _entry_bytes(_ALIKE_REPORT)
+    _write_alike(cache_directory, "a")
+    _volume_of(
+        monkeypatch,
+        cache_directory,
+        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE
+        + _peak_bytes(_ALIKE_REPORT)
+        + room,
+    )
+
+    _write_alike(cache_directory, "b")
+
+    # Short by `room`: evicting `a` would not make room, so it is kept.
+    assert _entries(cache_directory) == [
+        _entry_of(cache_directory, "a" if room else "b")
+    ]
+    assert _stored_bytes(cache_directory) == entry_bytes
+
+
+def test_floor_eviction_counts_the_blocks_an_entry_holds(cache_directory, monkeypatch):
+    """A small entry frees whole blocks, far past its bytes: counted as bytes, an
+    older one evicted for room would look too small to make any."""
+    block = 1 << 12
+    _write_alike(cache_directory, "a")
+    peak = 3 * block  # `b`'s frame and gzip body, and the size ledger.
+    held = 2 * block  # `a`'s frame and gzip body.
+    _volume_of(
+        monkeypatch,
+        cache_directory,
+        perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + peak - block + held,
+        block,
+    )
+
+    _write_alike(cache_directory, "b")
+
+    assert _entries(cache_directory) == [_entry_of(cache_directory, "b")]
+
+
 def test_the_floor_counts_whole_blocks(cache_directory, monkeypatch):
     """A file takes its volume's space in whole blocks, past its own bytes."""
     block = 1 << 16
     monkeypatch.setattr(perf_report_cache, "_block_bytes", lambda directory: block)
-    peak = 2 * block  # A small report's frame and gzip body, a block each.
+    # A small report's frame and gzip body, a block each, and the size ledger's.
+    peak = 3 * block
     free = {"bytes": perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + peak - 1}
     monkeypatch.setattr(
         perf_report_cache, "_free_bytes", lambda directory: free["bytes"]
