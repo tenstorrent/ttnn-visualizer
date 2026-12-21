@@ -882,12 +882,22 @@ class ReportArchitectureSource(str, Enum):
     TT_PERF_REPORT_DEFAULT = "tt_perf_report_default"
 
 
-# The device log's architectures tt-perf-report has a spec for, by its name for each:
-# keep in step with `perf_report.ArchitectureSpec._SPECS`.
-_PERF_REPORT_ARCHITECTURES = {
-    DeviceArchitecture.WORMHOLE: "wormhole",
-    DeviceArchitecture.BLACKHOLE: "blackhole",
-}
+def _perf_report_architectures() -> Dict[DeviceArchitecture, str]:
+    """The device log's architectures tt-perf-report has a spec for, by its name for
+    each. Not a log naming none, which tt-perf-report would read as Wormhole."""
+    known: Dict[DeviceArchitecture, str] = {}
+    for architecture in DeviceArchitecture:
+        if architecture is DeviceArchitecture.UNKNOWN:
+            continue
+        try:
+            spec = perf_report.ArchitectureSpec.from_name(architecture.value)
+        except ValueError:
+            continue
+        known[architecture] = spec.name
+    return known
+
+
+_PERF_REPORT_ARCHITECTURES = _perf_report_architectures()
 
 
 def _perf_report_architecture(architecture: DeviceArchitecture) -> Optional[str]:
@@ -1294,7 +1304,7 @@ def parse_device_meta(line: str) -> DeviceLogMeta:
 def _architecture_of_meta(meta: Optional[DeviceLogMeta]) -> DeviceArchitecture:
     """The architecture a device log's first line names, unknown where it names none
     or there is no log: `architecture_in` and `perf_report_architecture_of` alike."""
-    return architecture_of(meta.architecture if meta is not None else None)
+    return architecture_of(DeviceLogProfilerQueries.raw_architecture_of(meta))
 
 
 class DeviceLogProfilerQueries:
@@ -1662,6 +1672,12 @@ class DeviceLogProfilerQueries:
         except OSError:
             meta = None
         return _architecture_of_meta(meta)
+
+    @staticmethod
+    def raw_architecture_of(meta: Optional[DeviceLogMeta]) -> Optional[str]:
+        """The architecture a device log's first line names, as it spells it, or None:
+        not tt-perf-report's name for it, which `perf_report_architecture_of` gives."""
+        return meta.architecture if meta is not None else None
 
     @classmethod
     def perf_report_architecture(cls, instance: Instance) -> Optional[str]:

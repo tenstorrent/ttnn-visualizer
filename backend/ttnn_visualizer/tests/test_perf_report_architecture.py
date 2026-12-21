@@ -26,6 +26,7 @@ import os
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
@@ -44,14 +45,13 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
-from ttnn_visualizer.exceptions import PerformanceSourceChanged
+from ttnn_visualizer.exceptions import DataFormatError, PerformanceSourceChanged
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
     WORMHOLE_PREAMBLE,
     counter_rows,
-    write_counter_capture,
     write_device_log,
 )
 from ttnn_visualizer.tests.mcp_calls import tool_call
@@ -64,7 +64,7 @@ from ttnn_visualizer.tests.smoke_capture import (
 from ttnn_visualizer.tests.stall_capture import (
     CB_RESERVE_BACK,
     CB_WAIT_FRONT,
-    write_stall_capture,
+    stall_rows,
 )
 
 DEMO_REPORTS = Path(__file__).resolve().parents[3] / "demo-reports"
@@ -374,6 +374,18 @@ class TestReport:
             "source": "tt_perf_report_default",
         }
         assert {row["available_cores"] for row in report["report"]} == {"64"}
+
+    def test_a_csv_naming_an_architecture_tt_perf_report_has_no_spec_for_is_refused(
+        self, tmp_path
+    ):
+        """As data, which the route answers 422, whatever the log names: tt-perf-report
+        refuses the name before `_report_architecture` would, with a bare ValueError."""
+        rows = _named(_left_empty(_matmul_rows()), "quasar")
+
+        with pytest.raises(DataFormatError, match="Unknown architecture: quasar"):
+            OpsPerformanceReportQueries.generate_report(
+                _capture(tmp_path / "capture", rows, BLACKHOLE_PREAMBLE)
+            )
 
 
 def _route_report(client, instance_id: str, **query: str):
@@ -924,28 +936,43 @@ class TestAgentTools:
         assert reads == []
 
     @pytest.mark.parametrize(
-        "tool, write_capture",
+        "named, rows_architecture",
         [
-            ("hw_utilisation", write_counter_capture),
-            ("stall_breakdown", write_stall_capture),
+            pytest.param(
+                None,
+                {"name": "blackhole", "source": "device_log"},
+                id="csv-naming-none",
+            ),
+            # The one capture whose two differ: the rows are the CSV's, the counters
+            # the log's.
+            pytest.param(
+                "wormhole_b0",
+                {"name": "wormhole", "source": "performance_csv"},
+                id="csv-naming-wormhole",
+            ),
         ],
     )
+    @pytest.mark.parametrize(
+        "tool, rows",
+        [("hw_utilisation", counter_rows), ("stall_breakdown", stall_rows)],
+    )
     def test_each_counter_answer_names_their_architecture(
-        self, tmp_path, tool, write_capture
+        self, tmp_path, tool, rows, named, rows_architecture
     ):
-        """Both captures name no architecture in the CSV and Blackhole in the log."""
-        write_capture(tmp_path / "capture")
+        """Each capture's device log names Blackhole."""
+        written = rows()
+        directory = tmp_path / "capture"
+        _capture(
+            directory,
+            written if named is None else _named(written, named),
+            BLACKHOLE_PREAMBLE,
+        )
         registry = ReportRegistry()
-        handle = load_report(registry, performance_path=str(tmp_path / "capture"))[
-            "handle"
-        ]
+        handle = load_report(registry, performance_path=str(directory))["handle"]
 
         answer = _answer(tool_call(registry, tool, {"handle": handle})[0])
 
-        assert answer["tt_perf_report_architecture"] == {
-            "name": "blackhole",
-            "source": "device_log",
-        }
+        assert answer["tt_perf_report_architecture"] == rows_architecture
         assert answer["architecture"] == "blackhole"
 
 
@@ -969,21 +996,30 @@ def test_every_view_of_one_capture_is_worked_out_alike(tmp_path):
     assert architectures == [{"name": "blackhole", "source": "device_log"}] * len(views)
 
 
-def test_the_architectures_passed_on_are_those_tt_perf_report_has_figures_for():
-    """A spec it adds, such as Quasar's (#2502), fails here rather than being left to
-    its Wormhole default, and so does one it renames."""
-    known = {}
-    for architecture in DeviceArchitecture:
-        if architecture is DeviceArchitecture.UNKNOWN:
-            continue
-        try:
-            known[architecture] = perf_report.ArchitectureSpec.from_name(
-                architecture.value
-            ).name
-        except ValueError:
-            continue
+def test_the_architectures_passed_on_are_those_tt_perf_report_has_figures_for(
+    monkeypatch,
+):
+    """By its name for each: today Wormhole's and Blackhole's, and with no edit here a
+    spec it adds, such as Quasar's (#2502), or renames. Not a log naming none, though
+    tt-perf-report reads no name as Wormhole."""
+    specs = {"": "wormhole", "wormhole_b0": "wormhole", "quasar": "quasar_a0"}
 
-    assert csv_queries._PERF_REPORT_ARCHITECTURES == known
+    def _from_name(name: Optional[str]) -> SimpleNamespace:
+        if name not in specs:
+            raise ValueError(f"Unknown architecture: {name}")
+        return SimpleNamespace(name=specs[name])
+
+    assert csv_queries._PERF_REPORT_ARCHITECTURES == {
+        DeviceArchitecture.WORMHOLE: "wormhole",
+        DeviceArchitecture.BLACKHOLE: "blackhole",
+    }
+
+    monkeypatch.setattr(perf_report.ArchitectureSpec, "from_name", _from_name)
+
+    assert csv_queries._perf_report_architectures() == {
+        DeviceArchitecture.WORMHOLE: "wormhole",
+        DeviceArchitecture.QUASAR: "quasar_a0",
+    }
 
 
 @pytest.mark.parametrize(

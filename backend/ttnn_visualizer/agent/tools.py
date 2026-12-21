@@ -391,7 +391,10 @@ def canonical_report(
                 instance, **_pinned_build(capture), **overrides
             )
         except PerformanceSourceChanged:
-            raise _capture_changed(handle, pinned=capture is not None) from None
+            changed = (
+                _CHANGED_WHILE_READ if capture is None else _CHANGED_SINCE_FIRST_READ
+            )
+            raise _capture_changed(handle, changed) from None
         except DegradedPerformanceReport as degraded:
             raise UnsharedSnapshot({**degraded.report, _DEGRADED_KEY: True}) from None
 
@@ -471,12 +474,6 @@ def _pinned_build(capture: Optional[_Capture]) -> _PinnedBuild:
     return {"source": capture.csv, "log_architecture": capture.log_architecture}
 
 
-def _raw_architecture(meta: Optional[DeviceLogMeta]) -> Optional[str]:
-    """The architecture a device log's first line names, as it spells it, or None: not
-    tt-perf-report's name for it, which `perf_report_architecture_of` gives."""
-    return meta.architecture if meta is not None else None
-
-
 class _TimedLine(NamedTuple):
     """A device log's first line, and the clock it names."""
 
@@ -486,7 +483,7 @@ class _TimedLine(NamedTuple):
     @property
     def arch(self) -> Optional[str]:
         """The `arch` `zone_intervals` and `core_spread` answer with."""
-        return _raw_architecture(self.meta)
+        return DeviceLogProfilerQueries.raw_architecture_of(self.meta)
 
 
 def _source_now(
@@ -543,17 +540,18 @@ def _require_same_source(
     """
     pinned = _pin_source(registry, handle)
     if pinned is not None and _source_now(instance, timed) != pinned:
-        raise _capture_changed(handle)
+        raise _capture_changed(handle, _CHANGED_SINCE_FIRST_READ)
     return pinned
 
 
-def _capture_changed(handle: str, pinned: bool = True) -> ValueError:
-    changed = (
-        "has changed since it was first read, so a new read would not line up "
-        "with what the handle already read or linked from it"
-        if pinned
-        else "changed while it was read"
-    )
+_CHANGED_SINCE_FIRST_READ = (
+    "has changed since it was first read, so a new read would not line up with what "
+    "the handle already read or linked from it"
+)
+_CHANGED_WHILE_READ = "changed while it was read"
+
+
+def _capture_changed(handle: str, changed: str) -> ValueError:
     return ValueError(
         f"the performance capture behind {handle!r} {changed}. Call load_report "
         "again for a fresh handle."
@@ -1212,7 +1210,9 @@ def _zone_timings_read(registry: ReportRegistry, handle: str) -> _ZoneTimingsRea
         return _ZoneTimingsRead(
             summary,
             # As `_TimedLine.arch` spells it, so the zone tools cannot differ.
-            _raw_architecture(DeviceLogProfilerQueries.read_device_meta(instance)),
+            DeviceLogProfilerQueries.raw_architecture_of(
+                DeviceLogProfilerQueries.read_device_meta(instance)
+            ),
             finite_number(metadata.get("CHIP_FREQ[MHz]")),
         )
 
