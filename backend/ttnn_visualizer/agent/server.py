@@ -127,6 +127,11 @@ _CONFIGURATION_DETAIL = (
     f"{op_configurations.DETAIL_VALUE_CHARS:,} characters"
 )
 
+# Brief: top_ops' and operation_detail's descriptions come near a client's cut. #2528
+_TT_PERF_REPORT_ARCHITECTURE = (
+    "tt_perf_report_architecture names the architecture the rows assume."
+)
+
 # Every tool only reads a report and has no effect beyond the handle it may add, so
 # a client that honours these can present each one as safe to call.
 _ANNOTATIONS = {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False}
@@ -336,7 +341,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "without counters ranks no rows and says what fills them. include adds "
                 "field groups to each row for asking why an op is slow; the response's "
                 "detail_note says where they come from and how to read a null among "
-                "them."
+                f"them. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -482,7 +487,8 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "answer from that read. by_risc lists the first "
                 f"{tools.MAX_LISTED_RISCS} RISCs by name, counting the rest in "
                 "by_risc_unlisted_past_cap and those whose names are too long to show "
-                "in by_risc_unlisted_too_long."
+                "in by_risc_unlisted_too_long. arch is the device log's own spelling; "
+                f"{_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -525,7 +531,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "has none and is left out rather than read as 0. A multi-device op's "
                 "counters are the merged row's, the slowest device's but for a "
                 "collective. Reads the whole report, with no signpost range. Refused "
-                "for a capture without counter columns."
+                f"for a capture without counter columns. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -589,7 +595,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "compute kernel has neither. Reads the whole report, with no signpost "
                 "range. Refused for a capture without the instrn counter group, so "
                 "CB waits alone are out of scope; one without --enable-sum-profiling "
-                "answers without CB waits and says so."
+                f"answers without CB waits and says so. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -805,6 +811,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "device_time, device_time_share_percent and slowest_perf_id cover "
                 "all of the operation's rows, and are absent when none has a device "
                 "time. include adds top_ops's field groups to each perf_rows entry. "
+                f"{_TT_PERF_REPORT_ARCHITECTURE} "
                 "When the operation recorded an error, error carries it as the errors "
                 "tool does, and dram_fallback says when it likely fell back to DRAM; "
                 "the first call reads every operation's tensors to find those, and "

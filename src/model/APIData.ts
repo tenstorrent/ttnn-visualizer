@@ -410,6 +410,7 @@ interface BaseMemoryParams {
 
 export interface BufferDeallocateParams extends Omit<BaseMemoryParams, 'address'> {
     address?: string;
+    max_size_per_bank?: string;
 }
 
 export interface DeviceTensorParams extends BaseMemoryParams {
