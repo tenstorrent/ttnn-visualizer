@@ -161,6 +161,28 @@ class TestBuiltInAChild:
         assert orjson.loads(response.data) == orjson.loads(inline)
         assert len(_entries(_cache_directory(app))) == 1
 
+    @pytest.mark.parametrize("accept_encoding", ["zstd", "gzip"])
+    def test_with_the_cache_off_the_child_stores_nothing(
+        self, app, client, tmp_path, in_child, monkeypatch, accept_encoding
+    ):
+        """The cap reaches the child as `--cache-max-bytes`: with any other, a child
+        would store the report it was told not to. #2647"""
+        monkeypatch.setitem(app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", 0)
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+
+        response = client.get(
+            REPORT_ENDPOINT,
+            query_string={"instanceId": instance_id},
+            headers={"Accept-Encoding": accept_encoding},
+        )
+
+        assert response.status_code == 200
+        assert response.headers["Content-Encoding"] == accept_encoding
+        cache_directory = _cache_directory(app)
+        assert _entries(cache_directory) == []
+        assert not list(cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}"))
+
     def test_an_invalid_signpost_range_is_a_bad_request(
         self, app, client, tmp_path, in_child
     ):

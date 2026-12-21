@@ -763,7 +763,10 @@ def test_the_performance_report_cache_cap_defaults_to_1_gib():
 _CACHE_CAP = "PERFORMANCE_REPORT_CACHE_MAX_BYTES"
 
 
-@pytest.mark.parametrize("env_value, expected", [("0", 0), ("2147483648", 2147483648)])
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [("0", 0), ("2147483648", 2147483648), (str(1 << 50), 1 << 50)],
+)
 def test_env_override_sets_the_performance_report_cache_cap(
     env_value, expected, monkeypatch
 ):
@@ -776,7 +779,11 @@ def test_env_override_sets_the_performance_report_cache_cap(
     assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == expected
 
 
-@pytest.mark.parametrize("env_value", ["-1", "512MiB", "1.5", "", "   "])
+@pytest.mark.parametrize(
+    "env_value",
+    # The last is past the float arithmetic every cache write does with the cap.
+    ["-1", "512MiB", "1.5", "", "   ", str((1 << 50) + 1), "9" * 400],
+)
 def test_an_unusable_performance_report_cache_cap_keeps_the_declared_one(
     env_value, monkeypatch, caplog
 ):

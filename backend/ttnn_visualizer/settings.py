@@ -486,11 +486,22 @@ _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1024 * 1024 * 1024
 
 
+# A pebibyte: past any volume the cache could fill, and far inside what its float
+# arithmetic (`EVICTION_LOW_WATER_FRACTION`) can hold.
+_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1 << 50
+
+
 def _require_byte_count_or_zero(env_value: str) -> int:
     """Strict half of a cache cap that `0` turns off, for the override loop: a whole
-    number of bytes, zero or more, else ``ValueError``, which the loop reports before
-    keeping the declared value."""
-    return _require_whole_number_at_least(env_value, 0, "bytes")
+    number of bytes, from zero to `_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES`, else
+    ``ValueError``, which the loop reports before keeping the declared value."""
+    max_bytes = _require_whole_number_at_least(env_value, 0, "bytes")
+    if max_bytes > _MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES:
+        raise ValueError(
+            f"{max_bytes} bytes is above the most allowed, "
+            f"{_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES}"
+        )
+    return max_bytes
 
 
 # What a hosted upload must leave free on its volume, unless configured: a tenth of the

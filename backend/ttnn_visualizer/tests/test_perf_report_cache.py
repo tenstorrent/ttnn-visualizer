@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import orjson
@@ -1664,6 +1665,38 @@ def _volume_of(monkeypatch, cache_directory, room):
     )
 
 
+@_needs_fcntl
+def test_the_floor_is_measured_under_the_size_ledger(cache_directory, monkeypatch):
+    """Or two writers could each see the last of the room, and both take it."""
+    import fcntl
+
+    held = []
+
+    def _free_bytes(directory):
+        descriptor = os.open(
+            directory / perf_report_cache.SIZE_LEDGER_NAME, os.O_CREAT | os.O_RDWR
+        )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held.append(True)
+        else:
+            held.append(False)
+        finally:
+            os.close(descriptor)
+        return 1 << 40
+
+    monkeypatch.setattr(perf_report_cache, "_free_bytes", _free_bytes)
+
+    _write_alike(cache_directory, "a")
+    body_path = _gzip_body_of(_entry_of(cache_directory, "a"))
+    body = body_path.read_bytes()
+    body_path.unlink()
+    perf_report_cache.write_gzip(cache_directory, "a", body, max_bytes=CACHE_BYTES)
+
+    assert held == [True, True]
+
+
 def test_a_write_that_leaves_exactly_the_floor_is_stored(cache_directory, monkeypatch):
     _free_space(
         monkeypatch,
@@ -1888,6 +1921,26 @@ def test_a_gzip_body_is_not_stored_below_the_floor(cache_directory, monkeypatch)
     perf_report_cache.write_gzip(cache_directory, "a", body, max_bytes=CACHE_BYTES)
 
     assert not body_path.exists()
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_the_floor_reads_the_volumes_free_space(
+    cache_directory, monkeypatch, real_cache_volume, short
+):
+    """Its free space, not its size or anything else `disk_usage` reports."""
+    floor = perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE
+    free = floor if short else 1 << 40
+    monkeypatch.setattr(
+        perf_report_cache.shutil,
+        "disk_usage",
+        lambda path: types.SimpleNamespace(total=1 << 41, used=1 << 41, free=free),
+    )
+
+    _write_alike(cache_directory, "a")
+
+    assert _entries(cache_directory) == (
+        [] if short else [_entry_of(cache_directory, "a")]
+    )
 
 
 def test_the_volume_is_measured_where_the_cache_is(
