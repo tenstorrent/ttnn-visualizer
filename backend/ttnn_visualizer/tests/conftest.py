@@ -14,7 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import pytest
-from ttnn_visualizer import event_logging, usage_collection
+from ttnn_visualizer import event_logging, hosted_uploads, usage_collection
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
@@ -28,7 +28,10 @@ from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.fixture_settings import (
+    ROOMY_UPLOAD_VOLUME,
+    base_test_settings,
+)
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
 from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
@@ -167,6 +170,24 @@ def cp1252_locale(monkeypatch):
     monkeypatch.setattr("io.open", open_on_cp1252)
     # 3.10's `Path.open` calls the `io.open` its accessor bound at import.
     monkeypatch.setattr(Path, "open", path_open_on_cp1252)
+
+
+_measure_upload_volume = hosted_uploads.measure_volume
+
+
+@pytest.fixture(autouse=True)
+def roomy_upload_volume(monkeypatch):
+    """Hosted uploads measure a volume with room to spare, not the runner's disk, so a
+    machine short of blocks or inodes can't turn a suite's uploads into 507s."""
+    monkeypatch.setattr(
+        hosted_uploads, "measure_volume", lambda path: ROOMY_UPLOAD_VOLUME
+    )
+
+
+@pytest.fixture
+def real_upload_volume(roomy_upload_volume, monkeypatch):
+    """`hosted_uploads.measure_volume` as shipped, for the tests of measuring itself."""
+    monkeypatch.setattr(hosted_uploads, "measure_volume", _measure_upload_volume)
 
 
 @pytest.fixture(autouse=True)
