@@ -8,6 +8,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 import pytest
+from ttnn_visualizer import known_hosts
 from ttnn_visualizer.enums import HostKeyIssue
 from ttnn_visualizer.exceptions import UnreadableSshConfigValue
 from ttnn_visualizer.known_hosts import (
@@ -1122,15 +1123,148 @@ class TestResolvingKnownHostsFiles:
             isolated_known_hosts,
         )
 
-    def test_a_quoted_path_containing_a_space_survives(self, monkeypatch):
-        _patch_run(
-            monkeypatch,
-            lambda *a, **k: _completed(
-                stdout='hostname h\nport 22\nuserknownhostsfile "/u/my hosts"\n'
+    def test_a_path_holding_a_space_is_refused_rather_than_split(self, monkeypatch):
+        """`ssh -G` prints a config's `"/u/my hosts"` unquoted, as two paths would read.
+
+        `shlex` split it into `/u/my` and `hosts`, so the key was searched for and saved
+        in files OpenSSH never reads.
+        """
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /u/my hosts\n")
+
+        with pytest.raises(UnreadableSshConfigValue) as raised:
+            resolve_ssh_target(_target())
+
+        assert raised.value.keyword == "userknownhostsfile"
+        assert "unquoted" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        ("keyword", "files"),
+        [
+            (
+                "userknownhostsfile",
+                (
+                    "/home/John Smith/.ssh/known_hosts",
+                    "/home/John Smith/.ssh/known_hosts2",
+                ),
             ),
+            (
+                "globalknownhostsfile",
+                ("/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2"),
+            ),
+        ],
+    )
+    def test_the_default_list_is_read_whole_under_a_home_holding_a_space(
+        self, monkeypatch, keyword, files
+    ):
+        """With no config, `ssh -G` lists the home directory's files, space and all."""
+        monkeypatch.setattr(
+            known_hosts, "_ssh_home_directory", lambda: Path("/home/John Smith")
+        )
+        _patch_ssh_g_raw(monkeypatch, f"{keyword} {' '.join(files)}\n".encode())
+
+        assert resolve_ssh_target(_target()).known_hosts_files[:2] == tuple(
+            Path(file) for file in files
         )
 
-        assert resolve_ssh_target(_target()).write_target == Path("/u/my hosts")
+    def test_the_default_list_follows_the_password_database_not_home(self, monkeypatch):
+        """`ssh` expands `~` from the passwd entry and ignores `$HOME`, as under `sudo -E`."""
+        monkeypatch.setenv("HOME", "/root")
+        monkeypatch.setattr(
+            known_hosts, "_ssh_home_directory", lambda: Path("/home/John Smith")
+        )
+        _patch_ssh_g_raw(
+            monkeypatch,
+            b"userknownhostsfile /home/John Smith/.ssh/known_hosts "
+            b"/home/John Smith/.ssh/known_hosts2\n",
+        )
+
+        assert resolve_ssh_target(_target()).write_target == Path(
+            "/home/John Smith/.ssh/known_hosts"
+        )
+
+    def test_a_global_list_keeps_its_tilde_and_is_read(self, monkeypatch):
+        """`ssh -G` prints `GlobalKnownHostsFile` unexpanded; `ssh` expands it on open."""
+        monkeypatch.setattr(known_hosts, "_ssh_home_directory", lambda: Path("/h/u"))
+        _patch_ssh_g_raw(
+            monkeypatch,
+            b"userknownhostsfile /h/u/.ssh/known_hosts\n"
+            b"globalknownhostsfile ~/.ssh/known_hosts.corp /etc/ssh/ssh_known_hosts\n",
+        )
+
+        assert resolve_ssh_target(_target()).known_hosts_files == (
+            Path("/h/u/.ssh/known_hosts"),
+            Path("/h/u/.ssh/known_hosts.corp"),
+            Path("/etc/ssh/ssh_known_hosts"),
+        )
+
+    def test_the_refusal_reads_as_plain_text(self, monkeypatch):
+        """The dialog shows the message as is, so backticks would show literally."""
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /u/my hosts\n")
+
+        with pytest.raises(UnreadableSshConfigValue) as raised:
+            resolve_ssh_target(_target())
+
+        assert "`" not in str(raised.value)
+        assert "holds a space" in str(raised.value)
+
+    def test_a_list_with_a_relative_path_is_refused(self, monkeypatch):
+        """`rel /u/kh` could be those two files, or one relative name holding a space."""
+        _patch_ssh_g_raw(monkeypatch, b"globalknownhostsfile kh /etc/ssh/kh\n")
+
+        with pytest.raises(UnreadableSshConfigValue):
+            resolve_ssh_target(_target())
+
+    def test_a_lone_relative_path_is_kept(self, monkeypatch):
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile rel_kh\n")
+
+        assert resolve_ssh_target(_target()).write_target == Path("rel_kh")
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/u/it's", '/u/"quoted"', "/u/back\\slash", "/u/it's/a'b"],
+    )
+    def test_quotes_and_backslashes_are_part_of_the_name(self, monkeypatch, path):
+        """`shlex` stripped them, or failed on one apostrophe and joined two."""
+        _patch_ssh_g_raw(monkeypatch, f"userknownhostsfile {path} /u/kh2\n".encode())
+
+        assert resolve_ssh_target(_target()).known_hosts_files[:2] == (
+            Path(path),
+            Path("/u/kh2"),
+        )
+
+    def test_a_unicode_space_inside_a_path_does_not_split_it(self, monkeypatch):
+        """The apostrophe fallback's `str.split()` broke on U+00A0 too."""
+        _patch_ssh_g_raw(
+            monkeypatch, "userknownhostsfile /u/it's\u00a0kh /u/kh2\n".encode()
+        )
+
+        assert resolve_ssh_target(_target()).known_hosts_files[:2] == (
+            Path("/u/it's\u00a0kh"),
+            Path("/u/kh2"),
+        )
+
+    def test_the_trust_endpoint_refuses_an_ambiguous_path_without_writing(
+        self, app, client, monkeypatch, offered_key, isolated_known_hosts
+    ):
+        from ttnn_visualizer.known_hosts import KnownHostsMatch
+
+        calls = _open_local_gate(
+            app,
+            monkeypatch,
+            existing=KnownHostsMatch(lines=[]),
+            offers=[offered_key],
+        )
+        _patch_ssh_g_raw(monkeypatch, b"userknownhostsfile /u/my hosts\n")
+
+        response = client.post(
+            HOST_KEY_TRUST_ENDPOINT,
+            json={"target": _payload(), "fingerprints": [ED25519_FINGERPRINT]},
+        )
+
+        assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "userknownhostsfile" in response.get_json()["error"]
+        assert calls["scanned"] == []
+        assert calls["appended"] == []
 
     def test_the_username_is_passed_so_match_user_stanzas_apply(self, monkeypatch):
         """`Match user …` can set HostName, Port, HostKeyAlias and ProxyJump.
@@ -1177,6 +1311,71 @@ class TestResolvingKnownHostsFiles:
         )
 
         assert bool(search_known_hosts(SCAN_ENTRY, Path("/u/known_hosts"))) is True
+
+
+class TestKnownHostsFieldsSplitOnAsciiBlanks:
+    """OpenSSH splits a `known_hosts` line on spaces and tabs only.
+
+    `str.split()` also broke on U+00A0 and the like, so one inside a host pattern moved
+    the key type and blob along a field.
+    """
+
+    def test_a_unicode_space_in_a_host_pattern_still_matches_the_pin(self, monkeypatch):
+        stdout = (
+            f"# Host {SCAN_ENTRY} found: line 1\n"
+            f"lab\u00a0box,{SCAN_ENTRY} ssh-ed25519 {ED25519_BLOB}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/kh")])
+
+        assert match.matches_any([_offer_line(ED25519_BLOB)]) is True
+        assert match.location == "/kh:1"
+
+    def test_a_unicode_space_in_a_marker_line_host_pattern_is_classified(
+        self, monkeypatch
+    ):
+        stdout = (
+            f"@revoked lab\u00a0box,{SCAN_ENTRY} ssh-ed25519 {ED25519_BLOB}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/kh")])
+
+        assert match.lines == []
+        assert match.revokes_any([_offer_line(ED25519_BLOB)]) is True
+
+    def test_a_tab_separated_pin_still_matches(self, monkeypatch):
+        stdout = f"{SCAN_ENTRY}\tssh-ed25519\t{ED25519_BLOB}\n".encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/kh")])
+
+        assert match.matches_any([_offer_line(ED25519_BLOB)]) is True
+
+    @pytest.mark.parametrize("skipped", ["\r", "\f", "\v"])
+    def test_a_character_base64_skips_in_the_blob_still_matches(
+        self, monkeypatch, skipped
+    ):
+        """OpenSSH's decoder skips it, so the pin is the same key, not a changed one."""
+        blob = f"{ED25519_BLOB[:10]}{skipped}{ED25519_BLOB[10:]}{skipped}"
+        stdout = (
+            f"{SCAN_ENTRY} ssh-ed25519 {blob} note\n"
+            f"@revoked {SCAN_ENTRY} ssh-ed25519 {blob}\n"
+        ).encode()
+        _patch_raw_programs(monkeypatch, {"ssh-keygen": stdout})
+
+        match = search_known_hosts(SCAN_ENTRY, [Path("/kh")])
+
+        assert match.matches_any([_offer_line(ED25519_BLOB)]) is True
+        assert match.revokes_any([_offer_line(ED25519_BLOB)]) is True
+
+    def test_rekeying_keeps_a_trailing_unicode_space_in_the_comment(self):
+        line = f"{SCAN_ENTRY} ssh-ed25519 {ED25519_BLOB} note\u00a0"
+
+        assert rekey_host_line(line, "lab-key") == (
+            f"lab-key ssh-ed25519 {ED25519_BLOB} note\u00a0"
+        )
 
 
 class TestRekeyingAScannedLine:
