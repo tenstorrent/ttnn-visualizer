@@ -485,25 +485,19 @@ describe('getL1BufferSizes l1SmallSizeByAddress', () => {
         expect(getL1SmallSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, 32]]));
     });
 
-    // Both orders, so neither "the last device wins" nor "the first device wins" passes.
+    // Device 0 records 16 B and device 1's node records 0. Both graph orders, so the recording device comes first,
+    // then last: neither "the last device wins" nor "the first device wins" passes.
     it.each([
         ['first', ['0', '1']],
         ['last', ['1', '0']],
     ])(
         "takes a device's own snapshot size where its node records 0, when the recording device comes %s",
-        (_label, deviceIds) => {
+        (_label, graphOrder) => {
             const { allocate } = createBuilders();
-            const [recordingDevice, silentDevice] = deviceIds;
-            const graph = deviceIds.map((deviceId) =>
-                allocate({
-                    device_id: deviceId,
-                    max_size_per_bank: deviceId === recordingDevice ? String(PADDED) : '0',
-                }),
+            const graph = graphOrder.map((deviceId) =>
+                allocate({ device_id: deviceId, max_size_per_bank: deviceId === '0' ? String(PADDED) : '0' }),
             );
-            const snapshot = [
-                l1SmallRow({ device_id: Number(recordingDevice) }),
-                l1SmallRow({ device_id: Number(silentDevice), max_size_per_bank: 32 }),
-            ];
+            const snapshot = [l1SmallRow({ device_id: 0 }), l1SmallRow({ device_id: 1, max_size_per_bank: 32 })];
 
             expect(getL1SmallSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, 32]]));
         },
