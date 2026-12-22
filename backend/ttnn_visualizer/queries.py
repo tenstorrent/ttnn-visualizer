@@ -15,6 +15,7 @@ from typing import (
     Generator,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Tuple,
     Type,
@@ -66,6 +67,15 @@ _CAPTURED_GRAPH_BYTES = _captured_graph_bytes(sqlite3.sqlite_version_info)
 # Every read and measure of `captured_graph` scans the table itself, so a measure
 # counts exactly the rows the read behind it returns.
 _CAPTURED_GRAPH_TABLE = "captured_graph NOT INDEXED"
+
+
+class GraphExtent(NamedTuple):
+    """What a read of `captured_graph` would hold: its graphs' bytes, the bytes of the
+    largest one, and its rows, each of which a read holds whatever its graph."""
+
+    total: int
+    largest: int
+    rows: int
 
 
 def _python_scalar_to_sql_literal(value: Any) -> str:
@@ -242,9 +252,7 @@ class DatabaseQueries:
         # behind it, asking with the same filters, measure once.
         self._table_exists_cache: Dict[str, bool] = {}
         self._table_columns_cache: Dict[str, List[str]] = {}
-        self._graph_extent_cache: Dict[Tuple[str, Tuple[Any, ...]], Tuple[int, int]] = (
-            {}
-        )
+        self._graph_extent_cache: Dict[Tuple[str, Tuple[Any, ...]], GraphExtent] = {}
 
     def _check_table_exists(self, table_name: str) -> bool:
         """
@@ -615,60 +623,77 @@ class DatabaseQueries:
 
     def query_captured_graph_extent(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
-    ) -> Tuple[int, int]:
-        """Bytes of captured graph the same `filters` would read, and the most any one
-        of those graphs holds, measured in one pass without reading any.
+    ) -> GraphExtent:
+        """Bytes of captured graph the same `filters` would read, the most any one of
+        those graphs holds, and the rows that hold them, measured in one pass without
+        reading any.
 
-        `query_device_operations` loads every graph it matches at once, so a caller
-        that must bound memory asks this first, with the filters it will read with.
-        They are applied in SQL, so a rank filter narrows what is measured. Bytes,
-        since SQLite counts a text's characters only up to its first NUL, where a read
-        takes the whole of it. Kept per query for this connection's life.
+        `query_device_operations` loads every row it matches at once, so a caller that
+        must bound memory asks this first, with the filters it will read with. They
+        are applied in SQL, so a rank filter narrows what is measured. Bytes, since
+        SQLite counts a text's characters only up to its first NUL, where a read takes
+        the whole of it. Rows too, since a read holds each one whatever its graph, and
+        reads a table without the graph column row by row, taking each graph as empty.
+        Kept per query for this connection's life.
         """
-        if not self._reads_captured_graph():
-            return 0, 0
+        if not self._check_table_exists("captured_graph"):
+            return GraphExtent(0, 0, 0)
+        graph_bytes = self._captured_graph_bytes_expression()
         query, params = self._table_query(
             _CAPTURED_GRAPH_TABLE,
             filters,
             select_clause=(
-                f"COALESCE(SUM({_CAPTURED_GRAPH_BYTES}), 0), "
-                f"COALESCE(MAX({_CAPTURED_GRAPH_BYTES}), 0)"
+                f"COALESCE(SUM({graph_bytes}), 0), "
+                f"COALESCE(MAX({graph_bytes}), 0), COUNT(*)"
             ),
         )
         key = (query, tuple(params))
         cached = self._graph_extent_cache.get(key)
         if cached is not None:
             return cached
-        [(total, largest)] = self.query_runner.execute_query(query, params)
-        extent = (int(total), int(largest))
+        [(total, largest, rows)] = self.query_runner.execute_query(query, params)
+        extent = GraphExtent(int(total), int(largest), int(rows))
         self._graph_extent_cache[key] = extent
         return extent
 
-    def query_largest_rank_graph_extent(self) -> Tuple[int, int]:
+    def query_largest_rank_graph_extent(self) -> GraphExtent:
         """`query_captured_graph_extent` of the rank holding the most captured graph,
-        and the largest graph of any rank: the most one read could hold, since a read
-        holds one rank. Where reads are not scoped to one rank the table is measured
-        whole: one without `rank`, which every read takes, or a report whose
-        `operations` has none, of which the agent's reads take every rank.
+        the largest graph of any rank, and the rows of the rank holding the most: the
+        most one read could hold, since a read holds one rank. Each is its own most, as
+        the rank with the most rows need not hold the most graph. Where reads are not
+        scoped to one rank the table is measured whole: one without `rank`, which every
+        read takes, or a report whose `operations` has none, of which the agent's reads
+        take every rank.
 
-        Folded row by row, since grouping in SQL sorts every row, graph and all."""
-        if not self._reads_captured_graph():
-            return 0, 0
+        Each rank is measured in one SQL statement, under the read's deadline, grouped
+        as the read's `rank = ?` filter matches, by the column's own type and collation.
+        Only the rank and each graph's byte count are sorted, never a graph: the inner
+        `LIMIT -1` keeps SQLite from flattening the measure into the grouping. A table
+        holding no graph bytes has only its rows counted, and no graph is read."""
+        whole = self.query_captured_graph_extent()
         if (
             "rank" not in self._get_table_columns("captured_graph")
             or not self.report_has_rank_column()
         ):
-            return self.query_captured_graph_extent()
-        total_by_rank: Dict[Any, int] = {}
-        largest = 0
-        for rank, size in self.query_runner.iter_query(
-            f"SELECT rank, {_CAPTURED_GRAPH_BYTES} FROM {_CAPTURED_GRAPH_TABLE}"
-        ):
-            if size is None:
-                continue
-            total_by_rank[rank] = total_by_rank.get(rank, 0) + size
-            largest = max(largest, size)
-        return max(total_by_rank.values(), default=0), largest
+            return whole
+        if whole.total == 0:
+            [(rows,)] = self.query_runner.execute_query(
+                "SELECT COALESCE(MAX(n), 0) FROM "
+                f"(SELECT COUNT(*) AS n FROM {_CAPTURED_GRAPH_TABLE} GROUP BY rank)"
+            )
+            return GraphExtent(0, whole.largest, int(rows))
+        [(total, rows)] = self.query_runner.execute_query(
+            "SELECT COALESCE(MAX(t), 0), COALESCE(MAX(n), 0) FROM "
+            "(SELECT COALESCE(SUM(b), 0) AS t, COUNT(*) AS n FROM "
+            f"(SELECT rank, {self._captured_graph_bytes_expression()} AS b "
+            f"FROM {_CAPTURED_GRAPH_TABLE} LIMIT -1) GROUP BY rank)"
+        )
+        return GraphExtent(int(total), whole.largest, int(rows))
+
+    def _captured_graph_bytes_expression(self) -> str:
+        """The bytes a read takes of each row's graph, in SQL: NULL where it takes none,
+        so a column it would not evaluate is never evaluated by a measure either."""
+        return _CAPTURED_GRAPH_BYTES if self._reads_captured_graph() else "NULL"
 
     def _reads_captured_graph(self) -> bool:
         """Whether a read takes graphs from `captured_graph`'s own column. One that

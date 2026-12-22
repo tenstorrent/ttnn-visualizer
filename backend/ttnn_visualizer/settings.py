@@ -476,6 +476,34 @@ def _parse_byte_count(
 _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
+# Most bytes of performance reports kept under the app data directory (#2647). An
+# 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it compresses
+# ~13.8x), with a gzip body of similar size beside it, so this keeps roughly 75 large
+# reports or far more small ones.
+# Quoted in .env.sample's PERFORMANCE_REPORT_CACHE_MAX_BYTES text, and summed into the
+# 5 GiB of its MIN_HOSTED_FREE_BYTES text and of CONVENTIONS.md, "Hosted uploads
+# reserve room as their body arrives".
+_DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+
+
+# A pebibyte: past any volume the cache could fill, and far inside what its float
+# arithmetic (`EVICTION_LOW_WATER_FRACTION`) can hold.
+_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1 << 50
+
+
+def _require_byte_count_or_zero(env_value: str) -> int:
+    """Strict half of a cache cap that `0` turns off, for the override loop: a whole
+    number of bytes, from zero to `_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES`, else
+    ``ValueError``, which the loop reports before keeping the declared value."""
+    max_bytes = _require_whole_number_at_least(env_value, 0, "bytes")
+    if max_bytes > _MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES:
+        raise ValueError(
+            f"{max_bytes} bytes is above the most allowed, "
+            f"{_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES}"
+        )
+    return max_bytes
+
+
 # What a hosted upload must leave free on its volume, unless configured: a tenth of the
 # volume, and never less than this, so the report cache, its build workspaces, the app
 # database and logs keep room however the volume is sized. Uploads are refused somewhat
@@ -540,6 +568,7 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
     "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
     "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
+    "PERFORMANCE_REPORT_CACHE_MAX_BYTES": _require_byte_count_or_zero,
     "MIN_HOSTED_FREE_BYTES": _require_positive_byte_count,
     "HOSTED_UPLOAD_RETENTION_HOURS": _require_hosted_upload_retention_hours,
 }
@@ -790,6 +819,13 @@ class DefaultConfig(object):
     # recently used are removed. #2461
     NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_count(
         os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+    )
+    # Most bytes the performance report cache may hold before the least recently used
+    # are removed; 0 stores none, so every report is built for its request. #2647
+    PERFORMANCE_REPORT_CACHE_MAX_BYTES = _parse_or_default(
+        os.getenv("PERFORMANCE_REPORT_CACHE_MAX_BYTES"),
+        _require_byte_count_or_zero,
+        _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
     )
     # Free space SERVER_MODE uploads must leave on their volume; None, the default for an
     # unusable value too, derives it from the volume's size (`get_min_hosted_free_bytes`).

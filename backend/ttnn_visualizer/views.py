@@ -199,13 +199,14 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
+    performance_report_cache_max_bytes,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
     not_modified,
     report_response,
 )
-from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.queries import DatabaseQueries, GraphExtent
 from ttnn_visualizer.read_only_sqlite import (
     read_only_connection,
     refuse_a_damaged_database,
@@ -713,22 +714,34 @@ def get_system_capabilities():
 # 32 bytes a byte. Measured at 8 graphs of 16 MiB, a request peaked near 1 GiB, the L1
 # replay and the circular buffers the most. Local installs keep the bounds they had.
 MAX_HOSTED_CAPTURED_GRAPH_BYTES = 128 * 1024 * 1024
+# The most captured graph rows one hosted request reads: about 6.6 times the 9,940 of
+# the largest real capture measured (#2721). A read holds every row whatever its graph,
+# at about 275 bytes a row in Python against 12 on disk for a row with no graph,
+# measured over 2,000,000 such rows (#2725), so a report of empty graphs passes the
+# byte bound and still costs memory in step with its rows. Local installs have no row
+# bound.
+MAX_HOSTED_CAPTURED_GRAPH_ROWS = 65_536
 _UNMEASURABLE_GRAPHS = (
     "The memory report's captured graphs are too large for this server to measure. "
     "Open it in a local install of TT-NN Visualizer instead."
 )
 
 
-def _captured_graph_refusal(total: int, largest: int) -> Optional[str]:
-    """Why `total` bytes of captured graph, `largest` in one graph, are past what a
-    hosted read takes; else None."""
-    if total > MAX_HOSTED_CAPTURED_GRAPH_BYTES:
+def _captured_graph_refusal(extent: GraphExtent) -> Optional[str]:
+    """Why a hosted read of `extent` is refused; else None."""
+    if extent.total > MAX_HOSTED_CAPTURED_GRAPH_BYTES:
         refused = (
             f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_BYTES:,} "
             "bytes of captured graph"
         )
         to_open = "it"
-    elif largest > MAX_GRAPH_LENGTH:
+    elif extent.rows > MAX_HOSTED_CAPTURED_GRAPH_ROWS:
+        refused = (
+            f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_ROWS:,} "
+            "captured graph rows"
+        )
+        to_open = "it"
+    elif extent.largest > MAX_GRAPH_LENGTH:
         refused = (
             "One of the memory report's captured graphs holds more than "
             f"{MAX_GRAPH_LENGTH:,} bytes"
@@ -737,9 +750,10 @@ def _captured_graph_refusal(total: int, largest: int) -> Optional[str]:
     else:
         return None
     logger.warning(
-        "Refused %s bytes of captured graph, %s in the largest graph",
-        f"{total:,}",
-        f"{largest:,}",
+        "Refused %s bytes of captured graph in %s rows, %s in the largest graph",
+        f"{extent.total:,}",
+        f"{extent.rows:,}",
+        f"{extent.largest:,}",
     )
     return _too_large_to_open_here_message(refused, to_open)
 
@@ -747,12 +761,13 @@ def _captured_graph_refusal(total: int, largest: int) -> Optional[str]:
 def _hosted_graph_refusal_message(
     db: DatabaseQueries, filters: Dict[str, Any]
 ) -> Optional[str]:
-    """Under `SERVER_MODE`, why a read of more captured graph than this server reads is
-    refused, measured with the `filters` the read uses before it reads any; else None.
+    """Under `SERVER_MODE`, why a read of more captured graph, or more of its rows, than
+    this server reads is refused, measured with the `filters` the read uses before it
+    reads any; else None.
     """
     if not current_app.config["SERVER_MODE"]:
         return None
-    return _captured_graph_refusal(*db.query_captured_graph_extent(filters))
+    return _captured_graph_refusal(db.query_captured_graph_extent(filters))
 
 
 def _hosted_graph_refusal(
@@ -768,12 +783,13 @@ def _hosted_graph_refusal(
 def _uploaded_graph_refusal(
     profiler_path: Path, uploaded: Collection[Path]
 ) -> Optional[Tuple[Response, HTTPStatus]]:
-    """The refusal of an uploaded memory report whose largest rank a hosted read would
-    refuse. Opened read-only and immutable, so nothing is written beside the upload,
-    unless a WAL came with it: its rows are read then, as the reads will, and the index
-    SQLite makes beside it is removed. A database that cannot be opened or read is left
-    for the reads, as before; a graph too large to load for measuring, as SQLite before
-    3.43 must, is refused.
+    """The refusal of an uploaded memory report that a hosted read of its largest rank
+    would refuse, the largest by each bound, as the rank with the most rows need not
+    hold the most graph. Opened read-only and immutable, so nothing is written beside
+    the upload, unless a WAL came with it: its rows are read then, as the reads will,
+    and the index SQLite makes beside it is removed. A database that cannot be opened
+    or read is left for the reads, as before; a graph too large to load for measuring,
+    as SQLite before 3.43 must, is refused.
 
     Before any of that, the refusal of one whose pages are damaged, or which
     `read_only_connection` refuses: an upload is the one moment the whole file can be
@@ -802,7 +818,7 @@ def _uploaded_graph_refusal(
     finally:
         if with_wal:
             remove_stale_side_files(profiler_path, uploaded)
-    message = _captured_graph_refusal(*extent)
+    message = _captured_graph_refusal(extent)
     if message is None:
         return None
     return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
@@ -2359,6 +2375,7 @@ def get_performance_results_report(instance: Instance):
     _apply_requested_performance_name(instance)
 
     cache_directory = performance_report_cache_directory(current_app.config)
+    max_bytes = performance_report_cache_max_bytes(current_app.config)
     options = dict(
         start_signpost=start_signpost,
         print_signposts=print_signposts,
@@ -2376,7 +2393,7 @@ def get_performance_results_report(instance: Instance):
 
     def _report() -> ReportFrame:
         return OpsPerformanceReportQueries.generate_report_frame(
-            instance, cache_directory, **options
+            instance, cache_directory, max_bytes=max_bytes, **options
         )
 
     refused = not_acceptable()
@@ -2389,7 +2406,7 @@ def get_performance_results_report(instance: Instance):
         )
         if unchanged is not None:
             return unchanged
-        return report_response(_report(), cache_directory, _report)
+        return report_response(_report(), cache_directory, _report, max_bytes=max_bytes)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:
