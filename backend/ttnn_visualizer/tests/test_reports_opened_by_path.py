@@ -317,6 +317,7 @@ class TestMountingTheOtherReport:
         )
 
 
+@pytest.mark.usefixtures("namesakes")
 @pytest.mark.parametrize(
     "choose", [_upload_npe_trace, _pick_mlir_graph], ids=["npe-upload", "mlir-pick"]
 )

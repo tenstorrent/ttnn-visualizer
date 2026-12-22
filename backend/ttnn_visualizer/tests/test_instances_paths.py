@@ -304,13 +304,20 @@ def test_a_new_instance_named_after_an_npe_report_takes_its_newest_upload(
         assert instance.npe_path == (str(newer) if resolves else None)
 
 
-def test_an_update_leaving_out_a_path_set_with_no_name_keeps_it(local_app):
+@pytest.mark.parametrize(
+    ("path_column", "path"),
+    [("profiler_path", "/x/db.sqlite"), ("mlir_path", "/x/graph.json")],
+    ids=["memory", "mlir"],
+)
+def test_an_update_leaving_out_a_path_set_with_no_name_keeps_it(
+    local_app, path_column, path
+):
     """As `PUT /api/instance` stores a path it is sent with no name."""
     with local_app.app_context():
         instance = InstanceTable(
             instance_id="test-instance-path-with-no-name",
             active_report={},
-            profiler_path="/x/db.sqlite",
+            **{path_column: path},
         )
         db.session.add(instance)
         db.session.commit()
@@ -321,7 +328,7 @@ def test_an_update_leaving_out_a_path_set_with_no_name_keeps_it(local_app):
             performance_location=ReportLocation.LOCAL.value,
         )
 
-        assert instance.profiler_path == "/x/db.sqlite"
+        assert getattr(instance, path_column) == path
 
 
 @pytest.mark.parametrize(
