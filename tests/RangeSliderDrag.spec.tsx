@@ -11,7 +11,8 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Classes } from '@blueprintjs/core';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
@@ -514,6 +515,19 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value } });
     const expectSelection = async (selection: string) =>
         expect(await screen.findByText(`${track}: ${selection}`)).toBeInTheDocument();
+    const getInputGroup = (input: string) => getInput(input).closest(`.${Classes.INPUT_GROUP}`);
+    // A marked input carries the warning intent and a tooltip, linked as its description, naming the value in force
+    const expectMarked = async (input: string, message: string) => {
+        expect(getInputGroup(input)).toHaveClass(Classes.INTENT_WARNING);
+        expect(await screen.findByText(message)).toBeInTheDocument();
+        expect(getInput(input)).toHaveAccessibleDescription(message);
+    };
+    // The tooltip may still be closing when the input is no longer marked
+    const expectUnmarked = async (input: string) => {
+        expect(getInputGroup(input)).not.toHaveClass(Classes.INTENT_WARNING);
+        expect(getInput(input)).not.toHaveAttribute('aria-describedby');
+        await waitFor(() => expect(document.querySelector(`.${Classes.TOOLTIP}`)).not.toBeInTheDocument());
+    };
 
     beforeEach(() => {
         mocks[range] = [1, 10];
@@ -723,10 +737,13 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await typeInto('min', '-5');
         expect(getInput('min')).toHaveValue('-5');
 
+        await expectMarked('min', 'Applied as 1');
+
         fireEvent.blur(getInput('min'));
 
         expect(getInput('min')).toHaveValue('1');
         expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+        await expectUnmarked('min');
     });
 
     it('show the new selection when the track reloads while an input has focus', async () => {
@@ -740,6 +757,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         await expectSelection('20-29');
         expect(getInput('min')).toHaveValue('20');
+        await expectUnmarked('min');
     });
 
     it('show the reset selection when the track reloads with the same ends while an input has focus', async () => {
@@ -771,6 +789,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(getInput('min')).toBeEnabled();
         expect(getInput('min')).toHaveValue('1');
+        await expectUnmarked('min');
     });
 
     it('show the text typed after the route enables an input that kept focus', async () => {
@@ -791,5 +810,106 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(input).toHaveValue('1');
         await expectSelection('10-19');
+    });
+
+    it.each([
+        ['min', '-5', '1-10', 'Applied as 1'],
+        ['max', '99', '1-10', 'Applied as 10'],
+    ])('mark a %s value typed as %j that the track clamps', async (input, typed, committedRange, message) => {
+        renderRange(route);
+
+        await typeInto(input, typed);
+
+        await expectSelection(committedRange);
+        await expectMarked(input, message);
+    });
+
+    it.each([
+        ['min', 'max', '8'],
+        ['max', 'min', '3'],
+    ])('mark a %s value stopped at the %s handle', async (input, otherInput, typed) => {
+        renderRange(route);
+
+        await typeInto(otherInput, '5');
+        fireEvent.blur(getInput(otherInput));
+        await typeInto(input, typed);
+
+        await expectSelection('5-5');
+        await expectMarked(input, 'Applied as 5');
+    });
+
+    it.each([
+        ['min', 'abc', '5-10'],
+        ['min', '1.5', '5-10'],
+        ['min', '+7', '5-10'],
+        ['max', 'abc', '1-5'],
+    ])('mark a %s value typed as %j that is not a whole number', async (input, typed, typedRange) => {
+        renderRange(route);
+
+        await typeInto(input, '5');
+        await typeInto(input, typed);
+
+        await expectSelection(typedRange);
+        await expectMarked(input, 'Kept at 5');
+    });
+
+    it.each(['007', ' 7 '])('leave a value typed as %j unmarked: it is the committed 7', async (typed) => {
+        renderRange(route);
+
+        await typeInto('min', typed);
+
+        await expectSelection('7-10');
+        await expectUnmarked('min');
+    });
+
+    it('leave a value typed again unmarked when it changes nothing', async () => {
+        renderRange(route);
+
+        await typeInto('min', '5');
+        await typeInto('min', '5');
+
+        await expectSelection('5-10');
+        await expectUnmarked('min');
+    });
+
+    it.each([
+        ['min', '5-10'],
+        ['max', '1-5'],
+    ])('leave a cleared %s value unmarked: it stands for its end of the track', async (input, typedRange) => {
+        renderRange(route);
+
+        await typeInto(input, '5');
+        await expectSelection(typedRange);
+        await typeInto(input, '');
+
+        await expectSelection('1-10');
+        await expectUnmarked(input);
+    });
+
+    it('mark a value cleared while the report reloads: it has no track end to stand for', async () => {
+        const { reload } = renderRange(route);
+
+        await typeInto('min', '5');
+        await expectSelection('5-10');
+
+        reload(range);
+        await typeInto('min', '');
+
+        await expectSelection('5-10');
+        await expectMarked('min', 'Kept at 5');
+    });
+
+    it('clear the mark once a retyped value is committed as typed', async () => {
+        mocks[range] = [10, 19];
+        renderRange(route);
+
+        // Typed as 15: its 1 is below the track, so it commits the track start until the 5 arrives
+        await typeInto('min', '1');
+        await expectMarked('min', 'Applied as 10');
+
+        await typeInto('min', '15');
+
+        await expectSelection('15-19');
+        await expectUnmarked('min');
     });
 });

@@ -2,11 +2,11 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Button, InputGroup, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
+import { Button, InputGroup, Intent, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import { useLocation } from 'react-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
@@ -235,14 +235,16 @@ function Range() {
                             <RangeValueInput
                                 value={shownPerformanceRange![0]}
                                 track={perfRange}
-                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MIN)}
+                                handle={RangeHandle.MIN}
+                                onValueChange={handlePerformanceValueChange}
                                 disabled={!isPerformanceRoute}
                                 label='Performance min value'
                             />
                             <RangeValueInput
                                 value={shownPerformanceRange![1]}
                                 track={perfRange}
-                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MAX)}
+                                handle={RangeHandle.MAX}
+                                onValueChange={handlePerformanceValueChange}
                                 disabled={!isPerformanceRoute}
                                 label='Performance max value'
                             />
@@ -296,14 +298,16 @@ function Range() {
                             <RangeValueInput
                                 value={shownOperationRange![0]}
                                 track={operationRange}
-                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MIN)}
+                                handle={RangeHandle.MIN}
+                                onValueChange={handleOperationValueChange}
                                 disabled={shouldDisableOpRange}
                                 label='Operation min value'
                             />
                             <RangeValueInput
                                 value={shownOperationRange![1]}
                                 track={operationRange}
-                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MAX)}
+                                handle={RangeHandle.MAX}
+                                onValueChange={handleOperationValueChange}
                                 disabled={shouldDisableOpRange}
                                 label='Operation max value'
                             />
@@ -360,17 +364,21 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
-// A cleared value stands for its end of the track, so it has none while there is no track, as when the view
-// report reloads or a selection outlives its report. Text that is not a whole number has none either.
-const getTypedValue = (text: string, trackEnd: number | null): number | null => {
+// A cleared value stands for the handle's end of the track, so it has none while there is no track, as when the
+// view report reloads or a selection outlives its report. Text that is not a whole number has none either.
+const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | null): number | null => {
     const typed = text.trim();
 
     if (typed === '') {
-        return trackEnd;
+        return track?.[handle] ?? null;
     }
 
     return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
 };
+
+// Names the value a focused input's text left the handle at, when the text was clamped (a number) or ignored (null)
+const getAdjustedMessage = (typedValue: number | null, committedValue: number): string =>
+    typedValue === null ? `Kept at ${committedValue}` : `Applied as ${committedValue}`;
 
 // The selection with a typed handle kept inside the track and stopped at the other handle, as a dragged one is,
 // or null to leave the selection as it is
@@ -380,7 +388,7 @@ const getTypedRange = (
     selected: NumberRange,
     track: NumberRange | null,
 ): NumberRange | null => {
-    const value = getTypedValue(text, track?.[handle] ?? null);
+    const value = getTypedValue(text, handle, track);
 
     if (value === null) {
         return null;
@@ -405,34 +413,53 @@ interface TypedText {
 interface RangeValueInputProps {
     value: number;
     track: NumberRange | null;
-    onValueChange: (text: string) => void;
+    // Which end of the selection the input sets, and so which end of the track a cleared value stands for
+    handle: RangeHandle;
+    onValueChange: (text: string, handle: RangeHandle) => void;
     disabled: boolean;
     label: string;
 }
 
 // Until it loses focus the input shows what was typed, not the clamped value each keystroke commits:
-// rewriting it would turn a 1 on its way to 15 into a track start of 10
-function RangeValueInput({ value, track, onValueChange, disabled, label }: RangeValueInputProps) {
+// rewriting it would turn a 1 on its way to 15 into a track start of 10. While the text and the committed
+// value differ, the input is marked and a tooltip names the value in force.
+function RangeValueInput({ value, track, handle, onValueChange, disabled, label }: RangeValueInputProps) {
     const [typed, setTyped] = useState<TypedText | null>(null);
+    const messageId = useId();
 
     // An input disabled while it has focus, as when the route changes, gets no blur event
     if (disabled && typed) {
         setTyped(null);
     }
 
+    const shownText = typed && typed.track === track ? typed.text : null;
+    // The typed text and its commit render together, so `value` is already what this text committed
+    const typedValue = shownText === null ? null : getTypedValue(shownText, handle, track);
+    const isAdjusted = shownText !== null && typedValue !== value;
+
     return (
-        <InputGroup
-            value={typed && typed.track === track ? typed.text : value.toString()}
-            onValueChange={(text) => {
-                setTyped({ text, track });
-                onValueChange(text);
-            }}
-            onBlur={() => setTyped(null)}
-            fill={false}
-            disabled={disabled}
-            size={Size.SMALL}
-            aria-label={label}
-        />
+        <Tooltip
+            content={isAdjusted ? <span id={messageId}>{getAdjustedMessage(typedValue, value)}</span> : undefined}
+            isOpen={isAdjusted}
+            placement='top'
+        >
+            <InputGroup
+                value={shownText ?? value.toString()}
+                onValueChange={(text) => {
+                    setTyped({ text, track });
+                    onValueChange(text, handle);
+                }}
+                onBlur={() => setTyped(null)}
+                className='range-value-input'
+                fill={false}
+                disabled={disabled}
+                intent={isAdjusted ? Intent.WARNING : Intent.NONE}
+                size={Size.SMALL}
+                aria-label={label}
+                // The tooltip renders in a portal, so screen readers reach its message only through this link
+                aria-describedby={isAdjusted ? messageId : undefined}
+            />
+        </Tooltip>
     );
 }
 
