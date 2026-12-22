@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 # could be classified: a host-key failure answered 500 instead of offering the key.
 # Replaced rather than escaped, so no lone surrogate reaches a message, log or
 # response from these calls. The sync listing escapes instead, to keep remote names
-# intact, and the SFTP batch decodes with its own encoding.
+# intact; the report search escapes too, to leave out names that are not UTF-8, and
+# replaces its stderr before using it; the SFTP batch decodes with its own encoding.
 SSH_OUTPUT_ENCODING = "utf-8"
 SSH_OUTPUT_ERRORS = "replace"
 

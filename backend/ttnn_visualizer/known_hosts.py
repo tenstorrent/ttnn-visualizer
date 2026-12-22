@@ -241,7 +241,7 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
 
     resolved = _read_ssh_config_resolution(target)
     for key in _RESOLVED_KEYS_NAMING_TARGETS:
-        if _has_undecodable_bytes(resolved.get(key, "")):
+        if has_undecodable_bytes(resolved.get(key, "")):
             logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
             raise UnreadableSshConfigValue(target.host, key)
         if key in _RESOLVED_KEYS_NAMING_FILES and key in resolved:
@@ -644,7 +644,7 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
         logger.info(
             "ssh -G failed for %s: %s",
             target.host,
-            _printable(result.stderr or "").strip(),
+            replace_undecodable_bytes(result.stderr or "").strip(),
         )
         return {}
 
@@ -682,7 +682,7 @@ def _run_openssh_tool(
     )
 
 
-def _has_undecodable_bytes(value: str) -> bool:
+def has_undecodable_bytes(value: str) -> bool:
     """Whether ``value`` holds a byte that was not UTF-8, as surrogateescape left it."""
     low, high = _UNDECODABLE_BYTE_RANGE
     return any(low <= character <= high for character in value)
@@ -703,7 +703,7 @@ def _as_os_name(value: str) -> str:
     return os.fsdecode(value.encode("utf-8"))
 
 
-def _printable(text: str) -> str:
+def replace_undecodable_bytes(text: str) -> str:
     """``text`` with any escaped bytes replaced, so it can be logged or shown."""
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
