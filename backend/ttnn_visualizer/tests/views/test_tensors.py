@@ -154,8 +154,9 @@ _TWO_RANK_LIFETIME_OPERATIONS = {
 }
 
 
-def _lifetime_operations(lifetime):
-    """A lifetime's (producer, last use, deallocate) operation ids, or None."""
+def _lifetime_operations(tensor):
+    """A tensor's (producer, last use, deallocate) lifetime operation ids, or None."""
+    lifetime = tensor["lifetime"]
     if lifetime is None:
         return None
     return (
@@ -165,20 +166,20 @@ def _lifetime_operations(lifetime):
     )
 
 
-def _tensors_by_rank(client, instance_id, value):
-    """`value` of each tensor `/api/tensors` lists at ranks 0 and 1, by rank and id."""
+def _by_rank(client, path, instance_id, value):
+    """`value` of each tensor `path` returns at ranks 0 and 1, by rank and id: the
+    `/api/tensors` list, or an `/api/operations/<id>` operation's inputs and outputs."""
     by_rank = {}
     for rank in (0, 1):
         response = client.get(
-            "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
+            path, query_string={"instanceId": instance_id, "rank": rank}
         )
         assert response.status_code == HTTPStatus.OK
-        by_rank[rank] = {t["id"]: value(t) for t in response.get_json()}
+        tensors = response.get_json()
+        if isinstance(tensors, dict):
+            tensors = tensors["inputs"] + tensors["outputs"]
+        by_rank[rank] = {t["id"]: value(t) for t in tensors}
     return by_rank
-
-
-def _tensor_lifetime_operations(tensor):
-    return _lifetime_operations(tensor["lifetime"])
 
 
 @pytest.mark.parametrize(
@@ -195,8 +196,8 @@ def test_tensors_list_lifetime_comes_from_the_tensors_own_rank(
         schema += "ALTER TABLE tensors ADD COLUMN size int;"
     instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, schema)
 
-    lifetimes_by_rank = _tensors_by_rank(
-        client, instance_id, _tensor_lifetime_operations
+    lifetimes_by_rank = _by_rank(
+        client, "/api/tensors", instance_id, _lifetime_operations
     )
 
     assert lifetimes_by_rank == _TWO_RANK_LIFETIME_OPERATIONS
@@ -208,17 +209,9 @@ def test_operation_detail_tensor_lifetimes_come_from_the_operations_own_rank(
     """An operation's inputs and outputs carry their own rank's lifetimes too."""
     instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, SCHEMA_V3_5)
 
-    lifetimes_by_rank = {}
-    for rank in (0, 1):
-        response = client.get(
-            "/api/operations/1", query_string={"instanceId": instance_id, "rank": rank}
-        )
-        assert response.status_code == HTTPStatus.OK
-        operation = response.get_json()
-        lifetimes_by_rank[rank] = {
-            t["id"]: _lifetime_operations(t["lifetime"])
-            for t in operation["inputs"] + operation["outputs"]
-        }
+    lifetimes_by_rank = _by_rank(
+        client, "/api/operations/1", instance_id, _lifetime_operations
+    )
 
     assert lifetimes_by_rank == _TWO_RANK_LIFETIME_OPERATIONS
 
@@ -251,8 +244,8 @@ def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
         _UNRANKED_LIFETIME_SCHEMA,
     )
 
-    lifetimes_by_rank = _tensors_by_rank(
-        client, instance_id, _tensor_lifetime_operations
+    lifetimes_by_rank = _by_rank(
+        client, "/api/tensors", instance_id, _lifetime_operations
     )
 
     assert lifetimes_by_rank == {0: {1: (1, 2, 3)}, 1: {1: (1, 2, 3)}}
@@ -301,8 +294,8 @@ def test_tensors_list_producers_and_consumers_come_from_the_tensors_own_rank(
     """Rank 1's operation 2 reads and writes ids that rank 0's tensors also have."""
     instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
 
-    operations_by_rank = _tensors_by_rank(
-        client, instance_id, itemgetter("producers", "consumers")
+    operations_by_rank = _by_rank(
+        client, "/api/tensors", instance_id, itemgetter("producers", "consumers")
     )
 
     assert operations_by_rank == {
@@ -316,7 +309,7 @@ def test_tensors_list_size_comes_from_the_tensors_own_rank(client, make_report):
     found through another rank's inputs, outputs or buffers shows."""
     instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
 
-    sizes_by_rank = _tensors_by_rank(client, instance_id, itemgetter("size"))
+    sizes_by_rank = _by_rank(client, "/api/tensors", instance_id, itemgetter("size"))
 
     assert sizes_by_rank == {
         0: {1: 1024, 2: 1024, 3: 1024},
@@ -331,8 +324,8 @@ def test_tensors_list_device_addresses_come_from_the_tensors_own_rank(
     0's tensors of the same ids."""
     instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
 
-    addresses_by_rank = _tensors_by_rank(
-        client, instance_id, itemgetter("device_addresses")
+    addresses_by_rank = _by_rank(
+        client, "/api/tensors", instance_id, itemgetter("device_addresses")
     )
 
     assert addresses_by_rank == {
