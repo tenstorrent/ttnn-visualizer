@@ -18,7 +18,11 @@ import { useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Range from '../src/components/RangeSlider';
 import ROUTES from '../src/definitions/Routes';
-import { selectedOperationRangeAtom, selectedPerformanceRangeAtom } from '../src/store/app';
+import {
+    comparisonPerformanceReportListAtom,
+    selectedOperationRangeAtom,
+    selectedPerformanceRangeAtom,
+} from '../src/store/app';
 import { TestProviders } from './helpers/TestProviders';
 import { installCapturingResizeObserver } from './helpers/capturingResizeObserver';
 
@@ -82,6 +86,28 @@ function RangeWriter() {
     );
 }
 
+// Starts and ends a report comparison the way the comparison selectors on the Performance route do
+function ComparisonWriter() {
+    const setComparisonReportList = useSetAtom(comparisonPerformanceReportListAtom);
+
+    return (
+        <>
+            <button
+                type='button'
+                onClick={() => setComparisonReportList(['other-report'])}
+            >
+                Start comparison
+            </button>
+            <button
+                type='button'
+                onClick={() => setComparisonReportList(null)}
+            >
+                End comparison
+            </button>
+        </>
+    );
+}
+
 // An operation's details disable the inputs of both tracks
 function RouteChanger() {
     const navigate = useNavigate();
@@ -110,6 +136,7 @@ const renderRange = (route: string = ROUTES.PERFORMANCE) => {
             <Range />
             <RangeProbe />
             <RangeWriter />
+            <ComparisonWriter />
             <RouteChanger />
         </TestProviders>
     );
@@ -492,6 +519,51 @@ it('disables the operation inputs on the performance route', async () => {
 
     expect(await screen.findByLabelText('Operation min value')).toBeDisabled();
     expect(screen.getByLabelText('Operation max value')).toBeDisabled();
+});
+
+// Ranges are not applied to comparison reports, so every performance control is disabled while one is shown
+const getPerformanceControls = () => [
+    screen.getByLabelText('Performance min value'),
+    screen.getByLabelText('Performance max value'),
+    screen.getByRole('button', { name: 'Reset performance range' }),
+];
+
+it('disables the performance inputs, slider and reset during a comparison', async () => {
+    renderRange(ROUTES.PERFORMANCE);
+
+    await screen.findByLabelText('Performance min value');
+    fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
+
+    getPerformanceControls().forEach((control) => expect(control).toBeDisabled());
+    // A Blueprint handle is a span, which marks itself disabled with aria-disabled
+    expect(getPerformanceMinHandle()).toHaveAttribute('aria-disabled', 'true');
+});
+
+it('enables the performance controls again when the comparison ends', async () => {
+    renderRange(ROUTES.PERFORMANCE);
+
+    await screen.findByLabelText('Performance min value');
+    fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
+    fireEvent.click(screen.getByRole('button', { name: 'End comparison' }));
+
+    getPerformanceControls().forEach((control) => expect(control).toBeEnabled());
+    expect(getPerformanceMinHandle()).toHaveAttribute('aria-disabled', 'false');
+});
+
+it('shows the committed value when a comparison disables a focused performance input', async () => {
+    renderRange(ROUTES.PERFORMANCE);
+
+    const input = await screen.findByLabelText('Performance min value');
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '-5' } });
+    expect(input).toHaveValue('-5');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
+
+    expect(input).toBeDisabled();
+    expect(input).toHaveValue('1');
+    expect(screen.getByText('performance: 1-10')).toBeInTheDocument();
 });
 
 it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track, label, route) => {
