@@ -911,6 +911,14 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             0,
             None,
         ),
+        # No bank count falls back to 64 banks in both ports: 1000 bytes give 15.625.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
+            {},
+            {},
+            None,
+            None,
+        ),
     ]
     for _ in range(30):
         operations: List[Dict] = [
