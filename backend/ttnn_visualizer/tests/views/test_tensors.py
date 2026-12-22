@@ -13,6 +13,7 @@ from ttnn_visualizer.tests.report_schemas import (
     SCHEMA_V2,
     SCHEMA_V2_WITH_LIFETIME,
     SCHEMA_V3_5,
+    TENSOR_LIFETIME_UNRANKED,
 )
 
 # ---------------------------------------------------------------------------
@@ -216,19 +217,9 @@ def test_operation_detail_tensor_lifetimes_come_from_the_operations_own_rank(
 
 # Ranked tensors beside a `tensor_lifetime` without `rank`. No tt-metal release
 # wrote the pair: tt-metal#42406 added `rank` to both tables at once.
-_UNRANKED_LIFETIME_SCHEMA = SCHEMA_V3_5 + """
-DROP TABLE tensor_lifetime;
-CREATE TABLE tensor_lifetime (
-    tensor_id int UNIQUE,
-    producer_operation_id int,
-    last_use_operation_id int,
-    deallocate_operation_id int,
-    producer_source_file text,
-    producer_source_line int,
-    last_use_source_file text,
-    last_use_source_line int
-);
-"""
+_UNRANKED_LIFETIME_SCHEMA = (
+    SCHEMA_V3_5 + "DROP TABLE tensor_lifetime;" + TENSOR_LIFETIME_UNRANKED
+)
 
 
 def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(

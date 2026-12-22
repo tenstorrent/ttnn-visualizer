@@ -300,7 +300,7 @@ CREATE INDEX idx_stack_traces_source_file_id ON stack_traces (source_file_id);
 # API responses"): a ``tensor_lifetime`` without ``rank``, as tt-metal#42907
 # first wrote it. tt-metal#42406 added ``rank`` days later; ``SCHEMA_V3_5``
 # below is a real report with the ranked table.
-SCHEMA_V2_WITH_LIFETIME = SCHEMA_V2 + """
+TENSOR_LIFETIME_UNRANKED = """
 CREATE TABLE tensor_lifetime (
     tensor_id int UNIQUE,
     producer_operation_id int,
@@ -312,6 +312,7 @@ CREATE TABLE tensor_lifetime (
     last_use_source_line int
 );
 """
+SCHEMA_V2_WITH_LIFETIME = SCHEMA_V2 + TENSOR_LIFETIME_UNRANKED
 
 # Source: ``demo-reports/bge_m3.zip``, written by tt-metal's ``graph_report``
 # at report schema 3.5 (ttnn 0.81.0). Every table but ``report_metadata`` and
