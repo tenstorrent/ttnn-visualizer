@@ -147,4 +147,8 @@ export const TEST_IDS = Object.freeze({
     // Device operation arguments dialog
     DEVICE_OPERATION_ARGUMENT: 'device-operation-argument',
     DEVICE_OPERATION_ARGUMENT_TABLE: 'device-operation-argument-table',
+
+    // A memory legend row's size, and the peak L1 load above Device operations
+    MEMORY_LEGEND_SIZE: 'memory-legend-size',
+    PEAK_L1_MEMORY_LOAD: 'peak-l1-memory-load',
 });

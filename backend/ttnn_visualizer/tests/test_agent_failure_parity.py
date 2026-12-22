@@ -911,6 +911,14 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             0,
             None,
         ),
+        # No bank count falls back to 64 banks in both ports: 1000 bytes give 15.625.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
+            {},
+            {},
+            None,
+            None,
+        ),
     ]
     for _ in range(30):
         operations: List[Dict] = [
@@ -1386,10 +1394,14 @@ def test_the_golden_exercises_every_branch():
         for case in golden["dramFallbacks"]
         for _, fallback in case["fallbacks"]
     }
-    resident_kinds = {
-        contributor["kind"]
+    l1_peak_entries = [
+        entry
         for case in golden["l1Peak"]
         for _, entry in case["result"]["byOperationId"]
+    ]
+    resident_kinds = {
+        contributor["kind"]
+        for entry in l1_peak_entries
         for contributor in entry["contributors"]
     }
 
@@ -1414,18 +1426,11 @@ def test_the_golden_exercises_every_branch():
         case["unattributableStaleAddressCount"] for case in golden["addressLifetimes"]
     )
     assert any(case["result"]["exceedsCapacity"] for case in golden["l1Peak"])
-    l1_peak_totals = [
-        entry["totalBytes"]
-        for case in golden["l1Peak"]
-        for _, entry in case["result"]["byOperationId"]
-    ]
-    assert any(total == "NaN" for total in l1_peak_totals)
-    assert any(total == "Infinity" for total in l1_peak_totals)
-    assert any(
-        entry["reconciledAwayCount"]
-        for case in golden["l1Peak"]
-        for _, entry in case["result"]["byOperationId"]
-    )
+    assert any(entry["totalBytes"] == "NaN" for entry in l1_peak_entries)
+    # A component's NaN too, or the TS spec's decoding of components goes unchecked.
+    assert any(entry["persistentTensorBytes"] == "NaN" for entry in l1_peak_entries)
+    assert any(entry["totalBytes"] == "Infinity" for entry in l1_peak_entries)
+    assert any(entry["reconciledAwayCount"] for entry in l1_peak_entries)
     assert any(
         also_at for case in golden["topOperations"] for _, also_at in case["top"]
     )

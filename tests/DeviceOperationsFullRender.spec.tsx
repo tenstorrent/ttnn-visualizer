@@ -23,7 +23,14 @@ import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
 import { PERF_PENDING } from './helpers/operationDetailsPageMocks';
-import { getLegendMultipliers, getRunningBufferTotals } from './helpers/deviceOperationsRows';
+import {
+    getLegendMultipliers,
+    getLegendRows,
+    getLegendSizes,
+    getPeakLoad,
+    getPeakLoads,
+    getRunningBufferTotals,
+} from './helpers/deviceOperationsRows';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -131,9 +138,6 @@ function renderGraph(graph: Node[], hasRecordedError = false, operationDetails: 
     return container;
 }
 
-const legendRows = (container: HTMLElement) => container.querySelectorAll('.memory-legend-row');
-const peakLoad = (container: HTMLElement) => container.querySelector('.peak-load .format-numbers')?.textContent;
-
 beforeEach(() => {
     nextId = 0;
     mockUseDevices.mockReturnValue({ data: [{ num_x_cores: 2, num_y_cores: 2, worker_l1_size: 1_000_000 }] });
@@ -157,13 +161,13 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
         const container = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
 
         // 2 CBs x 8 devices = 16 allocate nodes in the graph.
-        expect(legendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container)).toHaveLength(2);
     });
 
     it('labels each collapsed row with the number of devices behind it', () => {
         const container = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
 
-        const labels = [...legendRows(container)].map((row) => row.textContent);
+        const labels = getLegendRows(container).map((row) => row.textContent);
         expect(labels.every((text) => text?.includes('x 8 devices'))).toBe(true);
     });
 
@@ -177,13 +181,13 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
 
     it('reports the same peak L1 load as the equivalent single-device graph', () => {
         const mesh = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
-        const meshPeak = peakLoad(mesh);
+        const meshPeak = getPeakLoad(mesh);
         cleanup();
 
         nextId = 0;
         const single = renderGraph(meshGraph(TWO_CBS, [0]));
 
-        expect(meshPeak).toBe(peakLoad(single));
+        expect(meshPeak).toBe(getPeakLoad(single));
         // Guards against both readings being an empty/absent heading.
         expect(meshPeak).toMatch(/\d/);
     });
@@ -191,15 +195,15 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
     it('keeps a repeat allocation on the same device as its own row', () => {
         const container = renderGraph(meshGraph([{ size: 4096, address: 0x1000 }], [0, 0]));
 
-        expect(legendRows(container)).toHaveLength(2);
-        expect([...legendRows(container)].some((row) => row.textContent?.includes('devices'))).toBe(false);
+        expect(getLegendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container).some((row) => row.textContent?.includes('devices'))).toBe(false);
     });
 
     it('renders one row per CB and no device label when the graph carries no device_id', () => {
         const container = renderGraph(meshGraph(TWO_CBS, [undefined]));
 
-        expect(legendRows(container)).toHaveLength(2);
-        expect([...legendRows(container)].some((row) => row.textContent?.includes('devices'))).toBe(false);
+        expect(getLegendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container).some((row) => row.textContent?.includes('devices'))).toBe(false);
     });
 
     // The snapshot reaches the modal only through this button, so without
@@ -308,7 +312,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         const container = renderGraph([captureStart(), functionStart('Conv2d'), cbAllocate(4096, 0x1000)], true);
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: true }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('closes the outer scope at its own end when an inner scope never closed', () => {
@@ -330,14 +334,14 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         ]);
         // Before, the outer end closed the inner frame and the outer one was dropped,
         // taking its own allocation with it.
-        expect(legendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container)).toHaveLength(2);
     });
 
     it('does not call a scope failed when the capture was only cut off', () => {
         const container = renderGraph([captureStart(), functionStart('Conv2d'), cbAllocate(4096, 0x1000)]);
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('ignores an aborted end left over from an earlier operation', () => {
@@ -353,7 +357,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         );
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('gives the reason tt-metal recorded for the abort', async () => {
@@ -488,7 +492,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
             { name: 'ttnn.conv2d', isFailed: false },
             { name: 'Conv2d', isFailed: true },
         ]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('ignores a stray end that arrives while a scope is open', () => {
@@ -505,7 +509,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
         expect(depths(container)).toEqual([{ name: 'Conv2d', depth: 0 }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('says the capture ended before a scope closed when no error was recorded', async () => {
@@ -653,7 +657,7 @@ describe('DeviceOperationsFullRender - tensors at a shared L1/DRAM address (#207
             buildSharedAddressDetails(),
         );
 
-        const swatch = container.querySelector('.memory-legend-row .memory-color-block');
+        const swatch = getLegendRows(container)[0].querySelector('.memory-color-block');
         expect(swatch).toHaveStyle({ backgroundColor: dramColour });
         expect(swatch).not.toHaveStyle({ backgroundColor: l1Colour });
     });
@@ -666,8 +670,6 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
             node_type: nodeType,
             params: { address: '4096', size: '4096', num_cores: '2', type: 'L1', ...params },
         } as unknown as Partial<Node>);
-    const getLegendSizes = (container: HTMLElement) =>
-        [...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent);
 
     it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
         const allocate = bufferNode(NodeType.buffer_allocate);
@@ -688,7 +690,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(getLegendMultipliers(container)).toEqual(['x 3 cores', 'x 3 cores']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
     });
 
     it("balances a free against its allocation's recorded size in the model Operation details builds", () => {
@@ -707,7 +709,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
 
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
     });
 
     it('draws an allocation the operation leaves live at the size its buffers snapshot records', () => {
@@ -726,7 +728,24 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
 
         expect(getLegendSizes(container)).toEqual(['3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
+    });
+});
+
+describe('DeviceOperationsFullRender - peak L1 load headings', () => {
+    // A capture start, 1 KiB CBs and their free-all: `count` operations in all.
+    const cbGraph = (count: number) => [
+        captureStart(),
+        ...Array.from({ length: count - 2 }, (_, index) => cbAllocate(1024, 0x10000 + index * 1024)),
+        cbDeallocateAll(),
+    ];
+
+    it('draws one peak heading for 20 operations', () => {
+        expect(getPeakLoads(renderGraph(cbGraph(20)))).toEqual(['18 KiB']);
+    });
+
+    it('repeats the peak heading below the rows for 21 operations', () => {
+        expect(getPeakLoads(renderGraph(cbGraph(21)))).toEqual(['19 KiB', '19 KiB']);
     });
 });
 

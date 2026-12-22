@@ -2,8 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import '@testing-library/jest-dom/vitest';
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
@@ -14,7 +13,12 @@ import {
     createNodeFactory,
 } from './helpers/operationDetailsFixtures';
 import { deviceOperation, operationDetailsApi } from './helpers/operationDetailsPageMocks';
-import { getLegendMultipliers, getRunningBufferTotals } from './helpers/deviceOperationsRows';
+import {
+    getLegendMultipliers,
+    getLegendSizes,
+    getPeakLoad,
+    getRunningBufferTotals,
+} from './helpers/deviceOperationsRows';
 import { renderOperationDetailsPage } from './helpers/renderOperationDetailsPage';
 
 const l1PlotsProps = vi.hoisted(() => ({ previousOperationDetails: null as OperationDetails | null }));
@@ -67,14 +71,13 @@ vi.mock('../src/components/OperationArguments', () => ({ default: () => null }))
 vi.mock('../src/components/OperationDetailsNavigation', () => ({ default: () => null }));
 
 const mkNode = createNodeFactory();
-const interleavedBuffer = mkNode({
-    node_type: NodeType.buffer_allocate,
-    params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
-} as unknown as Partial<Node>);
-const interleavedFree = mkNode({
-    node_type: NodeType.buffer_deallocate,
-    params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
-} as unknown as Partial<Node>);
+const bufferNode = (nodeType: NodeType) =>
+    mkNode({
+        node_type: nodeType,
+        params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
+    } as unknown as Partial<Node>);
+const interleavedBuffer = bufferNode(NodeType.buffer_allocate);
+const interleavedFree = bufferNode(NodeType.buffer_deallocate);
 // A real graph opens with one, and the running totals start after it.
 const captureStart = mkNode({ node_type: NodeType.capture_start, params: {} } as unknown as Partial<Node>);
 
@@ -93,13 +96,11 @@ describe('OperationDetailsComponent L1 bank count', () => {
     it("draws an interleaved L1 buffer and the peak over the bank count of the report's devices", () => {
         operationDetailsApi.deviceOperations = [deviceOperation, interleavedBuffer];
         const { container } = renderOperationDetailsPage();
+        const page = container.querySelector('.device-operations-full-render')!;
 
-        const row = container.querySelector('.device-operations-full-render .memory-legend-row');
-        expect(row?.querySelector('.nowrap')).toHaveTextContent('1 KiB');
-        expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
-        expect(
-            container.querySelector('.device-operations-full-render-wrap .peak-load .format-numbers'),
-        ).toHaveTextContent('1 KiB');
+        expect(getLegendSizes(page)).toEqual(['1 KiB']);
+        expect(getLegendMultipliers(page)).toEqual([`x ${FIXTURE_L1_BANK_COUNT} cores`]);
+        expect(getPeakLoad(container)).toBe('1 KiB');
     });
 
     it('draws the matching free over the same bank count, and the running totals return to 0', () => {
@@ -128,16 +129,17 @@ describe('OperationDetailsComponent L1 bank count', () => {
         devices.l1BankCount = null;
         operationDetailsApi.deviceOperations = [deviceOperation, interleavedBuffer];
         const { container, rerenderPage } = renderOperationDetailsPage();
+        const page = container.querySelector('.device-operations-full-render')!;
 
-        expect(screen.getByText(`x ${L1_DEFAULT_BANK_COUNT} cores`)).toBeInTheDocument();
+        expect(getLegendSizes(page)).toEqual(['1.72 KiB']);
+        expect(getLegendMultipliers(page)).toEqual([`x ${L1_DEFAULT_BANK_COUNT} cores`]);
+        expect(getPeakLoad(container)).toBe('1.72 KiB');
 
         devices.l1BankCount = FIXTURE_L1_BANK_COUNT;
         rerenderPage();
 
-        expect(screen.getByText(`x ${FIXTURE_L1_BANK_COUNT} cores`)).toBeInTheDocument();
-        expect(screen.queryByText(`x ${L1_DEFAULT_BANK_COUNT} cores`)).not.toBeInTheDocument();
-        expect(
-            container.querySelector('.device-operations-full-render-wrap .peak-load .format-numbers'),
-        ).toHaveTextContent('1 KiB');
+        expect(getLegendSizes(page)).toEqual(['1 KiB']);
+        expect(getLegendMultipliers(page)).toEqual([`x ${FIXTURE_L1_BANK_COUNT} cores`]);
+        expect(getPeakLoad(container)).toBe('1 KiB');
     });
 });

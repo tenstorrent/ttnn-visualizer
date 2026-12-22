@@ -49,6 +49,7 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import { useDeviceOperationPerf } from '../../hooks/useDeviceOperationPerf';
 import { DeviceOperationPerfSummary, OperationDevicePerfSummary } from './DeviceOperationPerf';
 import DeviceOperationCounters from './DeviceOperationCounters';
+import { TEST_IDS } from '../../definitions/TestIds';
 
 type BufferDetails = {
     bufferOrTensorNode?: BufferNode | TensorNode;
@@ -723,6 +724,18 @@ const DeviceOperationsFullRender = ({
         };
     }, [deviceOperations, devicePerf.rowByStartNodeId]);
 
+    const peakLoadHeading = (
+        <h3 className='peak-load monospace'>
+            Peak L1 memory load per core:{' '}
+            <span
+                className='format-numbers'
+                data-testid={TEST_IDS.PEAK_L1_MEMORY_LOAD}
+            >
+                {formatMemorySize(peakMemoryLoad, 2)}
+            </span>
+        </h3>
+    );
+
     return (
         <div className='device-operations-full-render-wrap'>
             <DeviceOperationArgumentsComponent
@@ -743,10 +756,7 @@ const DeviceOperationsFullRender = ({
                 rows={perfRows}
                 totalDeviceTimeUs={devicePerf.totalDeviceTimeUs}
             />
-            <h3 className='peak-load monospace'>
-                Peak L1 memory load per core:{' '}
-                <span className='format-numbers'>{formatMemorySize(peakMemoryLoad, 2)}</span>
-            </h3>
+            {peakLoadHeading}
             <div className='device-operations-full-render'>
                 <span className='memory-info monospace'>
                     <span className='format-numbers'>CBs</span>
@@ -755,12 +765,7 @@ const DeviceOperationsFullRender = ({
                 </span>
                 {renderOperations(deviceOperations)}
             </div>
-            {deviceOperations.length > 20 && (
-                <h3 className='peak-load monospace'>
-                    Peak L1 memory load per core:{' '}
-                    <span className='format-numbers'>{formatMemorySize(peakMemoryLoad, 2)}</span>
-                </h3>
-            )}
+            {deviceOperations.length > 20 && peakLoadHeading}
         </div>
     );
 };
