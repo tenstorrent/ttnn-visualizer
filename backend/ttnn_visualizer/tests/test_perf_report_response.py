@@ -11,11 +11,17 @@ import subprocess
 import orjson
 import pytest
 import zstd
-from ttnn_visualizer import csv_queries, perf_report_builder, perf_report_cache
+from ttnn_visualizer import (
+    csv_queries,
+    perf_report_builder,
+    perf_report_cache,
+    perf_report_response,
+)
 from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_response import REPORT_CACHE_CONTROL
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
 from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
 
 REPORT_ENDPOINT = "/api/performance/perf-results/report"
@@ -316,42 +322,39 @@ class TestStoredEntries:
         assert len(builds) == 1
 
     def test_a_gzip_body_is_never_stored_without_its_frame(self, tmp_path):
-        perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
+        perf_report_cache.write_gzip(
+            tmp_path, "key", gzip.compress(b"{}"), max_bytes=CACHE_BYTES
+        )
 
         assert list(tmp_path.iterdir()) == []
 
-    def test_a_gzip_body_is_not_stored_when_the_pair_is_over_budget(
-        self, tmp_path, monkeypatch
-    ):
-        frame = perf_report_cache.write_entry(tmp_path, "key", b"{}")
+    def test_a_gzip_body_is_not_stored_when_the_pair_is_over_budget(self, tmp_path):
+        frame = perf_report_cache.write_entry(
+            tmp_path, "key", b"{}", max_bytes=CACHE_BYTES
+        )
         _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
         body = gzip.compress(b"{}")
         # Room for the body alone, not beside its frame.
         budget = len(frame) + len(body) - 1
         assert len(body) <= budget
-        monkeypatch.setattr(
-            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", budget
-        )
 
-        perf_report_cache.write_gzip(tmp_path, "key", body)
+        perf_report_cache.write_gzip(tmp_path, "key", body, max_bytes=budget)
 
         assert list(tmp_path.glob(f"*{perf_report_cache.GZIP_SUFFIX}")) == []
         assert _only(tmp_path, perf_report_cache.ENTRY_SUFFIX).read_bytes() == frame
 
-    def test_a_pair_over_budget_stores_neither(self, tmp_path, monkeypatch):
+    def test_a_pair_over_budget_stores_neither(self, tmp_path):
         frame = perf_report_cache.compress_report(b"{}")
-        monkeypatch.setattr(
-            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", len(frame)
-        )
+        budget = len(frame)
 
-        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+        perf_report_cache.write_entry(tmp_path, "key", b"{}", max_bytes=budget)
 
         assert list(tmp_path.iterdir()) == []
 
     def test_a_body_whose_frame_was_evicted_meanwhile_is_removed(
         self, tmp_path, monkeypatch
     ):
-        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+        perf_report_cache.write_entry(tmp_path, "key", b"{}", max_bytes=CACHE_BYTES)
         _only(tmp_path, perf_report_cache.GZIP_SUFFIX).unlink()
         swap_in = perf_report_cache._swap_in
 
@@ -361,7 +364,9 @@ class TestStoredEntries:
 
         monkeypatch.setattr(perf_report_cache, "_swap_in", _another_worker_evicts)
 
-        perf_report_cache.write_gzip(tmp_path, "key", gzip.compress(b"{}"))
+        perf_report_cache.write_gzip(
+            tmp_path, "key", gzip.compress(b"{}"), max_bytes=CACHE_BYTES
+        )
 
         assert _stored(tmp_path) == []
 
@@ -378,50 +383,49 @@ class TestStoredEntries:
         assert frame.stat().st_mtime > earlier + 300
 
     def test_discarding_an_entry_removes_its_gzip_body(self, tmp_path):
-        perf_report_cache.write_entry(tmp_path, "key", b"{}")
+        perf_report_cache.write_entry(tmp_path, "key", b"{}", max_bytes=CACHE_BYTES)
 
         perf_report_cache.discard_entry(tmp_path, "key")
 
         assert _stored(tmp_path) == []
 
-    def test_replacing_a_gzip_body_evicts_nothing_at_a_full_cache(
-        self, tmp_path, monkeypatch
-    ):
+    def test_replacing_a_gzip_body_evicts_nothing_at_a_full_cache(self, tmp_path):
         """The body being replaced is already counted: an equal-size repair needs
         no room from other entries."""
-        perf_report_cache.write_entry(tmp_path, "older", b'{"a":1}')
-        perf_report_cache.write_entry(tmp_path, "newer", b'{"b":2}')
-        full = sum(path.stat().st_size for path in _stored(tmp_path))
-        monkeypatch.setattr(
-            perf_report_cache, "MAX_PERFORMANCE_REPORT_CACHE_BYTES", full
+        perf_report_cache.write_entry(
+            tmp_path, "older", b'{"a":1}', max_bytes=CACHE_BYTES
         )
+        perf_report_cache.write_entry(
+            tmp_path, "newer", b'{"b":2}', max_bytes=CACHE_BYTES
+        )
+        full = sum(path.stat().st_size for path in _stored(tmp_path))
         body_path = tmp_path / f"newer{perf_report_cache.GZIP_SUFFIX}"
         body = body_path.read_bytes()
         body_path.write_bytes(bytes(len(body)))  # damaged, same size
 
-        perf_report_cache.write_gzip(tmp_path, "newer", body)
+        perf_report_cache.write_gzip(tmp_path, "newer", body, max_bytes=full)
 
         assert body_path.read_bytes() == body
         assert (tmp_path / f"older{perf_report_cache.ENTRY_SUFFIX}").exists()
         assert (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").exists()
 
-    def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path, monkeypatch):
+    def test_adding_a_gzip_body_never_evicts_its_own_frame(self, tmp_path):
         """Under budget pressure, room for the body comes from other entries."""
-        older = perf_report_cache.write_entry(tmp_path, "older", b'{"a":1}')
-        perf_report_cache.write_entry(tmp_path, "newer", b'{"b":2}')
+        older = perf_report_cache.write_entry(
+            tmp_path, "older", b'{"a":1}', max_bytes=CACHE_BYTES
+        )
+        perf_report_cache.write_entry(
+            tmp_path, "newer", b'{"b":2}', max_bytes=CACHE_BYTES
+        )
         older_frame = tmp_path / f"older{perf_report_cache.ENTRY_SUFFIX}"
         (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").unlink()
         earlier = older_frame.stat().st_mtime - 60
         os.utime(older_frame, (earlier, earlier))
         body = gzip.compress(b'{"a":1}')
         # Room for the older entry's pair alone.
-        monkeypatch.setattr(
-            perf_report_cache,
-            "MAX_PERFORMANCE_REPORT_CACHE_BYTES",
-            len(older) + len(body),
-        )
+        budget = len(older) + len(body)
 
-        perf_report_cache.write_gzip(tmp_path, "older", body)
+        perf_report_cache.write_gzip(tmp_path, "older", body, max_bytes=budget)
 
         assert older_frame.read_bytes() == older
         assert (tmp_path / f"older{perf_report_cache.GZIP_SUFFIX}").read_bytes() == body
@@ -521,3 +525,70 @@ def test_every_grouping_the_spa_sends_is_accepted(
 
     assert response.status_code == 200
     assert [options.group_by for options in builds] == [group_by]
+
+
+class TestCacheOff:
+    """`PERFORMANCE_REPORT_CACHE_MAX_BYTES` of 0 reaches the route: reports are built
+    and served, tagged as ever, never stored. #2647"""
+
+    @pytest.fixture(autouse=True)
+    def cache_off(self, app, monkeypatch):
+        monkeypatch.setitem(app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", 0)
+
+    @pytest.mark.parametrize("accept_encoding", [None, "gzip", "zstd"])
+    def test_each_request_builds_and_nothing_is_stored(
+        self, client, instance_id, cache_directory, builds, accept_encoding
+    ):
+        first = _get(client, instance_id, accept_encoding)
+        second = _get(client, instance_id, accept_encoding)
+
+        assert first.status_code == second.status_code == 200
+        assert first.data == second.data
+        assert first.headers["ETag"] == second.headers["ETag"]
+        assert len(builds) == 2
+        assert not list(cache_directory.glob(f"*{perf_report_cache.ENTRY_SUFFIX}"))
+        assert not list(cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}"))
+
+    def test_a_client_holding_the_report_is_answered_not_modified(
+        self, client, instance_id, builds
+    ):
+        tag = _get(client, instance_id).headers["ETag"]
+
+        response = _get(client, instance_id, **{"If-None-Match": tag})
+
+        assert response.status_code == 304
+        assert len(builds) == 1
+
+    def test_a_gzip_body_is_compressed_off_the_hub(
+        self, client, instance_id, monkeypatch
+    ):
+        """Compressed for every response, so never on the worker's event loop."""
+        compressed = []
+        off_the_hub = perf_report_response.off_the_hub
+
+        def _recorded(call):
+            body = off_the_hub(call)
+            compressed.append(body)
+            return body
+
+        monkeypatch.setattr(perf_report_response, "off_the_hub", _recorded)
+
+        response = _get(client, instance_id, "gzip")
+
+        assert compressed == [response.data]
+
+    def test_an_entry_stored_before_the_cache_was_turned_off_gains_no_gzip_body(
+        self, app, client, instance_id, cache_directory, builds, monkeypatch
+    ):
+        monkeypatch.setitem(
+            app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", CACHE_BYTES
+        )
+        plain = _get(client, instance_id).data
+        _only(cache_directory, perf_report_cache.GZIP_SUFFIX).unlink()
+        monkeypatch.setitem(app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", 0)
+
+        response = _get(client, instance_id, "gzip")
+
+        assert gzip.decompress(response.data) == plain
+        assert len(builds) == 1
+        assert not list(cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}"))

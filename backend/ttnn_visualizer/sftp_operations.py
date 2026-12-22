@@ -53,7 +53,7 @@ from ttnn_visualizer.ssh_client import (
     SSH_OUTPUT_ENCODING,
     SSH_OUTPUT_ERRORS,
     SSHClient,
-    is_ssh_host_key_verification_error,
+    is_scp_host_key_failure,
     raise_for_ssh_subprocess_error,
 )
 from ttnn_visualizer.utils import (
@@ -945,8 +945,8 @@ def download_single_file_scp(
             (e.stderr or "").strip() or "no stderr",
         )
         # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
-        # failure is recognised from stderr instead.
-        if e.returncode == 255 or is_ssh_host_key_verification_error(e.stderr):
+        # failure is recognised from ssh's own line on stderr instead.
+        if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
             handle_ssh_subprocess_error(e, remote_connection)  # always raises
         detail = (e.stderr or "").strip() or "no stderr"
         raise RuntimeError(f"Failed to download {remote_file}: {detail}")
