@@ -2,11 +2,11 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Button, InputGroup, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
+import { Button, InputGroup, Intent, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import { useLocation } from 'react-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
@@ -242,14 +242,16 @@ function Range() {
                             <RangeValueInput
                                 value={shownPerformanceRange![0]}
                                 track={perfRange}
-                                onCommit={(text) => handlePerformanceValueCommit(text, RangeHandle.MIN)}
+                                handle={RangeHandle.MIN}
+                                onCommit={handlePerformanceValueCommit}
                                 disabled={shouldDisablePerfRange}
                                 label='Performance min value'
                             />
                             <RangeValueInput
                                 value={shownPerformanceRange![1]}
                                 track={perfRange}
-                                onCommit={(text) => handlePerformanceValueCommit(text, RangeHandle.MAX)}
+                                handle={RangeHandle.MAX}
+                                onCommit={handlePerformanceValueCommit}
                                 disabled={shouldDisablePerfRange}
                                 label='Performance max value'
                             />
@@ -303,14 +305,16 @@ function Range() {
                             <RangeValueInput
                                 value={shownOperationRange![0]}
                                 track={operationRange}
-                                onCommit={(text) => handleOperationValueCommit(text, RangeHandle.MIN)}
+                                handle={RangeHandle.MIN}
+                                onCommit={handleOperationValueCommit}
                                 disabled={shouldDisableOpRange}
                                 label='Operation min value'
                             />
                             <RangeValueInput
                                 value={shownOperationRange![1]}
                                 track={operationRange}
-                                onCommit={(text) => handleOperationValueCommit(text, RangeHandle.MAX)}
+                                handle={RangeHandle.MAX}
+                                onCommit={handleOperationValueCommit}
                                 disabled={shouldDisableOpRange}
                                 label='Operation max value'
                             />
@@ -367,13 +371,13 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
-// A cleared value stands for its end of the track, so it has none while there is no track, as when the view
-// report reloads or a selection outlives its report. Text that is not a whole number has none either.
-const getTypedValue = (text: string, trackEnd: number | null): number | null => {
+// A cleared value stands for the handle's end of the track, so it has none while there is no track, as when the
+// view report reloads or a selection outlives its report. Text that is not a whole number has none either.
+const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | null): number | null => {
     const typed = text.trim();
 
     if (typed === '') {
-        return trackEnd;
+        return track?.[handle] ?? null;
     }
 
     return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
@@ -387,7 +391,7 @@ const getTypedRange = (
     selected: NumberRange,
     track: NumberRange | null,
 ): NumberRange | null => {
-    const value = getTypedValue(text, track?.[handle] ?? null);
+    const value = getTypedValue(text, handle, track);
 
     if (value === null) {
         return null;
@@ -407,54 +411,105 @@ interface DraftText {
     track: NumberRange | null;
 }
 
+// Says why a value committed with Enter is not what was typed, or null when it is. A cleared value standing for
+// its end of the track is what was typed.
+const getCommitNote = (text: string, typedValue: number | null, committedValue: number): string | null => {
+    if (typedValue === committedValue) {
+        return null;
+    }
+
+    if (typedValue !== null) {
+        return `Clamped to ${committedValue}`;
+    }
+
+    return text.trim() === '' ? `Kept at ${committedValue}` : `Not a whole number, kept ${committedValue}`;
+};
+
 interface RangeValueInputProps {
     value: number;
     track: NumberRange | null;
-    onCommit: (text: string) => void;
+    // Which end of the selection the input sets, and so which end of the track a cleared value stands for
+    handle: RangeHandle;
+    onCommit: (text: string, handle: RangeHandle) => void;
     disabled: boolean;
     label: string;
 }
 
 // Holds what is typed as a draft and commits it on blur or Enter, so a window can be typed in either order
-// and a linked track sees no in-between keystrokes, such as the 1 of a 15
-function RangeValueInput({ value, track, onCommit, disabled, label }: RangeValueInputProps) {
+// and a linked track sees no in-between keystrokes, such as the 1 of a 15. After Enter, while the input keeps
+// focus, a note says why the value shown is not what was typed, until the next keystroke or blur.
+function RangeValueInput({ value, track, handle, onCommit, disabled, label }: RangeValueInputProps) {
     const [draft, setDraft] = useState<DraftText | null>(null);
+    // The text last committed with Enter, which the note compares with the value that committed
+    const [entered, setEntered] = useState<DraftText | null>(null);
+    const noteId = useId();
 
     // A draft is dropped, not committed, when its value was never confirmed: an input disabled while it has focus,
     // as when the route changes, gets no blur event, and a draft typed against a track that has since reloaded must
-    // not apply to the new one, even if the old track object comes back from the cache
+    // not apply to the new one, even if the old track object comes back from the cache. A note goes with them.
     if (draft && (disabled || draft.track !== track)) {
         setDraft(null);
     }
 
+    if (entered && (disabled || entered.track !== track)) {
+        setEntered(null);
+    }
+
+    // The commit and this render come from the same Enter, so `value` is what the entered text committed
+    const note = entered && getCommitNote(entered.text, getTypedValue(entered.text, handle, track), value);
+
     const handleDraftCommit = () => {
         if (draft) {
-            onCommit(draft.text);
+            onCommit(draft.text, handle);
         }
 
         setDraft(null);
     };
 
     return (
-        <InputGroup
-            value={draft ? draft.text : value.toString()}
-            onValueChange={(text) => setDraft({ text, track })}
-            onBlur={(event) => {
-                // The input still holds focus when the window loses it, so the draft waits for the real blur
-                if (document.activeElement !== event.currentTarget) {
-                    handleDraftCommit();
-                }
-            }}
-            onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                    handleDraftCommit();
-                }
-            }}
-            fill={false}
-            disabled={disabled}
-            size={Size.SMALL}
-            aria-label={label}
-        />
+        <>
+            <Tooltip
+                content={note ?? undefined}
+                isOpen={!!note}
+                placement='top'
+            >
+                <InputGroup
+                    value={draft ? draft.text : value.toString()}
+                    onValueChange={(text) => {
+                        setDraft({ text, track });
+                        setEntered(null);
+                    }}
+                    onBlur={(event) => {
+                        // The input still holds focus when the window loses it, so the draft waits for the real blur
+                        if (document.activeElement !== event.currentTarget) {
+                            handleDraftCommit();
+                            setEntered(null);
+                        }
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter' && draft) {
+                            setEntered(draft);
+                            handleDraftCommit();
+                        }
+                    }}
+                    className='range-value-input'
+                    fill={false}
+                    disabled={disabled}
+                    intent={note ? Intent.WARNING : Intent.NONE}
+                    size={Size.SMALL}
+                    aria-label={label}
+                    aria-describedby={noteId}
+                />
+            </Tooltip>
+            {/* Mounted throughout, so a note appearing after Enter is announced; the tooltip is the visual copy */}
+            <span
+                id={noteId}
+                className='range-value-note'
+                role='status'
+            >
+                {note}
+            </span>
+        </>
     );
 }
 

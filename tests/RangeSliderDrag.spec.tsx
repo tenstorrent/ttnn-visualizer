@@ -12,7 +12,8 @@
  */
 
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Classes } from '@blueprintjs/core';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
@@ -642,6 +643,24 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     };
     const expectSelection = async (selection: string) =>
         expect(await screen.findByText(`${track}: ${selection}`)).toBeInTheDocument();
+    const getInputGroup = (input: string) => getInput(input).closest(`.${Classes.INPUT_GROUP}`);
+    // A noted input carries the warning intent and a tooltip, and describes itself with a status region holding
+    // the same note, so the note is announced when it appears
+    const expectNoted = async (input: string, note: string) => {
+        await waitFor(() => expect(document.querySelector(`.${Classes.TOOLTIP}`)).toHaveTextContent(note));
+        expect(getInputGroup(input)).toHaveClass(Classes.INTENT_WARNING);
+        expect(getInput(input)).toHaveAccessibleDescription(note);
+        expect(document.getElementById(getInput(input).getAttribute('aria-describedby')!)).toHaveAttribute(
+            'role',
+            'status',
+        );
+    };
+    // The tooltip may still be closing when the note has gone
+    const expectNotNoted = async (input: string) => {
+        expect(getInputGroup(input)).not.toHaveClass(Classes.INTENT_WARNING);
+        expect(getInput(input)).toHaveAccessibleDescription('');
+        await waitFor(() => expect(document.querySelector(`.${Classes.TOOLTIP}`)).not.toBeInTheDocument());
+    };
 
     beforeEach(() => {
         mocks[range] = [1, 10];
@@ -1064,5 +1083,147 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(input).toHaveValue('1');
         expect(screen.getByText(`${track}: 12-19`)).toBeInTheDocument();
+    });
+    it.each([
+        ['min', '-5', 'Clamped to 1'],
+        ['max', '99', 'Clamped to 10'],
+    ])('note a %s value entered as %j that the track clamps', async (input, typed, note) => {
+        renderRange(route);
+
+        await enterInto(input, typed);
+
+        await expectSelection('1-10');
+        await expectNoted(input, note);
+    });
+
+    it.each([
+        ['min', 'abc', '5-10'],
+        ['min', '1.5', '5-10'],
+        ['max', 'abc', '1-5'],
+    ])('note a %s value entered as %j that is not a whole number', async (input, typed, typedRange) => {
+        renderRange(route);
+
+        await enterInto(input, '5');
+        await expectSelection(typedRange);
+        await enterInto(input, typed);
+
+        expect(getInput(input)).toHaveValue('5');
+        await expectNoted(input, 'Not a whole number, kept 5');
+    });
+
+    it('note a value cleared while the report reloads: it has no track end to stand for', async () => {
+        const { reload } = renderRange(route);
+
+        await enterInto('min', '5');
+        await expectSelection('5-10');
+
+        reload(range);
+        await enterInto('min', '');
+
+        await expectSelection('5-10');
+        await expectNoted('min', 'Kept at 5');
+    });
+
+    it.each(['007', ' 7 '])('note nothing for a value entered as %j: it is the committed 7', async (typed) => {
+        renderRange(route);
+
+        await enterInto('min', typed);
+
+        await expectSelection('7-10');
+        await expectNotNoted('min');
+    });
+
+    it.each([
+        ['min', '5-10'],
+        ['max', '1-5'],
+    ])('note nothing for a cleared %s value: it stands for its end of the track', async (input, typedRange) => {
+        renderRange(route);
+
+        await enterInto(input, '5');
+        await expectSelection(typedRange);
+        await enterInto(input, '');
+
+        await expectSelection('1-10');
+        await expectNotNoted(input);
+    });
+
+    it('note nothing for a value that pushes the other handle: it applies as entered', async () => {
+        renderRange(route);
+
+        await enterInto('max', '5');
+        // Moving to the min input blurs the max, which clears its note
+        fireEvent.blur(getInput('max'));
+        await enterInto('min', '8');
+
+        await expectSelection('8-8');
+        await expectNotNoted('min');
+    });
+
+    it('note nothing for a value committed on blur', async () => {
+        renderRange(route);
+
+        await blurInto('min', '-5');
+
+        await expectSelection('1-10');
+        await expectNotNoted('min');
+    });
+
+    it('clear the note on the next keystroke', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        await typeInto('min', '3');
+
+        await expectNotNoted('min');
+    });
+
+    it('clear the note on blur', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.blur(getInput('min'));
+
+        await expectNotNoted('min');
+    });
+
+    it('keep the note on a second Enter with nothing typed', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.keyDown(getInput('min'), { key: 'Enter' });
+
+        await expectNoted('min', 'Clamped to 1');
+    });
+
+    it('clear the note when the track reloads', async () => {
+        const { reload } = renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        reload(range, [20, 29]);
+
+        await expectSelection('20-29');
+        await expectNotNoted('min');
+    });
+
+    it('clear the note when the route disables the input', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
+        expect(getInput('min')).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+
+        expect(getInput('min')).toBeEnabled();
+        await expectNotNoted('min');
     });
 });
