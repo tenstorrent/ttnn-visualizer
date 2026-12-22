@@ -22,6 +22,10 @@ const fetchSshConfigHosts = async (): Promise<SshConfigHostsResponse> => {
     return {
         configExists: Boolean(data.configExists),
         hosts: data.hosts.filter(isSshConfigHost),
+        // Left out unless usable, so a clean config's payload keeps its old shape.
+        ...(typeof data.byteOrderMarkFile === 'string' && data.byteOrderMarkFile
+            ? { byteOrderMarkFile: data.byteOrderMarkFile }
+            : {}),
     };
 };
 
