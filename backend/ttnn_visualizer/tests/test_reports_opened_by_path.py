@@ -392,3 +392,21 @@ def test_a_report_opened_by_path_can_still_be_closed(client, open_by_path, opene
     _pick(client, instance_id, profiler_name="")
 
     assert _paths(client, instance_id) == (None, performance.resolve())
+
+
+@pytest.mark.parametrize(
+    "name_key", ["profiler_name", "performance_name"], ids=["memory", "performance"]
+)
+def test_a_name_sent_without_its_location_leaves_both_reports(
+    client, open_by_path, opened, name_key
+):
+    """A name sent without its location isn't stored, so it moves no path either."""
+    memory, performance = opened
+    instance_id = open_by_path(memory, performance)
+
+    _pick(client, instance_id, **{name_key: "other"})
+
+    assert _paths(client, instance_id) == (
+        (memory / MEMORY_DATABASE).resolve(),
+        performance.resolve(),
+    )

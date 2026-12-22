@@ -99,14 +99,18 @@ def _update_active_report(
     report_location,
     name_key: str,
     location_key: str,
-) -> None:
-    """Store a name only with its location: a name with none reads as opened by path."""
+) -> str | None:
+    """Store a name only with its location: a name with none reads as opened by path.
+    Returns the name stored, "" for one cleared, or None when nothing is stored."""
     if report_name == "":
         active_report.pop(name_key, None)
         active_report.pop(location_key, None)
     elif report_name is not None and report_location is not None:
         active_report[name_key] = report_name
         active_report[location_key] = report_location
+    else:
+        return None
+    return report_name
 
 
 def _gather_active_reports(
@@ -156,8 +160,9 @@ def update_existing_instance(
 ):
     active_report = instance_data.active_report or {}
 
+    # Each name narrows to what is stored, so no path follows a name that isn't.
     # Profiler
-    _update_active_report(
+    profiler_name = _update_active_report(
         active_report,
         profiler_name,
         profiler_location,
@@ -165,7 +170,7 @@ def update_existing_instance(
         KEY_PROFILER_LOCATION,
     )
     # Performance
-    _update_active_report(
+    performance_name = _update_active_report(
         active_report,
         performance_name,
         performance_location,
@@ -173,11 +178,11 @@ def update_existing_instance(
         KEY_PERFORMANCE_LOCATION,
     )
     # NPE
-    _update_active_report(
+    npe_name = _update_active_report(
         active_report, npe_name, npe_location, KEY_NPE_NAME, KEY_NPE_LOCATION
     )
     # MLIR
-    _update_active_report(
+    mlir_name = _update_active_report(
         active_report, mlir_name, mlir_location, KEY_MLIR_NAME, KEY_MLIR_LOCATION
     )
 
