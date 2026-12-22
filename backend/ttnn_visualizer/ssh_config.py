@@ -29,9 +29,16 @@ DEFAULT_SSH_CONFIG_PATH = Path.home() / ".ssh" / "config"
 # OpenSSH allows 16 (MAX_READCONF_DEPTH). Matched here so a config it accepts never
 # loses hosts from the picker, even though real configs nest one or two levels.
 MAX_INCLUDE_DEPTH = 16
-_KEYWORD_SEPARATOR_PATTERN = re.compile(r"([^\s=]+)\s*=?\s*(.*)")
+# OpenSSH ends a keyword at a space, tab, carriage return or `=` only; `\s` would
+# also end it at U+0085, a form feed and other Unicode whitespace, which OpenSSH
+# keeps in the keyword and so reads as an unknown one.
+_KEYWORD_SEPARATOR_PATTERN = re.compile(r"([^ \t\r=]+)[ \t\r]*=?[ \t\r]*(.*)")
 # An argument containing none of these splits the same way with or without a lexer.
 _QUOTING_CHARACTERS = ('"', "'", "\\")
+# What OpenSSH separates a Host or Include argument's words with; `str.split()` also
+# breaks on U+0085, a form feed, a carriage return and other Unicode whitespace.
+_ARGUMENT_SEPARATORS = " \t"
+_ARGUMENT_SEPARATOR_RUN = re.compile(r"[ \t]+")
 
 
 class SshConfigHost(SerializeableModel):
@@ -147,6 +154,15 @@ def _parse_ssh_config_file(
 
         keyword, argument = _split_ssh_config_line(line)
         if keyword is None:
+            continue
+
+        if any(char.isspace() for char in keyword):
+            # `Host<U+2003>b` is an unknown keyword to OpenSSH, which then rejects the
+            # whole file. Skipping only this line would leave the previous stanza open,
+            # so `b`'s HostName would be read as the previous alias's; the open stanza
+            # is closed and the keywords that follow are ignored, as in a Match block.
+            flush_host_block()
+            in_match_block = True
             continue
 
         keyword_lower = keyword.lower()
@@ -309,10 +325,37 @@ def _split_ssh_config_line(line: str) -> tuple[Optional[str], str]:
 
 
 def _tokenise_host_patterns(argument: str) -> List[str]:
+    """Split a Host argument into the patterns OpenSSH reads, keeping only typeable ones.
+
+    OpenSSH separates patterns with spaces and tabs only, so ``Host lab<U+0085>other``
+    is the one pattern ``lab<U+0085>other``. A pattern that is empty or holds a
+    character ``str.isprintable`` rejects (other whitespace, a control or format
+    character) is not a name to offer in a picker, so it is left out rather than
+    offered in pieces.
+    """
     if not argument:
         return []
 
-    return _split_tolerantly(argument)
+    return [
+        pattern
+        for pattern in _split_on_argument_separators(argument)
+        if pattern and pattern.isprintable()
+    ]
+
+
+def _split_on_argument_separators(argument: str) -> List[str]:
+    """Like :func:`_split_tolerantly`, but splitting on spaces and tabs only."""
+    if any(char in argument for char in _QUOTING_CHARACTERS):
+        lexer = shlex.shlex(argument, posix=True)
+        lexer.whitespace = _ARGUMENT_SEPARATORS
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            return list(lexer)
+        except ValueError:
+            pass
+
+    return [word for word in _ARGUMENT_SEPARATOR_RUN.split(argument) if word]
 
 
 def _is_non_literal_host_pattern(pattern: str) -> bool:
@@ -322,7 +365,9 @@ def _is_non_literal_host_pattern(pattern: str) -> bool:
 
 
 def _expand_include_paths(argument: str, base_dir: Path) -> List[Path]:
-    patterns = _split_tolerantly(argument)
+    # Split as OpenSSH does: `Include a.conf<U+0085>b.conf` names one file, not two,
+    # and a second word would also be globbed against the SSH directory.
+    patterns = _split_on_argument_separators(argument)
     resolved: List[Path] = []
     for pattern in patterns:
         expanded = os.path.expanduser(pattern)
