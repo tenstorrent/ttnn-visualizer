@@ -23,7 +23,12 @@ import { enrichRowData } from '../src/functions/enrichPerfRowData';
 import { PerfTableRow } from '../src/model/PerfTable';
 import { TestProviders } from './helpers/TestProviders';
 import { PERF_PENDING } from './helpers/operationDetailsPageMocks';
-import { getLegendMultipliers, getRunningBufferTotals } from './helpers/deviceOperationsRows';
+import {
+    getLegendMultipliers,
+    getLegendSizes,
+    getPeakLoad,
+    getRunningBufferTotals,
+} from './helpers/deviceOperationsRows';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
 import { openPopover } from './helpers/testForPortal';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -132,7 +137,6 @@ function renderGraph(graph: Node[], hasRecordedError = false, operationDetails: 
 }
 
 const legendRows = (container: HTMLElement) => container.querySelectorAll('.memory-legend-row');
-const peakLoad = (container: HTMLElement) => container.querySelector('.peak-load .format-numbers')?.textContent;
 
 beforeEach(() => {
     nextId = 0;
@@ -177,13 +181,13 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
 
     it('reports the same peak L1 load as the equivalent single-device graph', () => {
         const mesh = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
-        const meshPeak = peakLoad(mesh);
+        const meshPeak = getPeakLoad(mesh);
         cleanup();
 
         nextId = 0;
         const single = renderGraph(meshGraph(TWO_CBS, [0]));
 
-        expect(meshPeak).toBe(peakLoad(single));
+        expect(meshPeak).toBe(getPeakLoad(single));
         // Guards against both readings being an empty/absent heading.
         expect(meshPeak).toMatch(/\d/);
     });
@@ -666,8 +670,6 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
             node_type: nodeType,
             params: { address: '4096', size: '4096', num_cores: '2', type: 'L1', ...params },
         } as unknown as Partial<Node>);
-    const getLegendSizes = (container: HTMLElement) =>
-        [...legendRows(container)].map((row) => row.querySelector('.nowrap')?.textContent);
 
     it('draws L1 buffer rows, their running totals and the peak at the per-core size the details resolve', () => {
         const allocate = bufferNode(NodeType.buffer_allocate);
@@ -688,7 +690,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(getLegendMultipliers(container)).toEqual(['x 3 cores', 'x 3 cores']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
     });
 
     it("balances a free against its allocation's recorded size in the model Operation details builds", () => {
@@ -707,7 +709,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
 
         expect(getLegendSizes(container)).toEqual(['3 KiB', '3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB', '0 B']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
     });
 
     it('draws an allocation the operation leaves live at the size its buffers snapshot records', () => {
@@ -726,7 +728,7 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
 
         expect(getLegendSizes(container)).toEqual(['3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
-        expect(peakLoad(container)).toBe('3 KiB');
+        expect(getPeakLoad(container)).toBe('3 KiB');
     });
 });
 
