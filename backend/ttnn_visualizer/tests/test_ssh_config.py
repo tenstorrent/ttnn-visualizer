@@ -28,16 +28,16 @@ def _serve_config(app, monkeypatch, config: Path) -> None:
     )
 
 
-def _deny_read_text(monkeypatch, denied: Path) -> None:
+def _deny_read_bytes(monkeypatch, denied: Path) -> None:
     """Make only ``denied`` unreadable, so unrelated reads still behave normally."""
-    original_read_text = Path.read_text
+    original_read_bytes = Path.read_bytes
 
-    def read_text(self: Path, *args, **kwargs):
+    def read_bytes(self: Path, *args, **kwargs):
         if self == denied:
             raise PermissionError("nope")
-        return original_read_text(self, *args, **kwargs)
+        return original_read_bytes(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
 
 
 @pytest.fixture
@@ -47,14 +47,14 @@ def config_reads(monkeypatch) -> List[Path]:
     Asserting on the resulting host set alone passes whether or not the parser
     revisits files, which is the failure mode these tests exist to catch.
     """
-    original_read_text = Path.read_text
+    original_read_bytes = Path.read_bytes
     reads: List[Path] = []
 
-    def recording_read_text(self: Path, *args, **kwargs):
+    def recording_read_bytes(self: Path, *args, **kwargs):
         reads.append(self)
-        return original_read_text(self, *args, **kwargs)
+        return original_read_bytes(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", recording_read_text)
+    monkeypatch.setattr(Path, "read_bytes", recording_read_bytes)
     return reads
 
 
@@ -262,7 +262,7 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     tmp_path: Path, monkeypatch, caplog
 ):
     config = _write_config(tmp_path, "Host lab")
-    _deny_read_text(monkeypatch, config)
+    _deny_read_bytes(monkeypatch, config)
 
     with caplog.at_level(logging.WARNING):
         result = load_ssh_config_hosts(config)
@@ -306,6 +306,70 @@ Host commented # trailing comment on the Host line
     assert set(hosts) == {"commented"}
     assert hosts["commented"].user == "carol"
     assert hosts["commented"].hostName is None
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        pytest.param(b"\xc2\x85", id="nel-u0085"),
+        pytest.param(b"\xe2\x80\xa8", id="line-separator-u2028"),
+        pytest.param(b"\xe2\x80\xa9", id="paragraph-separator-u2029"),
+        pytest.param(b"\x0b", id="vertical-tab"),
+        pytest.param(b"\x0c", id="form-feed"),
+        pytest.param(b"\x1c", id="file-separator"),
+        pytest.param(b"\x1d", id="group-separator"),
+        pytest.param(b"\x1e", id="record-separator"),
+        pytest.param(b"\r", id="lone-carriage-return"),
+    ],
+)
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        pytest.param(
+            b"# see the note below",
+            b"Host injected\nHost lab\n    User alice\n",
+            id="comment-tail",
+        ),
+        pytest.param(
+            b"Host lab\n    User alice",
+            b"Host injected\n",
+            id="directive-tail",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_splits_lines_on_newline_only(
+    tmp_path: Path, separator: bytes, before: bytes, after: bytes
+):
+    """OpenSSH ends a line at ``\\n`` alone, so ``Host injected`` is never a line.
+
+    Only the host set is pinned: what the picker makes of the rest of a directive line
+    holding one of these characters is a matter of splitting a line into words, where
+    it still differs from OpenSSH. Written with ``write_bytes`` because the inputs are
+    bytes; it also pins the bytes read, since ``read_text`` would turn a lone ``\\r``
+    into a line break before any split.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(before + separator + after)
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"lab"}
+
+
+def test_load_ssh_config_hosts_reads_a_crlf_config(tmp_path: Path):
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab\r\n"
+        b'    HostName "lab.example.com"\r\n'
+        b"    # a comment\r\n"
+        b"    User alice\r\n"
+        b"    Port 2222\r\n"
+    )
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"lab"}
+    assert hosts["lab"].hostName == "lab.example.com"
+    assert hosts["lab"].user == "alice"
+    assert hosts["lab"].port == 2222
 
 
 def test_load_ssh_config_hosts_parses_keyword_equals_value(tmp_path: Path):
@@ -579,7 +643,7 @@ def test_ssh_config_hosts_endpoint_existing_but_unreadable(
     app, client, tmp_path: Path, monkeypatch
 ):
     config = _write_config(tmp_path, "Host lab")
-    _deny_read_text(monkeypatch, config)
+    _deny_read_bytes(monkeypatch, config)
     _serve_config(app, monkeypatch, config)
 
     response = client.get(SSH_CONFIG_HOSTS_ENDPOINT)

@@ -115,8 +115,10 @@ def _parse_ssh_config_file(
 
     visited.add(resolved)
 
+    # Bytes, not `read_text`: its universal-newline mode turns a lone `\r` into a line
+    # break, which OpenSSH does not, and `read_text(newline=...)` needs Python 3.13.
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -134,7 +136,11 @@ def _parse_ssh_config_file(
         current_aliases = []
         current_values = {}
 
-    for raw_line in text.splitlines():
+    # `split("\n")`, not `splitlines()`: OpenSSH ends a line at `\n` only, while
+    # `splitlines()` also breaks on U+0085, U+2028, a form feed and others, so the tail
+    # of a comment would be read as a directive. A CRLF line's `\r` is removed by
+    # `.strip()`.
+    for raw_line in text.split("\n"):
         line = _strip_ssh_config_comment(raw_line).strip()
         if not line:
             continue
