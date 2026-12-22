@@ -36,8 +36,9 @@ logger = logging.getLogger(__name__)
 
 # How `ssh` and `scp` output is decoded wherever it is captured as text. It need not be
 # UTF-8: a ProxyCommand's stderr and the remote command's own stderr arrive byte for
-# byte, as do remote names and file contents on stdout, and under a non-UTF-8 locale
-# so do config values such as a `HostKeyAlias` that OpenSSH quotes in its errors. Text
+# byte, as do remote names and file contents on stdout. So does a config value such as
+# a `HostKeyAlias` that OpenSSH quotes in its errors, escaped only under the `C` locale,
+# and the server's pre-auth banner under a non-UTF-8 locale such as Latin-1. Text
 # mode would decode strictly, with the locale's encoding, and raise before the failure
 # could be classified: a host-key failure answered 500 instead of offering the key.
 # Replaced rather than escaped, so no lone surrogate reaches a message, log or
@@ -116,6 +117,22 @@ def classify_ssh_host_key_error(stderr: str) -> Optional[HostKeyIssue]:
     if "host key is known" in lowered and "strict checking" in lowered:
         return HostKeyIssue.UNKNOWN
     return None
+
+
+def is_scp_host_key_failure(stderr: Optional[str]) -> bool:
+    """True when ``scp``'s ssh child, not the remote side, refused the host key.
+
+    ``scp`` exits 1 both when its ssh child fails, rather than ssh's 255, and for a
+    remote error, so its exit code cannot say which. ssh ends a refusal with its own
+    ``Host key verification failed.`` line, and nothing from the remote side arrives
+    before the key is accepted: any ``scp: `` line, which may quote a remote file
+    name, means the key was fine. So neither a remote name nor the login's own output
+    holding one of the phrases reads as a host-key verdict.
+    """
+    lines = [line.strip() for line in (stderr or "").splitlines()]
+    return "Host key verification failed." in lines and not any(
+        line.startswith("scp: ") for line in lines
+    )
 
 
 def is_ssh_host_key_verification_error(stderr: str) -> bool:
@@ -460,8 +477,8 @@ class SSHClient:
             )
         except subprocess.CalledProcessError as e:
             # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
-            # failure is recognised from stderr instead.
-            if e.returncode == 255 or is_ssh_host_key_verification_error(e.stderr):
+            # failure is recognised from ssh's own line on stderr instead.
+            if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
                 self._handle_subprocess_error(e)
             logger.error(
                 "scp upload failed for %s@%s:%s (rc=%s): %s",

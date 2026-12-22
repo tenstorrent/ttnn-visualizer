@@ -2209,9 +2209,9 @@ class TestReadRemoteReportLastModified:
         read_mtimes.assert_not_called()
 
 
-# OpenSSH quotes config values such as a `HostKeyAlias`, and the server's pre-auth
-# banner, on stderr byte for byte. Latin-1 here, as `ssh` writes it for a config saved
-# that way.
+# OpenSSH quotes a config value such as a `HostKeyAlias` on stderr byte for byte,
+# escaping it only under the `C` locale. Latin-1 here, as `ssh` writes it for a config
+# saved that way.
 _NON_UTF8_HOST_KEY_STDERR = (
     b"No ED25519 host key is known for b\xfcro and you have requested strict "
     b"checking.\r\nHost key verification failed.\r\n"
@@ -2389,6 +2389,47 @@ class TestNonUtf8SshStderr:
             )
 
         _assert_read_as_replaced(decoded_stderr, raised.value)
+
+    @pytest.mark.parametrize(
+        ("call", "expected"),
+        [
+            pytest.param(
+                lambda connection, tmp_path: download_single_file_scp(
+                    connection, "/remote/file.csv", tmp_path / "file.csv"
+                ),
+                RuntimeError,
+                id="download_single_file_scp",
+            ),
+            pytest.param(
+                lambda connection, tmp_path: SSHClient(connection).upload_file(
+                    _local_file(tmp_path), "/remote/model.mlir"
+                ),
+                SSHException,
+                id="SSHClient.upload_file",
+            ),
+        ],
+    )
+    def test_a_remote_name_quoting_the_phrase_is_not_a_host_key_failure(
+        self, monkeypatch, connection, tmp_path, call, expected
+    ):
+        """A remote error is scp's own, even when the name it quotes reads like ssh's.
+
+        Classified as a host-key failure, it would tell the user to remove a pin that is
+        still valid.
+        """
+        _run_raw_children(
+            monkeypatch,
+            lambda argv: (
+                b"",
+                b"scp: /remote/Host key verification failed.: Permission denied\n",
+                1,
+            ),
+        )
+
+        with pytest.raises(expected) as raised:
+            call(connection, tmp_path)
+
+        assert not isinstance(raised.value, HostKeyVerificationException)
 
 
 def _local_file(tmp_path: Path) -> str:
