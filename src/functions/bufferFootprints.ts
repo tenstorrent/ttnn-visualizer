@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../model/APIData';
-import { StringBufferType, isL1BufferType } from '../model/BufferType';
+import { BufferType, StringBufferType, isL1BufferType } from '../model/BufferType';
 import { BufferFootprint } from '../model/MemoryAllocations';
-import { L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
+import { L1_ALIGNMENT_BYTES, L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
 import { normaliseDeviceId } from './cbDeviceSlots';
 import { getGraphNodeAddress } from './graphNodeParams';
 
@@ -50,6 +50,11 @@ const toFootprint = (
 
 const getDeviceAddressKey = (deviceId: number | undefined, address: number): string => `${deviceId ?? ''}:${address}`;
 
+// Duplicates collapse to the largest, as `summariseOperationBuffers` and L1 pressure's `dedupeAndClipBuffers` do.
+const setLargest = <K>(map: Map<K, number>, key: K, size: number): void => {
+    map.set(key, Math.max(size, map.get(key) ?? 0));
+};
+
 // A report can write 0, or nothing, where it has no figure, as the L1 Memory plot reads it. Peak composition's
 // `perBankBytes` keeps a 0, and its parity golden pins that.
 const getRecordedSize = (value: unknown): number | null => {
@@ -58,10 +63,7 @@ const getRecordedSize = (value: unknown): number | null => {
     return Number.isFinite(size) && size > 0 ? size : null;
 };
 
-/**
- * The post-op snapshot's L1 size at each device and address. Duplicates take the largest, as
- * `summariseOperationBuffers` and L1 pressure's `dedupeAndClipBuffers` do.
- */
+/** The post-op snapshot's L1 size at each device and address, duplicates collapsed by `setLargest`. */
 const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, number> => {
     const snapshotSizeByKey = new Map<string, number>();
 
@@ -69,24 +71,28 @@ const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, numb
         const size = getRecordedSize(buffer.max_size_per_bank);
 
         if (isL1BufferType(buffer.buffer_type) && size !== null) {
-            const key = getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address);
-
-            snapshotSizeByKey.set(key, Math.max(size, snapshotSizeByKey.get(key) ?? 0));
+            setLargest(
+                snapshotSizeByKey,
+                getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address),
+                size,
+            );
         }
     });
 
     return snapshotSizeByKey;
 };
 
-/**
- * Each L1 buffer node's footprint, by node id. Padded pages and uneven shards or banks put more than the even split on
- * a core, so a node takes its own `max_size_per_bank`, else the post-op snapshot's when the operation leaves it live.
- */
-export const getL1BufferFootprints = (
+interface PairedL1BufferEvents {
+    footprintByNodeId: Map<number, BufferFootprint>;
+    /** The allocations the operation leaves live, by `getDeviceAddressKey`. */
+    liveAllocationByKey: Map<string, LiveAllocation>;
+}
+
+const pairL1BufferEvents = (
     graph: readonly Node[],
     snapshot: readonly BufferData[],
     l1BankCount: number | null,
-): Map<number, BufferFootprint> => {
+): PairedL1BufferEvents => {
     const snapshotDeviceIds = new Set(snapshot.map((buffer) => normaliseDeviceId(buffer.device_id)));
     // Older captures can leave `device_id` off a node, which on one device can only mean that one.
     const soleDeviceId = snapshotDeviceIds.size === 1 ? [...snapshotDeviceIds][0] : undefined;
@@ -120,6 +126,39 @@ export const getL1BufferFootprints = (
         footprintByNodeId.set(node.id, footprint);
     });
 
+    return { footprintByNodeId, liveAllocationByKey };
+};
+
+/**
+ * The per-core size an L1 Small buffer reserves: what its node records, else its snapshot size, rounded up to the L1
+ * alignment. The snapshot records the size unaligned, a buffer an earlier operation allocated has no node here, and
+ * older captures record the node's size unaligned too.
+ */
+export const getL1SmallPerCoreSize = (snapshotSize: number, recordedSize: number | null): number =>
+    Math.ceil((recordedSize ?? snapshotSize) / L1_ALIGNMENT_BYTES) * L1_ALIGNMENT_BYTES;
+
+export interface L1BufferSizes {
+    /**
+     * Each L1 buffer node's footprint, by node id. Padded pages and uneven shards or banks put more than the even
+     * split on a core, so a node takes its own `max_size_per_bank`, else the post-op snapshot's when the operation
+     * leaves it live.
+     */
+    footprintByNodeId: Map<number, BufferFootprint>;
+    /**
+     * The per-core size each L1 Small buffer in the snapshot reserves (#2774), by address. Each device's row is
+     * resolved by `getL1SmallPerCoreSize` against its own live node before devices collapse to the largest, as
+     * `summariseOperationBuffers` collapses the snapshot, so one device's node can't stand in for another's row.
+     */
+    l1SmallSizeByAddress: Map<number, number>;
+}
+
+/** Resolves both from one pairing of the graph's allocations and frees, so the two can't pair them differently. */
+export const getL1BufferSizes = (
+    graph: readonly Node[],
+    snapshot: readonly BufferData[],
+    l1BankCount: number | null,
+): L1BufferSizes => {
+    const { footprintByNodeId, liveAllocationByKey } = pairL1BufferEvents(graph, snapshot, l1BankCount);
     const snapshotSizeByKey = getSnapshotSizeByKey(snapshot);
 
     liveAllocationByKey.forEach(({ node, recorded }, key) => {
@@ -130,8 +169,26 @@ export const getL1BufferFootprints = (
         }
     });
 
-    return footprintByNodeId;
+    const l1SmallSizeByAddress = new Map<number, number>();
+
+    snapshot.forEach((buffer) => {
+        if (buffer.buffer_type === BufferType.L1_SMALL) {
+            const key = getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address);
+            const recorded = liveAllocationByKey.get(key)?.recorded ?? null;
+
+            setLargest(l1SmallSizeByAddress, buffer.address, getL1SmallPerCoreSize(buffer.max_size_per_bank, recorded));
+        }
+    });
+
+    return { footprintByNodeId, l1SmallSizeByAddress };
 };
+
+/** `getL1BufferSizes`' footprints, for callers that need only those. */
+export const getL1BufferFootprints = (
+    graph: readonly Node[],
+    snapshot: readonly BufferData[],
+    l1BankCount: number | null,
+): Map<number, BufferFootprint> => getL1BufferSizes(graph, snapshot, l1BankCount).footprintByNodeId;
 
 /**
  * A buffer node's footprint as `getL1BufferFootprints` resolved it. A node the map lacks takes the even split over its
