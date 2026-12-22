@@ -25,6 +25,7 @@ import {
     useDevices,
     useDramFallbackMap,
     useGetClusterDescription,
+    useGetL1BankCount,
     useGetL1SmallMarker,
     useL1Peak,
     useOperationBuffers,
@@ -41,6 +42,7 @@ import {
 import {
     ALLOCATION_FAILURES_QUERY_KEY,
     CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
+    DEVICES_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
     L1_PEAK_QUERY_KEY,
     OPERATIONS_QUERY_KEY,
@@ -158,20 +160,24 @@ const HOOKS: [string, () => unknown, QueryKey][] = [
     ['useBuffers', () => useBuffers(BufferType.L1), ['fetch-buffers-by-operation', BufferType.L1, REMOTE_REPORT.path]],
 ];
 
-const renderForRemoteReport = (useHook: () => unknown) => {
+const createRemoteReportWrapper = () => {
     const store = createStore();
     store.set(activeProfilerReportAtom, REMOTE_REPORT);
     const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+            <Provider store={store}>{children}</Provider>
+        </QueryClientProvider>
+    );
 
-    renderHook(useHook, {
-        wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>
-                <Provider store={store}>{children}</Provider>
-            </QueryClientProvider>
-        ),
-    });
+    return { queryClient, wrapper };
+};
 
-    return queryClient;
+const renderForRemoteReport = (useHook: () => unknown) => {
+    const { queryClient, wrapper } = createRemoteReportWrapper();
+    const { result } = renderHook(useHook, { wrapper });
+
+    return { queryClient, result };
 };
 
 beforeEach(() => {
@@ -183,14 +189,14 @@ afterEach(cleanup);
 describe.each(HOOKS)('%s for a freshly picked remote report (#2375)', (_name, useHook, queryKey) => {
     it('caches an answer naming its synced folder', async () => {
         answerAs(REMOTE_REPORT.syncedName);
-        const queryClient = renderForRemoteReport(useHook);
+        const { queryClient } = renderForRemoteReport(useHook);
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('success'));
     });
 
     it('throws away an answer naming the basename of its remote path', async () => {
         answerAs('bert ');
-        const queryClient = renderForRemoteReport(useHook);
+        const { queryClient } = renderForRemoteReport(useHook);
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
         expect(isReportChangedError(queryClient.getQueryState(queryKey)?.error)).toBe(true);
@@ -205,7 +211,7 @@ describe('useOperationSummaries given a paged answer', () => {
             data: { operations: [], next_cursor: 'next', has_more: true, total_count: 10 },
             headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
         });
-        const queryClient = renderForRemoteReport(() => useOperationSummaries());
+        const { queryClient } = renderForRemoteReport(() => useOperationSummaries());
         const queryKey = [OPERATION_SUMMARIES_QUERY_KEY, REMOTE_REPORT.path];
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('error'));
@@ -235,7 +241,7 @@ describe('useL1Peak', () => {
             },
             headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
         });
-        const queryClient = renderForRemoteReport(() => useL1Peak());
+        const { queryClient } = renderForRemoteReport(() => useL1Peak());
         const queryKey = [L1_PEAK_QUERY_KEY, REMOTE_REPORT.path];
 
         await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe('success'));
@@ -248,14 +254,7 @@ describe('useL1Peak', () => {
     // The server replays every graph per request and keeps no cache, so a remount must not ask again.
     it('serves a remount from the cache rather than replaying again', async () => {
         answerAs(REMOTE_REPORT.syncedName);
-        const store = createStore();
-        store.set(activeProfilerReportAtom, REMOTE_REPORT);
-        const queryClient = new QueryClient();
-        const wrapper = ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={queryClient}>
-                <Provider store={store}>{children}</Provider>
-            </QueryClientProvider>
-        );
+        const { wrapper } = createRemoteReportWrapper();
         const l1PeakRequests = () =>
             vi.mocked(axiosInstance.get).mock.calls.filter(([url]) => url === Endpoints.L1_PEAK).length;
 
@@ -267,5 +266,51 @@ describe('useL1Peak', () => {
         expect(second.result.current.isSuccess).toBe(true);
         expect(second.result.current.isFetching).toBe(false);
         expect(l1PeakRequests()).toBe(1);
+    });
+});
+
+describe('useGetL1BankCount', () => {
+    const devicesQueryKey = [DEVICES_QUERY_KEY, REMOTE_REPORT.path];
+
+    const renderBankCount = (devices: unknown[]) => {
+        vi.mocked(axiosInstance.get).mockImplementation((url) =>
+            Promise.resolve({
+                data: url === Endpoints.DEVICES ? devices : [],
+                headers: { [ACTIVE_MEMORY_REPORT_HEADER]: REMOTE_REPORT.syncedName },
+            }),
+        );
+
+        return renderForRemoteReport(() => useGetL1BankCount());
+    };
+
+    it('gives no bank count while the devices are still loading', async () => {
+        vi.mocked(axiosInstance.get).mockImplementation(() => new Promise(() => {}));
+        const { result, queryClient } = renderForRemoteReport(() => useGetL1BankCount());
+
+        await waitFor(() => expect(queryClient.getQueryState(devicesQueryKey)?.fetchStatus).toBe('fetching'));
+        expect(result.current).toBeNull();
+    });
+
+    it("reads the first device's l1_num_banks", async () => {
+        const { result } = renderBankCount([
+            { device_id: 0, l1_num_banks: 120 },
+            { device_id: 1, l1_num_banks: 64 },
+        ]);
+
+        await waitFor(() => expect(result.current).toBe(120));
+    });
+
+    // The even split then takes L1_DEFAULT_BANK_COUNT.
+    it.each([
+        ['no devices', []],
+        ['a device without one', [{ device_id: 0 }]],
+        ['a device recording 0', [{ device_id: 0, l1_num_banks: 0 }]],
+        ['a device recording a negative count', [{ device_id: 0, l1_num_banks: -4 }]],
+        ['a device recording a fraction', [{ device_id: 0, l1_num_banks: 1.5 }]],
+    ])('gives no bank count for %s', async (_label, devices) => {
+        const { result, queryClient } = renderBankCount(devices);
+
+        await waitFor(() => expect(queryClient.getQueryState(devicesQueryKey)?.status).toBe('success'));
+        expect(result.current).toBeNull();
     });
 });

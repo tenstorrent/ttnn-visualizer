@@ -39,6 +39,17 @@ _QUOTING_CHARACTERS = ('"', "'", "\\")
 # breaks on U+0085, a form feed, a carriage return and other Unicode whitespace.
 _ARGUMENT_SEPARATORS = " \t"
 _ARGUMENT_SEPARATOR_RUN = re.compile(r"[ \t]+")
+# OpenSSH reads a file starting with this as a bad keyword on line 1 and refuses the whole
+# config, whatever follows it and whichever file of the Include tree holds it.
+_BYTE_ORDER_MARK = "\ufeff"
+
+
+class _ByteOrderMarkFound(Exception):
+    """Ends the parse: once ``ssh`` refuses the config, no host from it can connect."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(str(path))
+        self.path = path
 
 
 class SshConfigHost(SerializeableModel):
@@ -46,7 +57,9 @@ class SshConfigHost(SerializeableModel):
 
     ``IdentityFile`` is deliberately absent: the picker clears the dialog's identity
     field so OpenSSH keeps applying the stanza's own ``IdentityFile`` and ``ProxyJump``,
-    which leaves a local key path with no reason to reach the browser.
+    which leaves a local key path with no reason to reach the browser. (A config file's
+    own path does reach it, in ``SshConfigHostsResult.byteOrderMarkFile``, so the user
+    knows which file to re-save.)
 
     ``port`` is unconstrained because :func:`_store_host_block` drops an out-of-range
     value and keeps the alias; a ``Field`` bound would lose the whole stanza instead.
@@ -65,12 +78,17 @@ class SshConfigHostsResult(SerializeableModel):
 
     Serialise with ``model_dump(exclude_none=True)``: the picker's TypeScript model
     declares the optional fields absent rather than null.
+
+    ``byteOrderMarkFile`` names the first file found, the entry file or an included one,
+    that starts with a UTF-8 byte-order mark. OpenSSH refuses the whole config then, so
+    ``hosts`` is empty rather than the partial list the rest of the files would give.
     """
 
     model_config = ConfigDict(frozen=True)
 
     configExists: bool
     hosts: List[SshConfigHost]
+    byteOrderMarkFile: Optional[str] = None
 
 
 def load_ssh_config_hosts(
@@ -83,6 +101,10 @@ def load_ssh_config_hosts(
     ``configExists`` true with no hosts. A repeated alias keeps the first value
     obtained for each keyword, as OpenSSH does. Each file is parsed at most once, so
     an ``Include`` cycle or self-matching glob terminates.
+
+    A file starting with a UTF-8 byte-order mark is reported as
+    :class:`SshConfigHostsResult` describes. Stripping the mark instead would list
+    hosts that ``ssh`` still cannot reach.
     """
     path = config_path if config_path is not None else DEFAULT_SSH_CONFIG_PATH
     if not path.is_file():
@@ -92,9 +114,18 @@ def load_ssh_config_hosts(
     # ssh_config(5) resolves a relative Include against the SSH directory of the file
     # the read started from, not against whichever file holds the directive, so the
     # base is fixed once here rather than recomputed per file.
-    _parse_ssh_config_file(
-        path, host_by_alias, depth=0, visited=set(), base_dir=path.parent
-    )
+    try:
+        _parse_ssh_config_file(
+            path, host_by_alias, depth=0, visited=set(), base_dir=path.parent
+        )
+    except _ByteOrderMarkFound as found:
+        logger.warning(
+            "SSH config %s starts with a UTF-8 byte-order mark, which OpenSSH rejects",
+            found.path,
+        )
+        return SshConfigHostsResult(
+            configExists=True, hosts=[], byteOrderMarkFile=str(found.path)
+        )
     return SshConfigHostsResult(configExists=True, hosts=list(host_by_alias.values()))
 
 
@@ -131,6 +162,10 @@ def _parse_ssh_config_file(
     except OSError as exc:
         logger.warning("Unable to read SSH config %s: %s", path, exc)
         return
+
+    # Checked on the decoded text: EF BB BF is valid UTF-8 and always decodes to U+FEFF.
+    if text.startswith(_BYTE_ORDER_MARK):
+        raise _ByteOrderMarkFound(path)
 
     current_aliases: List[str] = []
     current_values: Dict[str, str] = {}
