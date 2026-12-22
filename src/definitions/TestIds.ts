@@ -41,6 +41,7 @@ export const TEST_IDS = Object.freeze({
     HOST_KEY_TRUST_BUTTON: 'host-key-trust-button',
     HOST_KEY_FINGERPRINT: 'host-key-fingerprint',
     HOST_KEY_COPY_COMMAND: 'host-key-copy-command',
+    SSH_CONFIG_BYTE_ORDER_MARK: 'ssh-config-byte-order-mark',
 
     // Navigation
     ADD_NEW_CONNECTION: 'add-new-connection',

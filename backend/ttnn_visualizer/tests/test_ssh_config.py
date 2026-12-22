@@ -272,6 +272,109 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     assert "Unable to read SSH config" in caplog.text
 
 
+_BYTE_ORDER_MARK_BYTES = b"\xef\xbb\xbf"
+
+
+def _write_with_byte_order_mark(path: Path, text: str) -> Path:
+    """``_write_config`` writes plain UTF-8, which can't put a BOM at the start."""
+    path.write_bytes(_BYTE_ORDER_MARK_BYTES + text.encode("utf-8"))
+    return path
+
+
+def test_load_ssh_config_hosts_reports_a_byte_order_mark(tmp_path: Path, caplog):
+    # The repro from #2719: decoded as UTF-8, the BOM stuck to the first keyword and
+    # only `other` was offered, though `ssh` refuses the file for every host.
+    config = _write_with_byte_order_mark(
+        tmp_path / "config",
+        "Host lab\n"
+        "    HostName lab.example.com\n"
+        "    User alice\n"
+        "\n"
+        "Host other\n"
+        "    HostName other.example.com\n",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(config)
+    assert "byte-order mark" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "after_mark",
+    [
+        "# comment\nHost lab\n",
+        "\nHost lab\n",
+        "",
+        " Host lab\n",
+        "Match all\nHost lab\n",
+    ],
+    ids=["comment-line", "blank-line", "mark-only", "leading-space", "match-line"],
+)
+def test_load_ssh_config_hosts_reports_a_byte_order_mark_whatever_follows_it(
+    tmp_path: Path, after_mark: str
+):
+    # OpenSSH 10.2p1 refuses each of these at line 1: neither a comment nor a blank
+    # line after the mark makes the file acceptable to it.
+    config = _write_with_byte_order_mark(tmp_path / "config", after_mark)
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(config)
+
+
+@pytest.mark.parametrize(
+    "include_line",
+    ["Include {included}\n", "Host foo\n    Include {included}\n"],
+    ids=["top-level", "under-another-host"],
+)
+def test_load_ssh_config_hosts_reports_a_byte_order_mark_in_an_include(
+    tmp_path: Path, include_line: str
+):
+    # OpenSSH reads an included file even under a Host block for a different host,
+    # and refuses the whole config for every host when that file starts with a BOM.
+    included = _write_with_byte_order_mark(
+        tmp_path / "extra", "Host included-host\n    User carol\n"
+    )
+    config = _write_config(
+        tmp_path,
+        include_line.format(included=included)
+        + "\nHost main\n    HostName main.example.com\n",
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    # Names the file that needs re-saving, not the entry file the user opened.
+    assert result.byteOrderMarkFile == str(included)
+
+
+def test_load_ssh_config_hosts_names_the_first_byte_order_mark_file(tmp_path: Path):
+    first = _write_with_byte_order_mark(tmp_path / "a", "Host a-host\n")
+    second = _write_with_byte_order_mark(tmp_path / "b", "Host b-host\n")
+    config = _write_config(tmp_path, f"Include {first}\nInclude {second}\n")
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(first)
+
+
+def test_load_ssh_config_hosts_ignores_a_byte_order_mark_after_the_start(
+    tmp_path: Path,
+):
+    config = _write_config(tmp_path, "# note \ufeff here\nHost lab\n")
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.byteOrderMarkFile is None
+    assert [host.host for host in result.hosts] == ["lab"]
+
+
 def test_load_ssh_config_hosts_ignores_match_blocks(tmp_path: Path):
     config = _write_config(
         tmp_path,
@@ -588,6 +691,22 @@ def test_ssh_config_hosts_endpoint_existing_but_unreadable(
     # An unreadable config still answers 200 rather than erroring; the empty host list
     # is what hides the picker.
     assert response.get_json() == {"configExists": True, "hosts": []}
+
+
+def test_ssh_config_hosts_endpoint_reports_a_byte_order_mark(
+    app, client, tmp_path: Path, monkeypatch
+):
+    config = _write_with_byte_order_mark(tmp_path / "config", "Host lab\n")
+    _serve_config(app, monkeypatch, config)
+
+    response = client.get(SSH_CONFIG_HOSTS_ENDPOINT)
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "configExists": True,
+        "hosts": [],
+        "byteOrderMarkFile": str(config),
+    }
 
 
 def test_ssh_config_hosts_endpoint_missing_config(
