@@ -2600,6 +2600,7 @@ class OpsPerformanceReportQueries:
         instance,
         cache_directory: Path,
         *,
+        max_bytes: int,
         source: Optional[FileSource] = None,
         **kwargs,
     ) -> ReportFrame:
@@ -2625,6 +2626,7 @@ class OpsPerformanceReportQueries:
             cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
+            max_bytes=max_bytes,
         )
 
     @classmethod
@@ -2643,7 +2645,9 @@ class OpsPerformanceReportQueries:
         )
 
     @staticmethod
-    def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
+    def prebuild_linked_view(
+        performance_path: str, cache_directory: Path, max_bytes: int
+    ) -> bool:
         """Start building the view a newly opened report first shows, if large.
 
         Returns whether a build started; see `start_prebuild`.
@@ -2659,6 +2663,7 @@ class OpsPerformanceReportQueries:
             cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
+            max_bytes=max_bytes,
         )
 
     @classmethod

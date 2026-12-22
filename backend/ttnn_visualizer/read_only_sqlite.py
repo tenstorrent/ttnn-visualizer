@@ -359,10 +359,11 @@ def _query_seconds() -> float:
     return REPORT_QUERY_SECONDS
 
 
-def _off_the_hub(call: Callable[[], Result]) -> Result:
+def off_the_hub(call: Callable[[], Result]) -> Result:
     """``call()`` on a thread of gevent's pool when gevent runs this process, so the
-    worker's other requests go on while it runs; here otherwise. SQLite lets go of
-    the GIL as it works, and the greenlet waiting here yields to the rest."""
+    worker's other requests go on while it runs; here otherwise. Only for work that
+    lets go of the GIL, as SQLite and zlib do, and touches no greenlet: the greenlet
+    waiting here yields to the rest."""
     try:
         from gevent import get_hub, monkey
     except ImportError:
@@ -382,10 +383,10 @@ def refuse_a_damaged_database(connection: sqlite3.Connection) -> None:
     change, such as an upload: nothing rechecks it later.
 
     A pass over the whole file is seconds a GB, so under gevent it runs on another
-    thread (``_off_the_hub``), and ``connection`` must be opened with
+    thread (``off_the_hub``), and ``connection`` must be opened with
     ``check_same_thread=False``. It still counts against the connection's deadline.
     """
-    rows = _off_the_hub(lambda: connection.execute("PRAGMA quick_check(1)").fetchall())
+    rows = off_the_hub(lambda: connection.execute("PRAGMA quick_check(1)").fetchall())
     if rows != [("ok",)]:
         logger.warning("Refused a database that fails SQLite's quick_check")
         raise ReportDatabaseRefused(ReportDatabaseRefused.DAMAGED_MESSAGE)

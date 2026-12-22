@@ -29,6 +29,7 @@ from ttnn_visualizer.instances import (
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.settings import Config
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
 
 ENDPOINT = "/api/instance/local-paths"
 PERFORMANCE_CSV_NAME = "ops_perf_results_2026_08_19_16_47_08.csv"
@@ -64,18 +65,20 @@ def prebuilds(monkeypatch):
     """
     calls = []
 
-    def _record(source, options, directory, key, build_inline):
-        calls.append((source.path, options, directory))
+    def _record(source, options, directory, key, build_inline, max_bytes):
+        calls.append((source.path, options, directory, max_bytes))
         return False
 
     monkeypatch.setattr("ttnn_visualizer.csv_queries.start_prebuild", _record)
     return calls
 
 
-def _prebuilt(performance, cache_directory):
+def _prebuilt(performance, cache_directory, max_bytes=CACHE_BYTES):
     """What `prebuilds` records for the linked view of the report in `performance`."""
     csv_path = str((performance / PERFORMANCE_CSV_NAME).resolve())
-    return [(csv_path, linked_view_options(str(performance)), cache_directory)]
+    return [
+        (csv_path, linked_view_options(str(performance)), cache_directory, max_bytes)
+    ]
 
 
 def _a_file(tmp_path):
@@ -446,13 +449,21 @@ class TestCliPreload:
         assert prebuilds == []
 
 
+_LAUNCHER_CACHE_BYTES = 12345
+
+
 class TestPrebuildPreloadedReport:
     """`main()` prebuilds the `--performance-path` report once past its early exits,
     or the first Performance page waits on a cold build (#2649)."""
 
     @pytest.fixture
     def config(self, tmp_path):
-        return SimpleNamespace(to_dict=lambda: {"APP_DATA_DIRECTORY": str(tmp_path)})
+        return SimpleNamespace(
+            to_dict=lambda: {
+                "APP_DATA_DIRECTORY": str(tmp_path),
+                "PERFORMANCE_REPORT_CACHE_MAX_BYTES": _LAUNCHER_CACHE_BYTES,
+            }
+        )
 
     def test_a_performance_path_is_prebuilt(self, report_dirs, prebuilds, config):
         _, performance = report_dirs
@@ -461,8 +472,11 @@ class TestPrebuildPreloadedReport:
             parse_args(["--performance-path", str(performance)]), config
         )
 
+        # The launcher's own cap, not the default: it builds outside any app.
         assert prebuilds == _prebuilt(
-            performance, performance_report_cache_directory(config.to_dict())
+            performance,
+            performance_report_cache_directory(config.to_dict()),
+            _LAUNCHER_CACHE_BYTES,
         )
 
     def test_a_daemon_launch_prebuilds_nothing(self, report_dirs, prebuilds, config):
