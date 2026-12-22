@@ -25,6 +25,7 @@ import { TestProviders } from './helpers/TestProviders';
 import { PERF_PENDING } from './helpers/operationDetailsPageMocks';
 import {
     getLegendMultipliers,
+    getLegendRows,
     getLegendSizes,
     getPeakLoad,
     getRunningBufferTotals,
@@ -136,8 +137,6 @@ function renderGraph(graph: Node[], hasRecordedError = false, operationDetails: 
     return container;
 }
 
-const legendRows = (container: HTMLElement) => container.querySelectorAll('.memory-legend-row');
-
 beforeEach(() => {
     nextId = 0;
     mockUseDevices.mockReturnValue({ data: [{ num_x_cores: 2, num_y_cores: 2, worker_l1_size: 1_000_000 }] });
@@ -161,13 +160,13 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
         const container = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
 
         // 2 CBs x 8 devices = 16 allocate nodes in the graph.
-        expect(legendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container)).toHaveLength(2);
     });
 
     it('labels each collapsed row with the number of devices behind it', () => {
         const container = renderGraph(meshGraph(TWO_CBS, MESH_DEVICE_IDS));
 
-        const labels = [...legendRows(container)].map((row) => row.textContent);
+        const labels = getLegendRows(container).map((row) => row.textContent);
         expect(labels.every((text) => text?.includes('x 8 devices'))).toBe(true);
     });
 
@@ -195,15 +194,15 @@ describe('DeviceOperationsFullRender - per-device CB fan-out (#1844)', () => {
     it('keeps a repeat allocation on the same device as its own row', () => {
         const container = renderGraph(meshGraph([{ size: 4096, address: 0x1000 }], [0, 0]));
 
-        expect(legendRows(container)).toHaveLength(2);
-        expect([...legendRows(container)].some((row) => row.textContent?.includes('devices'))).toBe(false);
+        expect(getLegendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container).some((row) => row.textContent?.includes('devices'))).toBe(false);
     });
 
     it('renders one row per CB and no device label when the graph carries no device_id', () => {
         const container = renderGraph(meshGraph(TWO_CBS, [undefined]));
 
-        expect(legendRows(container)).toHaveLength(2);
-        expect([...legendRows(container)].some((row) => row.textContent?.includes('devices'))).toBe(false);
+        expect(getLegendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container).some((row) => row.textContent?.includes('devices'))).toBe(false);
     });
 
     // The snapshot reaches the modal only through this button, so without
@@ -312,7 +311,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         const container = renderGraph([captureStart(), functionStart('Conv2d'), cbAllocate(4096, 0x1000)], true);
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: true }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('closes the outer scope at its own end when an inner scope never closed', () => {
@@ -334,14 +333,14 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         ]);
         // Before, the outer end closed the inner frame and the outer one was dropped,
         // taking its own allocation with it.
-        expect(legendRows(container)).toHaveLength(2);
+        expect(getLegendRows(container)).toHaveLength(2);
     });
 
     it('does not call a scope failed when the capture was only cut off', () => {
         const container = renderGraph([captureStart(), functionStart('Conv2d'), cbAllocate(4096, 0x1000)]);
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('ignores an aborted end left over from an earlier operation', () => {
@@ -357,7 +356,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
         );
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('gives the reason tt-metal recorded for the abort', async () => {
@@ -492,7 +491,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
             { name: 'ttnn.conv2d', isFailed: false },
             { name: 'Conv2d', isFailed: true },
         ]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('ignores a stray end that arrives while a scope is open', () => {
@@ -509,7 +508,7 @@ describe('DeviceOperationsFullRender - failed device operations', () => {
 
         expect(labels(container)).toEqual([{ name: 'Conv2d', isFailed: false }]);
         expect(depths(container)).toEqual([{ name: 'Conv2d', depth: 0 }]);
-        expect(legendRows(container)).toHaveLength(1);
+        expect(getLegendRows(container)).toHaveLength(1);
     });
 
     it('says the capture ended before a scope closed when no error was recorded', async () => {

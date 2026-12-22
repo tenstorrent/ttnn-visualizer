@@ -49,6 +49,7 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import { useDeviceOperationPerf } from '../../hooks/useDeviceOperationPerf';
 import { DeviceOperationPerfSummary, OperationDevicePerfSummary } from './DeviceOperationPerf';
 import DeviceOperationCounters from './DeviceOperationCounters';
+import { TEST_IDS } from '../../definitions/TestIds';
 
 type BufferDetails = {
     bufferOrTensorNode?: BufferNode | TensorNode;
@@ -745,7 +746,12 @@ const DeviceOperationsFullRender = ({
             />
             <h3 className='peak-load monospace'>
                 Peak L1 memory load per core:{' '}
-                <span className='format-numbers'>{formatMemorySize(peakMemoryLoad, 2)}</span>
+                <span
+                    className='format-numbers'
+                    data-testid={TEST_IDS.PEAK_L1_MEMORY_LOAD}
+                >
+                    {formatMemorySize(peakMemoryLoad, 2)}
+                </span>
             </h3>
             <div className='device-operations-full-render'>
                 <span className='memory-info monospace'>
