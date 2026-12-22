@@ -199,6 +199,7 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
+    performance_report_cache_max_bytes,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
@@ -2374,6 +2375,7 @@ def get_performance_results_report(instance: Instance):
     _apply_requested_performance_name(instance)
 
     cache_directory = performance_report_cache_directory(current_app.config)
+    max_bytes = performance_report_cache_max_bytes(current_app.config)
     options = dict(
         start_signpost=start_signpost,
         print_signposts=print_signposts,
@@ -2391,7 +2393,7 @@ def get_performance_results_report(instance: Instance):
 
     def _report() -> ReportFrame:
         return OpsPerformanceReportQueries.generate_report_frame(
-            instance, cache_directory, **options
+            instance, cache_directory, max_bytes=max_bytes, **options
         )
 
     refused = not_acceptable()
@@ -2404,7 +2406,7 @@ def get_performance_results_report(instance: Instance):
         )
         if unchanged is not None:
             return unchanged
-        return report_response(_report(), cache_directory, _report)
+        return report_response(_report(), cache_directory, _report, max_bytes=max_bytes)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:
@@ -3239,6 +3241,10 @@ def read_remote_host_key():
     machine. This half only reads, but it names local SSH config and so is gated with
     it. POST rather than GET because the body carries ``identityFile``, a local key
     path that has no business in a query string.
+
+    An SSH config value naming the target that is not UTF-8, or a known-hosts list
+    that cannot be split into its files, answers 422, through the app's
+    ``UnreadableSshConfigValue`` handler.
     """
     if not request.json:
         return response_bad_request("Missing host key target")
@@ -3305,6 +3311,10 @@ def trust_remote_host_key():
     meaningful is that the user made it with the fingerprint in front of them — not
     that we verified anything. Hence the two refusals below, which are the difference
     between reproducing OpenSSH's prompt and quietly disabling verification.
+
+    An SSH config value naming the target that is not UTF-8, or a known-hosts list
+    that cannot be split into its files, answers 422, as the offer does, so nothing is
+    scanned or written for a host or file the config never names.
     """
     if not request.json:
         return response_bad_request("Missing host key trust request")
@@ -3320,7 +3330,7 @@ def trust_remote_host_key():
     if resolved.is_proxied:
         return response_unprocessable_entity(
             f"{resolved.scan_host} is reached through a jump host, so its key cannot "
-            "be fetched. Accept it in a terminal instead."
+            "be fetched. Connect from a terminal to review and verify the key there."
         )
 
     existing = search_known_hosts(resolved.entry_name, resolved.known_hosts_files)

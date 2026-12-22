@@ -48,6 +48,7 @@ from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.exceptions import DataFormatError, PerformanceSourceChanged
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
 from ttnn_visualizer.tests.hardware_counter_capture import (
     BLACKHOLE_PREAMBLE,
     WORMHOLE_PREAMBLE,
@@ -341,7 +342,7 @@ class TestReport:
 
         def _frame():
             return OpsPerformanceReportQueries.generate_report_frame(
-                instance, cache_directory
+                instance, cache_directory, max_bytes=CACHE_BYTES
             )
 
         report = json.loads(
@@ -480,13 +481,13 @@ class TestRoute:
             write_device_log(directory, preamble)
         prebuilt = []
 
-        def _record(source, options, cache_directory, key, build):
+        def _record(source, options, cache_directory, key, build, max_bytes):
             prebuilt.append((options, key))
             return False
 
         monkeypatch.setattr("ttnn_visualizer.csv_queries.start_prebuild", _record)
         OpsPerformanceReportQueries.prebuild_linked_view(
-            str(directory), tmp_path / "cache"
+            str(directory), tmp_path / "cache", CACHE_BYTES
         )
         # The view the SPA asks for first, which is the one the prebuild builds.
         response = _route_report(client, instance_id, group_by="operation")

@@ -51,9 +51,11 @@ from ttnn_visualizer.exceptions import (
     InvalidRequestPayload,
     ReportDatabaseNeedsRecovery,
     ReportNotLoadedException,
+    UnreadableSshConfigValue,
     error_payload,
     response_forbidden,
     response_internal_server_error,
+    response_unprocessable_entity,
 )
 from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
@@ -61,7 +63,10 @@ from ttnn_visualizer.instances import (
     prebuild_performance_report,
 )
 from ttnn_visualizer.perf_report_builder import cancel_prebuilds
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    performance_report_cache_directory,
+    performance_report_cache_max_bytes,
+)
 from ttnn_visualizer.settings import (
     Config,
     DefaultConfig,
@@ -736,6 +741,12 @@ def middleware(app: flask.Flask):
     def handle_invalid_request_payload(error: InvalidRequestPayload):
         return jsonify({"error": str(error)}), HTTPStatus.BAD_REQUEST
 
+    # Both host-key routes resolve the target, so one handler gives them the same
+    # answer, and in debug mode too, where the catch-all below is not registered.
+    @app.errorhandler(UnreadableSshConfigValue)
+    def handle_unreadable_ssh_config_value(error: UnreadableSshConfigValue):
+        return response_unprocessable_entity(str(error))
+
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
         if error.code == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
@@ -1190,8 +1201,11 @@ def _prebuild_preloaded_report(args: argparse.Namespace, config) -> None:
     """
     if not args.performance_path or args.daemon:
         return
+    config_values = config.to_dict()
     prebuild_performance_report(
-        args.performance_path, performance_report_cache_directory(config.to_dict())
+        args.performance_path,
+        performance_report_cache_directory(config_values),
+        performance_report_cache_max_bytes(config_values),
     )
 
 

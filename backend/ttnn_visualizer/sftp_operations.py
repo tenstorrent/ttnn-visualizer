@@ -45,7 +45,13 @@ from ttnn_visualizer.remote_command import (
     sftp_get_batch,
 )
 from ttnn_visualizer.sockets import FileProgress, FileStatus, emit_file_status
-from ttnn_visualizer.ssh_client import SSHClient, raise_for_ssh_subprocess_error
+from ttnn_visualizer.ssh_client import (
+    SSH_OUTPUT_ENCODING,
+    SSH_OUTPUT_ERRORS,
+    SSHClient,
+    is_scp_host_key_failure,
+    raise_for_ssh_subprocess_error,
+)
 from ttnn_visualizer.utils import (
     PROFILER_CONFIG_BASENAME,
     ranked_profiler_config_basenames,
@@ -275,6 +281,8 @@ def resolve_file_path(remote_connection, file_path: str) -> str:
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 check=True,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
@@ -918,6 +926,8 @@ def download_single_file_scp(
             scp_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=300,
         )
@@ -930,7 +940,9 @@ def download_single_file_scp(
             e.returncode,
             (e.stderr or "").strip() or "no stderr",
         )
-        if e.returncode == 255:
+        # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
+        # failure is recognised from ssh's own line on stderr instead.
+        if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
             handle_ssh_subprocess_error(e, remote_connection)  # always raises
         detail = (e.stderr or "").strip() or "no stderr"
         raise RuntimeError(f"Failed to download {remote_file}: {detail}")
@@ -1035,6 +1047,8 @@ def _profiler_config_paths(
         list_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         check=True,
         timeout=_ssh_subprocess_timeout_seconds(),
     )
@@ -1050,6 +1064,8 @@ def _remote_file_exists(remote_connection: RemoteConnection, path: str) -> bool:
         test_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         timeout=_ssh_remote_check_timeout_seconds(),
     )
     return result.returncode == 0
@@ -1095,6 +1111,8 @@ def get_remote_profiler_folder_from_config_path(
             cat_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         ).stdout
@@ -1509,6 +1527,8 @@ def _remote_directory_mtimes(
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
         except subprocess.TimeoutExpired:
@@ -1574,6 +1594,8 @@ def find_folders_by_files(
             ssh_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             # The probes run inside this call, so it inherits the longer budget.
             # Deliberately not `check=True`: `find` exits nonzero for an unreadable
             # subtree after printing everything it did match, and those matches are
