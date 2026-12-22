@@ -29,7 +29,12 @@ import { normaliseDeviceId } from '../functions/cbDeviceSlots';
 import { getBufferKey } from '../functions/summariseOperationBuffers';
 import { getScopeOutcomes } from '../functions/scopeOutcomes';
 import { getGraphNodeAddress } from '../functions/graphNodeParams';
-import { getBufferFootprint, getL1BufferFootprints, isL1BufferEventNode } from '../functions/bufferFootprints';
+import {
+    getBufferFootprint,
+    getL1BufferSizes,
+    getL1SmallPerCoreSize,
+    isL1BufferEventNode,
+} from '../functions/bufferFootprints';
 
 // Device-operation chunks come from graph nodes whose string `type` reads
 // `'L1'` for L1 Small too. L1 and L1 Small are disjoint regions of one L1, so
@@ -41,6 +46,13 @@ export type OperationDetailsListEntry = Pick<
     OperationRecord,
     'id' | 'name' | 'operationFileIdentifier' | 'inputs' | 'outputs'
 >;
+
+export interface OperationMemoryConfig {
+    l1start: number;
+    l1end: number;
+    /** The bank count an interleaved L1 buffer spreads over, as `useGetL1BankCount` normalises it. */
+    l1BankCount: number | null;
+}
 
 export interface OperationDetailsOptions {
     renderPattern: boolean;
@@ -72,6 +84,9 @@ export class OperationDetails implements Partial<OperationDetailsData> {
     // The per-core sizes Device operations and its plots draw `device_operations`' L1 buffers with.
     l1BufferFootprintByNodeId: Map<number, BufferFootprint> = new Map();
 
+    // The per-core size each L1 Small buffer reserves, by address, as the L1 Small plot draws it. #2774
+    l1SmallSizeByAddress: Map<number, number> = new Map();
+
     // Address-only view of `tensorsByBuffer` for callers that cannot say which
     // memory space they mean; L1 wins an address shared with another space.
     tensorListByAddress: Map<number, Tensor> = new Map();
@@ -93,10 +108,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
 
     public deviceOperations: DeviceOperation[] = [];
 
-    private memoryConfig: {
-        l1start: number;
-        l1end: number;
-    };
+    private memoryConfig: OperationMemoryConfig;
 
     // TEMP (#1291): `${device_id}:${address}` -> real L1_Small Tensor sourced from
     // /api/tensors?buffer_type=3. Used by buildTensorMaps() until tt-metal
@@ -165,10 +177,7 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         data: OperationDetailsData,
         operations: OperationDetailsListEntry[],
         deallocationReport: TensorDeallocationReport[],
-        memoryConfig: {
-            l1start: number;
-            l1end: number;
-        },
+        memoryConfig: OperationMemoryConfig,
         options?: OperationDetailsOptions,
         // TEMP (#1291): pre-fetched L1_Small tensor list, supplied so the address->tensor
         // map can be populated with real tensor ids/shape/dtype while tt-metal does not yet
@@ -259,7 +268,13 @@ export class OperationDetails implements Partial<OperationDetailsData> {
         const deviceOperationById = new Map<number, DeviceOperation>();
         if (this.device_operations !== null) {
             this.device_operations = this.sortDeviceOperationsByBufferDeallocation(this.device_operations);
-            this.l1BufferFootprintByNodeId = getL1BufferFootprints(this.device_operations, this.deviceBuffers ?? []);
+            const { footprintByNodeId, l1SmallSizeByAddress } = getL1BufferSizes(
+                this.device_operations,
+                this.deviceBuffers ?? [],
+                memoryConfig.l1BankCount,
+            );
+            this.l1BufferFootprintByNodeId = footprintByNodeId;
+            this.l1SmallSizeByAddress = l1SmallSizeByAddress;
             const { closesByIndex } = getScopeOutcomes(this.device_operations, false);
 
             this.device_operations.forEach((node, index) => {
@@ -476,9 +491,17 @@ export class OperationDetails implements Partial<OperationDetailsData> {
                     const lateDeallocation =
                         bufferType === BufferType.L1 && this.lateDeallocationByAddress.has(buffer.address);
 
+                    // L1 Small takes the size the allocation reserved, padded to the L1 alignment (#2774). L1 rows
+                    // keep the snapshot's, which is what the L1 Memory legend has always read.
+                    const size =
+                        bufferType === BufferType.L1_SMALL
+                            ? (this.l1SmallSizeByAddress.get(buffer.address) ??
+                              getL1SmallPerCoreSize(buffer.max_size_per_bank, null))
+                            : buffer.max_size_per_bank;
+
                     return {
                         address: buffer.address,
-                        size: buffer.max_size_per_bank,
+                        size,
                         tensorId: this.getTensorForBuffer(buffer.address, bufferType)?.id,
                         lateDeallocation,
                     };

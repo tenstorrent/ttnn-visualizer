@@ -78,13 +78,14 @@ const paramsFor = (operations: { id: number; device_operations: Node[] }[]) => (
     operations,
     snapshotByOperationId: new Map<number, readonly Buffer[]>(),
     lastUseByAddress: new Map<number, number>(),
+    bankCount: null,
 });
 
 const build = (
     operations: { id: number; device_operations: Node[] }[],
     snapshot: Record<number, Buffer[]> = {},
     lastUse: Record<number, number> = {},
-    bankCount?: number,
+    bankCount: number | null = null,
 ) =>
     buildL1PeakDecomposition({
         operations,
@@ -497,6 +498,7 @@ describe('buildL1PeakDecomposition', () => {
 
         expect(build(operations, {}, {}, 120).peak?.totalBytes).toBe(100);
         expect(build(operations).peak?.totalBytes).toBe(187.5);
+        expect(build(operations, {}, {}, null).peak?.totalBytes).toBe(187.5);
     });
 
     it('flags a peak that exceeds the device L1, and stays quiet when it does not', () => {

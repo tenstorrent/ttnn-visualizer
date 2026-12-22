@@ -4,10 +4,12 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
+import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
-import { getScopeOutcomes } from '../src/functions/scopeOutcomes';
+import { ScopeOutcomes, getScopeOutcomes } from '../src/functions/scopeOutcomes';
 import { Node, NodeType } from '../src/model/APIData';
 import { StringBufferType } from '../src/model/BufferType';
+import { FIXTURE_L1_BANK_COUNT } from './helpers/operationDetailsFixtures';
 
 let nextId = 0;
 // Monotonic CB address counter so every cbAllocate() call carries a real numeric
@@ -81,26 +83,20 @@ function cbDeallocateAll(): Node {
     } as unknown as Partial<Node>);
 }
 
-function bufferAllocate(
-    type: StringBufferType,
-    size: number,
-    numCores: number,
-    params: Record<string, string> = {},
-): Node {
-    return mkNode({
-        node_type: NodeType.buffer_allocate,
-        params: { type, size: String(size), num_cores: String(numCores), ...params },
-    } as unknown as Partial<Node>);
+// These cases have no snapshot and no bank count, so their footprints come from the graph alone.
+function processGraph(graph: Node[], scopeOutcomes?: ScopeOutcomes) {
+    return processMemoryAllocations(graph, getL1BufferFootprints(graph, [], null), scopeOutcomes);
 }
 
-function bufferDeallocate(
+function bufferNode(
+    nodeType: NodeType,
     type: StringBufferType,
     size: number,
     numCores: number,
     params: Record<string, string> = {},
 ): Node {
     return mkNode({
-        node_type: NodeType.buffer_deallocate,
+        node_type: nodeType,
         params: { type, size: String(size), num_cores: String(numCores), ...params },
     } as unknown as Partial<Node>);
 }
@@ -114,7 +110,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
     it('returns zero peak for a graph with no allocations', () => {
         const graph = [captureStart(), functionStart('op'), functionEnd('op')];
 
-        const { peakMemoryLoad, memoryAllocationList } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, memoryAllocationList } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(0);
         expect(memoryAllocationList.every((row) => row.total_cb === 0 && row.total_buffer === 0)).toBe(true);
@@ -129,7 +125,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad, memoryAllocationList } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, memoryAllocationList } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(size);
         const cbRow = memoryAllocationList.find((row) => row.type === NodeType.circular_buffer_allocate);
@@ -147,7 +143,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
             functionEnd('memory_repro'),
         ];
 
-        const { peakMemoryLoad, memoryAllocationList } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, memoryAllocationList } = processGraph(graph);
 
         const [, firstCb, secondCb] = memoryAllocationList;
         expect(firstCb.total_cb).toBe(cb1);
@@ -167,7 +163,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad, memoryAllocationList } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, memoryAllocationList } = processGraph(graph);
 
         const [, , afterSecond] = memoryAllocationList;
         expect(afterSecond.total_cb).toBe(cb1 + cb2);
@@ -183,7 +179,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad } = processMemoryAllocations(graph);
+        const { peakMemoryLoad } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(size);
     });
@@ -200,7 +196,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad, memoryAllocationList } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, memoryAllocationList } = processGraph(graph);
 
         const dealloc = memoryAllocationList.find((row) => row.type === NodeType.circular_buffer_deallocate_all);
         expect(dealloc?.total_cb).toBe(0);
@@ -211,7 +207,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
         const size = 2048;
         const graph = [captureStart(), functionStart('op'), cbAllocate('{[0-0 - 0-0]}', size), functionEnd('op')];
 
-        const { peakMemoryLoad } = processMemoryAllocations(graph);
+        const { peakMemoryLoad } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(size);
     });
@@ -225,7 +221,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
         const opStart = functionStart('op');
         const graph = [captureStart(), opStart, cbAllocate('{}', size), functionEnd('op')];
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(0);
         const snap = cbPressureByOpId.get(opStart.id);
@@ -242,7 +238,7 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
         ];
         const cbNode = graph[2];
 
-        processMemoryAllocations(graph);
+        processGraph(graph);
 
         // Cast via `unknown` first — the discriminated-union narrowing on
         // `Node.params` rejects a direct `Record<string, unknown>` cast.
@@ -252,6 +248,35 @@ describe('processMemoryAllocations - CB per-core accounting', () => {
 });
 
 describe('processMemoryAllocations - L1 buffer accounting', () => {
+    // 4 KiB over two cores: an even split of 2 KiB a core, where a padded page records 3 KiB.
+    const AT = { address: '100', device_id: '0' };
+
+    /** The running buffer total after the allocation and after the free, and the peak. */
+    const getTotals = (
+        allocateParams: Record<string, string>,
+        deallocateParams: Record<string, string>,
+        { size = 4096, numCores = 2, l1BankCount = L1_DEFAULT_BANK_COUNT } = {},
+    ) => {
+        const graph = [
+            captureStart(),
+            functionStart('op'),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.L1, size, numCores, { ...AT, ...allocateParams }),
+            bufferNode(NodeType.buffer_deallocate, StringBufferType.L1, size, numCores, { ...AT, ...deallocateParams }),
+            functionEnd('op'),
+        ];
+        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
+            graph,
+            getL1BufferFootprints(graph, [], l1BankCount),
+        );
+        const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
+
+        return {
+            afterAllocate: totalAfter(NodeType.buffer_allocate),
+            afterDeallocate: totalAfter(NodeType.buffer_deallocate),
+            peakMemoryLoad,
+        };
+    };
+
     beforeEach(() => {
         nextId = 0;
         nextCbAddress = 0x1000;
@@ -262,12 +287,12 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const graph = [
             captureStart(),
             functionStart('op'),
-            bufferAllocate(StringBufferType.L1, size, 64),
-            bufferDeallocate(StringBufferType.L1, size, 64),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.L1, size, 64),
+            bufferNode(NodeType.buffer_deallocate, StringBufferType.L1, size, 64),
             functionEnd('op'),
         ];
 
-        const { memoryAllocationList } = processMemoryAllocations(graph);
+        const { memoryAllocationList } = processGraph(graph);
 
         const afterAlloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_allocate);
         const afterDealloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_deallocate);
@@ -275,30 +300,13 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         expect(afterDealloc?.total_buffer).toBe(0);
     });
 
-    it('counts what the graph records when given no footprints, and balances each free against its allocation', () => {
-        // 4 KiB over two cores splits evenly into 2 KiB a core, where the node records 3 KiB.
-        const at = { address: '100', device_id: '0' };
-        const graph = [
-            captureStart(),
-            functionStart('op'),
-            bufferAllocate(StringBufferType.L1, 4096, 2, { ...at, max_size_per_bank: '3072' }),
-            bufferDeallocate(StringBufferType.L1, 4096, 2, at),
-            functionEnd('op'),
-        ];
-
-        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(graph);
-
-        const afterAlloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_allocate);
-        const afterDealloc = memoryAllocationList.find((row) => row.type === NodeType.buffer_deallocate);
-        expect(afterAlloc?.total_buffer).toBe(3072);
-        expect(afterDealloc?.total_buffer).toBe(0);
-        expect(peakMemoryLoad).toBe(3072);
-    });
-
     it('pairs a free with its allocation from an earlier scope of the same graph', () => {
         const at = { address: '100', device_id: '0' };
-        const allocate = bufferAllocate(StringBufferType.L1, 4096, 2, { ...at, max_size_per_bank: '3072' });
-        const free = bufferDeallocate(StringBufferType.L1, 4096, 2, at);
+        const allocate = bufferNode(NodeType.buffer_allocate, StringBufferType.L1, 4096, 2, {
+            ...at,
+            max_size_per_bank: '3072',
+        });
+        const free = bufferNode(NodeType.buffer_deallocate, StringBufferType.L1, 4096, 2, at);
         const graph = [
             captureStart(),
             functionStart('first'),
@@ -309,7 +317,7 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
             functionEnd('second'),
         ];
 
-        const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(graph);
+        const { memoryAllocationList, peakMemoryLoad } = processGraph(graph);
         const totalAfter = (node: Node) => memoryAllocationList.find((row) => row.id === node.id)?.total_buffer;
 
         expect(totalAfter(allocate)).toBe(3072);
@@ -322,43 +330,17 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
         const graph = [
             captureStart(),
             functionStart('op'),
-            bufferAllocate(StringBufferType.DRAM, 99_999_999, 1),
+            bufferNode(NodeType.buffer_allocate, StringBufferType.DRAM, 99_999_999, 1),
             cbAllocate('{[(x=0,y=0) - (x=0,y=0)]}', cbSize),
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad } = processMemoryAllocations(graph);
+        const { peakMemoryLoad } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(cbSize);
     });
 
     describe('with the footprints Operation details resolves', () => {
-        // 4 KiB over two cores: an even split of 2 KiB a core, where a padded page records 3 KiB.
-        const AT = { address: '100', device_id: '0' };
-
-        /** The running buffer total after the allocation and after the free, and the peak. */
-        const getTotals = (allocateParams: Record<string, string>, deallocateParams: Record<string, string>) => {
-            const graph = [
-                captureStart(),
-                functionStart('op'),
-                bufferAllocate(StringBufferType.L1, 4096, 2, { ...AT, ...allocateParams }),
-                bufferDeallocate(StringBufferType.L1, 4096, 2, { ...AT, ...deallocateParams }),
-                functionEnd('op'),
-            ];
-            const { memoryAllocationList, peakMemoryLoad } = processMemoryAllocations(
-                graph,
-                undefined,
-                getL1BufferFootprints(graph, []),
-            );
-            const totalAfter = (type: NodeType) => memoryAllocationList.find((row) => row.type === type)?.total_buffer;
-
-            return {
-                afterAllocate: totalAfter(NodeType.buffer_allocate),
-                afterDeallocate: totalAfter(NodeType.buffer_deallocate),
-                peakMemoryLoad,
-            };
-        };
-
         it('counts an L1 buffer at its recorded per-core size, back to zero after a free that records none', () => {
             expect(getTotals({ max_size_per_bank: '3072' }, {})).toEqual({
                 afterAllocate: 3072,
@@ -374,6 +356,24 @@ describe('processMemoryAllocations - L1 buffer accounting', () => {
                 peakMemoryLoad: 2048,
             });
         });
+
+        it('counts an interleaved L1 buffer at the size it records, back to zero after a free that records none', () => {
+            expect(getTotals({ max_size_per_bank: '1536' }, {}, { size: 65536, numCores: 0 })).toEqual({
+                afterAllocate: 1536,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1536,
+            });
+        });
+
+        it("counts an interleaved L1 buffer over the device's bank count", () => {
+            const l1BankCount = FIXTURE_L1_BANK_COUNT;
+
+            expect(getTotals({}, {}, { size: 1024 * l1BankCount, numCores: 0, l1BankCount })).toEqual({
+                afterAllocate: 1024,
+                afterDeallocate: 0,
+                peakMemoryLoad: 1024,
+            });
+        });
     });
 });
 
@@ -386,7 +386,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
     it('emits no snapshot for ops that never allocate a CB', () => {
         const graph = [captureStart(), functionStart('op'), functionEnd('op')];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.size).toBe(0);
     });
@@ -404,7 +404,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('memory_repro'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id);
         expect(snap).toBeDefined();
@@ -431,7 +431,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.byCore).toEqual({ '0,0': cb1 + cb2 });
@@ -451,7 +451,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.byCore['0,0']).toBe(attributed);
@@ -472,7 +472,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         const entries = Object.entries(snap.byCore);
@@ -494,7 +494,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         // Every covered core counts the CB exactly once, even where the
@@ -509,7 +509,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
         const opStart = functionStart('op');
         const graph = [captureStart(), opStart, cbAllocate('{[(x=0,y=0) - (x=0,y=0)]}', size), functionEnd('op')];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id);
         expect(snap).toBeDefined();
@@ -532,7 +532,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.allocations).toHaveLength(1);
@@ -557,7 +557,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('Embeddings'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.get(first.id)!.allocations.map((cb) => cb.size)).toEqual([1024]);
         expect(cbPressureByOpId.get(second.id)!.allocations.map((cb) => cb.size)).toEqual([2048]);
@@ -577,7 +577,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('outer'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.has(innerStart.id)).toBe(true);
         expect(cbPressureByOpId.has(outerStart.id)).toBe(false);
@@ -595,7 +595,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const sizes = cbPressureByOpId.get(opStart.id)!.allocations.map((a) => a.size);
         expect(sizes).toEqual([100, 200, 300]);
@@ -611,7 +611,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('demo_op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const [alloc] = cbPressureByOpId.get(opStart.id)!.allocations;
         expect(alloc.allocateOperationId).toBe(opStart.id);
@@ -633,7 +633,7 @@ describe('processMemoryAllocations - cbPressureByOpId snapshots', () => {
             functionEnd('op2'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.size).toBe(2);
         expect(cbPressureByOpId.get(op1Start.id)!.byCore).toEqual({ '0,0': 1024 });
@@ -659,7 +659,7 @@ describe('processMemoryAllocations - globally_allocated CBs (#1651)', () => {
             functionEnd('halo'),
         ];
 
-        const { peakMemoryLoad } = processMemoryAllocations(graph);
+        const { peakMemoryLoad } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(0);
     });
@@ -675,7 +675,7 @@ describe('processMemoryAllocations - globally_allocated CBs (#1651)', () => {
             functionEnd('halo'),
         ];
 
-        const { peakMemoryLoad } = processMemoryAllocations(graph);
+        const { peakMemoryLoad } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(anonymousSize);
     });
@@ -695,7 +695,7 @@ describe('processMemoryAllocations - globally_allocated CBs (#1651)', () => {
             functionEnd('halo'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.allocations).toHaveLength(2);
@@ -718,7 +718,7 @@ describe('processMemoryAllocations - globally_allocated CBs (#1651)', () => {
             functionEnd('halo'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.byCore).toEqual({ '0,0': anonymousSize });
@@ -740,7 +740,7 @@ describe('processMemoryAllocations - globally_allocated CBs (#1651)', () => {
         } as unknown as Partial<Node>);
         const graph = [captureStart(), opStart, cbNode, cbDeallocateAll(), functionEnd('op')];
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(size);
         const snap = cbPressureByOpId.get(opStart.id)!;
@@ -778,10 +778,10 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         const sizes = [4096, 2048];
         const perCoreTruth = sizes.reduce((total, size) => total + size, 0);
 
-        const mesh = processMemoryAllocations(meshGraph(sizes, MESH_DEVICE_IDS).graph);
+        const mesh = processGraph(meshGraph(sizes, MESH_DEVICE_IDS).graph);
         nextId = 0;
         nextCbAddress = 0x1000;
-        const single = processMemoryAllocations(meshGraph(sizes, [0]).graph);
+        const single = processGraph(meshGraph(sizes, [0]).graph);
 
         expect(mesh.peakMemoryLoad).toBe(perCoreTruth);
         expect(mesh.peakMemoryLoad).toBe(single.peakMemoryLoad);
@@ -790,7 +790,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
     it('collapses the fan-out to one allocation per CB carrying the device count', () => {
         const { graph, opStart } = meshGraph([4096, 2048], MESH_DEVICE_IDS);
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.allocations).toHaveLength(2);
@@ -803,7 +803,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         // into `byCore` would break the modal's `"x,y"` lookup.
         const { graph, opStart } = meshGraph([4096], MESH_DEVICE_IDS);
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.byCore).toEqual({ '0,0': 4096, '1,0': 4096 });
@@ -814,7 +814,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         const sizes = [4096, 2048];
         const { graph } = meshGraph(sizes, MESH_DEVICE_IDS);
 
-        const { cbFanout } = processMemoryAllocations(graph);
+        const { cbFanout } = processGraph(graph);
 
         expect(cbFanout.duplicateNodeIds.size).toBe(sizes.length * (MESH_DEVICE_IDS.length - 1));
         const rendered = [...cbFanout.deviceCountByNodeId.entries()].filter(
@@ -835,7 +835,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         }
         graph.push(cbDeallocateAll(), functionEnd('mesh_op'));
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         expect(peakMemoryLoad).toBe(4096 + 2048);
         expect(cbPressureByOpId.get(opStart.id)!.allocations).toHaveLength(2);
@@ -854,7 +854,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
             functionEnd('op'),
         ];
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.get(opStart.id)!.allocations).toHaveLength(2);
         expect(peakMemoryLoad).toBe(4096 * 2);
@@ -872,7 +872,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         }
         graph.push(cbDeallocateAll(), functionEnd('mesh_op'));
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         const { allocations } = cbPressureByOpId.get(opStart.id)!;
         expect(allocations).toHaveLength(2);
@@ -888,7 +888,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         const otherDevice = cbAllocate(TWO_CORES, 4096, 0x1000, { deviceId: 1 });
         const graph = [captureStart(), opStart, first, repeat, otherDevice, cbDeallocateAll(), functionEnd('mesh_op')];
 
-        const { cbPressureByOpId, cbFanout } = processMemoryAllocations(graph);
+        const { cbPressureByOpId, cbFanout } = processGraph(graph);
 
         // Device 1's allocation is its first, so it belongs to `first` — not to
         // `repeat`, which is device 0's second.
@@ -910,7 +910,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         const op2Dev1 = cbAllocate(TWO_CORES, 4096, 0x1000, { deviceId: 1 });
         const graph = [captureStart(), op1, op1Cb, functionEnd('op1'), op2, op2Dev0, op2Dev1, functionEnd('op2')];
 
-        const { cbPressureByOpId, cbFanout } = processMemoryAllocations(graph);
+        const { cbPressureByOpId, cbFanout } = processGraph(graph);
 
         expect(cbFanout.deviceCountByNodeId.get(op1Cb.id)).toBe(1);
         expect(cbFanout.deviceCountByNodeId.get(op2Dev0.id)).toBe(2);
@@ -934,7 +934,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
             functionEnd('mesh_op'),
         ];
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         const { allocations, maxBytes } = cbPressureByOpId.get(opStart.id)!;
         expect(allocations.map((cb) => cb.deviceCount)).toEqual([2, 1]);
@@ -954,7 +954,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
             functionEnd('mesh_op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const { allocations, maxBytes } = cbPressureByOpId.get(opStart.id)!;
         // Differing sizes are different allocations, so neither row absorbs the
@@ -979,7 +979,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
             functionEnd('mesh_op'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         // Only the last snapshot for an op survives, so this is batch two.
         const { allocations } = cbPressureByOpId.get(opStart.id)!;
@@ -998,7 +998,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         }
         graph.push(cbDeallocateAll(), functionEnd('mesh_op'));
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.unattributedBytes).toBe(size);
@@ -1015,7 +1015,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
         }
         graph.push(cbDeallocateAll(), functionEnd('halo'));
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(snap.allocations).toHaveLength(2);
@@ -1027,7 +1027,7 @@ describe('processMemoryAllocations - per-device CB fan-out (#1844)', () => {
     it('leaves a report with no device_id accumulating as a single device', () => {
         const { graph, opStart } = meshGraph([4096, 2048], [undefined]);
 
-        const { peakMemoryLoad, cbPressureByOpId } = processMemoryAllocations(graph);
+        const { peakMemoryLoad, cbPressureByOpId } = processGraph(graph);
 
         const snap = cbPressureByOpId.get(opStart.id)!;
         expect(peakMemoryLoad).toBe(4096 + 2048);
@@ -1051,7 +1051,7 @@ describe('processMemoryAllocations - scope closes', () => {
         const after = cbAllocate(CORE, 2048);
         const graph = [captureStart(), conv, cbAllocate(CORE, 1024), functionEnd('Conv2d', { aborted: 'true' }), after];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.get(conv.id)?.allocations.map((cb) => cb.size)).toEqual([1024]);
         expect(allocatedBy(after)).toBeUndefined();
@@ -1064,7 +1064,7 @@ describe('processMemoryAllocations - scope closes', () => {
         const outerEnd = functionEnd('ttnn.conv2d');
         const graph = [captureStart(), model, outer, inner, cbAllocate(CORE, 4096), outerEnd];
 
-        const { cbPressureByOpId, memoryAllocationList } = processMemoryAllocations(graph);
+        const { cbPressureByOpId, memoryAllocationList } = processGraph(graph);
 
         expect(cbPressureByOpId.get(inner.id)?.allocations.map((cb) => cb.allocateOperationId)).toEqual([inner.id]);
         // The enclosing end closed both, so its row belongs to their parent.
@@ -1082,7 +1082,7 @@ describe('processMemoryAllocations - scope closes', () => {
             functionEnd('Conv2d'),
         ];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(allocatedBy(cb)).toBe(conv.id);
         expect(cbPressureByOpId.get(conv.id)?.allocations).toHaveLength(1);
@@ -1092,7 +1092,7 @@ describe('processMemoryAllocations - scope closes', () => {
         const cb = cbAllocate(CORE, 2048);
         const graph = [captureStart(), functionStart('A'), functionStart('B'), functionEnd('A'), cb, functionEnd('B')];
 
-        processMemoryAllocations(graph);
+        processGraph(graph);
 
         expect(allocatedBy(cb)).toBeUndefined();
     });
@@ -1101,7 +1101,7 @@ describe('processMemoryAllocations - scope closes', () => {
         const matmul = functionStart('Matmul');
         const graph = [captureStart(), matmul, cbAllocate(CORE, 4096)];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.get(matmul.id)?.maxBytes).toBe(4096);
     });
@@ -1112,14 +1112,14 @@ describe('processMemoryAllocations - scope closes', () => {
         const untilizeCb = cbAllocate(CORE, 2048);
         const graph = [captureStart(), matmul, cbAllocate(CORE, 4096), untilize, untilizeCb, functionEnd('Untilize')];
 
-        const { cbPressureByOpId } = processMemoryAllocations(graph);
+        const { cbPressureByOpId } = processGraph(graph);
 
         expect(cbPressureByOpId.get(matmul.id)?.allocations.map((cb) => cb.size)).toEqual([4096]);
         expect(allocatedBy(untilizeCb)).toBe(untilize.id);
     });
 
     it("keeps a stray end's device off the open op", () => {
-        const allocate = bufferAllocate(StringBufferType.L1, 1024, 1);
+        const allocate = bufferNode(NodeType.buffer_allocate, StringBufferType.L1, 1024, 1);
         const graph = [
             captureStart(),
             functionStart('outer', 0),
@@ -1130,7 +1130,7 @@ describe('processMemoryAllocations - scope closes', () => {
             functionEnd('outer'),
         ];
 
-        const { memoryAllocationList } = processMemoryAllocations(graph);
+        const { memoryAllocationList } = processGraph(graph);
 
         expect(memoryAllocationList.find((row) => row.id === allocate.id)).toMatchObject({
             name: 'inner',
@@ -1147,8 +1147,8 @@ describe('processMemoryAllocations - scope closes', () => {
             functionEnd('ttnn.conv2d'),
         ];
 
-        const own = processMemoryAllocations(structuredClone(graph));
-        const passed = processMemoryAllocations(structuredClone(graph), getScopeOutcomes(graph, true));
+        const own = processGraph(structuredClone(graph));
+        const passed = processGraph(structuredClone(graph), getScopeOutcomes(graph, true));
 
         expect(passed).toEqual(own);
     });
