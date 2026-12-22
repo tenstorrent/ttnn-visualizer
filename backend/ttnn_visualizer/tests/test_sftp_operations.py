@@ -1254,6 +1254,53 @@ class TestRemoteListingsAreReadAsUtf8:
         assert run.call_args.kwargs["errors"] == "surrogateescape"
 
 
+class TestReportSearchLeavesOutNonUtf8Names:
+    """A report folder whose name is not UTF-8 is left out of the listing.
+
+    Replaced, it would list as the newest report on every refresh, two folders differing
+    only in those bytes would list as one name, and syncing it would fetch whatever
+    folder really bears the replaced name.
+    """
+
+    def test_a_latin1_name_is_left_out_and_its_siblings_listed(
+        self, connection, caplog
+    ):
+        listed = b"/remote/reports/b\xfcro\n/remote/reports/good\n"
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(listed),
+        ):
+            search = find_folders_by_files(connection, "/remote/reports", ["db.sqlite"])
+
+        assert search.folders == ["/remote/reports/good"]
+        assert search.root_state is RemoteSearchRootState.PRESENT
+        assert "Left out 1 folder(s) under /remote/reports" in caplog.text
+        assert "\ufffd" not in caplog.text
+
+    def test_a_name_really_holding_the_replacement_character_is_not_doubled(
+        self, connection
+    ):
+        """Valid UTF-8 naming U+FFFD is listed once, not again for its Latin-1 twin."""
+        listed = b"/remote/reports/b\xfcro\n" + "/remote/reports/b\ufffdro\n".encode()
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(listed),
+        ):
+            search = find_folders_by_files(connection, "/remote/reports", ["db.sqlite"])
+
+        assert search.folders == ["/remote/reports/b\ufffdro"]
+
+    def test_only_non_utf8_names_list_nothing_rather_than_failing(self, connection):
+        with patch(
+            "ttnn_visualizer.sftp_operations._ssh_argv",
+            return_value=_find_exits(b"/remote/reports/b\xfcro\n"),
+        ):
+            search = find_folders_by_files(connection, "/remote/reports", ["db.sqlite"])
+
+        assert search.folders == []
+        assert search.root_state is RemoteSearchRootState.PRESENT
+
+
 # Under the 255 bytes one name may be, and far over an sftp batch line once quoted.
 _APOSTROPHES = "'" * 250
 
@@ -2249,11 +2296,21 @@ def _run_raw_children(monkeypatch, answer):
     return decoded_stderr
 
 
-def _assert_read_as_replaced(decoded_stderr: list, error: BaseException) -> None:
-    """The byte was replaced, not escaped: no lone surrogate reaches the message.
+# How the remote listing reads `b\xfcro`: escaped, so a name that is not UTF-8 can be
+# left out, then replaced before stderr is used.
+_ESCAPED = "b\udcfcro"
+# How every other site reads it.
+_REPLACED = "b\ufffdro"
+
+
+def _assert_read_as_replaced(
+    decoded_stderr: list, error: BaseException, read_as: str = _REPLACED
+) -> None:
+    """The byte was read as ``read_as``, and no lone surrogate reaches the message.
 
     Holds under any locale, unlike "nothing raised": Latin-1 decodes every byte, so a
-    locale-dependent decode would pass the other assertions there.
+    locale-dependent decode would pass the other assertions there. ``read_as`` pins
+    each site's mode: replaced by default, escaped where the listing needs the names.
     """
     # Every call that read stderr as text, not just one: a site that ran after another
     # on the same stderr could otherwise escape it unnoticed. `known_hosts` reads bytes.
@@ -2261,7 +2318,7 @@ def _assert_read_as_replaced(decoded_stderr: list, error: BaseException) -> None
         stderr for stderr in decoded_stderr if isinstance(stderr, str) and stderr
     ]
     assert read_as_text
-    assert all("b\ufffdro" in stderr for stderr in read_as_text)
+    assert all(read_as in stderr for stderr in read_as_text)
     assert not any("\udc80" <= character <= "\udcff" for character in str(error))
 
 
@@ -2274,13 +2331,14 @@ class TestNonUtf8SshStderr:
     """
 
     @pytest.mark.parametrize(
-        ("call", "returncode"),
+        ("call", "returncode", "read_as"),
         [
             pytest.param(
                 lambda connection, tmp_path: resolve_file_path(
                     connection, "/remote/*.csv"
                 ),
                 255,
+                _REPLACED,
                 id="resolve_file_path",
             ),
             pytest.param(
@@ -2289,6 +2347,7 @@ class TestNonUtf8SshStderr:
                 ),
                 # Real `scp` exits 1, not ssh's 255, when its ssh child fails.
                 1,
+                _REPLACED,
                 id="download_single_file_scp",
             ),
             pytest.param(
@@ -2298,6 +2357,7 @@ class TestNonUtf8SshStderr:
                     )
                 ),
                 255,
+                _REPLACED,
                 id="profiler_config_paths",
             ),
             pytest.param(
@@ -2305,6 +2365,7 @@ class TestNonUtf8SshStderr:
                     connection, ["/remote/report"]
                 ),
                 255,
+                _REPLACED,
                 id="_remote_directory_mtimes",
             ),
             pytest.param(
@@ -2312,6 +2373,7 @@ class TestNonUtf8SshStderr:
                     connection, "/remote", ["db.sqlite"]
                 ),
                 255,
+                _ESCAPED,
                 id="find_folders_by_files",
             ),
             pytest.param(
@@ -2319,12 +2381,13 @@ class TestNonUtf8SshStderr:
                     _local_file(tmp_path), "/remote/model.mlir"
                 ),
                 1,
+                _REPLACED,
                 id="SSHClient.upload_file",
             ),
         ],
     )
     def test_the_host_key_failure_is_classified(
-        self, monkeypatch, connection, tmp_path, call, returncode
+        self, monkeypatch, connection, tmp_path, call, returncode, read_as
     ):
         decoded_stderr = _run_raw_children(
             monkeypatch, lambda argv: (b"", _NON_UTF8_HOST_KEY_STDERR, returncode)
@@ -2333,7 +2396,7 @@ class TestNonUtf8SshStderr:
         with pytest.raises(HostKeyVerificationException) as raised:
             call(connection, tmp_path)
 
-        _assert_read_as_replaced(decoded_stderr, raised.value)
+        _assert_read_as_replaced(decoded_stderr, raised.value, read_as)
 
     def test_reading_the_config_after_it_is_found_is_classified(
         self, monkeypatch, connection
@@ -2363,8 +2426,8 @@ class TestNonUtf8SshStderr:
         with pytest.raises(SSHException, match="SSH command failed") as raised:
             find_folders_by_files(connection, "/remote", ["db.sqlite"])
 
-        assert "b\ufffdro" in str(raised.value)
-        _assert_read_as_replaced(decoded_stderr, raised.value)
+        assert _REPLACED in str(raised.value)
+        _assert_read_as_replaced(decoded_stderr, raised.value, _ESCAPED)
 
     def test_an_existence_check_answers_no_rather_than_raising(
         self, monkeypatch, connection

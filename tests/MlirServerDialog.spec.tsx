@@ -24,7 +24,12 @@ import { HostKeyIssue } from '../src/definitions/HostKey';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import getButtonWithText from './helpers/getButtonWithText';
 import { QueryProvider } from './helpers/queryClientProvider';
-import { SshConfigHostsQueryResult, noSshConfigResult, sshConfigHostsResult } from './helpers/sshConfigFixtures';
+import {
+    SshConfigHostsQueryResult,
+    byteOrderMarkSshConfigResult,
+    noSshConfigResult,
+    sshConfigHostsResult,
+} from './helpers/sshConfigFixtures';
 import { ExistingTarget, describeSshConfigPrefillContract } from './helpers/sshConfigPrefillContract';
 
 // Declared inside the hoisted factory: it runs before module-scope consts initialise.
@@ -95,6 +100,21 @@ describe('MlirServerDialog defaults', () => {
 
         expect(screen.getByLabelText(SSH_PORT_LABEL)).toHaveValue('2222');
         expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
+    });
+
+    it('shows the byte-order mark warning and the form at once, with no host choice to wait on', () => {
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult());
+
+        render(
+            <MlirServerDialog
+                open
+                onClose={vi.fn()}
+                onAddServer={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK)).toBeInTheDocument();
+        expect(screen.getByLabelText(SSH_HOST_LABEL)).toBeInTheDocument();
     });
 });
 

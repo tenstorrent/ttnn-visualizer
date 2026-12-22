@@ -19,7 +19,9 @@ import {
     SSH_CONFIG_HOST_CUSTOM,
     SSH_CONFIG_HOST_SUBLABEL,
 } from '../src/definitions/SshConfigHostPicker';
+import { TEST_IDS } from '../src/definitions/TestIds';
 import axiosInstance from '../src/libs/axiosInstance';
+import { MOCK_SSH_CONFIG_PATH, byteOrderMarkSshConfigResponse } from './helpers/sshConfigFixtures';
 
 const getServerConfigMock = vi.hoisted(() => vi.fn(() => ({ SERVER_MODE: false })));
 
@@ -83,6 +85,16 @@ describe('SshConfigHostPicker over the real useSshConfigHosts hook', () => {
         fireEvent.change(screen.getByLabelText(SSH_CONFIG_HOST_SUBLABEL), { target: { value: 'work-gpu' } });
 
         expect(onSelectHost).toHaveBeenCalledWith(WORK_GPU);
+    });
+
+    it('warns instead, naming the file, when the endpoint reports a byte-order mark', async () => {
+        mockedGet.mockResolvedValue({ data: byteOrderMarkSshConfigResponse() });
+
+        renderPicker();
+
+        const warning = await screen.findByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK);
+        expect(warning).toHaveTextContent(MOCK_SSH_CONFIG_PATH);
+        expect(screen.queryByLabelText(SSH_CONFIG_HOST_SUBLABEL)).not.toBeInTheDocument();
     });
 
     it('stays hidden while the request is in flight', () => {

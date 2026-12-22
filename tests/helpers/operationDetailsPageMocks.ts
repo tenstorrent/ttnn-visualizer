@@ -3,6 +3,8 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { Node, NodeType } from '../../src/model/APIData';
+import { ReportLinkMatchResult } from '../../src/definitions/ReportLinks';
+import type { DeviceOperationPerf } from '../../src/hooks/useDeviceOperationPerf';
 import { buildOperationDetailsData } from './operationDetailsFixtures';
 
 // The useAPI hooks OperationDetailsComponent reads, for specs of its device operations graph. Wire it
@@ -14,6 +16,8 @@ export const useAPIMock = {
     useOperationRecords: () => ({ data: [{ id: 0 }, { id: 1 }].map((op) => ({ ...op, name: 'op' })) }),
     useGetL1StartMarker: () => 0,
     useGetL1SmallMarker: () => 1_500_000,
+    // What the hook gives before the devices load.
+    useGetL1BankCount: () => null,
     useTensors: () => ({ data: [] }),
     useOperationDetails: (operationId: number) => ({
         operationDetails: {
@@ -35,6 +39,16 @@ export const useAPIMock = {
         status: 'success',
         operationRange: null,
     }),
+};
+
+// The linked performance report never arrives, so no perf renders.
+export const PERF_PENDING: DeviceOperationPerf = {
+    linkStatus: ReportLinkMatchResult.PENDING,
+    hasPerformanceReport: false,
+    rowByStartNodeId: new Map(),
+    totalDeviceTimeUs: 0,
+    hasHardwareCounters: false,
+    isMultiDeviceReport: false,
 };
 
 export const deviceOperation = {
