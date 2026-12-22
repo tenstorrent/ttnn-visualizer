@@ -1068,6 +1068,13 @@ class DatabaseQueries:
         for row in rows:
             yield BufferChunk(*row)
 
+    def _rank_scoped_join(self, alias: str, table: str, on: str) -> str:
+        """Join condition `on`, also matching `<alias>.rank` to `t.rank` where `table`
+        and `tensors` both have `rank`, since tensor ids restart on every rank."""
+        if all("rank" in self._get_table_columns(name) for name in ("tensors", table)):
+            return f"{on} AND {alias}.rank = t.rank"
+        return on
+
     def query_tensors(
         self,
         filters: Optional[Dict[str, Any]] = None,
@@ -1081,37 +1088,6 @@ class DatabaseQueries:
 
         device_tensors_exists = self._check_table_exists("device_tensors")
         tensor_lifetime_exists = self._check_table_exists("tensor_lifetime")
-        dt_rank = device_tensors_exists and "rank" in self._get_table_columns(
-            "device_tensors"
-        )
-        tl_rank = tensor_lifetime_exists and "rank" in self._get_table_columns(
-            "tensor_lifetime"
-        )
-        it_rank = "rank" in self._get_table_columns("input_tensors")
-        ot_rank = "rank" in self._get_table_columns("output_tensors")
-        buf_rank = "rank" in self._get_table_columns("buffers")
-
-        it_join = "it.tensor_id = t.tensor_id"
-        if it_rank and rank_on_tensors:
-            it_join += " AND it.rank = t.rank"
-        ot_join = "ot.tensor_id = t.tensor_id"
-        if ot_rank and rank_on_tensors:
-            ot_join += " AND ot.rank = t.rank"
-
-        buf_join = (
-            "b.operation_id = COALESCE(it.operation_id, ot.operation_id) "
-            "AND t.address = b.address AND t.device_id = b.device_id"
-        )
-        if buf_rank and rank_on_tensors:
-            buf_join += " AND b.rank = t.rank"
-
-        dt_join = "dt.tensor_id = t.tensor_id"
-        if dt_rank and rank_on_tensors:
-            dt_join += " AND dt.rank = t.rank"
-
-        tl_join = "tl.tensor_id = t.tensor_id"
-        if tl_rank and rank_on_tensors:
-            tl_join += " AND tl.rank = t.rank"
 
         select_core = """
                         t.tensor_id, t.shape, t.dtype, t.layout, t.memory_config,
@@ -1164,41 +1140,44 @@ class DatabaseQueries:
         if rank_on_tensors:
             group_by += ", t.rank"
 
-        if size_on_tensors or not size_from_buffers:
-            join_lines = []
-            if device_tensors_exists:
-                join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
-            if tensor_lifetime_exists:
-                join_lines.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
-            join_sql = (
-                "\n                    " + "\n                    ".join(join_lines)
-                if join_lines
-                else ""
+        optional_joins: List[str] = []
+        if device_tensors_exists:
+            dt_join = self._rank_scoped_join(
+                "dt", "device_tensors", "dt.tensor_id = t.tensor_id"
             )
-            query = f"""
-                    SELECT
-                        {select_sql}
-                    FROM tensors t{join_sql}
-                    WHERE 1=1
-                """
+            optional_joins.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
+        if tensor_lifetime_exists:
+            tl_join = self._rank_scoped_join(
+                "tl", "tensor_lifetime", "tl.tensor_id = t.tensor_id"
+            )
+            optional_joins.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
+
+        if size_on_tensors or not size_from_buffers:
+            join_lines = optional_joins
         else:
+            it_join = self._rank_scoped_join(
+                "it", "input_tensors", "it.tensor_id = t.tensor_id"
+            )
+            ot_join = self._rank_scoped_join(
+                "ot", "output_tensors", "ot.tensor_id = t.tensor_id"
+            )
+            buf_join = self._rank_scoped_join(
+                "b",
+                "buffers",
+                "b.operation_id = COALESCE(it.operation_id, ot.operation_id) "
+                "AND t.address = b.address AND t.device_id = b.device_id",
+            )
             join_lines = [
                 f"LEFT JOIN input_tensors it ON {it_join}",
                 f"LEFT JOIN output_tensors ot ON {ot_join}",
                 f"LEFT JOIN buffers b ON {buf_join}",
+                *optional_joins,
             ]
-            if device_tensors_exists:
-                join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
-            if tensor_lifetime_exists:
-                join_lines.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
-            join_sql = "\n                    " + "\n                    ".join(
-                join_lines
-            )
-            query = f"""
+        join_sql = "".join(f"\n                    {line}" for line in join_lines)
+        query = f"""
                     SELECT
                         {select_sql}
-                    FROM tensors t
-                    {join_sql}
+                    FROM tensors t{join_sql}
                     WHERE 1=1
                 """
         params: List[Any] = []
@@ -1387,15 +1366,12 @@ class DatabaseQueries:
         self, rank: Optional[int] = None
     ) -> Generator[ProducersConsumers, None, None]:
         rank_on_tensors = "rank" in self._get_table_columns("tensors")
-        it_rank = "rank" in self._get_table_columns("input_tensors")
-        ot_rank = "rank" in self._get_table_columns("output_tensors")
-
-        it_join = "it.tensor_id = t.tensor_id"
-        if it_rank and rank_on_tensors:
-            it_join += " AND it.rank = t.rank"
-        ot_join = "ot.tensor_id = t.tensor_id"
-        if ot_rank and rank_on_tensors:
-            ot_join += " AND ot.rank = t.rank"
+        it_join = self._rank_scoped_join(
+            "it", "input_tensors", "it.tensor_id = t.tensor_id"
+        )
+        ot_join = self._rank_scoped_join(
+            "ot", "output_tensors", "ot.tensor_id = t.tensor_id"
+        )
 
         rank_select = ", t.rank" if rank_on_tensors else ""
         group_by = "t.tensor_id" + (", t.rank" if rank_on_tensors else "")
