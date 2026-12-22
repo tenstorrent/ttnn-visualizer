@@ -28,6 +28,10 @@ from ttnn_visualizer.exceptions import (
     RemoteConnectionException,
     SSHException,
 )
+from ttnn_visualizer.known_hosts import (
+    has_undecodable_bytes,
+    replace_undecodable_bytes,
+)
 from ttnn_visualizer.models import (
     RemoteConnection,
     RemoteReportFolder,
@@ -1594,8 +1598,10 @@ def find_folders_by_files(
             ssh_cmd,
             capture_output=True,
             text=True,
-            encoding=SSH_OUTPUT_ENCODING,
-            errors=SSH_OUTPUT_ERRORS,
+            # Escaped, not replaced, so a name that is not UTF-8 can be told apart and
+            # left out below. Stderr is replaced straight after, before it is read.
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             # The probes run inside this call, so it inherits the longer budget.
             # Deliberately not `check=True`: `find` exits nonzero for an unreadable
             # subtree after printing everything it did match, and those matches are
@@ -1605,6 +1611,12 @@ def find_folders_by_files(
     except subprocess.TimeoutExpired:
         logger.error(f"Timeout finding folders in: {root_folder}")
         return RemoteFolderSearch(folders=[], root_state=RemoteSearchRootState.UNKNOWN)
+
+    listed = result.stdout or ""
+    # Only the names need the escape: anything else read from here, stderr in a
+    # message or log above all, is replaced so no lone surrogate reaches it.
+    result.stdout = replace_undecodable_bytes(listed)
+    result.stderr = replace_undecodable_bytes(result.stderr or "")
 
     if result.returncode == _MISSING_ROOT_EXIT_CODE:
         logger.info("Search root does not exist or cannot be accessed: %s", root_folder)
@@ -1617,10 +1629,19 @@ def find_folders_by_files(
         )
 
     matched_folders = [
-        directory.strip()
-        for directory in result.stdout.splitlines()
-        if directory.strip()
+        directory.strip() for directory in listed.splitlines() if directory.strip()
     ]
+    # A folder whose name is not UTF-8 cannot be shown or synced faithfully: replaced,
+    # it would sort as the newest report, collide with a sibling differing only in
+    # those bytes, and sync whatever folder really bears the replaced name.
+    readable_folders = [d for d in matched_folders if not has_undecodable_bytes(d)]
+    if len(readable_folders) < len(matched_folders):
+        logger.warning(
+            "Left out %d folder(s) under %s whose names are not UTF-8",
+            len(matched_folders) - len(readable_folders),
+            root_folder,
+        )
+    matched_folders = readable_folders
     if directory_filter is not None:
         matched_folders = [
             directory for directory in matched_folders if directory_filter(directory)

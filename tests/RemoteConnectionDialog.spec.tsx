@@ -39,7 +39,12 @@ import getButtonWithText from './helpers/getButtonWithText';
 import { FAILED_NO_CONNECTION } from '../src/functions/getConnectionTestPrecheckFailure';
 import { QueryProvider } from './helpers/queryClientProvider';
 import { MULTIHOST_CHECKBOX_NAME } from './helpers/multihostCheckbox';
-import { SshConfigHostsQueryResult, noSshConfigResult, sshConfigHostsResult } from './helpers/sshConfigFixtures';
+import {
+    SshConfigHostsQueryResult,
+    byteOrderMarkSshConfigResult,
+    noSshConfigResult,
+    sshConfigHostsResult,
+} from './helpers/sshConfigFixtures';
 import { ExistingTarget, describeSshConfigPrefillContract } from './helpers/sshConfigPrefillContract';
 
 // Declared inside the hoisted factory: it runs before module-scope consts initialise.
@@ -118,6 +123,21 @@ describe('RemoteConnectionDialog defaults', () => {
         expect(screen.getByLabelText(SSH_PORT_LABEL)).toHaveValue('2222');
         expect(screen.getByLabelText(REMOTE_MEMORY_PATH_LABEL)).toHaveValue('/mem');
         expect(screen.getByLabelText(REMOTE_PERFORMANCE_PATH_LABEL)).toHaveValue('/perf');
+        expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
+    });
+
+    it('shows the byte-order mark warning and the form at once, with no host choice to wait on', () => {
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult());
+
+        render(
+            <RemoteConnectionDialog
+                open
+                onClose={vi.fn()}
+                onAddConnection={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK)).toBeInTheDocument();
         expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
     });
 
