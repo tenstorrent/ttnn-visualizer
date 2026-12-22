@@ -86,9 +86,13 @@ _ASCII_BLANKS = " \t\r"
 _FIELD_SEPARATOR = re.compile("[ \t]+")
 
 _AMBIGUOUS_PATHS_REASON = (
-    "lists files that cannot be told apart: `ssh -G` prints them unquoted, and one "
-    "holds a space or is relative"
+    "names a file whose path holds a space, or a relative path among several; "
+    "ssh -G prints the list unquoted, so the files cannot be told apart"
 )
+
+# Characters OpenSSH's base64 decoder skips, so a key blob holding one is still the same
+# key. Spaces and tabs never reach a blob: they separate the fields.
+_BASE64_SKIPPED = str.maketrans("", "", "\r\n\v\f")
 
 # Keys whose value names the host to scan, the entry to record or a file to read or
 # write. A replaced byte in one names something `ssh` never uses, so the key would be
@@ -226,7 +230,8 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
     ``-p`` only for a non-default port, so config's ``Port`` still applies otherwise.
 
     Raises :class:`UnreadableSshConfigValue` when a value that names the target held a
-    byte that is not UTF-8: guessing would scan or record the wrong host or file.
+    byte that is not UTF-8, or a known-hosts list cannot be split into its files:
+    guessing would scan or record the wrong host or file.
     """
     if (target.identityFile or "").strip():
         # With `-F os.devnull` the connection reads no config, so resolution is the
@@ -526,7 +531,7 @@ def _key_material(known_hosts_line: str) -> str:
         fields = fields[1:]
     if len(fields) < 3:
         return known_hosts_line.strip(_ASCII_BLANKS)
-    return f"{fields[1]} {fields[2]}"
+    return f"{fields[1]} {fields[2].translate(_BASE64_SKIPPED)}"
 
 
 def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
@@ -744,13 +749,16 @@ def _is_proxied(resolved: Dict[str, str]) -> bool:
 def _known_hosts_paths(resolved: Dict[str, str], keyword: str, host: str) -> List[Path]:
     """The paths one ``ssh -G`` known-hosts keyword names, in OpenSSH's order.
 
-    ``ssh -G`` prints them ``~``-expanded and joined by single spaces, *unquoted*: a
+    ``ssh -G`` prints them joined by single spaces, *unquoted*: a
     config's ``"/u/my hosts"`` comes back as ``/u/my hosts``, the same text as the two
     files ``/u/my`` and ``hosts``. So the value is split on ASCII spaces alone — not
     with ``shlex``, which strips quotes and backslashes that are part of a name, nor
     ``str.split``, which also breaks on U+00A0 and the like — and a split that could
     have cut a path in two is refused rather than guessed: every piece of a list must
-    be absolute, so a piece left over from a name holding a space shows up. A path
+    be absolute or start with ``~``, so a piece left over from a name holding a space
+    shows up. ``UserKnownHostsFile`` comes back ``~``-expanded but
+    ``GlobalKnownHostsFile`` as written, its ``~`` expanded only when the file is
+    opened, so both are expanded here as ``ssh`` would. A path
     whose space is followed by ``/`` still reads as two; that name is exotic enough to
     leave. OpenSSH's own default list is recognised whole first, so a home directory
     holding a space does not make every host unreviewable. ``none`` is OpenSSH's way of
@@ -768,16 +776,38 @@ def _known_hosts_paths(resolved: Dict[str, str], keyword: str, host: str) -> Lis
 
     candidates = value.split(" ")
     if len(candidates) > 1 and not all(
-        os.path.isabs(candidate) for candidate in candidates
+        os.path.isabs(candidate) or candidate.startswith("~")
+        for candidate in candidates
     ):
         logger.warning("SSH config %s for %s cannot be split into paths", keyword, host)
         raise UnreadableSshConfigValue(host, keyword, reason=_AMBIGUOUS_PATHS_REASON)
 
     return [
-        Path(candidate).expanduser()
+        _expand_home(candidate)
         for candidate in candidates
         if candidate.lower() not in _UNSET_PROXY_VALUES
     ]
+
+
+def _ssh_home_directory() -> Path:
+    """The directory ``ssh`` expands ``~`` to: the password database's, not ``$HOME``.
+
+    The two differ under ``sudo -E`` and the like, and a default list built from
+    ``$HOME`` would then not be recognised.
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        return Path.home()
+
+
+def _expand_home(candidate: str) -> Path:
+    """``candidate`` with a leading ``~`` or ``~/`` expanded as ``ssh`` does."""
+    if candidate == "~" or candidate.startswith("~/"):
+        return _ssh_home_directory() / candidate[2:]
+    return Path(candidate).expanduser()
 
 
 def _openssh_default_files(keyword: str) -> Tuple[Path, ...]:
@@ -786,7 +816,7 @@ def _openssh_default_files(keyword: str) -> Tuple[Path, ...]:
     Read from the home directory at call time, as ``ssh`` expands its ``~``.
     """
     if keyword == _RESOLVED_USER_KNOWN_HOSTS_KEY:
-        ssh_directory = Path.home() / ".ssh"
+        ssh_directory = _ssh_home_directory() / ".ssh"
         return (ssh_directory / "known_hosts", ssh_directory / "known_hosts2")
     return _OTHER_DEFAULT_KNOWN_HOSTS_PATHS[1:]
 
