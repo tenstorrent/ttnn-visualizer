@@ -10,8 +10,10 @@ server-side windowing on the NPE view. #1995
 """
 
 import contextlib
+import contextvars
 import io
 import logging
+import os
 import re
 import statistics
 import sys
@@ -89,6 +91,8 @@ from ttnn_visualizer.csv_queries import (
     ZoneIntervals,
     ZoneRepeats,
     ZoneSummary,
+    _reading_performance_file,
+    _require_unchanged,
     check_signpost_range,
     interval_statistics,
     read_signposts,
@@ -573,24 +577,55 @@ def range_ignored(
     )
 
 
+# Threads the pinned capture to each reader without changing its signature, so a
+# reader can open the pinned CSV and bracket the read with `_require_unchanged`.
+_current_capture: contextvars.ContextVar[Optional["_Capture"]] = contextvars.ContextVar(
+    "ttnn_visualizer.agent.tools._current_capture", default=None
+)
+
+
+def _pinned_capture() -> Optional["_Capture"]:
+    """The capture `_per_capture` pinned for this read, or `None` outside one."""
+    return _current_capture.get()
+
+
 def _per_capture(
     registry: ReportRegistry,
     handle: str,
     variant: CacheVariant,
     read: Callable[[Instance], _Read],
 ) -> _Read:
-    """`read` of the handle's capture, once per capture -- or why it cannot be read."""
+    """`read` of the handle's capture, once per capture -- or why it cannot be read.
+
+    The read opens the pinned CSV and brackets its own file use with the source
+    check, so a rewrite or a newer sibling CSV between the check and the read, or
+    during it, is refused as `_capture_changed` rather than silently read: as the
+    canonical report already does since #2755 (#2785).
+    """
     _require_performance_report(registry, handle)
+    share_key = _pin_source(registry, handle)
+
     # A hit answers from the first read even if the CSV has changed since, saying
     # nothing: unlike `noc_congestion._pinned_read`'s, this read is never the answer.
+    def build(instance: Instance) -> _Read:
+        capture = _require_same_source(registry, handle, instance)
+        token = _current_capture.set(capture)
+        try:
+            return read(instance)
+        except PerformanceSourceChanged:
+            # Uncached, as the ValueError is not in refusals: the next read may find a
+            # settled source, and this handle's read already linked to the first one.
+            raise _capture_changed(handle, _CHANGED_SINCE_FIRST_READ) from None
+        finally:
+            _current_capture.reset(token)
+
     return read_once(
         registry,
         handle,
-        read,
+        build,
         variant=variant,
-        share_key=_pin_source(registry, handle),
+        share_key=share_key,
         refusals=(DataFormatError,),
-        check=lambda instance: _require_same_source(registry, handle, instance),
     )
 
 
@@ -627,11 +662,22 @@ def _signposts(registry: ReportRegistry, handle: str) -> ResolvedSignposts:
 
 
 def _resolve_signposts(instance: Instance) -> ResolvedSignposts:
-    path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open_perf_csv(path) as csv_file:
-        # In chunks: `load_report` reads this for every handle, and a whole-file
-        # parse peaked at five times the CSV's size.
-        return read_signposts(csv_file, low_memory=True)
+    capture = _pinned_capture()
+    if capture is None:
+        path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with open_perf_csv(path) as csv_file:
+            # In chunks: `load_report` reads this for every handle, and a whole-file
+            # parse peaked at five times the CSV's size.
+            return read_signposts(csv_file, low_memory=True)
+    with (
+        _reading_performance_file(capture.csv.path),
+        open_perf_csv(capture.csv.path) as csv_file,
+    ):
+        _require_unchanged(capture.csv, csv_file)
+        resolved = read_signposts(csv_file, low_memory=True)
+        # As the build checks: a rewrite in place during the read mixes two captures.
+        _require_unchanged(capture.csv, csv_file)
+        return resolved
 
 
 def _shown_and_dropped(
@@ -1300,9 +1346,19 @@ def _require_distinct_captures(registry: ReportRegistry, handles: List[str]) -> 
 
 
 def _read_op_signatures(instance: Instance) -> Optional[op_signatures.Signatures]:
-    path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open_perf_csv(path) as csv_file:
-        return op_signatures.read_signatures(csv_file)
+    capture = _pinned_capture()
+    if capture is None:
+        path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with open_perf_csv(path) as csv_file:
+            return op_signatures.read_signatures(csv_file)
+    with (
+        _reading_performance_file(capture.csv.path),
+        open_perf_csv(capture.csv.path) as csv_file,
+    ):
+        _require_unchanged(capture.csv, csv_file)
+        signatures = op_signatures.read_signatures(csv_file)
+        _require_unchanged(capture.csv, csv_file)
+        return signatures
 
 
 def _op_signatures(registry: ReportRegistry, handle: str) -> op_signatures.Signatures:
@@ -1324,9 +1380,19 @@ def _op_signatures(registry: ReportRegistry, handle: str) -> op_signatures.Signa
 
 
 def _read_hardware_counters(instance: Instance) -> hardware_counters.CounterTable:
-    path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    with open_perf_csv(path) as csv_file:
-        return hardware_counters.read_table(csv_file)
+    capture = _pinned_capture()
+    if capture is None:
+        path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with open_perf_csv(path) as csv_file:
+            return hardware_counters.read_table(csv_file)
+    with (
+        _reading_performance_file(capture.csv.path),
+        open_perf_csv(capture.csv.path) as csv_file,
+    ):
+        _require_unchanged(capture.csv, csv_file)
+        table = hardware_counters.read_table(csv_file)
+        _require_unchanged(capture.csv, csv_file)
+        return table
 
 
 def counter_table(
@@ -1346,9 +1412,19 @@ def counter_table(
 
 
 def _read_sum_profiled(instance: Instance) -> bool:
-    return OpsPerformanceReportQueries.read_sum_profiled(
-        OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-    )
+    capture = _pinned_capture()
+    if capture is None:
+        return OpsPerformanceReportQueries.read_sum_profiled(
+            OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        )
+    # Path-stat bracket, as `_sum_profiled`'s file-level cache opens its own CSV:
+    # a rewrite or newer sibling of the pinned path is refused as `_capture_changed`.
+    if FileSource.at(capture.csv.path) != capture.csv:
+        raise PerformanceSourceChanged(subject=os.path.basename(capture.csv.path))
+    found = OpsPerformanceReportQueries.read_sum_profiled(capture.csv.path)
+    if FileSource.at(capture.csv.path) != capture.csv:
+        raise PerformanceSourceChanged(subject=os.path.basename(capture.csv.path))
+    return found
 
 
 def sum_profiled(registry: ReportRegistry, handle: str) -> bool:

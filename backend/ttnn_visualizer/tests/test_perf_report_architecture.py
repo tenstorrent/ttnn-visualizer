@@ -890,6 +890,114 @@ class TestAgentTools:
             assert answer["isError"] is True
             assert "load_report again" in answer["content"][0]["text"]
 
+    def test_signposts_refuses_a_csv_rewritten_after_the_check(self, tmp_path):
+        """A rewrite between check and read in `_signposts` is refused and
+        uncached: a later call still refuses, and no stale snapshot sits under
+        the replaced capture's share key. #2785"""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        replaced = tools._pin_source(registry, handle)
+
+        with _around_the_check(
+            after=lambda: write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
+        ):
+            with pytest.raises(ValueError, match="load_report again"):
+                tools._signposts(registry, handle)
+
+        assert (replaced, CacheVariant.SIGNPOSTS) not in registry._reports
+        with pytest.raises(ValueError, match="load_report again"):
+            tools._signposts(registry, handle)
+
+    def test_op_signatures_refuses_a_csv_rewritten_after_the_check(self, tmp_path):
+        """Same for `_op_signatures`: a rewrite between its check and its read is
+        refused and uncached. #2785"""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_matmul_rows()))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        replaced = tools._pin_source(registry, handle)
+
+        with _around_the_check(
+            after=lambda: write_ops_perf(directory, _left_empty(_matmul_rows())[:5])
+        ):
+            with pytest.raises(ValueError, match="load_report again"):
+                tools._op_signatures(registry, handle)
+
+        assert (replaced, CacheVariant.OP_SIGNATURES) not in registry._reports
+        with pytest.raises(ValueError, match="load_report again"):
+            tools._op_signatures(registry, handle)
+
+    def test_counter_table_refuses_a_csv_rewritten_after_the_check(self, tmp_path):
+        """Same for `counter_table`: a rewrite between its check and its read is
+        refused and uncached. #2785"""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(counter_rows(_matmul_rows())))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        replaced = tools._pin_source(registry, handle)
+
+        with _around_the_check(
+            after=lambda: write_ops_perf(
+                directory, _left_empty(counter_rows(_matmul_rows()))[:5]
+            )
+        ):
+            with pytest.raises(ValueError, match="load_report again"):
+                tools.counter_table(registry, handle)
+
+        assert (replaced, CacheVariant.HARDWARE_COUNTERS) not in registry._reports
+        with pytest.raises(ValueError, match="load_report again"):
+            tools.counter_table(registry, handle)
+
+    def test_sum_profiled_refuses_a_csv_rewritten_after_the_check(self, tmp_path):
+        """Same for `sum_profiled`: a rewrite between its check and its read is
+        refused and uncached, bypassing the file-level sum-profiling cache. #2785"""
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_with_cb_waits(_matmul_rows())))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        replaced = tools._pin_source(registry, handle)
+
+        with _around_the_check(
+            after=lambda: write_ops_perf(
+                directory, _left_empty(_with_cb_waits(_matmul_rows()))[:5]
+            )
+        ):
+            with pytest.raises(ValueError, match="load_report again"):
+                tools.sum_profiled(registry, handle)
+
+        assert (replaced, CacheVariant.SUM_PROFILING) not in registry._reports
+        with pytest.raises(ValueError, match="load_report again"):
+            tools.sum_profiled(registry, handle)
+
+    def test_per_capture_readers_refuse_a_newer_sibling_csv(self, tmp_path):
+        """A newer `ops_perf_results` file dropped alongside the pinned one is
+        refused by each per-capture reader: `_source_now` picks the newer file,
+        so the check catches it, and the pinned reader never opens it. #2785"""
+        import time as _time
+
+        directory = tmp_path / "capture"
+        write_ops_perf(directory, _left_empty(_with_cb_waits(_matmul_rows())))
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        # Pin the original CSV first, before the sibling is written.
+        tools._pin_source(registry, handle)
+
+        sibling = directory / "ops_perf_results_2026_01_01.csv"
+        sibling.write_text("ignored,content\n1,2\n", encoding="utf-8")
+        later = _time.time() + 10
+        os.utime(sibling, (later, later))
+
+        for reader_call in (
+            lambda: tools._signposts(registry, handle),
+            lambda: tools._op_signatures(registry, handle),
+            lambda: tools.counter_table(registry, handle),
+            lambda: tools.sum_profiled(registry, handle),
+        ):
+            with pytest.raises(ValueError, match="load_report again"):
+                reader_call()
+
     def test_a_csv_changing_as_an_unpinned_build_reads_it_is_refused_as_such(
         self, tmp_path
     ):
