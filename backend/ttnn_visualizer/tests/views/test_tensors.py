@@ -334,6 +334,33 @@ def test_tensors_list_device_addresses_come_from_the_tensors_own_rank(
     }
 
 
+def test_operation_detail_tensors_come_from_the_operations_own_rank(
+    client, make_report
+):
+    """An operation's inputs and outputs take their producers, consumers, size and
+    device addresses from its own rank too."""
+    instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
+
+    tensors_by_rank = _by_rank(
+        client,
+        "/api/operations/1",
+        instance_id,
+        itemgetter("producers", "consumers", "size", "device_addresses"),
+    )
+
+    assert tensors_by_rank == {
+        0: {
+            1: ([1], [], 1024, []),
+            2: ([1], [], 1024, []),
+            3: ([], [1], 1024, []),
+        },
+        1: {
+            1: ([1], [2], 2048, [100, 100]),
+            3: ([], [1], 2048, [300, 300]),
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # /api/tensors — buffer_type filter
 # ---------------------------------------------------------------------------
