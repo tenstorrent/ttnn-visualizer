@@ -1231,6 +1231,68 @@ describe('Performance route', () => {
 
         expect(screen.getByTestId('selected-row-probe')).toHaveTextContent(String(SELECTED_ROW_ID));
     });
+
+    // The footer disables every performance range control during a comparison (#2772), so this
+    // reset is the only thing that clears a range narrowed before the comparison started
+    describe('the selected range during a comparison', () => {
+        const PERF_RANGE: [number, number] = [1, 10];
+        const NARROWED_RANGE: [number, number] = [3, 7];
+        // A probe this spec alone renders, so its id stays here rather than in the app's TEST_IDS
+        const SELECTED_RANGE_PROBE_TEST_ID = 'selected-range-probe';
+
+        function SelectedRangeProbe() {
+            const selectedRange = useAtomValue(selectedPerformanceRangeAtom);
+
+            return <span data-testid={SELECTED_RANGE_PROBE_TEST_ID}>{selectedRange?.join('-') ?? 'none'}</span>;
+        }
+
+        function ComparisonStarter() {
+            const setComparisonReportList = useSetAtom(comparisonPerformanceReportListAtom);
+
+            return (
+                <button
+                    type='button'
+                    onClick={() => setComparisonReportList([REPORT_B.reportName])}
+                >
+                    Start comparison
+                </button>
+            );
+        }
+
+        const renderWithRange = (comparisons: string[] | null) =>
+            render(
+                <TestProviders
+                    initialAtomValues={[
+                        [activePerformanceReportAtom, REPORT_A],
+                        [selectedPerformanceRangeAtom, NARROWED_RANGE],
+                        [comparisonPerformanceReportListAtom, comparisons],
+                    ]}
+                >
+                    <Performance />
+                    <SelectedRangeProbe />
+                    <ComparisonStarter />
+                </TestProviders>,
+            );
+
+        beforeEach(() => {
+            (usePerformanceRange as Mock).mockReturnValue(PERF_RANGE);
+        });
+
+        it('resets a narrowed range to the full track when the route opens with a comparison', () => {
+            renderWithRange([REPORT_B.reportName]);
+
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('1-10');
+        });
+
+        it('resets a narrowed range to the full track when a comparison starts', () => {
+            renderWithRange(null);
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('3-7');
+
+            fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
+
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('1-10');
+        });
+    });
 });
 
 describe('Performance route enrichment and range slicing (#2330)', () => {
