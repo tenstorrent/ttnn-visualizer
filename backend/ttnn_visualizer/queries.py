@@ -1084,6 +1084,9 @@ class DatabaseQueries:
         dt_rank = device_tensors_exists and "rank" in self._get_table_columns(
             "device_tensors"
         )
+        tl_rank = tensor_lifetime_exists and "rank" in self._get_table_columns(
+            "tensor_lifetime"
+        )
         it_rank = "rank" in self._get_table_columns("input_tensors")
         ot_rank = "rank" in self._get_table_columns("output_tensors")
         buf_rank = "rank" in self._get_table_columns("buffers")
@@ -1105,6 +1108,10 @@ class DatabaseQueries:
         dt_join = "dt.tensor_id = t.tensor_id"
         if dt_rank and rank_on_tensors:
             dt_join += " AND dt.rank = t.rank"
+
+        tl_join = "tl.tensor_id = t.tensor_id"
+        if tl_rank and rank_on_tensors:
+            tl_join += " AND tl.rank = t.rank"
 
         select_core = """
                         t.tensor_id, t.shape, t.dtype, t.layout, t.memory_config,
@@ -1162,9 +1169,7 @@ class DatabaseQueries:
             if device_tensors_exists:
                 join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
             if tensor_lifetime_exists:
-                join_lines.append(
-                    "LEFT JOIN tensor_lifetime tl ON tl.tensor_id = t.tensor_id"
-                )
+                join_lines.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
             join_sql = (
                 "\n                    " + "\n                    ".join(join_lines)
                 if join_lines
@@ -1185,9 +1190,7 @@ class DatabaseQueries:
             if device_tensors_exists:
                 join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
             if tensor_lifetime_exists:
-                join_lines.append(
-                    "LEFT JOIN tensor_lifetime tl ON tl.tensor_id = t.tensor_id"
-                )
+                join_lines.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
             join_sql = "\n                    " + "\n                    ".join(
                 join_lines
             )

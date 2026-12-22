@@ -8,6 +8,7 @@ API tests for tensor endpoints.
 
 from http import HTTPStatus
 
+import pytest
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2, SCHEMA_V2_WITH_LIFETIME
 
 # ---------------------------------------------------------------------------
@@ -112,6 +113,97 @@ def test_tensors_list_partial_lifetime_fields_are_nullable(client, make_report):
     # Tensor 10 has no lifetime row at all — lifetime must be null.
     t10 = tensor_map[10]
     assert t10["lifetime"] is None
+
+
+# Ranked as tt-metal's graph_report writes them: only `(tensor_id, rank)` is unique.
+_TWO_RANK_LIFETIME_SCHEMA = """
+CREATE TABLE operations (
+    operation_id int, name text, duration float, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE tensors (
+    tensor_id int, shape text, dtype text, layout text, memory_config text,
+    device_id int, address int, buffer_type int, rank int NOT NULL DEFAULT 0,
+    UNIQUE(tensor_id, rank)
+);
+CREATE TABLE input_tensors (
+    operation_id int, input_index int, tensor_id int, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE output_tensors (
+    operation_id int, output_index int, tensor_id int, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE buffers (
+    operation_id int, device_id int, address int, max_size_per_bank int,
+    buffer_type int, buffer_layout int, rank int NOT NULL DEFAULT 0
+);
+CREATE TABLE tensor_lifetime (
+    tensor_id int, producer_operation_id int, last_use_operation_id int,
+    deallocate_operation_id int, producer_source_file text, producer_source_line int,
+    last_use_source_file text, last_use_source_line int, rank int NOT NULL DEFAULT 0,
+    UNIQUE(tensor_id, rank)
+);
+CREATE TABLE local_tensor_comparison_records (
+    tensor_id int, golden_tensor_id int, matches int, desired_pcc float, actual_pcc float
+);
+CREATE TABLE global_tensor_comparison_records (
+    tensor_id int, golden_tensor_id int, matches int, desired_pcc float, actual_pcc float
+);
+"""
+
+# Only rank 0 recorded a lifetime for tensor 2.
+_TWO_RANK_LIFETIME_INSERTS = """
+INSERT INTO tensors
+    (tensor_id, shape, dtype, layout, memory_config, device_id, address, buffer_type, rank)
+VALUES
+    (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 0),
+    (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 0),
+    (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 1),
+    (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 1);
+INSERT INTO tensor_lifetime VALUES
+    (1, 1, 2, 3, 'rank0.py', 10, 'rank0.py', 11, 0),
+    (2, 1, NULL, NULL, 'rank0.py', 10, NULL, NULL, 0),
+    (1, 4, 5, 6, 'rank1.py', 20, 'rank1.py', 21, 1);
+"""
+
+
+def _lifetime_operations(lifetime):
+    """A lifetime's (producer, last use, deallocate) operation ids, or None."""
+    if lifetime is None:
+        return None
+    return (
+        lifetime["producer_operation_id"],
+        lifetime["last_use_operation_id"],
+        lifetime["deallocate_operation_id"],
+    )
+
+
+@pytest.mark.parametrize(
+    "tensor_size_column", [False, True], ids=["size-from-buffers", "size-on-tensors"]
+)
+def test_tensors_list_lifetime_comes_from_the_tensors_own_rank(
+    client, make_report, tensor_size_column
+):
+    """Tensor ids restart per rank, so a lifetime matched by id alone can be
+    another rank's."""
+    schema = _TWO_RANK_LIFETIME_SCHEMA
+    if tensor_size_column:
+        # `query_tensors` joins `tensor_lifetime` on each of the two paths this picks.
+        schema += "ALTER TABLE tensors ADD COLUMN size int;"
+    instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, schema)
+
+    operations_by_rank = {}
+    for rank in (0, 1):
+        response = client.get(
+            "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
+        )
+        assert response.status_code == HTTPStatus.OK
+        operations_by_rank[rank] = {
+            t["id"]: _lifetime_operations(t["lifetime"]) for t in response.get_json()
+        }
+
+    assert operations_by_rank == {
+        0: {1: (1, 2, 3), 2: (1, None, None)},
+        1: {1: (4, 5, 6), 2: None},
+    }
 
 
 # ---------------------------------------------------------------------------
