@@ -9,7 +9,11 @@ API tests for tensor endpoints.
 from http import HTTPStatus
 
 import pytest
-from ttnn_visualizer.tests.report_schemas import SCHEMA_V2, SCHEMA_V2_WITH_LIFETIME
+from ttnn_visualizer.tests.report_schemas import (
+    SCHEMA_V2,
+    SCHEMA_V2_WITH_LIFETIME,
+    SCHEMA_V3_5,
+)
 
 # ---------------------------------------------------------------------------
 # Shared inserts
@@ -115,42 +119,11 @@ def test_tensors_list_partial_lifetime_fields_are_nullable(client, make_report):
     assert t10["lifetime"] is None
 
 
-# Ranked as tt-metal's graph_report writes them: only `(tensor_id, rank)` is unique.
-_TWO_RANK_LIFETIME_SCHEMA = """
-CREATE TABLE operations (
-    operation_id int, name text, duration float, rank int NOT NULL DEFAULT 0
-);
-CREATE TABLE tensors (
-    tensor_id int, shape text, dtype text, layout text, memory_config text,
-    device_id int, address int, buffer_type int, rank int NOT NULL DEFAULT 0,
-    UNIQUE(tensor_id, rank)
-);
-CREATE TABLE input_tensors (
-    operation_id int, input_index int, tensor_id int, rank int NOT NULL DEFAULT 0
-);
-CREATE TABLE output_tensors (
-    operation_id int, output_index int, tensor_id int, rank int NOT NULL DEFAULT 0
-);
-CREATE TABLE buffers (
-    operation_id int, device_id int, address int, max_size_per_bank int,
-    buffer_type int, buffer_layout int, rank int NOT NULL DEFAULT 0
-);
-CREATE TABLE tensor_lifetime (
-    tensor_id int, producer_operation_id int, last_use_operation_id int,
-    deallocate_operation_id int, producer_source_file text, producer_source_line int,
-    last_use_source_file text, last_use_source_line int, rank int NOT NULL DEFAULT 0,
-    UNIQUE(tensor_id, rank)
-);
-CREATE TABLE local_tensor_comparison_records (
-    tensor_id int, golden_tensor_id int, matches int, desired_pcc float, actual_pcc float
-);
-CREATE TABLE global_tensor_comparison_records (
-    tensor_id int, golden_tensor_id int, matches int, desired_pcc float, actual_pcc float
-);
-"""
-
-# Only rank 0 recorded a lifetime for tensor 2.
+# Tensors 1 and 2 exist on both ranks, where operation 1 reads tensor 1 and writes
+# tensor 2. Only rank 0 recorded a lifetime for tensor 2.
 _TWO_RANK_LIFETIME_INSERTS = """
+INSERT INTO operations (operation_id, name, duration, rank)
+VALUES (1, 'ttnn::relu', 1.0, 0), (1, 'ttnn::relu', 1.0, 1);
 INSERT INTO tensors
     (tensor_id, shape, dtype, layout, memory_config, device_id, address, buffer_type, rank)
 VALUES
@@ -158,11 +131,25 @@ VALUES
     (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 0),
     (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 1),
     (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 1);
-INSERT INTO tensor_lifetime VALUES
+INSERT INTO input_tensors (operation_id, input_index, tensor_id, rank)
+VALUES (1, 0, 1, 0), (1, 0, 1, 1);
+INSERT INTO output_tensors (operation_id, output_index, tensor_id, rank)
+VALUES (1, 0, 2, 0), (1, 0, 2, 1);
+INSERT INTO tensor_lifetime (
+    tensor_id, producer_operation_id, last_use_operation_id, deallocate_operation_id,
+    producer_source_file, producer_source_line, last_use_source_file,
+    last_use_source_line, rank
+)
+VALUES
     (1, 1, 2, 3, 'rank0.py', 10, 'rank0.py', 11, 0),
     (2, 1, NULL, NULL, 'rank0.py', 10, NULL, NULL, 0),
     (1, 4, 5, 6, 'rank1.py', 20, 'rank1.py', 21, 1);
 """
+
+_TWO_RANK_LIFETIME_OPERATIONS = {
+    0: {1: (1, 2, 3), 2: (1, None, None)},
+    1: {1: (4, 5, 6), 2: None},
+}
 
 
 def _lifetime_operations(lifetime):
@@ -176,6 +163,15 @@ def _lifetime_operations(lifetime):
     )
 
 
+def _tensor_list_lifetimes(client, instance_id, rank):
+    """`_lifetime_operations` of each tensor `/api/tensors` lists at `rank`, by id."""
+    response = client.get(
+        "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
+    )
+    assert response.status_code == HTTPStatus.OK
+    return {t["id"]: _lifetime_operations(t["lifetime"]) for t in response.get_json()}
+
+
 @pytest.mark.parametrize(
     "tensor_size_column", [False, True], ids=["size-from-buffers", "size-on-tensors"]
 )
@@ -184,26 +180,83 @@ def test_tensors_list_lifetime_comes_from_the_tensors_own_rank(
 ):
     """Tensor ids restart per rank, so a lifetime matched by id alone can be
     another rank's."""
-    schema = _TWO_RANK_LIFETIME_SCHEMA
+    schema = SCHEMA_V3_5
     if tensor_size_column:
         # `query_tensors` joins `tensor_lifetime` on each of the two paths this picks.
         schema += "ALTER TABLE tensors ADD COLUMN size int;"
     instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, schema)
 
-    operations_by_rank = {}
+    lifetimes_by_rank = {
+        rank: _tensor_list_lifetimes(client, instance_id, rank) for rank in (0, 1)
+    }
+
+    assert lifetimes_by_rank == _TWO_RANK_LIFETIME_OPERATIONS
+
+
+def test_operation_detail_tensor_lifetimes_come_from_the_operations_own_rank(
+    client, make_report
+):
+    """An operation's inputs and outputs carry their own rank's lifetimes too."""
+    instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, SCHEMA_V3_5)
+
+    lifetimes_by_rank = {}
     for rank in (0, 1):
         response = client.get(
-            "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
+            "/api/operations/1", query_string={"instanceId": instance_id, "rank": rank}
         )
         assert response.status_code == HTTPStatus.OK
-        operations_by_rank[rank] = {
-            t["id"]: _lifetime_operations(t["lifetime"]) for t in response.get_json()
+        operation = response.get_json()
+        lifetimes_by_rank[rank] = {
+            t["id"]: _lifetime_operations(t["lifetime"])
+            for t in operation["inputs"] + operation["outputs"]
         }
 
-    assert operations_by_rank == {
-        0: {1: (1, 2, 3), 2: (1, None, None)},
-        1: {1: (4, 5, 6), 2: None},
+    assert lifetimes_by_rank == _TWO_RANK_LIFETIME_OPERATIONS
+
+
+# Ranked tensors beside a `tensor_lifetime` without `rank`. No tt-metal release
+# wrote the pair: tt-metal#42406 added `rank` to both tables at once.
+_UNRANKED_LIFETIME_SCHEMA = SCHEMA_V3_5 + """
+DROP TABLE tensor_lifetime;
+CREATE TABLE tensor_lifetime (
+    tensor_id int UNIQUE,
+    producer_operation_id int,
+    last_use_operation_id int,
+    deallocate_operation_id int,
+    producer_source_file text,
+    producer_source_line int,
+    last_use_source_file text,
+    last_use_source_line int
+);
+"""
+
+
+def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
+    client, make_report
+):
+    """With no `rank` to match, the one lifetime row joins tensor 1 on every rank,
+    as the other joins do where a table has no `rank`."""
+    instance_id = make_report(
+        """
+        INSERT INTO tensors
+            (tensor_id, shape, dtype, layout, memory_config, device_id, address,
+             buffer_type, rank)
+        VALUES
+            (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 0),
+            (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 1);
+        INSERT INTO tensor_lifetime
+            (tensor_id, producer_operation_id, last_use_operation_id,
+             deallocate_operation_id)
+        VALUES (1, 1, 2, 3);
+        """,
+        _UNRANKED_LIFETIME_SCHEMA,
+    )
+
+    lifetimes_by_rank = {
+        rank: _tensor_list_lifetimes(client, instance_id, rank) for rank in (0, 1)
     }
+
+    assert lifetimes_by_rank == {0: {1: (1, 2, 3)}, 1: {1: (1, 2, 3)}}
 
 
 # ---------------------------------------------------------------------------
