@@ -31,11 +31,12 @@ DEFAULT_SSH_CONFIG_PATH = Path.home() / ".ssh" / "config"
 MAX_INCLUDE_DEPTH = 16
 # OpenSSH ends a keyword at a space, tab, carriage return or `=` only; `\s` would
 # also end it at U+0085, a form feed and other Unicode whitespace, which OpenSSH
-# keeps in the keyword and so reads as an unknown one.
+# keeps in the keyword and so reads as an unknown one. OpenSSH also unquotes a
+# quoted keyword (`"Host" lab`), which this pattern does not (#2798).
 _KEYWORD_SEPARATOR_PATTERN = re.compile(r"([^ \t\r=]+)[ \t\r]*=?[ \t\r]*(.*)")
 # An argument containing none of these splits the same way with or without a lexer.
 _QUOTING_CHARACTERS = ('"', "'", "\\")
-# What OpenSSH separates a Host or Include argument's words with; `str.split()` also
+# What OpenSSH separates an argument's words with; `str.split()` also
 # breaks on U+0085, a form feed, a carriage return and other Unicode whitespace.
 _ARGUMENT_SEPARATORS = " \t"
 _ARGUMENT_SEPARATOR_RUN = re.compile(r"[ \t]+")
@@ -290,24 +291,6 @@ def _first_set(existing: Optional[T], candidate: Optional[T]) -> Optional[T]:
     return existing if existing is not None else candidate
 
 
-def _split_tolerantly(argument: str) -> List[str]:
-    """Split an argument into tokens, honouring quotes only when there are any.
-
-    ``shlex.split`` builds a lexer and reads the string a character at a time, and it
-    dominated the parse of a large generated config — the sort the module docstring
-    anticipates. Arguments carrying no quote or escape character are the overwhelming
-    majority and split identically on whitespace, so the lexer is reserved for the rest.
-    Unbalanced quotes fall back to the plain split rather than losing the line.
-    """
-    if not any(char in argument for char in _QUOTING_CHARACTERS):
-        return argument.split()
-
-    try:
-        return shlex.split(argument)
-    except ValueError:
-        return argument.split()
-
-
 def _unquote_argument(argument: str) -> str:
     """Drop the quoting OpenSSH accepts around a keyword's value.
 
@@ -318,13 +301,18 @@ def _unquote_argument(argument: str) -> str:
     if not argument:
         return argument
 
-    tokens = _split_tolerantly(argument)
+    tokens = _split_on_argument_separators(argument)
 
     return tokens[0] if tokens else ""
 
 
 def _strip_ssh_config_comment(line: str) -> str:
     """Drop a trailing comment, honouring quotes so a ``#`` inside a value survives.
+
+    As in OpenSSH, ``#`` starts a comment only where a word starts: at the start of the
+    line or after a space or tab. ``Host lab#x`` is the alias ``lab#x``, and in
+    ``Host lab<CR># note`` the ``#`` is part of the word ``lab<CR>#``. A ``#`` right
+    after ``Keyword=`` is handled by :func:`_split_ssh_config_line`.
 
     The scan below is per character, and the picker re-parses the whole include tree on every
     dialog open, so lines that cannot contain a comment skip it: the loop only ever returns
@@ -340,7 +328,12 @@ def _strip_ssh_config_comment(line: str) -> str:
             in_single = not in_single
         elif char == '"' and not in_single:
             in_double = not in_double
-        elif char == "#" and not in_single and not in_double:
+        elif (
+            char == "#"
+            and not in_single
+            and not in_double
+            and (index == 0 or line[index - 1] in _ARGUMENT_SEPARATORS)
+        ):
             return line[:index]
     return line
 
@@ -356,7 +349,13 @@ def _split_ssh_config_line(line: str) -> tuple[Optional[str], str]:
     if match is None:
         return None, ""
 
-    return match.group(1), match.group(2).strip()
+    # Not stripped: the pattern has consumed the blanks OpenSSH skips, and a U+0085 or
+    # form feed left at the start belongs to the first word, as it does for OpenSSH.
+    argument = match.group(2)
+    if argument.startswith("#"):
+        # `Host=#x lab`: the first word starts at the `#`, so the rest is a comment.
+        argument = ""
+    return match.group(1), argument
 
 
 def _tokenise_host_patterns(argument: str) -> List[str]:
@@ -379,7 +378,14 @@ def _tokenise_host_patterns(argument: str) -> List[str]:
 
 
 def _split_on_argument_separators(argument: str) -> List[str]:
-    """Like :func:`_split_tolerantly`, but splitting on spaces and tabs only."""
+    """Split an argument into words as OpenSSH does: on spaces and tabs, honouring quotes.
+
+    ``shlex.split`` builds a lexer and reads the string a character at a time, and it
+    dominated the parse of a large generated config — the sort the module docstring
+    anticipates. Arguments carrying no quote or escape character are the overwhelming
+    majority and need no lexer, so it is reserved for the rest. Unbalanced quotes fall
+    back to the plain split rather than losing the line.
+    """
     if any(char in argument for char in _QUOTING_CHARACTERS):
         lexer = shlex.shlex(argument, posix=True)
         lexer.whitespace = _ARGUMENT_SEPARATORS

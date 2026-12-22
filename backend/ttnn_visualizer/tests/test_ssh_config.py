@@ -447,11 +447,10 @@ def test_load_ssh_config_hosts_splits_lines_on_newline_only(
 ):
     """OpenSSH ends a line at ``\\n`` alone, so ``Host injected`` is never a line.
 
-    Only the host set is pinned: what the picker makes of the rest of a directive line
-    holding one of these characters is a matter of splitting a line into words, where
-    it still differs from OpenSSH. Written with ``write_bytes`` because the inputs are
-    bytes; it also pins the bytes read, since ``read_text`` would turn a lone ``\\r``
-    into a line break before any split.
+    Only the host set is pinned here; how the rest of a directive line is split into
+    words is covered by the tests that follow. Written with ``write_bytes`` because the
+    inputs are bytes; it also pins the bytes read, since ``read_text`` would turn a lone
+    ``\\r`` into a line break before any split.
     """
     config = tmp_path / "config"
     config.write_bytes(before + separator + after)
@@ -632,6 +631,108 @@ def test_load_ssh_config_hosts_skips_an_empty_quoted_alias(tmp_path: Path):
 
     hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
     assert hosts == {"lab"}
+
+
+_LEADING_ORDINARY_CHARACTERS = [
+    *_KEYWORD_ORDINARY_CHARACTERS,
+    pytest.param(b"\xc2\xa0", id="no-break-space"),
+]
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+@pytest.mark.parametrize("gap", [b" ", b"=", b" = "])
+def test_load_ssh_config_hosts_keeps_a_leading_character_in_the_first_word(
+    tmp_path: Path, separator: bytes, gap: bytes
+):
+    """``Host <VT>lab`` is the alias ``<VT>lab`` to OpenSSH, so ``ssh lab`` matches none.
+
+    The parts of the line before and after the gap are written as they are, so the
+    character is the first thing after the blanks and ``=`` OpenSSH skips.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(b"Host" + gap + separator + b"lab\n    User alice\nHost real\n")
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_reads_a_value_as_one_word_as_openssh_does(
+    tmp_path: Path, separator: bytes
+):
+    """``ssh -G`` reports ``user <VT>alice`` and ``hostname a<VT>b`` for these lines."""
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab\n"
+        b"    User " + separator + b"alice\n"
+        b"    HostName a" + separator + b"b.example.com\n"
+    )
+
+    character = separator.decode("utf-8")
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts["lab"].user == character + "alice"
+    assert hosts["lab"].hostName == "a" + character + "b.example.com"
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [*_LEADING_ORDINARY_CHARACTERS, pytest.param(b"\r", id="carriage-return")],
+)
+@pytest.mark.parametrize(
+    "tail", [pytest.param(b' "c"', id="quoted"), pytest.param(b' "c', id="unbalanced")]
+)
+def test_load_ssh_config_hosts_reads_a_quoted_value_as_openssh_does(
+    tmp_path: Path, separator: bytes, tail: bytes
+):
+    """Quoting sends a value through the lexer, which must split on spaces and tabs only."""
+    config = tmp_path / "config"
+    config.write_bytes(b"Host lab\n    User a" + separator + b"b" + tail + b"\n")
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts["lab"].user == "a" + separator.decode("utf-8") + "b"
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_keeps_a_leading_character_in_an_include_path(
+    tmp_path: Path, separator: bytes
+):
+    (tmp_path / "a.conf").write_text("Host from-a\n", encoding="utf-8")
+    config = tmp_path / "config"
+    config.write_bytes(b"Include " + separator + b"a.conf\nHost real\n")
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(b"Host lab#x\n", {"lab#x"}, id="hash-inside-a-word"),
+        pytest.param(b"Host lab\t#x\n", {"lab"}, id="hash-after-a-tab"),
+        pytest.param(b"Host=#x lab\nHost real\n", {"real"}, id="hash-after-equals"),
+        pytest.param(
+            b"Host =#x lab\nHost real\n", {"real"}, id="hash-after-space-equals"
+        ),
+        pytest.param(
+            b"Host = #x lab\nHost real\n", {"real"}, id="hash-after-spaced-equals"
+        ),
+        # The first word is `<VT>#x`, so `lab` is a second pattern, not a comment.
+        pytest.param(b"Host=\x0b#x lab\n", {"lab"}, id="hash-after-a-vertical-tab"),
+        # OpenSSH's words here are `lab<CR>#`, `comment<CR>Host` and `other`
+        # (`ssh -G other` matches; `ssh -G lab` does not).
+        pytest.param(
+            b"Host lab\r# comment\rHost other\n", {"other"}, id="hash-after-a-cr"
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_starts_a_comment_only_where_a_word_starts(
+    tmp_path: Path, text: bytes, expected: Set[str]
+):
+    config = tmp_path / "config"
+    config.write_bytes(text)
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == expected
 
 
 def test_load_ssh_config_hosts_parses_keyword_equals_value(tmp_path: Path):
