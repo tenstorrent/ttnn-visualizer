@@ -20,7 +20,7 @@ from unittest.mock import patch
 import pytest
 from ttnn_visualizer.app import _create_preloaded_instance, parse_args
 from ttnn_visualizer.models import ReportLocation
-from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401 (fixture)
 from ttnn_visualizer.tests.report_folders import (
     MEMORY_DATABASE,
     PERFORMANCE_FILES,
@@ -83,12 +83,16 @@ def namesakes(request, app, local_mode):
         )
 
 
+def _assert_ok(response) -> None:
+    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+
+
 def _open_by_local_paths(client, memory: Path, performance: Path) -> str:
     response = client.post(
         "/api/instance/local-paths",
         json={"profiler_path": str(memory), "performance_path": str(performance)},
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
     return response.get_json()["instance_id"]
 
 
@@ -131,7 +135,7 @@ def _pick(client, instance_id: str, **active_report) -> None:
         query_string={"instanceId": instance_id},
         json={"active_report": active_report},
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
 
 
 def _upload(client, instance_id: str, kind: str, folder: str, *file_names: str) -> None:
@@ -143,7 +147,7 @@ def _upload(client, instance_id: str, kind: str, folder: str, *file_names: str) 
         },
         content_type="multipart/form-data",
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
 
 
 def _synced_copy(app, kind_setting: str, name: str) -> Path:
@@ -170,7 +174,7 @@ def _mount(client, instance_id: str, kind: str, name: str) -> None:
             },
         },
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
 
 
 def _upload_npe_trace(app, client, instance_id: str) -> None:
@@ -180,7 +184,7 @@ def _upload_npe_trace(app, client, instance_id: str) -> None:
         data={"files": [(BytesIO(b"{}"), "trace.json")]},
         content_type="multipart/form-data",
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
 
 
 def _pick_mlir_graph(app, client, instance_id: str) -> None:
@@ -192,7 +196,7 @@ def _pick_mlir_graph(app, client, instance_id: str) -> None:
         query_string={"instanceId": instance_id},
         json={"name": "graph", "host": REMOTE_HOST},
     )
-    assert response.status_code == HTTPStatus.OK, response.get_data(as_text=True)
+    _assert_ok(response)
 
 
 @pytest.mark.usefixtures("namesakes")

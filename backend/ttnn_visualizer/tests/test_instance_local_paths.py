@@ -30,7 +30,7 @@ from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.settings import Config
 from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
-from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401 (fixture)
 from ttnn_visualizer.tests.report_folders import (
     OPS_PERF_CSV,
     PERFORMANCE_RUN,

@@ -30,12 +30,12 @@ from ttnn_visualizer.models import (
     RemoteReportFolder,
     ReportLocation,
 )
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401 (fixture)
 
 
 @pytest.fixture
-def local_app(app, monkeypatch):
+def local_app(app, local_mode):
     """Remote mounts and MLIR are local flows; hosted, an omitted path is kept as is."""
-    monkeypatch.setitem(app.config, "SERVER_MODE", False)
     return app
 
 
