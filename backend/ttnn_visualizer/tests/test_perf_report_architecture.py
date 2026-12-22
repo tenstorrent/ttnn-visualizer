@@ -32,8 +32,14 @@ from unittest import mock
 
 import pytest
 from tt_perf_report import perf_report
-from ttnn_visualizer import csv_queries, perf_report_builder, perf_report_cache
-from ttnn_visualizer.agent import tools
+from ttnn_visualizer import (
+    csv_queries,
+    hardware_counters,
+    perf_report_builder,
+    perf_report_cache,
+    pipeline_stalls,
+)
+from ttnn_visualizer.agent import op_signatures, tools
 from ttnn_visualizer.agent.handles import CacheVariant, ReportRegistry, load_report
 from ttnn_visualizer.csv_queries import (
     DegradedPerformanceReport,
@@ -45,7 +51,11 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
-from ttnn_visualizer.exceptions import DataFormatError, PerformanceSourceChanged
+from ttnn_visualizer.exceptions import (
+    DataFormatError,
+    PerformanceReportFilesNotFoundException,
+    PerformanceSourceChanged,
+)
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.tests.hardware_counter_capture import (
@@ -66,6 +76,7 @@ from ttnn_visualizer.tests.stall_capture import (
     CB_WAIT_FRONT,
     stall_rows,
 )
+from ttnn_visualizer.tests.test_agent_tools import _touch_after
 
 DEMO_REPORTS = Path(__file__).resolve().parents[3] / "demo-reports"
 # A Blackhole capture whose first operations include six matmuls tt-perf-report
@@ -952,7 +963,7 @@ class TestAgentTools:
 
     def test_sum_profiled_refuses_a_csv_rewritten_after_the_check(self, tmp_path):
         """Same for `sum_profiled`: a rewrite between its check and its read is
-        refused and uncached, bypassing the file-level sum-profiling cache. #2785"""
+        refused and uncached. #2785"""
         directory = tmp_path / "capture"
         write_ops_perf(directory, _left_empty(_with_cb_waits(_matmul_rows())))
         registry = ReportRegistry()
@@ -971,32 +982,148 @@ class TestAgentTools:
         with pytest.raises(ValueError, match="load_report again"):
             tools.sum_profiled(registry, handle)
 
-    def test_per_capture_readers_refuse_a_newer_sibling_csv(self, tmp_path):
-        """A newer `ops_perf_results` file dropped alongside the pinned one is
-        refused by each per-capture reader: `_source_now` picks the newer file,
-        so the check catches it, and the pinned reader never opens it. #2785"""
-        import time as _time
-
+    def test_sum_profiled_reports_missing_csv_deleted_after_the_check(self, tmp_path):
+        """Deleting the pinned CSV between check and read raises the same
+        not-found error as the other per-capture readers. #2785"""
         directory = tmp_path / "capture"
-        write_ops_perf(directory, _left_empty(_with_cb_waits(_matmul_rows())))
+        csv_path = write_ops_perf(
+            directory, _left_empty(_with_cb_waits(_matmul_rows()))
+        )
         registry = ReportRegistry()
         handle = load_report(registry, performance_path=str(directory))["handle"]
-        # Pin the original CSV first, before the sibling is written.
         tools._pin_source(registry, handle)
 
-        sibling = directory / "ops_perf_results_2026_01_01.csv"
-        sibling.write_text("ignored,content\n1,2\n", encoding="utf-8")
-        later = _time.time() + 10
-        os.utime(sibling, (later, later))
+        with _around_the_check(after=csv_path.unlink):
+            with pytest.raises(PerformanceReportFilesNotFoundException):
+                tools.sum_profiled(registry, handle)
 
-        for reader_call in (
-            lambda: tools._signposts(registry, handle),
-            lambda: tools._op_signatures(registry, handle),
-            lambda: tools.counter_table(registry, handle),
-            lambda: tools.sum_profiled(registry, handle),
-        ):
+    def test_per_capture_readers_ignore_a_newer_sibling_csv_after_the_check(
+        self, tmp_path
+    ):
+        """A newer `ops_perf_results` file dropped between check and read is
+        ignored: every per-capture reader opens the pinned CSV and returns its
+        answer rather than the sibling's. #2785"""
+        pinned_rows = _left_empty(_with_cb_waits(counter_rows(_matmul_rows())))
+        pinned_rows.insert(2, signpost("pinned_sp", pinned_rows[2]))
+        sibling_rows = _left_empty(_matmul_rows())[:5]
+        sibling_rows.insert(1, signpost("sibling_sp", sibling_rows[1]))
+
+        def _write_sibling(directory: Path, pinned: Path) -> Path:
+            sibling = directory / "ops_perf_results_2026_01_01.csv"
+            with sibling.open("w", encoding="utf-8", newline="") as out:
+                writer = csv.DictWriter(out, fieldnames=list(sibling_rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(sibling_rows)
+            _touch_after(pinned, sibling)
+            return sibling
+
+        checks = [
+            (
+                "signposts",
+                lambda r, h: tools._signposts(r, h),
+                lambda res: "pinned_sp" in res.positions_by_name
+                and "sibling_sp" not in res.positions_by_name,
+            ),
+            (
+                "op_signatures",
+                lambda r, h: tools._op_signatures(r, h),
+                lambda res: len(res.by_position) == len(pinned_rows),
+            ),
+            (
+                "counter_table",
+                lambda r, h: tools.counter_table(r, h),
+                lambda res: res.header.has_counters
+                and res.row_count == len(pinned_rows),
+            ),
+            (
+                "sum_profiled",
+                lambda r, h: tools.sum_profiled(r, h),
+                lambda res: res is True,
+            ),
+        ]
+        for name, call, matches_pinned in checks:
+            directory = tmp_path / name
+            pinned = write_ops_perf(directory, pinned_rows)
+            registry = ReportRegistry()
+            handle = load_report(registry, performance_path=str(directory))["handle"]
+            tools._pin_source(registry, handle)
+            created: List[Path] = []
+
+            with _around_the_check(
+                after=lambda d=directory, p=pinned, out=created: out.append(
+                    _write_sibling(d, p)
+                )
+            ):
+                result = call(registry, handle)
+
+            assert created and csv_queries.newest_ops_perf_file(directory) == created[0]
+            assert matches_pinned(result), name
+
+    @pytest.mark.parametrize("torn", [False, True], ids=["parsed", "torn"])
+    @pytest.mark.parametrize(
+        ("reader", "variant", "target", "attr"),
+        [
+            pytest.param(
+                tools._signposts,
+                CacheVariant.SIGNPOSTS,
+                tools,
+                "read_signposts",
+                id="signposts",
+            ),
+            pytest.param(
+                tools._op_signatures,
+                CacheVariant.OP_SIGNATURES,
+                op_signatures,
+                "read_signatures",
+                id="op_signatures",
+            ),
+            pytest.param(
+                tools.counter_table,
+                CacheVariant.HARDWARE_COUNTERS,
+                hardware_counters,
+                "read_table",
+                id="counter_table",
+            ),
+            pytest.param(
+                tools.sum_profiled,
+                CacheVariant.SUM_PROFILING,
+                pipeline_stalls,
+                "capture_has_cb_waits",
+                id="sum_profiled",
+            ),
+        ],
+    )
+    def test_per_capture_readers_refuse_a_csv_rewritten_during_the_read(
+        self, tmp_path, reader, variant, target, attr, torn
+    ):
+        """A rewrite in place while a per-capture reader parses the CSV is
+        refused and uncached -- both when the parse finishes and when a torn
+        row first raises `DataFormatError`. #2785"""
+        csv_queries.clear_csv_read_caches()
+        directory = tmp_path / "capture"
+        rows = _left_empty(_with_cb_waits(counter_rows(_matmul_rows())))
+        write_ops_perf(directory, rows)
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        replaced = tools._pin_source(registry, handle)
+        original = getattr(target, attr)
+
+        def _rewrite_mid_read(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            write_ops_perf(directory, rows[:5])
+            if torn:
+                raise DataFormatError("torn row during mid-read rewrite")
+            return result
+
+        with mock.patch.object(target, attr, side_effect=_rewrite_mid_read):
             with pytest.raises(ValueError, match="load_report again"):
-                reader_call()
+                reader(registry, handle)
+
+        assert (replaced, variant) not in registry._reports
+        if variant is CacheVariant.SUM_PROFILING:
+            assert csv_queries._sum_profiled.cache_info().currsize == 0
+        with pytest.raises(ValueError, match="load_report again"):
+            reader(registry, handle)
 
     def test_a_csv_changing_as_an_unpinned_build_reads_it_is_refused_as_such(
         self, tmp_path
