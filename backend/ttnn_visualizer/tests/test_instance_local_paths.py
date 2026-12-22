@@ -266,9 +266,9 @@ class TestCreateInstanceFromLocalPaths:
     keys, so a location added here would leave that case testing a shape the app no
     longer stores.
 
-    The missing locations are also why picking another report undoes this one (#2119).
-    Whoever fixes that should update the spec's fixture with it: the shape is pinned
-    here as current behaviour, not as a contract.
+    The missing locations are also what keeps these paths when the reader picks or
+    uploads another report (`test_reports_opened_by_path.py`, #2119), so the shape is a
+    contract: a location added here would have to pin the paths some other way.
     """
 
     def test_it_names_the_folders_and_stores_no_location(self, app, report_dirs):
