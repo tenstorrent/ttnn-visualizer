@@ -134,6 +134,8 @@ function Range() {
     const isOperationDetails = location.pathname.includes(`${ROUTES.OPERATIONS}/`);
     const isPerformanceRoute = location.pathname === ROUTES.PERFORMANCE;
     const shouldDisableOpRange = isOperationDetails || isPerformanceRoute;
+    // Ranges are not applied to comparisons, so Performance.tsx holds the range at the full track while one is shown
+    const shouldDisablePerfRange = !isPerformanceRoute || !!comparisonReportList;
 
     const resetSliders = () => {
         performanceSlider.cancel();
@@ -236,14 +238,14 @@ function Range() {
                                 value={shownPerformanceRange![0]}
                                 track={perfRange}
                                 onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MIN)}
-                                disabled={!isPerformanceRoute}
+                                disabled={shouldDisablePerfRange}
                                 label='Performance min value'
                             />
                             <RangeValueInput
                                 value={shownPerformanceRange![1]}
                                 track={perfRange}
                                 onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MAX)}
-                                disabled={!isPerformanceRoute}
+                                disabled={shouldDisablePerfRange}
                                 label='Performance max value'
                             />
                         </div>
@@ -262,7 +264,7 @@ function Range() {
                                 min={perfRange[0]}
                                 max={perfRange[1]}
                                 labelStepSize={getStepSize(perfRange[1])}
-                                disabled={!isPerformanceRoute || !!comparisonReportList}
+                                disabled={shouldDisablePerfRange}
                                 labelRenderer={renderPerformanceLabel}
                                 handleHtmlProps={{
                                     start: { 'aria-label': 'Performance min range handle' },
@@ -279,7 +281,7 @@ function Range() {
                                 <Button
                                     icon={IconNames.RESET}
                                     onClick={() => resetPerformanceSlider(perfRange)}
-                                    disabled={!isPerformanceRoute}
+                                    disabled={shouldDisablePerfRange}
                                     size={Size.SMALL}
                                     aria-label='Reset performance range'
                                 />
