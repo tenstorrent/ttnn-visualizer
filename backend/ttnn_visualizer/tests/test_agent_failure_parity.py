@@ -707,16 +707,17 @@ def _snapshot_buffers(snapshot: Dict[int, List[Dict]]) -> Dict[int, List[Buffer]
 def _app_decomposition(entry: l1_peak.Decomposition) -> Dict:
     return {
         "operationId": entry.operation_id,
-        "totalBytes": entry.total_bytes,
-        "circularBufferBytes": entry.circular_buffer_bytes,
-        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
-        "persistentTensorBytes": entry.persistent_tensor_bytes,
-        "staleTensorBytes": entry.stale_tensor_bytes,
+        # A bank count of 0 splits over no banks, so these can be NaN or Infinity.
+        "totalBytes": _json_number(entry.total_bytes),
+        "circularBufferBytes": _json_number(entry.circular_buffer_bytes),
+        "intermediateTensorBytes": _json_number(entry.intermediate_tensor_bytes),
+        "persistentTensorBytes": _json_number(entry.persistent_tensor_bytes),
+        "staleTensorBytes": _json_number(entry.stale_tensor_bytes),
         "precision": entry.precision.value,
         "contributors": [
             {
                 "address": resident.address,
-                "bytes": resident.bytes,
+                "bytes": _json_number(resident.bytes),
                 "kind": resident.kind.value,
                 "lastUsedByOperationId": resident.last_used_by_operation_id,
             }
@@ -772,13 +773,21 @@ def _l1_peak_case(
 
 
 def _l1_peak_cases(rng: random.Random) -> List[Dict]:
-    allocate = {
+    allocate: Dict = {
         "node_type": "buffer_allocate",
         "params": {"address": "100", "type": "L1", "size": "1000", "num_cores": "1"},
     }
     free = {
         "node_type": "buffer_deallocate",
         "params": {"address": "100", "type": "L1"},
+    }
+    # `allocate` with no core count, so a bank count splits it.
+    allocation_by_size = {
+        size: {
+            **allocate,
+            "params": {**allocate["params"], "size": size, "num_cores": "0"},
+        }
+        for size in ("1000", "0")
     }
     # Two operations sharing an id share their intermediates, as `findIntermediates` keys them.
     cases = [
@@ -881,6 +890,25 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             {},
             {},
             64,
+            None,
+        ),
+        # A bank count of 0 stays a 0 in both ports. 1000 bytes over no banks give Infinity,
+        # past the capacity; 0 bytes give NaN, seen once an operation starts holding them.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
+            {},
+            {},
+            0,
+            1499136,
+        ),
+        _l1_peak_case(
+            [
+                {"id": 1, "device_operations": [allocation_by_size["0"]]},
+                {"id": 2, "device_operations": []},
+            ],
+            {},
+            {},
+            0,
             None,
         ),
     ]
@@ -1386,6 +1414,13 @@ def test_the_golden_exercises_every_branch():
         case["unattributableStaleAddressCount"] for case in golden["addressLifetimes"]
     )
     assert any(case["result"]["exceedsCapacity"] for case in golden["l1Peak"])
+    l1_peak_totals = [
+        entry["totalBytes"]
+        for case in golden["l1Peak"]
+        for _, entry in case["result"]["byOperationId"]
+    ]
+    assert any(total == "NaN" for total in l1_peak_totals)
+    assert any(total == "Infinity" for total in l1_peak_totals)
     assert any(
         entry["reconciledAwayCount"]
         for case in golden["l1Peak"]

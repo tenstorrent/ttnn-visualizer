@@ -276,7 +276,7 @@ function useDeviceOperationsFullRenderModel(args: {
     );
     // Takes the tree's closes, so the snapshots and rows close the scopes it draws.
     const { memoryAllocationList, peakMemoryLoad, cbPressureByOpId, cbFanout } = useMemo(
-        () => processMemoryAllocations(deviceOperations, scopeOutcomes, details.l1BufferFootprintByNodeId),
+        () => processMemoryAllocations(deviceOperations, details.l1BufferFootprintByNodeId, scopeOutcomes),
         [deviceOperations, scopeOutcomes, details.l1BufferFootprintByNodeId],
     );
     // A linear scan per node is quadratic over a graph with one entry per node.

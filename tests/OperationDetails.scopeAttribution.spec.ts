@@ -5,7 +5,14 @@
 import { describe, expect, it } from 'vitest';
 import { Node, NodeType } from '../src/model/APIData';
 import { OperationDetails } from '../src/model/OperationDetails';
-import { buildBufferData, buildOperationDetails, createNodeFactory } from './helpers/operationDetailsFixtures';
+import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
+import {
+    FIXTURE_INTERLEAVED_L1_PARAMS,
+    FIXTURE_L1_BANK_COUNT,
+    buildBufferData,
+    buildOperationDetails,
+    createNodeFactory,
+} from './helpers/operationDetailsFixtures';
 
 // The constructor's attribution and the modal's sort close scopes where
 // `getScopeOutcomes` closes them, not on every `function_end`. #2099
@@ -36,6 +43,11 @@ const createGraphBuilders = () => {
             mkNode({
                 node_type: NodeType.buffer_allocate,
                 params: { address: '900', type: 'L1', size: '65536', num_cores: '64' },
+            } as unknown as Partial<Node>),
+        interleavedBuffer: () =>
+            mkNode({
+                node_type: NodeType.buffer_allocate,
+                params: { address: '900', ...FIXTURE_INTERLEAVED_L1_PARAMS },
             } as unknown as Partial<Node>),
         shardedBuffer: (params: Record<string, string> = {}) =>
             mkNode({
@@ -137,6 +149,35 @@ describe('OperationDetails device operation L1 buffer sizes', () => {
         });
 
         expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([3072]);
+    });
+
+    it.each([
+        ['the bank count it is given', { l1BankCount: FIXTURE_L1_BANK_COUNT }, 1024],
+        [
+            'L1_DEFAULT_BANK_COUNT without one',
+            { l1BankCount: null },
+            (1024 * FIXTURE_L1_BANK_COUNT) / L1_DEFAULT_BANK_COUNT,
+        ],
+    ])('splits an interleaved L1 buffer that records no size over %s', (_label, memoryConfig, expected) => {
+        const { start, end, interleavedBuffer } = createGraphBuilders();
+        const { deviceOperations } = buildOperationDetails({
+            data: { device_operations: [start('Op'), interleavedBuffer(), end('Op')] },
+            memoryConfig,
+        });
+
+        expect(deviceOperations[0].bufferList.map((buffer) => buffer.size)).toEqual([expected]);
+    });
+
+    it('draws an interleaved L1 buffer in the L1 plot at the size it resolves to', () => {
+        const { start, end, interleavedBuffer } = createGraphBuilders();
+        const details = buildOperationDetails({
+            data: { device_operations: [start('Op'), interleavedBuffer(), end('Op')] },
+            memoryConfig: { l1BankCount: FIXTURE_L1_BANK_COUNT },
+        });
+        const { bufferMemory, bufferChartDataByOperation } = details.memoryData();
+
+        expect(bufferMemory).toContainEqual(expect.objectContaining({ address: 900, size: 1024 }));
+        expect([...bufferChartDataByOperation.values()].flat().map((trace) => trace.width)).toEqual([[1024]]);
     });
 });
 

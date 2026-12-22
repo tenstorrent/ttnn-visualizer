@@ -51,7 +51,7 @@ const buildDetails = (deviceOperations: Node[]): OperationDetails => {
         l1_sizes: [1_500_000],
         device_operations: deviceOperations,
     } as unknown as OperationDetailsData;
-    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_500_000 });
+    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_500_000, l1BankCount: null });
 };
 
 const MESH_OP = [
