@@ -12,6 +12,7 @@ from ttnn_visualizer.known_hosts import (
 from ttnn_visualizer.models import HostKeyStatus, RemoteConnection
 from ttnn_visualizer.ssh_client import (
     classify_ssh_host_key_error,
+    is_scp_host_key_failure,
     is_ssh_host_key_verification_error,
     ssh_host_key_changed_message,
     ssh_host_key_unknown_message,
@@ -86,6 +87,31 @@ def test_the_predicate_still_covers_both_host_key_cases():
     assert is_ssh_host_key_verification_error(UNKNOWN_HOST_STDERR)
     assert is_ssh_host_key_verification_error(CHANGED_HOST_STDERR)
     assert not is_ssh_host_key_verification_error("Permission denied (publickey).")
+
+
+def test_scp_takes_a_host_key_verdict_from_ssh_s_own_line():
+    """scp exits 1 for these, so only ssh's final line can say what failed."""
+    assert is_scp_host_key_failure(UNKNOWN_HOST_STDERR)
+    assert is_scp_host_key_failure(STRICT_CHECK_STDERR)
+    assert is_scp_host_key_failure(CHANGED_HOST_STDERR)
+
+
+def test_scp_takes_no_verdict_from_remote_text():
+    """A remote error quoting the phrase, or the login's own output, is not ssh's.
+
+    Any ``scp: `` line means the key was accepted, since the remote side says nothing
+    before then; and only a line that is exactly ssh's own counts.
+    """
+    assert not is_scp_host_key_failure(
+        "scp: /remote/Host key verification failed.: Permission denied\n"
+    )
+    assert not is_scp_host_key_failure(
+        "Host key verification failed.\nscp: /remote/report: No such file\n"
+    )
+    assert not is_scp_host_key_failure(
+        "warning: Host key verification failed. on the jump host\n"
+    )
+    assert not is_scp_host_key_failure(None)
 
 
 def _resolved_status(issue: HostKeyIssue, port: int = 45985) -> HostKeyStatus:
