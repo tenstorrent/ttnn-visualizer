@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../model/APIData';
-import { StringBufferType, isL1BufferType } from '../model/BufferType';
+import { BufferType, StringBufferType, isL1BufferType } from '../model/BufferType';
 import { BufferFootprint } from '../model/MemoryAllocations';
-import { L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
+import { L1_ALIGNMENT_BYTES, L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
 import { normaliseDeviceId } from './cbDeviceSlots';
 import { getGraphNodeAddress } from './graphNodeParams';
 
@@ -13,7 +13,6 @@ type BufferEventNode = BufferAllocateNode | BufferDeallocateNode;
 
 interface LiveAllocation {
     node: BufferEventNode;
-    address: number;
     footprint: BufferFootprint;
     recorded: number | null;
 }
@@ -115,8 +114,8 @@ const pairL1BufferEvents = (
         let footprint = toFootprint(node.params, recorded, l1BankCount);
 
         if (node.node_type === NodeType.buffer_allocate) {
-            if (key !== null && address !== null) {
-                liveAllocationByKey.set(key, { node, address, footprint, recorded });
+            if (key !== null) {
+                liveAllocationByKey.set(key, { node, footprint, recorded });
             }
         } else if (key !== null) {
             // A free takes its allocation's footprint, so the running totals balance.
@@ -130,6 +129,14 @@ const pairL1BufferEvents = (
     return { footprintByNodeId, liveAllocationByKey };
 };
 
+/**
+ * The per-core size an L1 Small buffer reserves: what its node records, else its snapshot size, rounded up to the L1
+ * alignment. The snapshot records the size unaligned, a buffer an earlier operation allocated has no node here, and
+ * older captures record the node's size unaligned too.
+ */
+export const getL1SmallPerCoreSize = (snapshotSize: number, recordedSize: number | null): number =>
+    Math.ceil((recordedSize ?? snapshotSize) / L1_ALIGNMENT_BYTES) * L1_ALIGNMENT_BYTES;
+
 export interface L1BufferSizes {
     /**
      * Each L1 buffer node's footprint, by node id. Padded pages and uneven shards or banks put more than the even
@@ -138,14 +145,11 @@ export interface L1BufferSizes {
      */
     footprintByNodeId: Map<number, BufferFootprint>;
     /**
-     * The `max_size_per_bank` each allocation the operation leaves live records on its own node, by address. The
-     * snapshot gives an L1 Small buffer its unpadded page size, while the node records the aligned size the allocation
-     * reserved (#2774). Only allocations in this operation's graph are here: a buffer an earlier operation allocated
-     * has no node to record it. Keyed by address alone, since L1 and L1 Small are disjoint regions and older captures
-     * omit a node's `buffer_type`, so L1 addresses are here too. An address live on several devices takes the largest,
-     * as `summariseOperationBuffers` collapses the snapshot.
+     * The per-core size each L1 Small buffer in the snapshot reserves (#2774), by address. Each device's row is
+     * resolved by `getL1SmallPerCoreSize` against its own live node before devices collapse to the largest, as
+     * `summariseOperationBuffers` collapses the snapshot, so one device's node can't stand in for another's row.
      */
-    liveRecordedSizeByAddress: Map<number, number>;
+    l1SmallSizeByAddress: Map<number, number>;
 }
 
 /** Resolves both from one pairing of the graph's allocations and frees, so the two can't pair them differently. */
@@ -156,19 +160,27 @@ export const getL1BufferSizes = (
 ): L1BufferSizes => {
     const { footprintByNodeId, liveAllocationByKey } = pairL1BufferEvents(graph, snapshot, l1BankCount);
     const snapshotSizeByKey = getSnapshotSizeByKey(snapshot);
-    const liveRecordedSizeByAddress = new Map<number, number>();
 
-    liveAllocationByKey.forEach(({ node, address, recorded }, key) => {
+    liveAllocationByKey.forEach(({ node, recorded }, key) => {
         const size = snapshotSizeByKey.get(key);
 
-        if (recorded !== null) {
-            setLargest(liveRecordedSizeByAddress, address, recorded);
-        } else if (size !== undefined) {
+        if (size !== undefined && recorded === null) {
             footprintByNodeId.set(node.id, toFootprint(node.params, size, l1BankCount));
         }
     });
 
-    return { footprintByNodeId, liveRecordedSizeByAddress };
+    const l1SmallSizeByAddress = new Map<number, number>();
+
+    snapshot.forEach((buffer) => {
+        if (buffer.buffer_type === BufferType.L1_SMALL) {
+            const key = getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address);
+            const recorded = liveAllocationByKey.get(key)?.recorded ?? null;
+
+            setLargest(l1SmallSizeByAddress, buffer.address, getL1SmallPerCoreSize(buffer.max_size_per_bank, recorded));
+        }
+    });
+
+    return { footprintByNodeId, l1SmallSizeByAddress };
 };
 
 /** `getL1BufferSizes`' footprints, for callers that need only those. */

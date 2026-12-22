@@ -92,16 +92,26 @@ describe('OperationDetails L1 Small plot sizes', () => {
     it('draws the largest size an address records across devices, as the snapshot summary collapses them', () => {
         const graph = createGraph([
             // The larger comes first, so "the last device wins" can't pass for "the largest".
-            allocation({ device_id: '0', max_size_per_bank: '20' }),
+            allocation({ device_id: '0', max_size_per_bank: '32' }),
             allocation({ device_id: '1', max_size_per_bank: String(PADDED) }),
         ]);
         const buffers = [snapshotRow(BufferType.L1_SMALL, UNPADDED, 0), snapshotRow(BufferType.L1_SMALL, UNPADDED, 1)];
         const details = buildDetails(graph, buffers, [snapshotRow(BufferType.L1_SMALL)]);
 
-        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([20]);
+        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([32]);
     });
 
-    it('keeps the snapshot size when the operation has no graph', () => {
+    it('keeps a device without a node at its own size, larger than another device records', () => {
+        // Device 0's node records 16 B; device 1 allocated the address in an earlier operation, at 32 B.
+        const graph = createGraph([allocation({ device_id: '0', max_size_per_bank: String(PADDED) })]);
+        const buffers = [snapshotRow(BufferType.L1_SMALL, UNPADDED, 0), snapshotRow(BufferType.L1_SMALL, 32, 1)];
+        const details = buildDetails(graph, buffers, [snapshotRow(BufferType.L1_SMALL, 32)]);
+
+        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([32]);
+        expect(getDeviceOperationSizes(details)).toEqual([PADDED]);
+    });
+
+    it('aligns the snapshot size when the operation has no graph', () => {
         const details = buildOperationDetails({
             data: {
                 device_operations: null as unknown as Node[],
@@ -110,23 +120,38 @@ describe('OperationDetails L1 Small plot sizes', () => {
             },
         });
 
-        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([UNPADDED]);
+        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([PADDED]);
     });
 
-    it('keeps the snapshot size for an L1 Small buffer the graph records nothing for', () => {
-        expect(getPlotSizes([], [snapshotRow(BufferType.L1_SMALL)])).toEqual([UNPADDED]);
+    // A buffer an earlier operation allocated has no node in this operation's graph.
+    it.each([
+        ['pads an unaligned', UNPADDED, PADDED],
+        ['keeps an aligned', 32, 32],
+    ])('%s snapshot size for an L1 Small buffer the graph records nothing for', (_label, snapshotSize, expected) => {
+        expect(getPlotSizes([], [snapshotRow(BufferType.L1_SMALL, snapshotSize)])).toEqual([expected]);
     });
 
-    it('keeps the snapshot size where the node records 0', () => {
+    it('aligns the snapshot size where the node records 0', () => {
         expect(
             getPlotSizes(createGraph([allocation({ max_size_per_bank: '0' })]), [snapshotRow(BufferType.L1_SMALL)]),
-        ).toEqual([UNPADDED]);
+        ).toEqual([PADDED]);
     });
 
-    it('takes the node size even below the snapshot, as Device operations does', () => {
-        expect(
-            getPlotSizes(createGraph([allocation({ max_size_per_bank: '8' })]), [snapshotRow(BufferType.L1_SMALL)]),
-        ).toEqual([8]);
+    it('aligns a size the node records unaligned, as older captures do, where Device operations does not', () => {
+        const details = buildDetails(createGraph([allocation({ max_size_per_bank: String(UNPADDED) })]), [
+            snapshotRow(BufferType.L1_SMALL),
+        ]);
+
+        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([PADDED]);
+        // Device operations draws what the node records; aligning it there is outside #2774.
+        expect(getDeviceOperationSizes(details)).toEqual([UNPADDED]);
+    });
+
+    it('aligns a summary row the per-device snapshot lacks', () => {
+        const graph = createGraph([allocation({ address: '999', max_size_per_bank: '64' })]);
+        const details = buildDetails(graph, [], [snapshotRow(BufferType.L1_SMALL)]);
+
+        expect(details.memoryData(BufferType.L1_SMALL).memory.map((chunk) => chunk.size)).toEqual([PADDED]);
     });
 
     it('leaves a buffer whose node and snapshot already agree as it was', () => {
