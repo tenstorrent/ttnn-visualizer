@@ -68,6 +68,8 @@ import { recordNpeModeChanged, recordNpePlaybackStarted } from '../../functions/
 import {
     NO_ETHERNET_OR_PCIE_EXPLANATION,
     NO_ETHERNET_OR_PCIE_TAG,
+    SINGLE_TIMESTEP_CYCLE_LABEL,
+    SINGLE_TIMESTEP_LABEL,
     SOC_DESCRIPTOR_GRID_MISMATCH_TITLE,
     SOC_DESCRIPTOR_UNUSABLE_TITLE,
     UNSUPPORTED_ARCHITECTURE_TITLE,
@@ -799,7 +801,9 @@ const NPEView = ({
                 </ButtonGroup>
                 <div style={{ position: 'relative', width: `${switchWidth}px` }}>
                     {isSingleTimestep ? (
-                        <div className='single-timestep'>{timestepsScale ? 'Timestep 0' : 'Cycle 0'}</div>
+                        <div className='single-timestep'>
+                            {timestepsScale ? SINGLE_TIMESTEP_LABEL : SINGLE_TIMESTEP_CYCLE_LABEL}
+                        </div>
                     ) : (
                         // Its width comes from state, so remount on that to keep the slider's track measurement current
                         <Slider
