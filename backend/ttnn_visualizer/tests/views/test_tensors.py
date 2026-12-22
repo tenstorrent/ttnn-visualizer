@@ -182,19 +182,21 @@ def _by_rank(client, path, instance_id, value):
     return by_rank
 
 
-@pytest.mark.parametrize(
-    "tensor_size_column", [False, True], ids=["size-from-buffers", "size-on-tensors"]
-)
+@pytest.fixture(params=[False, True], ids=["size-from-buffers", "size-on-tensors"])
+def tensor_size_column_sql(request):
+    """SQL adding a `size` column to `tensors`, or none. `query_tensors` skips the
+    joins that find a size where `tensors` has one, so the two cover both its paths."""
+    return "ALTER TABLE tensors ADD COLUMN size int;" if request.param else ""
+
+
 def test_tensors_list_lifetime_comes_from_the_tensors_own_rank(
-    client, make_report, tensor_size_column
+    client, make_report, tensor_size_column_sql
 ):
     """Tensor ids restart per rank, so a lifetime matched by id alone can be
     another rank's."""
-    schema = SCHEMA_V3_5
-    if tensor_size_column:
-        # `query_tensors` joins `tensor_lifetime` on each of the two paths this picks.
-        schema += "ALTER TABLE tensors ADD COLUMN size int;"
-    instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, schema)
+    instance_id = make_report(
+        _TWO_RANK_LIFETIME_INSERTS, SCHEMA_V3_5 + tensor_size_column_sql
+    )
 
     lifetimes_by_rank = _by_rank(
         client, "/api/tensors", instance_id, _lifetime_operations
@@ -224,7 +226,7 @@ _UNRANKED_LIFETIME_SCHEMA = (
 
 
 def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
-    client, make_report
+    client, make_report, tensor_size_column_sql
 ):
     """With no `rank` to match, the one lifetime row joins tensor 1 on every rank,
     as the other joins do where a table has no `rank`."""
@@ -241,7 +243,7 @@ def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
              deallocate_operation_id)
         VALUES (1, 1, 2, 3);
         """,
-        _UNRANKED_LIFETIME_SCHEMA,
+        _UNRANKED_LIFETIME_SCHEMA + tensor_size_column_sql,
     )
 
     lifetimes_by_rank = _by_rank(
