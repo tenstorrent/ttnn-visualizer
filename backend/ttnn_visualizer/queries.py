@@ -1070,8 +1070,13 @@ class DatabaseQueries:
 
     def _rank_scoped_join(self, alias: str, table: str, on: str) -> str:
         """Join condition `on`, also matching `<alias>.rank` to `t.rank` where `table`
-        and `tensors` both have `rank`, since tensor ids restart on every rank."""
-        if all("rank" in self._get_table_columns(name) for name in ("tensors", table)):
+        and `tensors` both have `rank`, since tensor ids restart on every rank.
+
+        The query must read `tensors` as `t`, and the arguments go into the SQL as
+        they are, so pass literals only, never request data. A table without `rank`,
+        such as an early `tensor_lifetime`, joins on `on` alone by design.
+        """
+        if all(self.table_has_rank_column(name) for name in ("tensors", table)):
             return f"{on} AND {alias}.rank = t.rank"
         return on
 
