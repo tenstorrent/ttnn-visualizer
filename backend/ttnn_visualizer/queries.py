@@ -1370,7 +1370,7 @@ class DatabaseQueries:
     def query_producers_consumers(
         self, rank: Optional[int] = None
     ) -> Generator[ProducersConsumers, None, None]:
-        rank_on_tensors = "rank" in self._get_table_columns("tensors")
+        rank_on_tensors = self.table_has_rank_column("tensors")
         it_join = self._rank_scoped_join(
             "it", "input_tensors", "it.tensor_id = t.tensor_id"
         )
