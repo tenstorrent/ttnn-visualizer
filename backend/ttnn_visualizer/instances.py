@@ -23,7 +23,10 @@ from ttnn_visualizer.models import (
     ReportLocation,
     stored_remote_connection,
 )
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    performance_report_cache_directory,
+    performance_report_cache_max_bytes,
+)
 from ttnn_visualizer.utils import (
     get_mlir_path,
     get_npe_path,
@@ -466,11 +469,15 @@ def update_instance(
 
 def _prebuild_performance_report(performance_path: str) -> None:
     prebuild_performance_report(
-        performance_path, performance_report_cache_directory(current_app.config)
+        performance_path,
+        performance_report_cache_directory(current_app.config),
+        performance_report_cache_max_bytes(current_app.config),
     )
 
 
-def prebuild_performance_report(performance_path: str, cache_directory: Path) -> None:
+def prebuild_performance_report(
+    performance_path: str, cache_directory: Path, max_bytes: int
+) -> None:
     """Start building the newly opened report's first view, so it is ready sooner.
 
     Never fails opening the report: a report that can't be built fails its own
@@ -478,7 +485,7 @@ def prebuild_performance_report(performance_path: str, cache_directory: Path) ->
     """
     try:
         OpsPerformanceReportQueries.prebuild_linked_view(
-            performance_path, cache_directory
+            performance_path, cache_directory, max_bytes
         )
     except Exception:
         logger.exception("Could not start prebuilding %s", performance_path)
