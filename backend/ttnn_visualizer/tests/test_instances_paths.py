@@ -304,6 +304,58 @@ def test_a_new_instance_named_after_an_npe_report_takes_its_newest_upload(
         assert instance.npe_path == (str(newer) if resolves else None)
 
 
+def test_an_update_leaving_out_a_path_set_with_no_name_keeps_it(local_app):
+    """As `PUT /api/instance` stores a path it is sent with no name."""
+    with local_app.app_context():
+        instance = InstanceTable(
+            instance_id="test-instance-path-with-no-name",
+            active_report={},
+            profiler_path="/x/db.sqlite",
+        )
+        db.session.add(instance)
+        db.session.commit()
+
+        _update_existing(
+            instance,
+            performance_name="some-performance",
+            performance_location=ReportLocation.LOCAL.value,
+        )
+
+        assert instance.profiler_path == "/x/db.sqlite"
+
+
+@pytest.mark.parametrize(
+    "other_report",
+    [
+        {
+            "performance_name": "some-performance",
+            "performance_location": ReportLocation.LOCAL.value,
+        },
+        {"mlir_name": "some-graph", "mlir_location": ReportLocation.LOCAL.value},
+    ],
+    ids=["performance", "mlir"],
+)
+def test_an_update_leaving_out_a_report_with_no_location_keeps_its_path(
+    local_app, tmp_path, other_report
+):
+    """As `create_instance_from_local_paths` stores a report opened by path (#2119): its
+    name alone would rebuild a path under the data directory, not where it was opened.
+    """
+    opened = tmp_path / "generated" / "ttnn" / "reports" / "n" / "db.sqlite"
+    with local_app.app_context():
+        instance = InstanceTable(
+            instance_id="test-instance-opened-by-path",
+            active_report={KEY_PROFILER_NAME: "n"},
+            profiler_path=str(opened),
+        )
+        db.session.add(instance)
+        db.session.commit()
+
+        _update_existing(instance, **other_report)
+
+        assert instance.profiler_path == str(opened)
+
+
 # Reading an instance drops a stored connection the current validators reject rather than
 # raising (models.stored_remote_connection). Updating one has to agree: a username of "  "
 # was storable before sanitise_ssh_username rejected empties, and validating it strictly

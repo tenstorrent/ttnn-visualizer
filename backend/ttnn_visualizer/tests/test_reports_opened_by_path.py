@@ -278,6 +278,7 @@ class TestUploadingTheOtherReport:
         )
 
 
+@pytest.mark.usefixtures("namesakes")
 class TestMountingTheOtherReport:
     def test_a_remote_memory_report_keeps_the_performance_report(
         self, app, client, open_by_path, opened
