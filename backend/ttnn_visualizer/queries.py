@@ -927,16 +927,16 @@ class DatabaseQueries:
         """
         Yield comparison records, optionally narrowed to one rank's tensors.
 
-        The comparison tables have no ``rank`` column, so a rank can only be
+        Older reports' comparison tables have no ``rank`` column, so a rank is
         applied indirectly, through the tensor ids that belong to it. That
         narrowing is expressed as a subquery rather than by reading the ids out
         and binding one parameter each: a report with more tensors than SQLite's
         variable cap (32766) would fail outright, and every report would pay a
         parameter list that grows with its tensor count.
 
-        Caveat this cannot fix here: with ids restarting per rank, a comparison
-        row for ``tensor_id = 1`` is ambiguous between ranks. Disambiguating it
-        needs a ``rank`` column on the comparison tables. #1842
+        Caveat: with ids restarting per rank, a record for ``tensor_id = 1``
+        matches that id on every rank. The tables have carried ``rank`` since
+        tt-metal's report schema 3.3, but this method does not filter on it yet.
         """
         if local:
             table_name = "local_tensor_comparison_records"
