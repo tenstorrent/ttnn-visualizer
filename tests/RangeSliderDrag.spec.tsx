@@ -7,7 +7,8 @@
  * views it filters have re-rendered. Views must still follow the drag rather than wait for the
  * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
  * `onRelease` only on keyup. Other cases type into the min and max inputs, including while a
- * track's report reloads. All read the committed range from a probe outside the slider.
+ * track's report reloads, and check that a report comparison disables the performance controls.
+ * All read the committed range from a probe outside the slider.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -162,6 +163,12 @@ const mockLinkedReports = (
 
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
 const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operation min range handle' });
+// Ranges are not applied to comparison reports, so every one of these is disabled while one is shown
+const getPerformanceControls = () => [
+    screen.getByLabelText('Performance min value'),
+    screen.getByLabelText('Performance max value'),
+    screen.getByRole('button', { name: 'Reset performance range' }),
+];
 
 // Ops 10 to 19 map to perf ids 1 to 10, with gaps where a test needs the nearest-match fallback
 const buildMapping = (opIds: number[]) => opIds.map((opId) => ({ opId, perfId: String(opId - 9) }));
@@ -521,13 +528,6 @@ it('disables the operation inputs on the performance route', async () => {
     expect(screen.getByLabelText('Operation max value')).toBeDisabled();
 });
 
-// Ranges are not applied to comparison reports, so every performance control is disabled while one is shown
-const getPerformanceControls = () => [
-    screen.getByLabelText('Performance min value'),
-    screen.getByLabelText('Performance max value'),
-    screen.getByRole('button', { name: 'Reset performance range' }),
-];
-
 it('disables the performance inputs, slider and reset during a comparison', async () => {
     renderRange(ROUTES.PERFORMANCE);
 
@@ -548,6 +548,10 @@ it('enables the performance controls again when the comparison ends', async () =
 
     getPerformanceControls().forEach((control) => expect(control).toBeEnabled());
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-disabled', 'false');
+
+    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '3' } });
+
+    expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
 });
 
 it('shows the committed value when a comparison disables a focused performance input', async () => {
