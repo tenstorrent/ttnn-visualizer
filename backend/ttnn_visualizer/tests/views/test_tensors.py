@@ -7,6 +7,7 @@ API tests for tensor endpoints.
 """
 
 from http import HTTPStatus
+from operator import itemgetter
 
 import pytest
 from ttnn_visualizer.tests.report_schemas import (
@@ -164,13 +165,20 @@ def _lifetime_operations(lifetime):
     )
 
 
-def _tensor_list_lifetimes(client, instance_id, rank):
-    """`_lifetime_operations` of each tensor `/api/tensors` lists at `rank`, by id."""
-    response = client.get(
-        "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
-    )
-    assert response.status_code == HTTPStatus.OK
-    return {t["id"]: _lifetime_operations(t["lifetime"]) for t in response.get_json()}
+def _tensors_by_rank(client, instance_id, value):
+    """`value` of each tensor `/api/tensors` lists at ranks 0 and 1, by rank and id."""
+    by_rank = {}
+    for rank in (0, 1):
+        response = client.get(
+            "/api/tensors", query_string={"instanceId": instance_id, "rank": rank}
+        )
+        assert response.status_code == HTTPStatus.OK
+        by_rank[rank] = {t["id"]: value(t) for t in response.get_json()}
+    return by_rank
+
+
+def _tensor_lifetime_operations(tensor):
+    return _lifetime_operations(tensor["lifetime"])
 
 
 @pytest.mark.parametrize(
@@ -187,9 +195,9 @@ def test_tensors_list_lifetime_comes_from_the_tensors_own_rank(
         schema += "ALTER TABLE tensors ADD COLUMN size int;"
     instance_id = make_report(_TWO_RANK_LIFETIME_INSERTS, schema)
 
-    lifetimes_by_rank = {
-        rank: _tensor_list_lifetimes(client, instance_id, rank) for rank in (0, 1)
-    }
+    lifetimes_by_rank = _tensors_by_rank(
+        client, instance_id, _tensor_lifetime_operations
+    )
 
     assert lifetimes_by_rank == _TWO_RANK_LIFETIME_OPERATIONS
 
@@ -243,11 +251,94 @@ def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
         _UNRANKED_LIFETIME_SCHEMA,
     )
 
-    lifetimes_by_rank = {
-        rank: _tensor_list_lifetimes(client, instance_id, rank) for rank in (0, 1)
-    }
+    lifetimes_by_rank = _tensors_by_rank(
+        client, instance_id, _tensor_lifetime_operations
+    )
 
     assert lifetimes_by_rank == {0: {1: (1, 2, 3)}, 1: {1: (1, 2, 3)}}
+
+
+# Operation 1 reads tensor 3 and writes tensor 1 on both ranks, and tensor 2 on rank 0.
+# On rank 1, operation 2 reads tensor 1 and writes tensor 2.
+_TWO_RANK_PROGRAM_INSERTS = """
+INSERT INTO operations (operation_id, name, duration, rank)
+VALUES (1, 'ttnn::split', 1.0, 0), (1, 'ttnn::relu', 1.0, 1), (2, 'ttnn::exp', 1.0, 1);
+INSERT INTO tensors
+    (tensor_id, shape, dtype, layout, memory_config, device_id, address, buffer_type, rank)
+VALUES
+    (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 0),
+    (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 0),
+    (3, '(1,)', 'float32', 'TILE', '{}', 0, 300, 0, 0),
+    (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0, 1),
+    (2, '(1,)', 'float32', 'TILE', '{}', 0, 200, 0, 1),
+    (3, '(1,)', 'float32', 'TILE', '{}', 0, 300, 0, 1);
+INSERT INTO input_tensors (operation_id, input_index, tensor_id, rank)
+VALUES (1, 0, 3, 0), (1, 0, 3, 1), (2, 0, 1, 1);
+INSERT INTO output_tensors (operation_id, output_index, tensor_id, rank)
+VALUES (1, 0, 1, 0), (1, 1, 2, 0), (1, 0, 1, 1), (2, 0, 2, 1);
+INSERT INTO buffers
+    (operation_id, device_id, address, max_size_per_bank, buffer_type, buffer_layout,
+     rank)
+VALUES
+    (1, 0, 100, 1024, 0, 0, 0),
+    (1, 0, 200, 1024, 0, 0, 0),
+    (1, 0, 300, 1024, 0, 0, 0),
+    (1, 0, 100, 2048, 0, 0, 1),
+    (1, 0, 300, 2048, 0, 0, 1),
+    (2, 0, 100, 2048, 0, 0, 1),
+    (2, 0, 200, 2048, 0, 0, 1);
+INSERT INTO device_tensors (tensor_id, device_id, address, rank)
+VALUES
+    (1, 0, 100, 1), (1, 1, 100, 1),
+    (2, 0, 200, 1), (2, 1, 200, 1),
+    (3, 0, 300, 1), (3, 1, 300, 1);
+"""
+
+
+def test_tensors_list_producers_and_consumers_come_from_the_tensors_own_rank(
+    client, make_report
+):
+    """Rank 1's operation 2 reads and writes ids that rank 0's tensors also have."""
+    instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
+
+    operations_by_rank = _tensors_by_rank(
+        client, instance_id, itemgetter("producers", "consumers")
+    )
+
+    assert operations_by_rank == {
+        0: {1: ([1], []), 2: ([1], []), 3: ([], [1])},
+        1: {1: ([1], [2]), 2: ([2], []), 3: ([], [1])},
+    }
+
+
+def test_tensors_list_size_comes_from_the_tensors_own_rank(client, make_report):
+    """Every rank-0 buffer is 1024 a bank and every rank-1 buffer 2048, so a size
+    found through another rank's inputs, outputs or buffers shows."""
+    instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
+
+    sizes_by_rank = _tensors_by_rank(client, instance_id, itemgetter("size"))
+
+    assert sizes_by_rank == {
+        0: {1: 1024, 2: 1024, 3: 1024},
+        1: {1: 2048, 2: 2048, 3: 2048},
+    }
+
+
+def test_tensors_list_device_addresses_come_from_the_tensors_own_rank(
+    client, make_report
+):
+    """Only rank 1's tensors span two devices, so its addresses must not reach rank
+    0's tensors of the same ids."""
+    instance_id = make_report(_TWO_RANK_PROGRAM_INSERTS, SCHEMA_V3_5)
+
+    addresses_by_rank = _tensors_by_rank(
+        client, instance_id, itemgetter("device_addresses")
+    )
+
+    assert addresses_by_rank == {
+        0: {1: [], 2: [], 3: []},
+        1: {1: [100, 100], 2: [200, 200], 3: [300, 300]},
+    }
 
 
 # ---------------------------------------------------------------------------
