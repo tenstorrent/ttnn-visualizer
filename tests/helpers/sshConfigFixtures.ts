@@ -25,6 +25,23 @@ export const noSshConfigResult = (): SshConfigHostsQueryResult => ({
     isPending: false,
 });
 
+/** A config file path for the byte-order mark fixtures. */
+export const MOCK_SSH_CONFIG_PATH = '/home/alice/.ssh/config';
+
+/** Endpoint payload for a config OpenSSH refuses over a byte-order mark in `file`. */
+export const byteOrderMarkSshConfigResponse = (file = MOCK_SSH_CONFIG_PATH): SshConfigHostsResponse => ({
+    configExists: true,
+    hosts: [],
+    byteOrderMarkFile: file,
+});
+
+/** Settled query holding {@link byteOrderMarkSshConfigResponse}. */
+export const byteOrderMarkSshConfigResult = (file = MOCK_SSH_CONFIG_PATH): SshConfigHostsQueryResult => ({
+    data: byteOrderMarkSshConfigResponse(file),
+    isError: false,
+    isPending: false,
+});
+
 export const pendingSshConfigResult = (): SshConfigHostsQueryResult => ({
     data: undefined,
     isError: false,
