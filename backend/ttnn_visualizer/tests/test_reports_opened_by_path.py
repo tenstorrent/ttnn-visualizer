@@ -20,11 +20,16 @@ from unittest.mock import patch
 import pytest
 from ttnn_visualizer.app import _create_preloaded_instance, parse_args
 from ttnn_visualizer.models import ReportLocation
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401
+from ttnn_visualizer.tests.report_folders import (
+    MEMORY_DATABASE,
+    PERFORMANCE_FILES,
+    PERFORMANCE_RUN,
+    memory_report,
+    performance_report,
+)
 
 MEMORY_NAME = "bge_m3"
-PERFORMANCE_NAME = "2026_08_19_16_47_08"
-OPS_PERF_CSV = f"ops_perf_results_{PERFORMANCE_NAME}.csv"
-PERFORMANCE_FILES = ("profile_log_device.csv", OPS_PERF_CSV)
 
 LOCAL = ReportLocation.LOCAL.value
 
@@ -39,28 +44,6 @@ REMOTE_CONNECTION = {
 }
 
 
-@pytest.fixture
-def local_mode(app, monkeypatch):
-    """Opening by path is local-only, and production configures the data directory as a Path."""
-    monkeypatch.setitem(app.config, "SERVER_MODE", False)
-    monkeypatch.setitem(
-        app.config, "LOCAL_DATA_DIRECTORY", Path(app.config["LOCAL_DATA_DIRECTORY"])
-    )
-
-
-def _memory_report(directory: Path) -> Path:
-    directory.mkdir(parents=True)
-    (directory / "db.sqlite").touch()
-    return directory
-
-
-def _performance_report(directory: Path) -> Path:
-    directory.mkdir(parents=True)
-    for name in PERFORMANCE_FILES:
-        (directory / name).touch()
-    return directory
-
-
 def _upload_folder(app, kind_setting: str) -> Path:
     return Path(app.config["LOCAL_DATA_DIRECTORY"]) / app.config[kind_setting]
 
@@ -70,8 +53,8 @@ def opened(tmp_path):
     """A memory and a performance report outside the data directory, where TT-Metal writes them."""
     generated = tmp_path / "tt-metal" / "generated"
     return (
-        _memory_report(generated / "ttnn" / "reports" / MEMORY_NAME),
-        _performance_report(generated / "profiler" / "reports" / PERFORMANCE_NAME),
+        memory_report(generated / "ttnn" / "reports" / MEMORY_NAME),
+        performance_report(generated / "profiler" / "reports" / PERFORMANCE_RUN),
     )
 
 
@@ -79,10 +62,8 @@ def opened(tmp_path):
 def listed(app, local_mode):
     """A memory and a performance report in the data directory, as the pickers list them."""
     return (
-        _memory_report(
-            _upload_folder(app, "PROFILER_DIRECTORY_NAME") / "listed_memory"
-        ),
-        _performance_report(
+        memory_report(_upload_folder(app, "PROFILER_DIRECTORY_NAME") / "listed_memory"),
+        performance_report(
             _upload_folder(app, "PERFORMANCE_DIRECTORY_NAME") / "listed_performance"
         ),
     )
@@ -96,9 +77,9 @@ def namesakes(request, app, local_mode):
     and nothing says it is another report.
     """
     if request.param:
-        _memory_report(_upload_folder(app, "PROFILER_DIRECTORY_NAME") / MEMORY_NAME)
-        _performance_report(
-            _upload_folder(app, "PERFORMANCE_DIRECTORY_NAME") / PERFORMANCE_NAME
+        memory_report(_upload_folder(app, "PROFILER_DIRECTORY_NAME") / MEMORY_NAME)
+        performance_report(
+            _upload_folder(app, "PERFORMANCE_DIRECTORY_NAME") / PERFORMANCE_RUN
         )
 
 
@@ -231,7 +212,7 @@ class TestPickingTheOtherReport:
         )
 
         assert _paths(client, instance_id) == (
-            (memory / "db.sqlite").resolve(),
+            (memory / MEMORY_DATABASE).resolve(),
             listed_performance.resolve(),
         )
 
@@ -250,7 +231,7 @@ class TestPickingTheOtherReport:
         )
 
         assert _paths(client, instance_id) == (
-            (listed_memory / "db.sqlite").resolve(),
+            (listed_memory / MEMORY_DATABASE).resolve(),
             performance.resolve(),
         )
 
@@ -263,13 +244,13 @@ class TestUploadingTheOtherReport:
         memory, performance = opened
         instance_id = open_by_path(memory, performance)
 
-        _upload(client, instance_id, "profiler", "uploaded_memory", "db.sqlite")
+        _upload(client, instance_id, "profiler", "uploaded_memory", MEMORY_DATABASE)
 
         assert _paths(client, instance_id) == (
             (
                 _upload_folder(app, "PROFILER_DIRECTORY_NAME")
                 / "uploaded_memory"
-                / "db.sqlite"
+                / MEMORY_DATABASE
             ).resolve(),
             performance.resolve(),
         )
@@ -289,7 +270,7 @@ class TestUploadingTheOtherReport:
         )
 
         assert _paths(client, instance_id) == (
-            (memory / "db.sqlite").resolve(),
+            (memory / MEMORY_DATABASE).resolve(),
             (
                 _upload_folder(app, "PERFORMANCE_DIRECTORY_NAME")
                 / "uploaded_performance"
@@ -302,7 +283,7 @@ class TestMountingTheOtherReport:
         self, app, client, open_by_path, opened
     ):
         memory, performance = opened
-        synced = _memory_report(
+        synced = memory_report(
             _synced_copy(app, "PROFILER_DIRECTORY_NAME", "remote_memory")
         )
         instance_id = open_by_path(memory, performance)
@@ -310,7 +291,7 @@ class TestMountingTheOtherReport:
         _mount(client, instance_id, "profiler", synced.name)
 
         assert _paths(client, instance_id) == (
-            (synced / "db.sqlite").resolve(),
+            (synced / MEMORY_DATABASE).resolve(),
             performance.resolve(),
         )
 
@@ -318,7 +299,7 @@ class TestMountingTheOtherReport:
         self, app, client, open_by_path, opened
     ):
         memory, performance = opened
-        synced = _performance_report(
+        synced = performance_report(
             _synced_copy(app, "PERFORMANCE_DIRECTORY_NAME", "remote_performance")
         )
         instance_id = open_by_path(memory, performance)
@@ -326,7 +307,7 @@ class TestMountingTheOtherReport:
         _mount(client, instance_id, "performance", synced.name)
 
         assert _paths(client, instance_id) == (
-            (memory / "db.sqlite").resolve(),
+            (memory / MEMORY_DATABASE).resolve(),
             synced.resolve(),
         )
 
@@ -344,7 +325,7 @@ def test_an_npe_trace_or_mlir_graph_keeps_both_reports(
     choose(app, client, instance_id)
 
     assert _paths(client, instance_id) == (
-        (memory / "db.sqlite").resolve(),
+        (memory / MEMORY_DATABASE).resolve(),
         performance.resolve(),
     )
 
@@ -354,7 +335,7 @@ def test_picking_the_namesake_from_the_list_replaces_the_opened_report(
 ):
     """The listed report of the same name is another report, and picking it opens that one."""
     memory, performance = opened
-    namesake = _memory_report(
+    namesake = memory_report(
         _upload_folder(app, "PROFILER_DIRECTORY_NAME") / MEMORY_NAME
     )
     instance_id = open_by_path(memory, performance)
@@ -362,7 +343,7 @@ def test_picking_the_namesake_from_the_list_replaces_the_opened_report(
     _pick(client, instance_id, profiler_name=MEMORY_NAME, profiler_location=LOCAL)
 
     assert _paths(client, instance_id) == (
-        (namesake / "db.sqlite").resolve(),
+        (namesake / MEMORY_DATABASE).resolve(),
         performance.resolve(),
     )
 
@@ -380,13 +361,13 @@ def test_each_report_keeps_its_path_until_its_own_kind_is_replaced(
         client, instance_id, profiler_name=listed_memory.name, profiler_location=LOCAL
     )
     assert _paths(client, instance_id) == (
-        (listed_memory / "db.sqlite").resolve(),
+        (listed_memory / MEMORY_DATABASE).resolve(),
         performance.resolve(),
     )
 
-    _upload(client, instance_id, "profiler", uploaded_memory.name, "db.sqlite")
+    _upload(client, instance_id, "profiler", uploaded_memory.name, MEMORY_DATABASE)
     assert _paths(client, instance_id) == (
-        (uploaded_memory / "db.sqlite").resolve(),
+        (uploaded_memory / MEMORY_DATABASE).resolve(),
         performance.resolve(),
     )
 
@@ -397,7 +378,7 @@ def test_each_report_keeps_its_path_until_its_own_kind_is_replaced(
         performance_location=LOCAL,
     )
     assert _paths(client, instance_id) == (
-        (uploaded_memory / "db.sqlite").resolve(),
+        (uploaded_memory / MEMORY_DATABASE).resolve(),
         listed_performance.resolve(),
     )
 
