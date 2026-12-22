@@ -30,30 +30,23 @@ from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
 from ttnn_visualizer.settings import Config
 from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401 (fixture)
+from ttnn_visualizer.tests.report_folders import (
+    OPS_PERF_CSV,
+    PERFORMANCE_RUN,
+    memory_report,
+    performance_report,
+)
 
 ENDPOINT = "/api/instance/local-paths"
-PERFORMANCE_CSV_NAME = "ops_perf_results_2026_08_19_16_47_08.csv"
-
-
-@pytest.fixture
-def local_mode(app):
-    """The test settings run hosted, and this endpoint is local-only."""
-    previous = app.config["SERVER_MODE"]
-    app.config["SERVER_MODE"] = False
-    yield
-    app.config["SERVER_MODE"] = previous
 
 
 @pytest.fixture
 def report_dirs(tmp_path):
-    profiler = tmp_path / "bge_m3"
-    profiler.mkdir()
-    (profiler / "db.sqlite").touch()
-    performance = tmp_path / "2026_08_19_16_47_08"
-    performance.mkdir()
-    (performance / "profile_log_device.csv").touch()
-    (performance / PERFORMANCE_CSV_NAME).touch()
-    return profiler, performance
+    return (
+        memory_report(tmp_path / "bge_m3"),
+        performance_report(tmp_path / PERFORMANCE_RUN),
+    )
 
 
 @pytest.fixture
@@ -75,7 +68,7 @@ def prebuilds(monkeypatch):
 
 def _prebuilt(performance, cache_directory, max_bytes=CACHE_BYTES):
     """What `prebuilds` records for the linked view of the report in `performance`."""
-    csv_path = str((performance / PERFORMANCE_CSV_NAME).resolve())
+    csv_path = str((performance / OPS_PERF_CSV).resolve())
     return [
         (csv_path, linked_view_options(str(performance)), cache_directory, max_bytes)
     ]
@@ -266,9 +259,9 @@ class TestCreateInstanceFromLocalPaths:
     keys, so a location added here would leave that case testing a shape the app no
     longer stores.
 
-    The missing locations are also why picking another report undoes this one (#2119).
-    Whoever fixes that should update the spec's fixture with it: the shape is pinned
-    here as current behaviour, not as a contract.
+    The missing locations are also what keeps these paths when the reader picks or
+    uploads another report (`test_reports_opened_by_path.py`, #2119), so the shape is a
+    contract: a location added here would have to pin the paths some other way.
     """
 
     def test_it_names_the_folders_and_stores_no_location(self, app, report_dirs):

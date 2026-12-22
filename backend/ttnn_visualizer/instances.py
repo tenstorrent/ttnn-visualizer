@@ -87,19 +87,30 @@ def _resolve_report_path(
     )
 
 
+def _is_opened_by_path(active_report: dict, location_key: str) -> bool:
+    """Stored with no location, as `create_instance_from_local_paths` leaves a report:
+    nothing says where its name resolves, so its path stays as opened (#2119)."""
+    return active_report.get(location_key) is None
+
+
 def _update_active_report(
     active_report: dict,
     report_name: str | None,
     report_location,
     name_key: str,
     location_key: str,
-) -> None:
+) -> str | None:
+    """Store a name only with its location: a name with none reads as opened by path.
+    Returns the name stored, "" for one cleared, or None when nothing is stored."""
     if report_name == "":
         active_report.pop(name_key, None)
         active_report.pop(location_key, None)
     elif report_name is not None and report_location is not None:
         active_report[name_key] = report_name
         active_report[location_key] = report_location
+    else:
+        return None
+    return report_name
 
 
 def _gather_active_reports(
@@ -149,8 +160,9 @@ def update_existing_instance(
 ):
     active_report = instance_data.active_report or {}
 
+    # Each name narrows to what is stored, so no path follows a name that isn't.
     # Profiler
-    _update_active_report(
+    profiler_name = _update_active_report(
         active_report,
         profiler_name,
         profiler_location,
@@ -158,7 +170,7 @@ def update_existing_instance(
         KEY_PROFILER_LOCATION,
     )
     # Performance
-    _update_active_report(
+    performance_name = _update_active_report(
         active_report,
         performance_name,
         performance_location,
@@ -166,11 +178,11 @@ def update_existing_instance(
         KEY_PERFORMANCE_LOCATION,
     )
     # NPE
-    _update_active_report(
+    npe_name = _update_active_report(
         active_report, npe_name, npe_location, KEY_NPE_NAME, KEY_NPE_LOCATION
     )
     # MLIR
-    _update_active_report(
+    mlir_name = _update_active_report(
         active_report, mlir_name, mlir_location, KEY_MLIR_NAME, KEY_MLIR_LOCATION
     )
 
@@ -208,10 +220,14 @@ def update_existing_instance(
     ):
         if explicit is not _sentinel:
             return explicit
-        if name is None and (keep_if_unnamed or current_app.config["SERVER_MODE"]):
-            # Hosted, a report the update leaves out keeps the path it has: the stored
-            # name it would be rebuilt from may never have been checked against the
-            # session, and the path is what the session was given.
+        if name is None and (
+            keep_if_unnamed
+            or current_app.config["SERVER_MODE"]
+            or _is_opened_by_path(active_report, location_key)
+        ):
+            # A report the update leaves out keeps its path when the caller asks, when
+            # hosted (its stored name may never have been checked against the session),
+            # or when opened by path (no location says where its name resolves, #2119).
             return current
         return _resolve_report_path(
             name,
@@ -648,6 +664,7 @@ def create_instance_from_local_paths(profiler_path, performance_path, prebuild=T
     performance_name = _report_name(_performance_path)
     instance_data = InstanceTable(
         instance_id=create_random_instance_id(),
+        # No locations, so these paths stay when another report is picked or uploaded.
         active_report={
             KEY_PROFILER_NAME: profiler_name,
             KEY_PERFORMANCE_NAME: performance_name,
