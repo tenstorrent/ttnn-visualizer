@@ -3,7 +3,12 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { describe, expect, it } from 'vitest';
-import { getBufferFootprint, getL1BufferFootprints, normaliseL1BankCount } from '../src/functions/bufferFootprints';
+import {
+    getBufferFootprint,
+    getL1BufferFootprints,
+    getL1BufferSizes,
+    normaliseL1BankCount,
+} from '../src/functions/bufferFootprints';
 import { L1_DEFAULT_BANK_COUNT } from '../src/definitions/L1MemorySize';
 import { BufferAllocateNode, BufferData, BufferDeallocateNode, Node, NodeType } from '../src/model/APIData';
 import { BufferType } from '../src/model/BufferType';
@@ -390,5 +395,89 @@ describe('getBufferFootprint', () => {
 
         expect(footprints.has(dram.id)).toBe(false);
         expect(getBufferFootprint(dram, footprints)).toEqual({ perCoreSize: SIZE, numCores: 1 });
+    });
+});
+
+describe('getL1BufferSizes liveRecordedSizeByAddress', () => {
+    const getLiveRecordedSizes = (graph: Node[], snapshot: BufferData[] = []) =>
+        getL1BufferSizes(graph, snapshot, FIXTURE_L1_BANK_COUNT).liveRecordedSizeByAddress;
+
+    it.each([
+        ['a string', String(RECORDED)],
+        ['a number', RECORDED],
+    ])('gives a live allocation the size its node records as %s', (_label, maxSizePerBank) => {
+        const { allocate } = createBuilders();
+
+        expect(getLiveRecordedSizes([allocate({ max_size_per_bank: maxSizePerBank })])).toEqual(
+            new Map([[ADDRESS, RECORDED]]),
+        );
+    });
+
+    it.each([
+        ['records 0', { max_size_per_bank: '0' }],
+        ['records nothing', {}],
+    ])('leaves out an allocation whose node %s', (_label, params) => {
+        const { allocate } = createBuilders();
+
+        expect(getLiveRecordedSizes([allocate(params)], [snapshotRow()])).toEqual(new Map());
+    });
+
+    it('leaves out an allocation the operation frees', () => {
+        const { allocate, free } = createBuilders();
+
+        expect(getLiveRecordedSizes([allocate({ max_size_per_bank: String(RECORDED) }), free()])).toEqual(new Map());
+    });
+
+    it('leaves out a DRAM allocation, which shares no address space with L1', () => {
+        const { allocate } = createBuilders();
+
+        expect(getLiveRecordedSizes([allocate({ type: 'DRAM', max_size_per_bank: String(RECORDED) })])).toEqual(
+            new Map(),
+        );
+    });
+
+    it('takes the last allocation at an address the operation frees and allocates again', () => {
+        const { allocate, free } = createBuilders();
+        const graph = [
+            allocate({ max_size_per_bank: '4096' }),
+            free(),
+            allocate({ max_size_per_bank: String(RECORDED) }),
+        ];
+
+        expect(getLiveRecordedSizes(graph)).toEqual(new Map([[ADDRESS, RECORDED]]));
+    });
+
+    // Both orders, so neither "the last device wins" nor "the first device wins" passes.
+    it.each([
+        ['first', ['4096', String(RECORDED)]],
+        ['last', [String(RECORDED), '4096']],
+    ])('takes the largest an address records across devices when the largest comes %s', (_label, sizes) => {
+        const { allocate } = createBuilders();
+        const graph = sizes.map((size, deviceId) => allocate({ device_id: String(deviceId), max_size_per_bank: size }));
+
+        expect(getLiveRecordedSizes(graph)).toEqual(new Map([[ADDRESS, 4096]]));
+    });
+
+    it.each([
+        ['a one-device snapshot', [snapshotRow()]],
+        ['no snapshot', []],
+    ])('keys a node that records no device id by its address, with %s', (_label, snapshot) => {
+        const { allocate } = createBuilders();
+        const graph = [allocate({ device_id: undefined, max_size_per_bank: String(RECORDED) })];
+
+        expect(getLiveRecordedSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, RECORDED]]));
+    });
+
+    it('gives the snapshot size to the footprint of a live allocation that records none, and not to the map', () => {
+        const { allocate } = createBuilders();
+        const node = allocate({ max_size_per_bank: '0' });
+        const { footprintByNodeId, liveRecordedSizeByAddress } = getL1BufferSizes(
+            [node],
+            [snapshotRow()],
+            FIXTURE_L1_BANK_COUNT,
+        );
+
+        expect(footprintByNodeId.get(node.id)?.perCoreSize).toEqual(RECORDED);
+        expect(liveRecordedSizeByAddress).toEqual(new Map());
     });
 });
