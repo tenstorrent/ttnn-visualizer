@@ -28,6 +28,7 @@ import {
     getLegendRows,
     getLegendSizes,
     getPeakLoad,
+    getPeakLoads,
     getRunningBufferTotals,
 } from './helpers/deviceOperationsRows';
 import { BGE_M3_CUMSUM, BGE_M3_DEVICE_TIME_US, makeRawPerfRow } from './helpers/perfRowFixtures';
@@ -656,7 +657,7 @@ describe('DeviceOperationsFullRender - tensors at a shared L1/DRAM address (#207
             buildSharedAddressDetails(),
         );
 
-        const swatch = container.querySelector('.memory-legend-row .memory-color-block');
+        const swatch = getLegendRows(container)[0].querySelector('.memory-color-block');
         expect(swatch).toHaveStyle({ backgroundColor: dramColour });
         expect(swatch).not.toHaveStyle({ backgroundColor: l1Colour });
     });
@@ -728,6 +729,23 @@ describe('DeviceOperationsFullRender - L1 buffer sizes (#2533)', () => {
         expect(getLegendSizes(container)).toEqual(['3 KiB']);
         expect(getRunningBufferTotals(container)).toEqual(['3 KiB']);
         expect(getPeakLoad(container)).toBe('3 KiB');
+    });
+});
+
+describe('DeviceOperationsFullRender - peak L1 load headings', () => {
+    // A capture start, 1 KiB CBs and their free-all: `count` operations in all.
+    const cbGraph = (count: number) => [
+        captureStart(),
+        ...Array.from({ length: count - 2 }, (_, index) => cbAllocate(1024, 0x10000 + index * 1024)),
+        cbDeallocateAll(),
+    ];
+
+    it('draws one peak heading for 20 operations', () => {
+        expect(getPeakLoads(renderGraph(cbGraph(20)))).toEqual(['18 KiB']);
+    });
+
+    it('repeats the peak heading below the rows for 21 operations', () => {
+        expect(getPeakLoads(renderGraph(cbGraph(21)))).toEqual(['19 KiB', '19 KiB']);
     });
 });
 

@@ -23,6 +23,8 @@ export const getLegendSizes = (container: Element) =>
 export const getLegendMultipliers = (container: Element) =>
     getLegendRows(container).map((row) => row.querySelector('.legend-multipliers')?.textContent);
 
-// The peak above the rows; past 20 operations a copy below them repeats it, without the test id.
-export const getPeakLoad = (container: Element) =>
-    container.querySelector(`[data-testid="${TEST_IDS.PEAK_L1_MEMORY_LOAD}"]`)?.textContent;
+// Each peak heading's figure: the one above the rows, and past 20 operations the same heading below them.
+export const getPeakLoads = (container: Element) =>
+    [...container.querySelectorAll(`[data-testid="${TEST_IDS.PEAK_L1_MEMORY_LOAD}"]`)].map((peak) => peak.textContent);
+
+export const getPeakLoad = (container: Element) => getPeakLoads(container)[0];
