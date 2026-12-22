@@ -37,7 +37,12 @@ import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
 import getResponseError from '../functions/getResponseError';
 import { isRefusedSignpostRange } from '../functions/getErrorStatus';
-import { indexOpPerfLinks, mapOperationRangeToPerf, mapPerfRangeToOperation } from '../functions/perfRangeSelection';
+import {
+    clampToRange,
+    indexOpPerfLinks,
+    mapOperationRangeToPerf,
+    mapPerfRangeToOperation,
+} from '../functions/perfRangeSelection';
 import { PERFORMANCE_LOAD_FAILED } from '../definitions/Performance';
 import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
@@ -134,6 +139,8 @@ function Range() {
     const isOperationDetails = location.pathname.includes(`${ROUTES.OPERATIONS}/`);
     const isPerformanceRoute = location.pathname === ROUTES.PERFORMANCE;
     const shouldDisableOpRange = isOperationDetails || isPerformanceRoute;
+    // Ranges are not applied to comparisons, so Performance.tsx holds the range at the full track while one is shown
+    const shouldDisablePerfRange = !isPerformanceRoute || !!comparisonReportList;
 
     const resetSliders = () => {
         performanceSlider.cancel();
@@ -160,8 +167,8 @@ function Range() {
         }
     };
 
-    // Typed values apply at once, so they commit urgently rather than through the slider's transition
-    const handlePerformanceValueChange = (text: string, handle: RangeHandle) => {
+    // A typed value applies on blur or Enter, so it commits urgently rather than through the slider's transition
+    const handlePerformanceValueCommit = (text: string, handle: RangeHandle) => {
         const typedRange = selectedPerformanceRange && getTypedRange(text, handle, selectedPerformanceRange, perfRange);
 
         if (typedRange) {
@@ -170,7 +177,7 @@ function Range() {
         }
     };
 
-    const handleOperationValueChange = (text: string, handle: RangeHandle) => {
+    const handleOperationValueCommit = (text: string, handle: RangeHandle) => {
         const typedRange =
             selectedOperationRange && getTypedRange(text, handle, selectedOperationRange, operationRange);
 
@@ -235,15 +242,15 @@ function Range() {
                             <RangeValueInput
                                 value={shownPerformanceRange![0]}
                                 track={perfRange}
-                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MIN)}
-                                disabled={!isPerformanceRoute}
+                                onCommit={(text) => handlePerformanceValueCommit(text, RangeHandle.MIN)}
+                                disabled={shouldDisablePerfRange}
                                 label='Performance min value'
                             />
                             <RangeValueInput
                                 value={shownPerformanceRange![1]}
                                 track={perfRange}
-                                onValueChange={(text) => handlePerformanceValueChange(text, RangeHandle.MAX)}
-                                disabled={!isPerformanceRoute}
+                                onCommit={(text) => handlePerformanceValueCommit(text, RangeHandle.MAX)}
+                                disabled={shouldDisablePerfRange}
                                 label='Performance max value'
                             />
                         </div>
@@ -262,7 +269,7 @@ function Range() {
                                 min={perfRange[0]}
                                 max={perfRange[1]}
                                 labelStepSize={getStepSize(perfRange[1])}
-                                disabled={!isPerformanceRoute || !!comparisonReportList}
+                                disabled={shouldDisablePerfRange}
                                 labelRenderer={renderPerformanceLabel}
                                 handleHtmlProps={{
                                     start: { 'aria-label': 'Performance min range handle' },
@@ -279,7 +286,7 @@ function Range() {
                                 <Button
                                     icon={IconNames.RESET}
                                     onClick={() => resetPerformanceSlider(perfRange)}
-                                    disabled={!isPerformanceRoute}
+                                    disabled={shouldDisablePerfRange}
                                     size={Size.SMALL}
                                     aria-label='Reset performance range'
                                 />
@@ -296,14 +303,14 @@ function Range() {
                             <RangeValueInput
                                 value={shownOperationRange![0]}
                                 track={operationRange}
-                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MIN)}
+                                onCommit={(text) => handleOperationValueCommit(text, RangeHandle.MIN)}
                                 disabled={shouldDisableOpRange}
                                 label='Operation min value'
                             />
                             <RangeValueInput
                                 value={shownOperationRange![1]}
                                 track={operationRange}
-                                onValueChange={(text) => handleOperationValueChange(text, RangeHandle.MAX)}
+                                onCommit={(text) => handleOperationValueCommit(text, RangeHandle.MAX)}
                                 disabled={shouldDisableOpRange}
                                 label='Operation max value'
                             />
@@ -372,8 +379,8 @@ const getTypedValue = (text: string, trackEnd: number | null): number | null => 
     return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
 };
 
-// The selection with a typed handle kept inside the track and stopped at the other handle, as a dragged one is,
-// or null to leave the selection as it is
+// The selection with a typed handle kept inside the track, or null to leave the selection as it is. Unlike a dragged
+// handle, a typed one that passes the other handle pushes it along, so a window can be typed in either order.
 const getTypedRange = (
     text: string,
     handle: RangeHandle,
@@ -387,47 +394,62 @@ const getTypedRange = (
     }
 
     const [min, max] = selected;
-    // The other handle wins over the track's end, which clampToRange's bound order would reverse for the max
+    const clamped = clampToRange(value, track?.[RangeHandle.MIN] ?? -Infinity, track?.[RangeHandle.MAX] ?? Infinity);
     const typedRange: NumberRange =
-        handle === RangeHandle.MIN
-            ? [Math.min(Math.max(value, track?.[RangeHandle.MIN] ?? -Infinity), max), max]
-            : [min, Math.max(Math.min(value, track?.[RangeHandle.MAX] ?? Infinity), min)];
+        handle === RangeHandle.MIN ? [clamped, Math.max(max, clamped)] : [Math.min(min, clamped), clamped];
 
     return isSameRange(typedRange, selected) ? null : typedRange;
 };
 
-interface TypedText {
+interface DraftText {
     text: string;
-    // The track it was typed against: once that reloads, the input shows the new selection
+    // The track it was typed against: once that reloads, the input drops the draft and shows the new selection
     track: NumberRange | null;
 }
 
 interface RangeValueInputProps {
     value: number;
     track: NumberRange | null;
-    onValueChange: (text: string) => void;
+    onCommit: (text: string) => void;
     disabled: boolean;
     label: string;
 }
 
-// Until it loses focus the input shows what was typed, not the clamped value each keystroke commits:
-// rewriting it would turn a 1 on its way to 15 into a track start of 10
-function RangeValueInput({ value, track, onValueChange, disabled, label }: RangeValueInputProps) {
-    const [typed, setTyped] = useState<TypedText | null>(null);
+// Holds what is typed as a draft and commits it on blur or Enter, so a window can be typed in either order
+// and a linked track sees no in-between keystrokes, such as the 1 of a 15
+function RangeValueInput({ value, track, onCommit, disabled, label }: RangeValueInputProps) {
+    const [draft, setDraft] = useState<DraftText | null>(null);
 
-    // An input disabled while it has focus, as when the route changes, gets no blur event
-    if (disabled && typed) {
-        setTyped(null);
+    // A draft is dropped, not committed, when its value was never confirmed: an input disabled while it has focus,
+    // as when the route changes, gets no blur event, and a draft typed against a track that has since reloaded must
+    // not apply to the new one, even if the old track object comes back from the cache
+    if (draft && (disabled || draft.track !== track)) {
+        setDraft(null);
     }
+
+    const handleDraftCommit = () => {
+        if (draft) {
+            onCommit(draft.text);
+        }
+
+        setDraft(null);
+    };
 
     return (
         <InputGroup
-            value={typed && typed.track === track ? typed.text : value.toString()}
-            onValueChange={(text) => {
-                setTyped({ text, track });
-                onValueChange(text);
+            value={draft ? draft.text : value.toString()}
+            onValueChange={(text) => setDraft({ text, track })}
+            onBlur={(event) => {
+                // The input still holds focus when the window loses it, so the draft waits for the real blur
+                if (document.activeElement !== event.currentTarget) {
+                    handleDraftCommit();
+                }
             }}
-            onBlur={() => setTyped(null)}
+            onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                    handleDraftCommit();
+                }
+            }}
             fill={false}
             disabled={disabled}
             size={Size.SMALL}

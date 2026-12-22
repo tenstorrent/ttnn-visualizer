@@ -609,7 +609,12 @@ const NPEView = ({
     // invisible src/dst divs per scrub. Skip it unless it can actually be seen. #1803.
     const hasVisibleTransferOrigins = selectedTransferList.length > 0 || highlightedTransfer !== null;
 
-    const switchWidth = canvasWidth - canvasWidth / npeData.timestep_data.length - RIGHT_MARGIN_OFFSET_PX;
+    // Blueprint's slider divides by max - min, so a trace of one timestep gets a label in the scrubber's place.
+    // That label spans the track; the scrubber stops a column short so its handle sits on each column's start.
+    const isSingleTimestep = npeData.timestep_data.length === 1;
+    const switchWidth = isSingleTimestep
+        ? canvasWidth - RIGHT_MARGIN_OFFSET_PX
+        : canvasWidth - canvasWidth / npeData.timestep_data.length - RIGHT_MARGIN_OFFSET_PX;
     const isActiveTransferDetailsOpen = !!(selectedNode && !isTimelinePlaying && selectedTransferList?.length > 0);
 
     return (
@@ -793,27 +798,31 @@ const NPEView = ({
                     </div>
                 </ButtonGroup>
                 <div style={{ position: 'relative', width: `${switchWidth}px` }}>
-                    {/* Its width comes from state, so remount on that to keep the slider's track measurement current */}
-                    <Slider
-                        key={Math.round(switchWidth)}
-                        handleHtmlProps={{ 'aria-label': 'Timeline scrubber' }}
-                        min={0}
-                        max={npeData.timestep_data.length - 1}
-                        stepSize={1}
-                        labelStepSize={
-                            npeData.timestep_data.length > LABEL_STEP_THRESHOLD
-                                ? npeData.timestep_data.length /
-                                  (timestepsScale ? LABEL_STEP_COUNT_TIMESTEPSCALE : LABEL_STEP_COUNT_CYCLESCALE)
-                                : 1
-                        }
-                        labelRenderer={(value: number) =>
-                            timestepsScale
-                                ? value.toFixed(0)
-                                : ((npeData.common_info.cycles_per_timestep ?? 1) * value).toFixed(0)
-                        }
-                        value={selectedTimestep}
-                        onChange={(value: number) => handleScrubberChange(value)}
-                    />
+                    {isSingleTimestep ? (
+                        <div className='single-timestep'>{timestepsScale ? 'Timestep 0' : 'Cycle 0'}</div>
+                    ) : (
+                        // Its width comes from state, so remount on that to keep the slider's track measurement current
+                        <Slider
+                            key={Math.round(switchWidth)}
+                            handleHtmlProps={{ 'aria-label': 'Timeline scrubber' }}
+                            min={0}
+                            max={npeData.timestep_data.length - 1}
+                            stepSize={1}
+                            labelStepSize={
+                                npeData.timestep_data.length > LABEL_STEP_THRESHOLD
+                                    ? npeData.timestep_data.length /
+                                      (timestepsScale ? LABEL_STEP_COUNT_TIMESTEPSCALE : LABEL_STEP_COUNT_CYCLESCALE)
+                                    : 1
+                            }
+                            labelRenderer={(value: number) =>
+                                timestepsScale
+                                    ? value.toFixed(0)
+                                    : ((npeData.common_info.cycles_per_timestep ?? 1) * value).toFixed(0)
+                            }
+                            value={selectedTimestep}
+                            onChange={(value: number) => handleScrubberChange(value)}
+                        />
+                    )}
                     <div
                         className={classNames(Classes.SLIDER_PROGRESS, 'duplicate')}
                         style={{ width: `${canvasWidth - RIGHT_MARGIN_OFFSET_PX}px` }}
