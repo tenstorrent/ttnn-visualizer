@@ -28,6 +28,10 @@ from ttnn_visualizer.exceptions import (
     RemoteConnectionException,
     SSHException,
 )
+from ttnn_visualizer.known_hosts import (
+    has_undecodable_bytes,
+    replace_undecodable_bytes,
+)
 from ttnn_visualizer.models import (
     RemoteConnection,
     RemoteReportFolder,
@@ -45,7 +49,13 @@ from ttnn_visualizer.remote_command import (
     sftp_get_batch,
 )
 from ttnn_visualizer.sockets import FileProgress, FileStatus, emit_file_status
-from ttnn_visualizer.ssh_client import SSHClient, raise_for_ssh_subprocess_error
+from ttnn_visualizer.ssh_client import (
+    SSH_OUTPUT_ENCODING,
+    SSH_OUTPUT_ERRORS,
+    SSHClient,
+    is_scp_host_key_failure,
+    raise_for_ssh_subprocess_error,
+)
 from ttnn_visualizer.utils import (
     PROFILER_CONFIG_BASENAME,
     ranked_profiler_config_basenames,
@@ -275,6 +285,8 @@ def resolve_file_path(remote_connection, file_path: str) -> str:
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 check=True,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
@@ -918,6 +930,8 @@ def download_single_file_scp(
             scp_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=300,
         )
@@ -930,7 +944,9 @@ def download_single_file_scp(
             e.returncode,
             (e.stderr or "").strip() or "no stderr",
         )
-        if e.returncode == 255:
+        # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
+        # failure is recognised from ssh's own line on stderr instead.
+        if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
             handle_ssh_subprocess_error(e, remote_connection)  # always raises
         detail = (e.stderr or "").strip() or "no stderr"
         raise RuntimeError(f"Failed to download {remote_file}: {detail}")
@@ -1035,6 +1051,8 @@ def _profiler_config_paths(
         list_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         check=True,
         timeout=_ssh_subprocess_timeout_seconds(),
     )
@@ -1050,6 +1068,8 @@ def _remote_file_exists(remote_connection: RemoteConnection, path: str) -> bool:
         test_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         timeout=_ssh_remote_check_timeout_seconds(),
     )
     return result.returncode == 0
@@ -1095,6 +1115,8 @@ def get_remote_profiler_folder_from_config_path(
             cat_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         ).stdout
@@ -1509,6 +1531,8 @@ def _remote_directory_mtimes(
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
         except subprocess.TimeoutExpired:
@@ -1574,6 +1598,10 @@ def find_folders_by_files(
             ssh_cmd,
             capture_output=True,
             text=True,
+            # Escaped, not replaced, so a name that is not UTF-8 can be told apart and
+            # left out below. Stderr is replaced straight after, before it is read.
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             # The probes run inside this call, so it inherits the longer budget.
             # Deliberately not `check=True`: `find` exits nonzero for an unreadable
             # subtree after printing everything it did match, and those matches are
@@ -1583,6 +1611,12 @@ def find_folders_by_files(
     except subprocess.TimeoutExpired:
         logger.error(f"Timeout finding folders in: {root_folder}")
         return RemoteFolderSearch(folders=[], root_state=RemoteSearchRootState.UNKNOWN)
+
+    listed = result.stdout or ""
+    # Only the names need the escape: anything else read from here, stderr in a
+    # message or log above all, is replaced so no lone surrogate reaches it.
+    result.stdout = replace_undecodable_bytes(listed)
+    result.stderr = replace_undecodable_bytes(result.stderr or "")
 
     if result.returncode == _MISSING_ROOT_EXIT_CODE:
         logger.info("Search root does not exist or cannot be accessed: %s", root_folder)
@@ -1595,10 +1629,19 @@ def find_folders_by_files(
         )
 
     matched_folders = [
-        directory.strip()
-        for directory in result.stdout.splitlines()
-        if directory.strip()
+        directory.strip() for directory in listed.splitlines() if directory.strip()
     ]
+    # A folder whose name is not UTF-8 cannot be shown or synced faithfully: replaced,
+    # it would sort as the newest report, collide with a sibling differing only in
+    # those bytes, and sync whatever folder really bears the replaced name.
+    readable_folders = [d for d in matched_folders if not has_undecodable_bytes(d)]
+    if len(readable_folders) < len(matched_folders):
+        logger.warning(
+            "Left out %d folder(s) under %s whose names are not UTF-8",
+            len(matched_folders) - len(readable_folders),
+            root_folder,
+        )
+    matched_folders = readable_folders
     if directory_filter is not None:
         matched_folders = [
             directory for directory in matched_folders if directory_filter(directory)
