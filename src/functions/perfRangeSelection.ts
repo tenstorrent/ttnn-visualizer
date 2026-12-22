@@ -4,7 +4,7 @@
 
 import { OpPerfLink } from '../model/DeviceOperationMapping';
 
-const clampToRange = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+export const clampToRange = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 /**
  * @description The op<->perf mapping is resolved against the link-pinned report
