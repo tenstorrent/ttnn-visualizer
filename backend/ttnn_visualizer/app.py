@@ -51,9 +51,11 @@ from ttnn_visualizer.exceptions import (
     InvalidRequestPayload,
     ReportDatabaseNeedsRecovery,
     ReportNotLoadedException,
+    UnreadableSshConfigValue,
     error_payload,
     response_forbidden,
     response_internal_server_error,
+    response_unprocessable_entity,
 )
 from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
@@ -738,6 +740,12 @@ def middleware(app: flask.Flask):
     @app.errorhandler(InvalidRequestPayload)
     def handle_invalid_request_payload(error: InvalidRequestPayload):
         return jsonify({"error": str(error)}), HTTPStatus.BAD_REQUEST
+
+    # Both host-key routes resolve the target, so one handler gives them the same
+    # answer, and in debug mode too, where the catch-all below is not registered.
+    @app.errorhandler(UnreadableSshConfigValue)
+    def handle_unreadable_ssh_config_value(error: UnreadableSshConfigValue):
+        return response_unprocessable_entity(str(error))
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
