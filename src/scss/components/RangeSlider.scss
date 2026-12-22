@@ -20,6 +20,19 @@ $alt-axis-padding: 20px;
             .range-value-input {
                 width: 55px;
             }
+
+            // Read by assistive technology only; the input's tooltip shows the same note
+            .range-value-note {
+                position: absolute;
+                width: 1px;
+                height: 1px;
+                padding: 0;
+                margin: -1px;
+                overflow: hidden;
+                clip-path: inset(50%);
+                white-space: nowrap;
+                border: 0;
+            }
         }
     }
 

@@ -6,9 +6,9 @@
  * The footer sliders commit each drag step inside a transition, so the handle can move before the
  * views it filters have re-rendered. Views must still follow the drag rather than wait for the
  * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
- * `onRelease` only on keyup. Other cases type into the min and max inputs, including while a
- * track's report reloads, and check that a report comparison disables the performance controls.
- * All read the committed range from a probe outside the slider.
+ * `onRelease` only on keyup. Other cases type into the min and max inputs, which commit on blur or
+ * Enter, including while a track's report reloads, and check that a report comparison disables the
+ * performance controls. All read the committed range from a probe outside the slider.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -162,6 +162,12 @@ const mockLinkedReports = (
     mocks.opToPerfIds = mapping;
 };
 
+// Types a value and presses Enter, which commits it
+const enterValue = (input: HTMLElement, value: string) => {
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+};
+
 const getPerformanceMinHandle = () => screen.getByRole('slider', { name: 'Performance min range handle' });
 const getOperationMinHandle = () => screen.getByRole('slider', { name: 'Operation min range handle' });
 // Ranges are not applied to comparison reports, so every one of these is disabled while one is shown
@@ -292,7 +298,7 @@ it('applies a typed value after a drag to the handle and the views', async () =>
     fireEvent.keyUp(getPerformanceMinHandle(), { key: 'ArrowRight' });
     expect(await screen.findByText('performance: 2-10')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+    enterValue(screen.getByLabelText('Performance min value'), '5');
 
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-valuenow', '5');
@@ -356,7 +362,7 @@ it('carries a typed performance value onto the linked operation range', async ()
     renderRange();
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+    enterValue(screen.getByLabelText('Performance min value'), '5');
 
     // Perf id 5 belongs to op 14
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
@@ -369,11 +375,50 @@ it('carries a typed operation value onto the linked performance range', async ()
     renderRange(ROUTES.OPERATIONS);
     expect(await screen.findByText('operation: 10-19')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '12' } });
+    enterValue(screen.getByLabelText('Operation min value'), '12');
 
     // Op 12 belongs to perf id 3
     expect(await screen.findByText('operation: 12-19')).toBeInTheDocument();
     expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
+});
+
+it('carries only the committed operation value onto the linked performance range', async () => {
+    mockLinkedReports();
+
+    renderRange(ROUTES.OPERATIONS);
+
+    const input = await screen.findByLabelText('Operation min value');
+
+    enterValue(input, '12');
+    // Op 12 belongs to perf id 3
+    expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
+
+    // The 1 of a 15 is below the track, and would carry its start, perf id 1, onto the performance range
+    fireEvent.change(input, { target: { value: '1' } });
+    expect(screen.getByText('operation: 12-19')).toBeInTheDocument();
+    expect(screen.getByText('performance: 3-10')).toBeInTheDocument();
+
+    enterValue(input, '15');
+
+    // Op 15 belongs to perf id 6
+    expect(await screen.findByText('operation: 15-19')).toBeInTheDocument();
+    expect(await screen.findByText('performance: 6-10')).toBeInTheDocument();
+});
+
+it('carries a typed performance value that pushes the max onto both ends of the linked operation range', async () => {
+    mockLinkedReports();
+
+    renderRange();
+
+    enterValue(await screen.findByLabelText('Performance max value'), '3');
+    // Perf id 3 belongs to op 12
+    expect(await screen.findByText('operation: 10-12')).toBeInTheDocument();
+
+    enterValue(screen.getByLabelText('Performance min value'), '8');
+
+    // Perf id 8 belongs to op 17
+    expect(await screen.findByText('performance: 8-8')).toBeInTheDocument();
+    expect(await screen.findByText('operation: 17-17')).toBeInTheDocument();
 });
 
 it('carries a typed performance value onto op 0 of a linked report that numbers its ops from 0', async () => {
@@ -382,13 +427,13 @@ it('carries a typed performance value onto op 0 of a linked report that numbers 
     renderRange();
     expect(await screen.findByText('operation: 0-9')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+    enterValue(screen.getByLabelText('Performance min value'), '5');
     expect(await screen.findByText('operation: 4-9')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '1' } });
+    enterValue(screen.getByLabelText('Performance min value'), '1');
     expect(await screen.findByText('operation: 0-9')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '1' } });
+    enterValue(screen.getByLabelText('Performance max value'), '1');
     expect(await screen.findByText('operation: 0-0')).toBeInTheDocument();
 });
 
@@ -397,11 +442,11 @@ it('carries a typed op 0 onto the linked performance range', async () => {
 
     renderRange(ROUTES.OPERATIONS);
 
-    fireEvent.change(await screen.findByLabelText('Operation min value'), { target: { value: '3' } });
+    enterValue(await screen.findByLabelText('Operation min value'), '3');
     // Op 3 belongs to perf id 4
     expect(await screen.findByText('performance: 4-10')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Operation min value'), { target: { value: '0' } });
+    enterValue(screen.getByLabelText('Operation min value'), '0');
 
     expect(await screen.findByText('operation: 0-9')).toBeInTheDocument();
     expect(await screen.findByText('performance: 1-10')).toBeInTheDocument();
@@ -414,11 +459,11 @@ it('carries a typed performance value onto the linked operation range as clamped
 
     renderRange();
 
-    fireEvent.change(await screen.findByLabelText('Performance max value'), { target: { value: '3' } });
+    enterValue(await screen.findByLabelText('Performance max value'), '3');
     // Perf id 3 belongs to op 12
     expect(await screen.findByText('operation: 10-12')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '99' } });
+    enterValue(screen.getByLabelText('Performance max value'), '99');
 
     // The track's end, perf id 5, belongs to op 14, where an unclamped 99 would carry the max to op 19
     expect(await screen.findByText('operation: 10-14')).toBeInTheDocument();
@@ -479,7 +524,7 @@ it('leaves the operation range alone for a performance value typed while the vie
     // A view filter change refetches the view report, which has no range until it lands
     reload('performanceRange');
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '5' } });
+    enterValue(screen.getByLabelText('Performance min value'), '5');
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
 
     reload('performanceRange', [1, 10]);
@@ -493,7 +538,7 @@ it('takes the reloaded report’s range after both performance values are cleare
 
     const { reload } = renderRange();
 
-    fireEvent.change(await screen.findByLabelText('Performance min value'), { target: { value: '5' } });
+    enterValue(await screen.findByLabelText('Performance min value'), '5');
 
     // Perf id 5 belongs to op 14
     expect(await screen.findByText('performance: 5-10')).toBeInTheDocument();
@@ -501,8 +546,8 @@ it('takes the reloaded report’s range after both performance values are cleare
 
     reload('performanceRange');
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '' } });
-    fireEvent.change(screen.getByLabelText('Performance max value'), { target: { value: '' } });
+    enterValue(screen.getByLabelText('Performance min value'), '');
+    enterValue(screen.getByLabelText('Performance max value'), '');
 
     expect(screen.getByText('performance: 5-10')).toBeInTheDocument();
     expect(screen.getByText('operation: 14-19')).toBeInTheDocument();
@@ -550,19 +595,19 @@ it('enables the performance controls again when the comparison ends', async () =
     getPerformanceControls().forEach((control) => expect(control).toBeEnabled());
     expect(getPerformanceMinHandle()).toHaveAttribute('aria-disabled', 'false');
 
-    fireEvent.change(screen.getByLabelText('Performance min value'), { target: { value: '3' } });
+    enterValue(screen.getByLabelText('Performance min value'), '3');
 
     expect(await screen.findByText('performance: 3-10')).toBeInTheDocument();
 });
 
-it('shows the committed value when a comparison disables a focused performance input', async () => {
+it('drops the draft when a comparison disables a focused performance input', async () => {
     renderRange(ROUTES.PERFORMANCE);
 
     const input = await screen.findByLabelText('Performance min value');
 
     fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: '-5' } });
-    expect(input).toHaveValue('-5');
+    fireEvent.change(input, { target: { value: '5' } });
+    expect(input).toHaveValue('5');
 
     fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
 
@@ -581,27 +626,39 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
     );
 });
 
-// An input shows what was typed until it loses focus, so the cases blur it before reading the committed value
+// An input holds what is typed as a draft and commits it on blur or Enter
 describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     const range = `${track}Range` as const;
 
     const getInput = (input: string) => screen.getByLabelText(`${label} ${input} value`);
-    // Waits for the footer to render the input first
+    // Each waits for the footer to render the input first. typeInto only drafts; enterInto also presses Enter
     const typeInto = async (input: string, value: string) =>
         fireEvent.change(await screen.findByLabelText(`${label} ${input} value`), { target: { value } });
+    const enterInto = async (input: string, value: string) =>
+        enterValue(await screen.findByLabelText(`${label} ${input} value`), value);
+    // Commits because the input never really had focus: one that had would read the blur as the window losing it
+    const blurInto = async (input: string, value: string) => {
+        await typeInto(input, value);
+        fireEvent.blur(getInput(input));
+    };
     const expectSelection = async (selection: string) =>
         expect(await screen.findByText(`${track}: ${selection}`)).toBeInTheDocument();
     const getInputGroup = (input: string) => getInput(input).closest(`.${Classes.INPUT_GROUP}`);
-    // A marked input carries the warning intent and a tooltip, linked as its description, naming the value in force
-    const expectMarked = async (input: string, message: string) => {
+    // A noted input carries the warning intent and a tooltip, and describes itself with a status region holding
+    // the same note, so the note is announced when it appears
+    const expectNoted = async (input: string, note: string) => {
+        await waitFor(() => expect(document.querySelector(`.${Classes.TOOLTIP}`)).toHaveTextContent(note));
         expect(getInputGroup(input)).toHaveClass(Classes.INTENT_WARNING);
-        expect(await screen.findByText(message)).toBeInTheDocument();
-        expect(getInput(input)).toHaveAccessibleDescription(message);
+        expect(getInput(input)).toHaveAccessibleDescription(note);
+        expect(document.getElementById(getInput(input).getAttribute('aria-describedby')!)).toHaveAttribute(
+            'role',
+            'status',
+        );
     };
-    // The tooltip may still be closing when the input is no longer marked
-    const expectUnmarked = async (input: string) => {
+    // The tooltip may still be closing when the note has gone
+    const expectNotNoted = async (input: string) => {
         expect(getInputGroup(input)).not.toHaveClass(Classes.INTENT_WARNING);
-        expect(getInput(input)).not.toHaveAttribute('aria-describedby');
+        expect(getInput(input)).toHaveAccessibleDescription('');
         await waitFor(() => expect(document.querySelector(`.${Classes.TOOLTIP}`)).not.toBeInTheDocument());
     };
 
@@ -617,13 +674,12 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep the %s value when it is %s while the report reloads', async (input, _change, typed, typedRange) => {
         const { reload } = renderRange(route);
 
-        await typeInto(input, '5');
+        await enterInto(input, '5');
         await expectSelection(typedRange);
 
         reload(range);
 
-        await typeInto(input, typed);
-        fireEvent.blur(getInput(input));
+        await blurInto(input, typed);
 
         expect(getInput(input)).toHaveValue('5');
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
@@ -631,21 +687,21 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
     it.each([
         ['min', '5-10', '7', '7-10', '0-10'],
-        ['max', '1-5', '3', '1-3', '1-1'],
+        ['max', '1-5', '3', '1-3', '0-0'],
     ])(
-        'commit a %s value typed while the report reloads, stopping only at the other handle',
+        'commit a %s value typed while the report reloads, pushing only the other handle',
         async (input, typedRange, typed, committedRange, zeroRange) => {
             const { reload } = renderRange(route);
 
-            await typeInto(input, '5');
+            await enterInto(input, '5');
             await expectSelection(typedRange);
 
             reload(range);
 
-            await typeInto(input, typed);
+            await enterInto(input, typed);
             await expectSelection(committedRange);
 
-            await typeInto(input, '0');
+            await enterInto(input, '0');
             await expectSelection(zeroRange);
         },
     );
@@ -653,12 +709,12 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     it('commit a negative min typed while the report reloads, until the new track resets it', async () => {
         const { reload } = renderRange(route);
 
-        await typeInto('min', '5');
+        await enterInto('min', '5');
         await expectSelection('5-10');
 
         reload(range);
 
-        await typeInto('min', '-5');
+        await enterInto('min', '-5');
         await expectSelection('-5-10');
 
         reload(range, [1, 10]);
@@ -672,11 +728,10 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('send a cleared %s value to its end of the track', async (input, typedRange, trackEnd) => {
         renderRange(route);
 
-        await typeInto(input, '5');
+        await enterInto(input, '5');
         await expectSelection(typedRange);
 
-        await typeInto(input, '');
-        fireEvent.blur(getInput(input));
+        await blurInto(input, '');
 
         await expectSelection('1-10');
         expect(getInput(input)).toHaveValue(trackEnd);
@@ -692,30 +747,177 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep a %s value of %s inside the track', async (input, typed, typedRange, clampedRange, shownValue) => {
         renderRange(route);
 
-        await typeInto(input, '5');
+        await enterInto(input, '5');
         await expectSelection(typedRange);
 
-        await typeInto(input, typed);
-        fireEvent.blur(getInput(input));
+        await blurInto(input, typed);
 
         await expectSelection(clampedRange);
         expect(getInput(input)).toHaveValue(shownValue);
     });
 
     it.each([
-        ['min', '8', 'max', '1-5'],
-        ['max', '2', 'min', '5-10'],
-    ])('stop a %s value of %s at the %s', async (input, typed, otherInput, otherRange) => {
+        ['min', '8', 'max', '1-5', '8-8'],
+        ['max', '2', 'min', '5-10', '2-2'],
+    ])(
+        'push the other handle when a %s value of %s passes the %s',
+        async (input, typed, otherInput, otherRange, pushedRange) => {
+            renderRange(route);
+
+            await enterInto(otherInput, '5');
+            await expectSelection(otherRange);
+
+            await blurInto(input, typed);
+
+            await expectSelection(pushedRange);
+            expect(getInput(input)).toHaveValue(typed);
+            expect(getInput(otherInput)).toHaveValue(typed);
+        },
+    );
+
+    // From 1-4, a window of 6-8 lies wholly past the max. Typing the max first is the control: it never needed a push
+    it.each([
+        ['min', '6', '6-6', 'max', '8'],
+        ['max', '8', '1-8', 'min', '6'],
+    ])(
+        'commit the same window when the %s is typed first',
+        async (firstInput, firstTyped, firstRange, secondInput, secondTyped) => {
+            renderRange(route);
+
+            await enterInto('max', '4');
+            await expectSelection('1-4');
+
+            await enterInto(firstInput, firstTyped);
+            await expectSelection(firstRange);
+
+            await enterInto(secondInput, secondTyped);
+            await expectSelection('6-8');
+        },
+    );
+
+    it('commit a draft on blur and on Enter', async () => {
         renderRange(route);
 
-        await typeInto(otherInput, '5');
-        await expectSelection(otherRange);
+        await typeInto('min', '5');
+        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
 
-        await typeInto(input, typed);
-        fireEvent.blur(getInput(input));
+        fireEvent.blur(getInput('min'));
+        await expectSelection('5-10');
 
-        await expectSelection('5-5');
-        expect(getInput(input)).toHaveValue('5');
+        getInput('max').focus();
+        await typeInto('max', '7');
+        expect(screen.getByText(`${track}: 5-10`)).toBeInTheDocument();
+
+        fireEvent.keyDown(getInput('max'), { key: 'Enter' });
+        await expectSelection('5-7');
+        expect(getInput('max')).toHaveFocus();
+    });
+
+    it('commit only on Enter, not on other keys', async () => {
+        mocks[range] = [10, 19];
+        renderRange(route);
+
+        await typeInto('min', '15');
+        fireEvent.keyDown(getInput('min'), { key: '5' });
+        fireEvent.keyDown(getInput('min'), { key: 'Tab' });
+
+        expect(screen.getByText(`${track}: 10-19`)).toBeInTheDocument();
+        expect(getInput('min')).toHaveValue('15');
+
+        fireEvent.keyDown(getInput('min'), { key: 'Enter' });
+
+        await expectSelection('15-19');
+    });
+
+    it('keep the draft when the window loses focus, and commit it on the real blur', async () => {
+        mocks[range] = [10, 19];
+        renderRange(route);
+
+        const input = await screen.findByLabelText(`${label} min value`);
+
+        input.focus();
+        await typeInto('min', '15');
+
+        // The window losing focus blurs the input but leaves it the active element
+        fireEvent.blur(input);
+
+        expect(input).toHaveValue('15');
+        expect(screen.getByText(`${track}: 10-19`)).toBeInTheDocument();
+
+        input.blur();
+
+        await expectSelection('15-19');
+    });
+
+    it('commit the draft when focus moves to the other input', async () => {
+        mocks[range] = [10, 19];
+        renderRange(route);
+
+        (await screen.findByLabelText(`${label} min value`)).focus();
+        await typeInto('min', '15');
+
+        getInput('max').focus();
+
+        await expectSelection('15-19');
+        expect(getInput('min')).toHaveValue('15');
+        expect(getInput('max')).toHaveFocus();
+    });
+
+    it('push the max when a min typed while the report reloads passes it', async () => {
+        const { reload } = renderRange(route);
+
+        await enterInto('max', '5');
+        await expectSelection('1-5');
+
+        reload(range);
+
+        await enterInto('min', '20');
+
+        await expectSelection('20-20');
+        expect(getInput('min')).toHaveValue('20');
+        expect(getInput('max')).toHaveValue('20');
+    });
+
+    it('drop a draft whose track reloads, even when the same track comes back', async () => {
+        const { reload } = renderRange(route);
+        const trackBeforeReload = mocks[range];
+
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '5');
+
+        // As when the query cache serves the earlier key's data again
+        reload(range);
+        reload(range, trackBeforeReload);
+        await expectSelection('1-10');
+
+        fireEvent.blur(getInput('min'));
+
+        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+        expect(getInput('min')).toHaveValue('1');
+    });
+
+    it('show the committed value after Enter', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+
+        expect(getInput('min')).toHaveValue('1');
+        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
+    });
+
+    it('drop a draft typed against a track that reloads before it commits', async () => {
+        const { reload } = renderRange(route);
+
+        fireEvent.focus(await screen.findByLabelText(`${label} min value`));
+        await typeInto('min', '25');
+
+        reload(range, [20, 29]);
+        await expectSelection('20-29');
+
+        fireEvent.blur(getInput('min'));
+
+        expect(screen.getByText(`${track}: 20-29`)).toBeInTheDocument();
+        expect(getInput('min')).toHaveValue('20');
     });
 
     it.each([
@@ -732,11 +934,10 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('keep the %s value when %s is typed', async (input, typed, typedRange) => {
         renderRange(route);
 
-        await typeInto(input, '5');
+        await enterInto(input, '5');
         await expectSelection(typedRange);
 
-        await typeInto(input, typed);
-        fireEvent.blur(getInput(input));
+        await blurInto(input, typed);
 
         expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
         expect(getInput(input)).toHaveValue('5');
@@ -752,11 +953,10 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
             mocks[range] = [0, 10];
             renderRange(route);
 
-            await typeInto(input, '5');
+            await enterInto(input, '5');
             await expectSelection(typedRange);
 
-            await typeInto(input, typed);
-            fireEvent.blur(getInput(input));
+            await blurInto(input, typed);
 
             await expectSelection(committedRange);
             expect(getInput(input)).toHaveValue('0');
@@ -771,7 +971,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     ])('read a %s value typed as %j as 7', async (input, typed, typedRange) => {
         renderRange(route);
 
-        await typeInto(input, typed);
+        await enterInto(input, typed);
 
         await expectSelection(typedRange);
     });
@@ -782,27 +982,27 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await expectSelection('1-10');
         const selectionBeforeTyping = probedRanges[track];
 
-        await typeInto('min', '-5');
+        await enterInto('min', '-5');
 
         expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
         expect(probedRanges[track]).toBe(selectionBeforeTyping);
     });
 
-    it('show the text typed into a focused input while committing it clamped', async () => {
+    it('commit nothing while a value is typed', async () => {
         mocks[range] = [10, 19];
         renderRange(route);
 
         fireEvent.focus(await screen.findByLabelText(`${label} min value`));
-        await typeInto('min', '12');
-        await expectSelection('12-19');
 
-        // Retyped as 15: its 1 is below the track, so it commits the track start
+        // The 1 of a 15 is below the track, and would commit the track start if it applied
         await typeInto('min', '1');
         expect(getInput('min')).toHaveValue('1');
-        await expectSelection('10-19');
-
         await typeInto('min', '15');
         expect(getInput('min')).toHaveValue('15');
+        expect(screen.getByText(`${track}: 10-19`)).toBeInTheDocument();
+
+        fireEvent.keyDown(getInput('min'), { key: 'Enter' });
+
         await expectSelection('15-19');
     });
 
@@ -813,13 +1013,10 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await typeInto('min', '-5');
         expect(getInput('min')).toHaveValue('-5');
 
-        await expectMarked('min', 'Applied as 1');
-
         fireEvent.blur(getInput('min'));
 
         expect(getInput('min')).toHaveValue('1');
         expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
-        await expectUnmarked('min');
     });
 
     it('show the new selection when the track reloads while an input has focus', async () => {
@@ -833,14 +1030,13 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         await expectSelection('20-29');
         expect(getInput('min')).toHaveValue('20');
-        await expectUnmarked('min');
     });
 
     it('show the reset selection when the track reloads with the same ends while an input has focus', async () => {
         const { reload } = renderRange(route);
 
         fireEvent.focus(await screen.findByLabelText(`${label} min value`));
-        await typeInto('min', '5');
+        await enterInto('min', '5');
         await expectSelection('5-10');
         expect(getInput('min')).toHaveValue('5');
 
@@ -850,12 +1046,12 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(getInput('min')).toHaveValue('1');
     });
 
-    it('show the committed value after the route disables an input that has focus', async () => {
+    it('drop the draft after the route disables an input that has focus', async () => {
         renderRange(route);
 
         fireEvent.focus(await screen.findByLabelText(`${label} min value`));
-        await typeInto('min', '-5');
-        expect(getInput('min')).toHaveValue('-5');
+        await typeInto('min', '5');
+        expect(getInput('min')).toHaveValue('5');
 
         // No blur, as when the browser's Back changes the route
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
@@ -865,7 +1061,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         expect(getInput('min')).toBeEnabled();
         expect(getInput('min')).toHaveValue('1');
-        await expectUnmarked('min');
+        expect(screen.getByText(`${track}: 1-10`)).toBeInTheDocument();
     });
 
     it('show the text typed after the route enables an input that kept focus', async () => {
@@ -875,7 +1071,8 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         const input = await screen.findByLabelText(`${label} min value`);
 
         input.focus();
-        await typeInto('min', '12');
+        await enterInto('min', '12');
+        await expectSelection('12-19');
 
         // A browser that leaves focus on a disabled input fires no focus event when the route enables it again
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
@@ -885,107 +1082,148 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await typeInto('min', '1');
 
         expect(input).toHaveValue('1');
-        await expectSelection('10-19');
+        expect(screen.getByText(`${track}: 12-19`)).toBeInTheDocument();
     });
-
     it.each([
-        ['min', '-5', '1-10', 'Applied as 1'],
-        ['max', '99', '1-10', 'Applied as 10'],
-    ])('mark a %s value typed as %j that the track clamps', async (input, typed, committedRange, message) => {
+        ['min', '-5', 'Clamped to 1'],
+        ['max', '99', 'Clamped to 10'],
+    ])('note a %s value entered as %j that the track clamps', async (input, typed, note) => {
         renderRange(route);
 
-        await typeInto(input, typed);
+        await enterInto(input, typed);
 
-        await expectSelection(committedRange);
-        await expectMarked(input, message);
-    });
-
-    it.each([
-        ['min', 'max', '8'],
-        ['max', 'min', '3'],
-    ])('mark a %s value stopped at the %s handle', async (input, otherInput, typed) => {
-        renderRange(route);
-
-        await typeInto(otherInput, '5');
-        fireEvent.blur(getInput(otherInput));
-        await typeInto(input, typed);
-
-        await expectSelection('5-5');
-        await expectMarked(input, 'Applied as 5');
+        await expectSelection('1-10');
+        await expectNoted(input, note);
     });
 
     it.each([
         ['min', 'abc', '5-10'],
         ['min', '1.5', '5-10'],
-        ['min', '+7', '5-10'],
         ['max', 'abc', '1-5'],
-    ])('mark a %s value typed as %j that is not a whole number', async (input, typed, typedRange) => {
+    ])('note a %s value entered as %j that is not a whole number', async (input, typed, typedRange) => {
         renderRange(route);
 
-        await typeInto(input, '5');
-        await typeInto(input, typed);
-
+        await enterInto(input, '5');
         await expectSelection(typedRange);
-        await expectMarked(input, 'Kept at 5');
+        await enterInto(input, typed);
+
+        expect(getInput(input)).toHaveValue('5');
+        await expectNoted(input, 'Not a whole number, kept 5');
     });
 
-    it.each(['007', ' 7 '])('leave a value typed as %j unmarked: it is the committed 7', async (typed) => {
-        renderRange(route);
+    it('note a value cleared while the report reloads: it has no track end to stand for', async () => {
+        const { reload } = renderRange(route);
 
-        await typeInto('min', typed);
+        await enterInto('min', '5');
+        await expectSelection('5-10');
 
-        await expectSelection('7-10');
-        await expectUnmarked('min');
-    });
-
-    it('leave a value typed again unmarked when it changes nothing', async () => {
-        renderRange(route);
-
-        await typeInto('min', '5');
-        await typeInto('min', '5');
+        reload(range);
+        await enterInto('min', '');
 
         await expectSelection('5-10');
-        await expectUnmarked('min');
+        await expectNoted('min', 'Kept at 5');
+    });
+
+    it.each(['007', ' 7 '])('note nothing for a value entered as %j: it is the committed 7', async (typed) => {
+        renderRange(route);
+
+        await enterInto('min', typed);
+
+        await expectSelection('7-10');
+        await expectNotNoted('min');
     });
 
     it.each([
         ['min', '5-10'],
         ['max', '1-5'],
-    ])('leave a cleared %s value unmarked: it stands for its end of the track', async (input, typedRange) => {
+    ])('note nothing for a cleared %s value: it stands for its end of the track', async (input, typedRange) => {
         renderRange(route);
 
-        await typeInto(input, '5');
+        await enterInto(input, '5');
         await expectSelection(typedRange);
-        await typeInto(input, '');
+        await enterInto(input, '');
 
         await expectSelection('1-10');
-        await expectUnmarked(input);
+        await expectNotNoted(input);
     });
 
-    it('mark a value cleared while the report reloads: it has no track end to stand for', async () => {
-        const { reload } = renderRange(route);
-
-        await typeInto('min', '5');
-        await expectSelection('5-10');
-
-        reload(range);
-        await typeInto('min', '');
-
-        await expectSelection('5-10');
-        await expectMarked('min', 'Kept at 5');
-    });
-
-    it('clear the mark once a retyped value is committed as typed', async () => {
-        mocks[range] = [10, 19];
+    it('note nothing for a value that pushes the other handle: it applies as entered', async () => {
         renderRange(route);
 
-        // Typed as 15: its 1 is below the track, so it commits the track start until the 5 arrives
-        await typeInto('min', '1');
-        await expectMarked('min', 'Applied as 10');
+        await enterInto('max', '5');
+        // Moving to the min input blurs the max, which clears its note
+        fireEvent.blur(getInput('max'));
+        await enterInto('min', '8');
 
-        await typeInto('min', '15');
+        await expectSelection('8-8');
+        await expectNotNoted('min');
+    });
 
-        await expectSelection('15-19');
-        await expectUnmarked('min');
+    it('note nothing for a value committed on blur', async () => {
+        renderRange(route);
+
+        await blurInto('min', '-5');
+
+        await expectSelection('1-10');
+        await expectNotNoted('min');
+    });
+
+    it('clear the note on the next keystroke', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        await typeInto('min', '3');
+
+        await expectNotNoted('min');
+    });
+
+    it('clear the note on blur', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.blur(getInput('min'));
+
+        await expectNotNoted('min');
+    });
+
+    it('keep the note on a second Enter with nothing typed', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.keyDown(getInput('min'), { key: 'Enter' });
+
+        await expectNoted('min', 'Clamped to 1');
+    });
+
+    it('clear the note when the track reloads', async () => {
+        const { reload } = renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        reload(range, [20, 29]);
+
+        await expectSelection('20-29');
+        await expectNotNoted('min');
+    });
+
+    it('clear the note when the route disables the input', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', 'Clamped to 1');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
+        expect(getInput('min')).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+
+        expect(getInput('min')).toBeEnabled();
+        await expectNotNoted('min');
     });
 });
