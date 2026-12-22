@@ -253,6 +253,50 @@ def test_tensors_list_unranked_lifetime_falls_back_to_tensor_id_alone(
     assert lifetimes_by_rank == {0: {1: (1, 2, 3)}, 1: {1: (1, 2, 3)}}
 
 
+# Ranked lifetimes beside SCHEMA_V2's `tensors`, which has no `rank`. No tt-metal
+# release wrote this pair either.
+_UNRANKED_TENSORS_SCHEMA = SCHEMA_V3_5 + """
+DROP TABLE tensors;
+CREATE TABLE tensors (
+    tensor_id int UNIQUE,
+    shape text,
+    dtype text,
+    layout text,
+    memory_config text,
+    device_id int,
+    address int,
+    buffer_type int
+);
+"""
+
+
+def test_tensors_list_unranked_tensors_match_ranked_lifetimes_by_tensor_id(
+    client, make_report, tensor_size_column_sql
+):
+    """With no `t.rank` to match, tensor 1 joins its lifetime rows by id alone and
+    gets one of them, rather than an error."""
+    instance_id = make_report(
+        """
+        INSERT INTO tensors
+            (tensor_id, shape, dtype, layout, memory_config, device_id, address,
+             buffer_type)
+        VALUES (1, '(1,)', 'float32', 'TILE', '{}', 0, 100, 0);
+        INSERT INTO tensor_lifetime
+            (tensor_id, producer_operation_id, last_use_operation_id,
+             deallocate_operation_id, rank)
+        VALUES (1, 1, 2, 3, 0), (1, 4, 5, 6, 1);
+        """,
+        _UNRANKED_TENSORS_SCHEMA + tensor_size_column_sql,
+    )
+
+    lifetimes_by_rank = _by_rank(
+        client, "/api/tensors", instance_id, _lifetime_operations
+    )
+
+    assert lifetimes_by_rank[1].keys() == {1}
+    assert lifetimes_by_rank[1][1] in {(1, 2, 3), (4, 5, 6)}
+
+
 # Operation 1 reads tensor 3 and writes tensor 1 on both ranks, and tensor 2 on rank 0.
 # On rank 1, operation 2 reads tensor 1 and writes tensor 2.
 _TWO_RANK_PROGRAM_INSERTS = """
