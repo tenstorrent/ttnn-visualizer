@@ -34,10 +34,11 @@ from ttnn_visualizer.remote_command import (
 
 logger = logging.getLogger(__name__)
 
-# How `ssh` and `scp` output is decoded wherever it is captured as text. OpenSSH quotes
-# config values, such as a `HostKeyAlias` or a `UserKnownHostsFile` path, and the
-# server's pre-auth banner on stderr byte for byte, so it need not be UTF-8. Text mode
-# would decode it strictly, with the locale's encoding, and raise before the failure
+# How `ssh` and `scp` output is decoded wherever it is captured as text. It need not be
+# UTF-8: a ProxyCommand's stderr and the remote command's own stderr arrive byte for
+# byte, as do remote names and file contents on stdout, and under a non-UTF-8 locale
+# so do config values such as a `HostKeyAlias` that OpenSSH quotes in its errors. Text
+# mode would decode strictly, with the locale's encoding, and raise before the failure
 # could be classified: a host-key failure answered 500 instead of offering the key.
 # Replaced rather than escaped, so no lone surrogate reaches a message, log or
 # response from these calls. The sync listing escapes instead, to keep remote names
@@ -458,7 +459,9 @@ class SSHClient:
                 timeout=timeout,
             )
         except subprocess.CalledProcessError as e:
-            if e.returncode == 255:
+            # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
+            # failure is recognised from stderr instead.
+            if e.returncode == 255 or is_ssh_host_key_verification_error(e.stderr):
                 self._handle_subprocess_error(e)
             logger.error(
                 "scp upload failed for %s@%s:%s (rc=%s): %s",

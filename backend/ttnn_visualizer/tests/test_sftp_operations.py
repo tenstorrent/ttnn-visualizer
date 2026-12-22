@@ -2255,7 +2255,13 @@ def _assert_read_as_replaced(decoded_stderr: list, error: BaseException) -> None
     Holds under any locale, unlike "nothing raised": Latin-1 decodes every byte, so a
     locale-dependent decode would pass the other assertions there.
     """
-    assert any("b\ufffdro" in (stderr or "") for stderr in decoded_stderr)
+    # Every call that read stderr as text, not just one: a site that ran after another
+    # on the same stderr could otherwise escape it unnoticed. `known_hosts` reads bytes.
+    read_as_text = [
+        stderr for stderr in decoded_stderr if isinstance(stderr, str) and stderr
+    ]
+    assert read_as_text
+    assert all("b\ufffdro" in stderr for stderr in read_as_text)
     assert not any("\udc80" <= character <= "\udcff" for character in str(error))
 
 
@@ -2268,18 +2274,21 @@ class TestNonUtf8SshStderr:
     """
 
     @pytest.mark.parametrize(
-        "call",
+        ("call", "returncode"),
         [
             pytest.param(
                 lambda connection, tmp_path: resolve_file_path(
                     connection, "/remote/*.csv"
                 ),
+                255,
                 id="resolve_file_path",
             ),
             pytest.param(
                 lambda connection, tmp_path: download_single_file_scp(
                     connection, "/remote/file.csv", tmp_path / "file.csv"
                 ),
+                # Real `scp` exits 1, not ssh's 255, when its ssh child fails.
+                1,
                 id="download_single_file_scp",
             ),
             pytest.param(
@@ -2288,33 +2297,37 @@ class TestNonUtf8SshStderr:
                         connection, "/remote/report/config_1_of_1.json"
                     )
                 ),
+                255,
                 id="profiler_config_paths",
             ),
             pytest.param(
                 lambda connection, tmp_path: _remote_directory_mtimes(
                     connection, ["/remote/report"]
                 ),
+                255,
                 id="_remote_directory_mtimes",
             ),
             pytest.param(
                 lambda connection, tmp_path: find_folders_by_files(
                     connection, "/remote", ["db.sqlite"]
                 ),
+                255,
                 id="find_folders_by_files",
             ),
             pytest.param(
                 lambda connection, tmp_path: SSHClient(connection).upload_file(
                     _local_file(tmp_path), "/remote/model.mlir"
                 ),
+                1,
                 id="SSHClient.upload_file",
             ),
         ],
     )
     def test_the_host_key_failure_is_classified(
-        self, monkeypatch, connection, tmp_path, call
+        self, monkeypatch, connection, tmp_path, call, returncode
     ):
         decoded_stderr = _run_raw_children(
-            monkeypatch, lambda argv: (b"", _NON_UTF8_HOST_KEY_STDERR, 255)
+            monkeypatch, lambda argv: (b"", _NON_UTF8_HOST_KEY_STDERR, returncode)
         )
 
         with pytest.raises(HostKeyVerificationException) as raised:
@@ -2338,6 +2351,19 @@ class TestNonUtf8SshStderr:
         with pytest.raises(HostKeyVerificationException) as raised:
             get_remote_profiler_folder_from_config_path(connection, config)
 
+        _assert_read_as_replaced(decoded_stderr, raised.value)
+
+    def test_a_message_quoting_stderr_holds_no_surrogate(self, monkeypatch, connection):
+        """The other cases' messages never quote stderr, so only this one can show it."""
+        decoded_stderr = _run_raw_children(
+            monkeypatch,
+            lambda argv: (b"", b"Connection closed by b\xfcro port 22\r\n", 255),
+        )
+
+        with pytest.raises(SSHException, match="SSH command failed") as raised:
+            find_folders_by_files(connection, "/remote", ["db.sqlite"])
+
+        assert "b\ufffdro" in str(raised.value)
         _assert_read_as_replaced(decoded_stderr, raised.value)
 
     def test_an_existence_check_answers_no_rather_than_raising(
