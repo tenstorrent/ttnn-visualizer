@@ -140,6 +140,7 @@ describe('getL1BufferFootprints', () => {
         ]);
     });
 
+    // Deferred to #2802: both rows should take the size the free records.
     it("gives a free its allocation's size over one it records itself, so the totals balance", () => {
         const { allocate, free } = createBuilders();
 
