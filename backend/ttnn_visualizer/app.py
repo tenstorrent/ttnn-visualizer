@@ -63,7 +63,10 @@ from ttnn_visualizer.instances import (
     prebuild_performance_report,
 )
 from ttnn_visualizer.perf_report_builder import cancel_prebuilds
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    performance_report_cache_directory,
+    performance_report_cache_max_bytes,
+)
 from ttnn_visualizer.settings import (
     Config,
     DefaultConfig,
@@ -1198,8 +1201,11 @@ def _prebuild_preloaded_report(args: argparse.Namespace, config) -> None:
     """
     if not args.performance_path or args.daemon:
         return
+    config_values = config.to_dict()
     prebuild_performance_report(
-        args.performance_path, performance_report_cache_directory(config.to_dict())
+        args.performance_path,
+        performance_report_cache_directory(config_values),
+        performance_report_cache_max_bytes(config_values),
     )
 
 

@@ -37,6 +37,7 @@ from ttnn_visualizer.settings import (
     _DEFAULT_MIN_HOSTED_FREE_BYTES,
     _DEFAULT_MIN_HOSTED_FREE_DIVISOR,
     _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+    _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -753,6 +754,71 @@ def test_importing_settings_reads_a_byte_count(name, default, env_value):
     assert int(result.stdout.strip()) == 1048576
 
 
+def test_the_performance_report_cache_cap_defaults_to_1_gib():
+    # A literal, not the constant: the default is a policy decision, room for about 75
+    # of the largest reports, and a change to it should fail here. #2647
+    assert _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES == 1_073_741_824
+
+
+_CACHE_CAP = "PERFORMANCE_REPORT_CACHE_MAX_BYTES"
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [("0", 0), ("2147483648", 2147483648), (str(1 << 50), 1 << 50)],
+)
+def test_env_override_sets_the_performance_report_cache_cap(
+    env_value, expected, monkeypatch
+):
+    # Unlike the other byte counts, 0 is a cap: it turns the cache off.
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == expected
+
+
+@pytest.mark.parametrize(
+    "env_value",
+    # The last is past the float arithmetic every cache write does with the cap.
+    ["-1", "512MiB", "1.5", "", "   ", str((1 << 50) + 1), "9" * 400],
+)
+def test_an_unusable_performance_report_cache_cap_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == (
+        DefaultConfig.PERFORMANCE_REPORT_CACHE_MAX_BYTES
+    )
+    assert _CACHE_CAP in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [
+        ("0", 0),
+        ("2147483648", 2147483648),
+        ("-1", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("512MiB", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+    ],
+)
+def test_importing_settings_reads_the_performance_report_cache_cap(env_value, expected):
+    result = _import_settings_with(
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{_CACHE_CAP})",
+        **{_CACHE_CAP: env_value},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == expected
+
+
 _GIB = 1024 * 1024 * 1024
 
 
@@ -1350,6 +1416,7 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "MAX_NPE_TRACE_BYTES",
         "MIN_HOSTED_FREE_BYTES",
         "NPE_INDEX_CACHE_MAX_BYTES",
+        "PERFORMANCE_REPORT_CACHE_MAX_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",
