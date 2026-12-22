@@ -458,6 +458,52 @@ describe('getL1BufferSizes liveRecordedSizeByAddress', () => {
         expect(getLiveRecordedSizes(graph)).toEqual(new Map([[ADDRESS, 4096]]));
     });
 
+    // Both orders, so neither "the last device wins" nor "the first device wins" passes.
+    it.each([
+        ['first', ['0', '1']],
+        ['last', ['1', '0']],
+    ])(
+        "takes a device's snapshot size where its own node records none, when the recording device comes %s",
+        (_label, deviceIds) => {
+            const { allocate } = createBuilders();
+            const [recordingDevice, silentDevice] = deviceIds;
+            const graph = deviceIds.map((deviceId) =>
+                allocate({
+                    device_id: deviceId,
+                    max_size_per_bank: deviceId === recordingDevice ? String(RECORDED) : '0',
+                }),
+            );
+            const snapshot = [
+                snapshotRow({ device_id: Number(recordingDevice), max_size_per_bank: RECORDED - 4 }),
+                snapshotRow({ device_id: Number(silentDevice), max_size_per_bank: RECORDED * 2 }),
+            ];
+
+            expect(getLiveRecordedSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, RECORDED * 2]]));
+        },
+    );
+
+    it('takes the snapshot size of a device whose allocation at the address predates the operation', () => {
+        const { allocate } = createBuilders();
+        const graph = [allocate({ device_id: '0', max_size_per_bank: String(RECORDED) })];
+        const snapshot = [
+            snapshotRow({ device_id: 0, max_size_per_bank: RECORDED - 4 }),
+            snapshotRow({ device_id: 1, max_size_per_bank: RECORDED * 2 }),
+        ];
+
+        expect(getLiveRecordedSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, RECORDED * 2]]));
+    });
+
+    it("keeps the recording device's size over its own smaller snapshot when no other device holds the address", () => {
+        const { allocate } = createBuilders();
+        const graph = [allocate({ device_id: '0', max_size_per_bank: String(RECORDED) })];
+        const snapshot = [
+            snapshotRow({ device_id: 0, max_size_per_bank: RECORDED * 2 }),
+            snapshotRow({ device_id: 1, address: ADDRESS + 1, max_size_per_bank: RECORDED * 4 }),
+        ];
+
+        expect(getLiveRecordedSizes(graph, snapshot)).toEqual(new Map([[ADDRESS, RECORDED]]));
+    });
+
     it.each([
         ['a one-device snapshot', [snapshotRow()]],
         ['no snapshot', []],

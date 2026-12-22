@@ -64,19 +64,25 @@ const getRecordedSize = (value: unknown): number | null => {
     return Number.isFinite(size) && size > 0 ? size : null;
 };
 
-/** The post-op snapshot's L1 size at each device and address, duplicates collapsed by `setLargest`. */
-const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, number> => {
-    const snapshotSizeByKey = new Map<string, number>();
+interface SnapshotSize {
+    address: number;
+    size: number;
+}
+
+/** The post-op snapshot's L1 size at each device and address, duplicates collapsed to the largest. */
+const getSnapshotSizeByKey = (snapshot: readonly BufferData[]): Map<string, SnapshotSize> => {
+    const snapshotSizeByKey = new Map<string, SnapshotSize>();
 
     snapshot.forEach((buffer) => {
         const size = getRecordedSize(buffer.max_size_per_bank);
 
         if (isL1BufferType(buffer.buffer_type) && size !== null) {
-            setLargest(
-                snapshotSizeByKey,
-                getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address),
-                size,
-            );
+            const key = getDeviceAddressKey(normaliseDeviceId(buffer.device_id), buffer.address);
+
+            snapshotSizeByKey.set(key, {
+                address: buffer.address,
+                size: Math.max(size, snapshotSizeByKey.get(key)?.size ?? 0),
+            });
         }
     });
 
@@ -143,7 +149,8 @@ export interface L1BufferSizes {
      * reserved (#2774). Only allocations in this operation's graph are here: a buffer an earlier operation allocated
      * has no node to record it. Keyed by address alone, since L1 and L1 Small are disjoint regions and older captures
      * omit a node's `buffer_type`, so L1 addresses are here too. An address live on several devices takes the largest,
-     * as `summariseOperationBuffers` collapses the snapshot.
+     * as `summariseOperationBuffers` collapses the snapshot; a device that records no size there counts at its
+     * snapshot size.
      */
     liveRecordedSizeByAddress: Map<number, number>;
 }
@@ -157,14 +164,24 @@ export const getL1BufferSizes = (
     const { footprintByNodeId, liveAllocationByKey } = pairL1BufferEvents(graph, snapshot, l1BankCount);
     const snapshotSizeByKey = getSnapshotSizeByKey(snapshot);
     const liveRecordedSizeByAddress = new Map<number, number>();
+    const recordedKeys = new Set<string>();
 
     liveAllocationByKey.forEach(({ node, address, recorded }, key) => {
-        const size = snapshotSizeByKey.get(key);
+        const size = snapshotSizeByKey.get(key)?.size;
 
         if (recorded !== null) {
             setLargest(liveRecordedSizeByAddress, address, recorded);
+            recordedKeys.add(key);
         } else if (size !== undefined) {
             footprintByNodeId.set(node.id, toFootprint(node.params, size, l1BankCount));
+        }
+    });
+
+    // At an address some device records, a device with no recorded size of its own keeps its snapshot size, whether
+    // its node records none or an earlier operation allocated it, so the largest across devices is resolved per device.
+    snapshotSizeByKey.forEach(({ address, size }, key) => {
+        if (liveRecordedSizeByAddress.has(address) && !recordedKeys.has(key)) {
+            setLargest(liveRecordedSizeByAddress, address, size);
         }
     });
 
