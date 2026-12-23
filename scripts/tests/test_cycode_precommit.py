@@ -536,6 +536,16 @@ def test_cache_other_users_can_write_to_is_not_used(harness, folder, mode):
     after = cached.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
+    # Closing it to other users' writes, as chmod go-w does, is enough, even
+    # where the folder stays sticky.
+    shared.chmod(mode & ~0o022)
+    again = harness.run(CYCODE_PRECOMMIT_URL="")
+
+    assert again.returncode == 0, again.stderr
+    assert again.stderr == ""
+    assert "args=--staged" in again.stdout
+    assert len(harness.curl_calls()) == 1
+
 
 @pytest.mark.parametrize("folder", ["cache_root", "version_dir"])
 def test_symlinked_cache_folder_is_not_used(harness, folder):

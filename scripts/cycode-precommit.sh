@@ -114,13 +114,13 @@ fi
 # Succeeds when no other user can change the cache: each folder from / down is
 # root's or yours and closed to other users' writes, though a sticky one above
 # the cache, such as /tmp, may be shared. The cache's own folders must be yours,
-# and neither symlinks nor sticky. The cache paths, CACHE_BASE included, are
-# pinned to the physical path checked, so a symlink above can't move them later
-# in the run. On failure CACHE_REFUSED names the folder at fault, or is empty if
-# the cache's parent doesn't exist.
+# not symlinks, and closed to other users' writes even when sticky. The cache
+# paths, CACHE_BASE included, are pinned to the physical path checked, so a
+# symlink above can't move them later in the run. On failure CACHE_REFUSED names
+# the folder at fault, or is empty if the cache's parent doesn't exist.
 cache_is_private() {
-    local base dir found
-    local -a dirs=()
+    local base dir found=""
+    local -a own=() above=()
     CACHE_REFUSED=""
     base="$(cd -P -- "${CACHE_BASE}" 2>/dev/null && pwd -P)" || return 1
     base="${base%/}"
@@ -132,24 +132,31 @@ cache_is_private() {
     # searched but not read lists nothing.
     for dir in "${CACHE_ROOT}" "${CACHE_DIR}" "${CACHE_ROOT}"/*/; do
         dir="${dir%/}"
-        if [ -L "${dir}" ] || { [ -e "${dir}" ] && { [ ! -O "${dir}" ] || [ -k "${dir}" ]; }; }; then
+        if [ -L "${dir}" ] || { [ -e "${dir}" ] && [ ! -O "${dir}" ]; }; then
             CACHE_REFUSED="${dir}"
             return 1
         fi
         if [ -e "${dir}" ]; then
-            dirs+=("${dir}")
+            own+=("${dir}")
         fi
     done
     dir="${base}"
     while [ -n "${dir}" ]; do
-        dirs+=("${dir}")
+        above+=("${dir}")
         dir="${dir%/*}"
     done
-    dirs+=(/)
+    above+=(/)
     # find, as test(1) can't see another user's write bit, and stat's flags
-    # differ between macOS and Linux.
-    found="$(find "${dirs[@]}" -maxdepth 0 \( ! -user 0 ! -user "${EUID}" -o \
-        \( -perm -0020 -o -perm -0002 \) ! -perm -1000 \) -print 2>/dev/null)" || found="${base:-/}"
+    # differ between macOS and Linux. Sticky only helps above the cache: in it,
+    # anyone who can write could add a version.
+    if [ "${#own[@]}" -gt 0 ]; then
+        found="$(find "${own[@]}" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print 2>/dev/null)" ||
+            found="${CACHE_ROOT}"
+    fi
+    if [ -z "${found}" ]; then
+        found="$(find "${above[@]}" -maxdepth 0 \( ! -user 0 ! -user "${EUID}" -o \
+            \( -perm -0020 -o -perm -0002 \) ! -perm -1000 \) -print 2>/dev/null)" || found="${base:-/}"
+    fi
     CACHE_REFUSED="${found%%$'\n'*}"
     [ -z "${CACHE_REFUSED}" ]
 }
