@@ -68,6 +68,27 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(missing.overlap).toBeNull();
     });
 
+    it('parses a measured, blank, missing, non-numeric or infinite device time (#2523)', () => {
+        const { device_time: _omitted, ...withoutDeviceTime } = makeRawPerfRow();
+        const [measured, blank, missing, nonNumeric, infinite] = enrichRowData(
+            [
+                makeRawPerfRow({ device_time: '7.25' }),
+                makeRawPerfRow({ device_time: '' }),
+                withoutDeviceTime as PerfTableRow,
+                makeRawPerfRow({ device_time: 'N/A' }),
+                makeRawPerfRow({ device_time: 'Infinity' }),
+            ],
+            [],
+            null,
+        );
+
+        expect(measured.device_time).toBe(7.25);
+        expect(blank.device_time).toBeNull();
+        expect(missing.device_time).toBeNull();
+        expect(nonNumeric.device_time).toBeNull();
+        expect(infinite.device_time).toBeNull();
+    });
+
     it('maps empty optional numeric columns to null', () => {
         const [row] = enrichRowData(
             [
@@ -90,6 +111,17 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
         expect(row.flops).toBeNull();
         expect(row.flops_percent).toBeNull();
         expect(row.pm_ideal_ns).toBeNull();
+    });
+
+    it('maps a blank or non-numeric device to null', () => {
+        const [blank, nonNumeric] = enrichRowData(
+            [makeRawPerfRow({ device: '' }), makeRawPerfRow({ device: 'x' })],
+            [],
+            null,
+        );
+
+        expect(blank.device).toBeNull();
+        expect(nonNumeric.device).toBeNull();
     });
 
     it('extracts buffer type and layout from input_0_memory', () => {
@@ -116,6 +148,19 @@ describe('enrichRowData — typed conversion of tt-perf-report values', () => {
             const [row] = enrichRowData([makeRawPerfRow({ op_to_op_gap: '' })], [], null);
 
             expect(row.high_dispatch).toBe(false);
+        });
+
+        it('reads a non-numeric or infinite gap as null and does not flag it', () => {
+            const [nonNumeric, infinite] = enrichRowData(
+                [makeRawPerfRow({ op_to_op_gap: 'N/A' }), makeRawPerfRow({ op_to_op_gap: 'Infinity' })],
+                [],
+                null,
+            );
+
+            expect(nonNumeric.op_to_op_gap).toBeNull();
+            expect(nonNumeric.high_dispatch).toBe(false);
+            expect(infinite.op_to_op_gap).toBeNull();
+            expect(infinite.high_dispatch).toBe(false);
         });
 
         // Pins the decimal boundary: parsing with parseInt would truncate "6.6" to 6 and miss it.

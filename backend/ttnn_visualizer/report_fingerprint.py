@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.utils import newest_ops_perf_file
 
 logger = logging.getLogger(__name__)
@@ -67,10 +68,7 @@ def _profiler_fingerprint(
     database_path: str, _modified_ns: int, size: int
 ) -> Optional[str]:
     try:
-        # as_uri() percent-encodes, so a folder name holding '?' or '#' stays a path.
-        connection = sqlite3.connect(
-            f"{Path(database_path).as_uri()}?mode=ro", uri=True
-        )
+        connection = read_only_connection(Path(database_path))
     except sqlite3.Error:
         logger.warning("Unable to open %s to fingerprint it", database_path)
         return None

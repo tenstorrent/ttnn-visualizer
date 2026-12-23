@@ -12,6 +12,7 @@ from ttnn_visualizer.known_hosts import (
 from ttnn_visualizer.models import HostKeyStatus, RemoteConnection
 from ttnn_visualizer.ssh_client import (
     classify_ssh_host_key_error,
+    is_scp_host_key_failure,
     is_ssh_host_key_verification_error,
     ssh_host_key_changed_message,
     ssh_host_key_unknown_message,
@@ -39,12 +40,12 @@ CHANGED_HOST_STDERR = (
     "Please contact your system administrator.\r\n"
     "Add correct host key in /home/u/.ssh/known_hosts to get rid of this message.\r\n"
     "Offending ED25519 key in /home/u/.ssh/known_hosts:1\r\n"
-    "Host key for aus-wh-05 has changed and you have requested strict checking.\r\n"
+    "Host key for gpu-host-05 has changed and you have requested strict checking.\r\n"
     "Host key verification failed.\r\n"
 )
 
 STRICT_CHECK_STDERR = (
-    "No ED25519 host key is known for [aus-wh-05]:45985 and you have "
+    "No ED25519 host key is known for [gpu-host-05]:45985 and you have "
     "requested strict checking.\nHost key verification failed.\n"
 )
 
@@ -53,7 +54,7 @@ def _connection(port: int = 45985) -> RemoteConnection:
     return RemoteConnection(
         name="lab",
         username="user",
-        host="aus-wh-05",
+        host="gpu-host-05",
         port=port,
         profilerPath="/remote",
     )
@@ -88,14 +89,39 @@ def test_the_predicate_still_covers_both_host_key_cases():
     assert not is_ssh_host_key_verification_error("Permission denied (publickey).")
 
 
+def test_scp_takes_a_host_key_verdict_from_ssh_s_own_line():
+    """scp exits 1 for these, so only ssh's final line can say what failed."""
+    assert is_scp_host_key_failure(UNKNOWN_HOST_STDERR)
+    assert is_scp_host_key_failure(STRICT_CHECK_STDERR)
+    assert is_scp_host_key_failure(CHANGED_HOST_STDERR)
+
+
+def test_scp_takes_no_verdict_from_remote_text():
+    """A remote error quoting the phrase, or the login's own output, is not ssh's.
+
+    Any ``scp: `` line means the key was accepted, since the remote side says nothing
+    before then; and only a line that is exactly ssh's own counts.
+    """
+    assert not is_scp_host_key_failure(
+        "scp: /remote/Host key verification failed.: Permission denied\n"
+    )
+    assert not is_scp_host_key_failure(
+        "Host key verification failed.\nscp: /remote/report: No such file\n"
+    )
+    assert not is_scp_host_key_failure(
+        "warning: Host key verification failed. on the jump host\n"
+    )
+    assert not is_scp_host_key_failure(None)
+
+
 def _resolved_status(issue: HostKeyIssue, port: int = 45985) -> HostKeyStatus:
     """The status a real resolution would produce for ``_connection(port)``."""
     target = ResolvedSshTarget(
-        requested_host="aus-wh-05",
+        requested_host="gpu-host-05",
         username="user",
-        scan_host="aus-wh-05",
+        scan_host="gpu-host-05",
         scan_port=port,
-        entry_name=known_hosts_entry_name("aus-wh-05", port),
+        entry_name=known_hosts_entry_name("gpu-host-05", port),
         is_proxied=False,
         known_hosts_files=(Path("/home/u/.ssh/known_hosts"),),
         write_target=Path("/home/u/.ssh/known_hosts"),
@@ -109,7 +135,7 @@ def test_unknown_host_message_names_the_port_and_the_terminal_fallback():
     )
 
     assert "45985" in message
-    assert "ssh -p 45985 user@aus-wh-05" in message
+    assert "ssh -p 45985 user@gpu-host-05" in message
 
 
 def test_unknown_host_message_omits_the_port_flag_on_the_default_port():
@@ -117,7 +143,7 @@ def test_unknown_host_message_omits_the_port_flag_on_the_default_port():
         _connection(port=22), _resolved_status(HostKeyIssue.UNKNOWN, port=22)
     )
 
-    assert "ssh user@aus-wh-05" in message
+    assert "ssh user@gpu-host-05" in message
 
 
 def test_changed_key_message_offers_removal_and_never_acceptance():
@@ -126,7 +152,7 @@ def test_changed_key_message_offers_removal_and_never_acceptance():
         _connection(), _resolved_status(HostKeyIssue.CHANGED)
     )
 
-    assert "ssh-keygen -R '[aus-wh-05]:45985'" in message
+    assert "ssh-keygen -R '[gpu-host-05]:45985'" in message
     assert "accept" not in message.lower()
 
 
@@ -135,7 +161,7 @@ def test_changed_key_message_uses_the_bare_host_on_the_default_port():
         _connection(port=22), _resolved_status(HostKeyIssue.CHANGED, port=22)
     )
 
-    assert "ssh-keygen -R aus-wh-05" in message
+    assert "ssh-keygen -R gpu-host-05" in message
     # The bracket form is only how a non-default port is keyed; using it at 22 would
     # send the user to remove an entry that does not exist.
     assert "[" not in message

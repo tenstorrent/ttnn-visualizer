@@ -6,7 +6,7 @@ r"""Reading a value as the app's JavaScript reads it, shared so every port reads
 same way. #2219
 
 `Number`, `String` and a template literal, `parseInt`, `parseFloat`, `trim` and `\s`,
-`Math.max`, `Number.isFinite`, division and truthiness, as the ports of the app's
+`Math.max`, `Number.isFinite`, division, truthiness and a `Map`'s keys, as the ports of the app's
 functions need them; mirror a change in the TS each port names. A Python int is a JSON
 number, which JavaScript holds as a double, so each read takes it as one.
 """
@@ -14,7 +14,7 @@ number, which JavaScript holds as a double, so each read takes it as one.
 import math
 import re
 from decimal import Decimal
-from typing import TypeGuard, Union
+from typing import Hashable, TypeGuard, Union
 
 # An unsigned decimal. Each digit run can be split only one way, so a long run ending in
 # a non-digit fails in linear time rather than quadratic.
@@ -205,6 +205,27 @@ def js_truthy(value: object) -> bool:
     return True
 
 
+def js_map_key(value: object, identity: Hashable) -> Hashable:
+    """The key a JavaScript `Map` holds `value` under, as one Python key: SameValueZero,
+    so `1` and `1.0` are one key, as are `0` and `-0` and every `NaN`, while `true` is
+    not `1` and `"1"` is not `1`; an integer is the double it becomes, so two past 2^53
+    can be one; `MISSING` (`undefined`) is apart from `None` (`null`). A list or object
+    is a key of its own, which `identity`, unique to it, stands for."""
+    if isinstance(value, Missing):
+        return ("undefined",)
+    if value is None:
+        return ("null",)
+    if isinstance(value, bool):
+        return ("boolean", value)
+    if isinstance(value, (int, float)):
+        number = _double(value) if isinstance(value, int) else value
+        # `NaN` is unequal to itself as a Python key, and `-0.0` equal to `0.0` already.
+        return ("number", "NaN") if math.isnan(number) else ("number", number)
+    if isinstance(value, str):
+        return ("string", value)
+    return ("object", identity)
+
+
 __all__ = [
     "JS_WHITESPACE",
     "MISSING",
@@ -212,6 +233,7 @@ __all__ = [
     "NumberValue",
     "js_divide",
     "js_is_finite",
+    "js_map_key",
     "js_max",
     "js_number",
     "js_parse_float",

@@ -6,10 +6,11 @@ import logging
 import re
 import secrets
 from functools import wraps
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 from urllib.parse import quote
 
 from flask import Response, abort, after_this_request, request, session
+from flask.typing import ResponseReturnValue
 from ttnn_visualizer.enums import ConnectionTestStates
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
@@ -22,13 +23,19 @@ from ttnn_visualizer.exceptions import (
     RemoteFileReadException,
     SSHException,
     UnreachableHostException,
+    response_bad_request,
     response_forbidden,
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.instances import get_or_create_instance
 from ttnn_visualizer.models import InstanceTable
 from ttnn_visualizer.ssh_client import SSH_AUTH_FAILURE_MESSAGE
-from ttnn_visualizer.utils import INSTANCES_SESSION_KEY, append_capped
+from ttnn_visualizer.utils import (
+    INSTANCES_SESSION_KEY,
+    MAX_HOSTED_INSTANCE_ID_LENGTH,
+    append_capped,
+    is_valid_hosted_instance_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,16 @@ ACTIVE_MEMORY_REPORT_HEADER = "X-Active-Memory-Report"
 # The `reason` a hosted request gets when its instance belongs to another session. The
 # frontend matches it to start the tab afresh on a new instance ID.
 INSTANCE_NOT_OWNED = "instance_not_owned"
+
+# What a hosted request naming an instance ID the app could not have made is told, and
+# the `reason` the frontend matches to start the tab afresh on a new instance ID.
+INVALID_HOSTED_INSTANCE_ID = (
+    f"instanceId must be 1 to {MAX_HOSTED_INSTANCE_ID_LENGTH} letters, digits, "
+    "hyphens or underscores."
+)
+INSTANCE_ID_MALFORMED = "instance_id_malformed"
+
+MISSING_INSTANCE_ID = "Missing required query parameter: instanceId"
 
 
 def ensure_instance_owner() -> str:
@@ -84,11 +101,46 @@ def _instance_not_owned_response():
     )
 
 
-def hosted_instance_owner_required(func):
-    """Refuse a hosted request naming an instance another session owns.
+def _owned_hosted_instance(
+    instance_id: str,
+) -> Tuple[Optional[InstanceTable], Optional[ResponseReturnValue]]:
+    """This hosted session's instance *instance_id*, or else the response refusing it.
 
-    For routes that read `instanceId` themselves rather than through `with_instance`.
-    Locally there is one user, so every instance is theirs.
+    An ID the app could not have made is refused before anything is stored.
+    """
+    if not is_valid_hosted_instance_id(instance_id):
+        return None, response_bad_request(
+            INVALID_HOSTED_INSTANCE_ID, reason=INSTANCE_ID_MALFORMED
+        )
+    instance = _hosted_instance_for_session(instance_id)
+    if instance is None:
+        logger.warning("Refusing a hosted request for another session's instance")
+        return None, _instance_not_owned_response()
+    return instance, None
+
+
+def session_owns_hosted_instance(instance_id: str) -> bool:
+    """Whether this hosted session may join the socket room *instance_id* names.
+
+    The same decision a request gets, so a tab's room is its own session's. A
+    handshake cannot set a cookie, so an owner token minted here would be lost and the
+    instance left with an owner no request can match: a session that has none yet
+    owns nothing. The page mints one before its socket connects (`app.catch_all`).
+    """
+    # The shape first, as for a request: looking an instance up can store one.
+    if not is_valid_hosted_instance_id(instance_id):
+        return False
+    if not session.get("instance_owner"):
+        return False
+    return _hosted_instance_for_session(instance_id) is not None
+
+
+def hosted_instance_owner_required(func):
+    """Refuse a request naming no instance, or, hosted, one this session may not use.
+
+    For routes that read `instanceId` themselves, only once their upload is saved.
+    Locally there is one user, so every instance is theirs, but one must still be
+    named: otherwise the upload is saved and attached to nothing (#2746).
     """
 
     @wraps(func)
@@ -96,13 +148,14 @@ def hosted_instance_owner_required(func):
         from flask import current_app
 
         instance_id = request.args.get("instanceId")
-        if (
-            current_app.config["SERVER_MODE"]
-            and instance_id
-            and _hosted_instance_for_session(instance_id) is None
-        ):
-            logger.warning("Refusing a hosted request for another session's instance")
-            return _instance_not_owned_response()
+        if current_app.config["SERVER_MODE"]:
+            if instance_id is None:
+                abort(400, description=MISSING_INSTANCE_ID)
+            _, refusal = _owned_hosted_instance(instance_id)
+            if refusal is not None:
+                return refusal
+        elif not instance_id:
+            abort(400, description=MISSING_INSTANCE_ID)
 
         return func(*args, **kwargs)
 
@@ -129,15 +182,12 @@ def with_instance(func):
 
         if not instance_id:
             current_app.logger.error("No instanceId present on request, returning 400")
-            abort(400, description="Missing required query parameter: instanceId")
+            abort(400, description=MISSING_INSTANCE_ID)
 
         if current_app.config["SERVER_MODE"]:
-            instance_query_data = _hosted_instance_for_session(instance_id)
-            if instance_query_data is None:
-                logger.warning(
-                    "Refusing a hosted request for another session's instance"
-                )
-                return _instance_not_owned_response()
+            instance_query_data, refusal = _owned_hosted_instance(instance_id)
+            if refusal is not None:
+                return refusal
         else:
             instance_query_data = get_or_create_instance(instance_id=instance_id)
 

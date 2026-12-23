@@ -43,10 +43,12 @@ export interface OpGraphSourceOperation {
     fileIdentifier: string;
     outputs: OpGraphSourceOutput[];
     /**
-     * Drives the expander badge. Counted by `countDeviceOperations`, which shares a
-     * predicate with the subgraph so the badge cannot promise a number expanding
-     * contradicts. Not `deviceOperationNameList` from `fetchOperations`: that is
-     * built through `isDeviceOperation`, a deliberately narrower predicate.
+     * Drives the expander badge. The server's `graph_device_operation_count` from the
+     * operation summaries, which mirrors `countDeviceOperations` (held to it by
+     * `operationSummariesParity`), so the badge shares a predicate with the subgraph and
+     * cannot promise a number expanding contradicts. Not the count of the summary's
+     * `device_operation_names`: those are named through `isDeviceOperation`, a
+     * deliberately narrower predicate. #2460
      */
     deviceOperationCount: number;
     /** Fingerprint inputs for repeat detection. Absent in older test fixtures. */

@@ -63,11 +63,11 @@ describe('isConnectionNameTaken over MLIR servers', () => {
     const server: MlirServerConnection = {
         name: 'Explorer',
         username: 'tt',
-        host: 'aus-wh-05',
+        host: 'gpu-host-05',
         sshPort: 22,
         port: 8080,
     };
-    const servers = [server, { ...server, name: 'Spare', host: 'aus-wh-06' }];
+    const servers = [server, { ...server, name: 'Spare', host: 'gpu-host-06' }];
 
     it('reports a name already carried by a saved server', () => {
         expect(isConnectionNameTaken('explorer', servers, isSameMlirServer)).toBe(true);

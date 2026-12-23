@@ -12,16 +12,21 @@ import { getDefaultStore } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import type { NodeChange } from '@xyflow/react';
 
-import type { OperationDescription } from '../src/model/APIData';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+    type GraphFixtureOperation,
     blockButton,
     clickWithPointer,
+    detailFor,
+    deviceSubgraphOf,
     hideDeallocateSwitch,
     operation,
     pressEnterOn,
     pressEnterOnBlueprintButton,
     pressSpaceOn,
     renderedNode,
+    seedOperationDetails,
+    summariesFor,
     withDeviceOperations,
 } from './helpers/opGraphFixtures';
 import type {
@@ -275,6 +280,13 @@ vi.mock('@xyflow/react', async () => {
     };
 });
 
+// A failed detail is reported in a toast, which the expand tests below need not render. #2460
+vi.mock('../src/functions/createToastNotification', () => ({
+    default: vi.fn(),
+    createToast: vi.fn(),
+    dismissToast: vi.fn(),
+}));
+
 vi.mock('../src/components/operation-graph/useOpGraphLayoutWorker', async () => {
     const { useState } = await import('react');
     return {
@@ -310,12 +322,7 @@ vi.mock('../src/components/operation-graph/opGraphCriticalPath', async () => {
 /* eslint-disable import/first */
 import { buildOpGraph } from '../src/components/operation-graph/opGraphBuilder';
 import { findCriticalPath } from '../src/components/operation-graph/opGraphCriticalPath';
-import {
-    buildDeviceOperationSubgraph,
-    countDeviceOperations,
-    getDeviceEdgeId,
-    getDeviceNodeId,
-} from '../src/components/operation-graph/opGraphDeviceSubgraph';
+import { getDeviceEdgeId, getDeviceNodeId } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import OperationGraphReactFlow from '../src/components/operation-graph/OperationGraphReactFlow';
 import { PERF_BAR_COLOR_VAR, PERF_BAR_SCALE_VAR } from '../src/components/operation-graph/opGraphPerfOverlay';
 import { GRAPH_ZOOM_VAR } from '../src/components/operation-graph/opGraphZoom';
@@ -349,13 +356,16 @@ import {
 } from '../src/definitions/HotOps';
 import type { ReportFolder } from '../src/definitions/Reports';
 import { dropFocusFromUnfocusable, ignoreFocusOnUnfocusable } from './helpers/focusFixup';
+import axiosInstance from '../src/libs/axiosInstance';
+import { OPERATION_DETAIL_QUERY_KEY } from '../src/definitions/ReportQueryKeys';
+import { operationDetailQueryOptions } from '../src/hooks/useAPI';
 /* eslint-enable import/first */
 
 const FILTER_DEBOUNCE_MS = 120;
 
 // A chain, so every op is connected and survives the builder's isolated-op drop.
 // Two `matmul` names give a filter something to match that is a strict subset.
-const OPERATION_LIST: OperationDescription[] = [
+const OPERATION_LIST: GraphFixtureOperation[] = [
     operation(1, 'matmul_a', [2]),
     operation(2, 'add_b', [3]),
     operation(3, 'matmul_c', [4]),
@@ -363,7 +373,28 @@ const OPERATION_LIST: OperationDescription[] = [
     operation(5, 'softmax_e', []),
 ];
 
-const sourceFor = (operations: OperationDescription[]) =>
+// One map per list, as `GraphView` memoises it: a fresh map per render would read as
+// new summaries and rebuild the graph on every rerender.
+const summaryMaps = new WeakMap<readonly GraphFixtureOperation[], ReturnType<typeof summariesFor>>();
+const summaryByIdFor = (operations: readonly GraphFixtureOperation[]) => {
+    let summaryById = summaryMaps.get(operations);
+    if (summaryById === undefined) {
+        summaryById = summariesFor(operations);
+        summaryMaps.set(operations, summaryById);
+    }
+    return summaryById;
+};
+
+// Fresh per test, holding the detail of every operation a test hands the graph, so an
+// expand draws its device operations without a request. #2460
+let queryClient = new QueryClient();
+
+const withDetails = (operations: readonly GraphFixtureOperation[], element: ReactNode) => {
+    seedOperationDetails(queryClient, operations, getDefaultStore().get(activeProfilerReportAtom));
+    return <QueryClientProvider client={queryClient}>{element}</QueryClientProvider>;
+};
+
+const sourceFor = (operations: GraphFixtureOperation[]) =>
     operations.map((op) => ({
         id: op.id,
         name: op.name,
@@ -373,7 +404,7 @@ const sourceFor = (operations: OperationDescription[]) =>
             consumers: tensor.consumers,
             tensorId: tensor.id,
         })),
-        deviceOperationCount: countDeviceOperations(op),
+        deviceOperationCount: summaryByIdFor(operations).get(op.id)?.graph_device_operation_count ?? 0,
     }));
 
 // The worker's reply: it clears the build flag and delivers the graph in one handler, so one `act`.
@@ -391,16 +422,19 @@ const startBuild = () => {
     });
 };
 
-const graphElement = (operations = OPERATION_LIST, perfRows?: PerfOverlaySource[], operationId?: number) => (
-    <MemoryRouter>
-        <OperationGraphReactFlow
-            operationList={operations}
-            perfRows={perfRows}
-            isPerfReportLoaded={perfRows !== undefined}
-            operationId={operationId}
-        />
-    </MemoryRouter>
-);
+const graphElement = (operations = OPERATION_LIST, perfRows?: PerfOverlaySource[], operationId?: number) =>
+    withDetails(
+        operations,
+        <MemoryRouter>
+            <OperationGraphReactFlow
+                operationList={operations}
+                summaryById={summaryByIdFor(operations)}
+                perfRows={perfRows}
+                isPerfReportLoaded={perfRows !== undefined}
+                operationId={operationId}
+            />
+        </MemoryRouter>,
+    );
 
 const renderGraph = (operations = OPERATION_LIST, perfRows?: PerfOverlaySource[], operationId?: number) => {
     const view = render(graphElement(operations, perfRows, operationId));
@@ -474,7 +508,7 @@ const hoverNode = (id: string) => {
     });
 };
 
-const perfRowsFor = (operations: OperationDescription[]): PerfOverlaySource[] =>
+const perfRowsFor = (operations: GraphFixtureOperation[]): PerfOverlaySource[] =>
     operations.map((op) => ({ id: op.id, device_time: op.id * 10 }));
 
 const PERF_ROWS = perfRowsFor(OPERATION_LIST);
@@ -482,7 +516,7 @@ const PERF_ROWS = perfRowsFor(OPERATION_LIST);
 // Two routes from op 1 to op 4, so the graph has ops on the path and ops beside
 // it. `OPERATION_LIST` is a chain, which puts every node on the path and would let
 // an unconditionally applied highlight pass every assertion below.
-const BRANCHING_OPERATION_LIST: OperationDescription[] = [
+const BRANCHING_OPERATION_LIST: GraphFixtureOperation[] = [
     operation(1, 'entry_a', [2, 3]),
     operation(2, 'quick_b', [4]),
     operation(3, 'slow_c', [4]),
@@ -536,7 +570,7 @@ const deviceSubgraphFor = (operationId: number, producerId: number): OpGraphDevi
 
 // What the worker replies with once a box is open. Overlay-invariant tests still
 // inject the graph this way so they don't depend on the click path.
-const rebuildWith = (operations: OperationDescription[], deviceSubgraphs: OpGraphDeviceSubgraph[]) => {
+const rebuildWith = (operations: GraphFixtureOperation[], deviceSubgraphs: OpGraphDeviceSubgraph[]) => {
     replyWith(harness.sourceOperations ?? sourceFor(operations), deviceSubgraphs);
 };
 
@@ -595,6 +629,7 @@ const criticalPathSwitch = () => screen.getByRole('checkbox', { name: /^Highligh
 const enableCriticalPath = () => fireEvent.click(criticalPathSwitch());
 
 beforeEach(() => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     vi.useFakeTimers();
     runBuild.mockClear();
     applyNodeChanges.mockClear();
@@ -1407,7 +1442,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
             const operations = OPERATION_LIST.map((op) =>
                 op.id === 3 ? withDeviceOperations(op, ['head()', 'body()', 'tail()']) : op,
             );
-            const subgraph = buildDeviceOperationSubgraph(operations[2]);
+            const subgraph = deviceSubgraphOf(operations[2]);
             const expandedBox = () => nodeById(lastFlowRender().nodes, '3');
 
             const expandAt = (paneX: number, paneY: number) => {
@@ -1700,7 +1735,7 @@ describe('OperationGraphReactFlow slowest operations list', () => {
             const { rerender } = renderGraph(OPERATION_LIST, PERF_ROWS);
             fireEvent.click(hotOpsSwitch());
             startBuild();
-            const renderRange = (operations: OperationDescription[]) => rerender(graphElement(operations, PERF_ROWS));
+            const renderRange = (operations: GraphFixtureOperation[]) => rerender(graphElement(operations, PERF_ROWS));
 
             renderRange(OPERATION_LIST.slice(0, 3));
             // The second list renames op 4, so only the latest names can name its row.
@@ -2571,7 +2606,7 @@ describe('OperationGraphReactFlow device operation expansion', () => {
 
 describe('OperationGraphReactFlow repeat blocks', () => {
     // prefix → (layer_a → layer_b) × 2 → suffix. Two instances of one pattern.
-    const REPEAT_OPERATION_LIST: OperationDescription[] = [
+    const REPEAT_OPERATION_LIST: GraphFixtureOperation[] = [
         operation(1, 'prefix', [2]),
         operation(2, 'layer_a', [3]),
         operation(3, 'layer_b', [4]),
@@ -2583,7 +2618,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     const FIRST_BLOCK_ID = 'block:2';
     const SECOND_BLOCK_ID = 'block:4';
 
-    const deliver = (operations: OperationDescription[], options: Partial<OpGraphBuildOptions> = {}) => {
+    const deliver = (operations: GraphFixtureOperation[], options: Partial<OpGraphBuildOptions> = {}) => {
         act(() => {
             harness.onBuilt?.(
                 buildOpGraph(harness.sourceOperations ?? sourceFor(operations), {
@@ -2966,7 +3001,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     });
 
     describe('keyboard focus', () => {
-        const FAN_OPERATIONS: OperationDescription[] = [
+        const FAN_OPERATIONS: GraphFixtureOperation[] = [
             operation(1, 'ttnn.to_device', [3]),
             operation(2, 'ttnn.to_device', [3]),
             operation(3, 'ttnn.linear', [4]),
@@ -3000,7 +3035,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         });
 
         it('moves to the fan holding the first member when that fan forms as the repeat opens', () => {
-            const FIRST_MEMBER_IN_FAN: OperationDescription[] = [
+            const FIRST_MEMBER_IN_FAN: GraphFixtureOperation[] = [
                 operation(1, 'ttnn.to_device', [11]),
                 operation(2, 'ttnn.to_device', [11]),
                 operation(3, 'ttnn.to_device', [12]),
@@ -3039,7 +3074,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // Replacing that set dropped every fan the user had opened — and because
         // `areAllBlocksExpanded` only inspects the grouping blocks it then read true and
         // disabled the button, leaving no route back to a fully unrolled graph. #1980
-        const withFanAndRepeats: OperationDescription[] = [
+        const withFanAndRepeats: GraphFixtureOperation[] = [
             ...REPEAT_OPERATION_LIST,
             operation(7, 'ttnn.to_device', [6]),
             operation(8, 'ttnn.to_device', [6]),
@@ -3066,7 +3101,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // fixed: Collapse all replaced the whole set, so a fan the user had opened folded
         // itself along with the grouping blocks the button actually owns. Collapse means
         // "collapse what this detector found". #1980
-        const withFanAndRepeats: OperationDescription[] = [
+        const withFanAndRepeats: GraphFixtureOperation[] = [
             ...REPEAT_OPERATION_LIST,
             operation(7, 'ttnn.to_device', [6]),
             operation(8, 'ttnn.to_device', [6]),
@@ -3097,7 +3132,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // as "the reader opened this", so deleting the fan's own id is not enough: a
         // decision recorded under a pre-merge name survives and re-opens the fan on
         // the next build. #1988, #2028
-        const withFan: OperationDescription[] = [
+        const withFan: GraphFixtureOperation[] = [
             operation(1, 'ttnn.to_device', [3]),
             operation(2, 'ttnn.to_device', [3]),
             operation(3, 'ttnn.linear', [4]),
@@ -3131,7 +3166,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     describe('an unrolled fan container is chrome, and every reader has to agree (#2028)', () => {
         // Member 1 decomposes, which is what lets the device-op test below open a
         // subgraph inside the container.
-        const FAN_CHAIN: OperationDescription[] = [
+        const FAN_CHAIN: GraphFixtureOperation[] = [
             withDeviceOperations(operation(1, 'ttnn.to_device', [3]), ['AlphaDeviceOperation', 'BetaDeviceOperation']),
             operation(2, 'ttnn.to_device', [3]),
             operation(3, 'ttnn.linear', [4]),
@@ -3318,7 +3353,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // each pair is still a fan while that block is unrolled -- which is the only
         // way an operation has two owners at once. A folded block claims its members
         // before any fan can form, so the overlap needs the block open.
-        const FAN_AND_REPEATS: OperationDescription[] = [
+        const FAN_AND_REPEATS: GraphFixtureOperation[] = [
             operation(1, 'ttnn.to_device', [11]),
             operation(2, 'ttnn.to_device', [11]),
             operation(3, 'ttnn.to_device', [12]),
@@ -3358,13 +3393,17 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Collapse all repeats' }));
 
             rerender(
-                <MemoryRouter>
-                    <OperationGraphReactFlow
-                        operationList={FAN_AND_REPEATS}
-                        isPerfReportLoaded={false}
-                        operationId={1}
-                    />
-                </MemoryRouter>,
+                withDetails(
+                    FAN_AND_REPEATS,
+                    <MemoryRouter>
+                        <OperationGraphReactFlow
+                            operationList={FAN_AND_REPEATS}
+                            summaryById={summaryByIdFor(FAN_AND_REPEATS)}
+                            isPerfReportLoaded={false}
+                            operationId={1}
+                        />
+                    </MemoryRouter>,
+                ),
             );
 
             expect(lastAskedExpandedIds()).toContain('block:1');
@@ -3518,7 +3557,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
             // remembered superset. Dropping that superset to fold one fan was the only
             // thing keeping the other open, so both closed -- the graph-wide reset in
             // miniature. #1988, #2028
-            const chain: OperationDescription[] = [
+            const chain: GraphFixtureOperation[] = [
                 // Distinct source names, or the detector groups the two pairs as
                 // repeats and folding claims them before any fan can form.
                 operation(1, 'ttnn.to_device_a', [11]),
@@ -3635,7 +3674,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // by equality answered "not open", so the fold click computed unroll and the
         // fan could not be closed; and deleting only the on-screen id leaves the
         // pre-merge one behind for the builder to re-open from. #1988, #2028
-        const chain: OperationDescription[] = [
+        const chain: GraphFixtureOperation[] = [
             operation(1, 'ttnn.to_device', [11]),
             operation(2, 'ttnn.to_device', [12]),
             operation(3, 'ttnn.to_device', [12]),
@@ -3679,7 +3718,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         // unrolled by default the expansion set is `null`, which read as "everything is
         // expanded" — so the fan's expander tried to fold something already unrolled and
         // nothing happened. A fan is folded until named. #1980
-        const withFan: OperationDescription[] = [
+        const withFan: GraphFixtureOperation[] = [
             operation(1, 'ttnn.to_device', [3]),
             operation(2, 'ttnn.to_device', [3]),
             operation(3, 'ttnn.linear', [4]),
@@ -3802,7 +3841,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     });
 
     it('counts buried filter matches when the query hits a member but not the label', () => {
-        const operations: OperationDescription[] = [
+        const operations: GraphFixtureOperation[] = [
             operation(1, 'prefix', [2]),
             operation(2, 'layer_a', [3], 'attention.py:1'),
             operation(3, 'layer_b', [4], 'mlp.py:1'),
@@ -3943,7 +3982,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
     // first member and therefore every instance id. Nothing else in this file
     // contains a deallocate op, which is why the plumbing tests above cannot see
     // what a real toggle does to detection. #2015
-    const RENAMING_OPERATION_LIST: OperationDescription[] = [
+    const RENAMING_OPERATION_LIST: GraphFixtureOperation[] = [
         operation(1, 'ttnn.embedding', [2]),
         operation(2, 'ttnn.deallocate', [3]),
         operation(3, 'ttnn.linear', [4]),
@@ -4082,7 +4121,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
     // No repeated subgraph anywhere in this chain, but two spans whose op names say
     // exactly what they are. It is the case repetition structurally cannot reach. #1976
-    const LAYER_OPERATION_LIST: OperationDescription[] = [
+    const LAYER_OPERATION_LIST: GraphFixtureOperation[] = [
         operation(1, 'ttnn.linear', [2]),
         operation(2, 'ttnn.transformer.scaled_dot_product_attention', [3]),
         operation(3, 'ttnn.layer_norm', [4]),
@@ -4442,7 +4481,7 @@ describe('OperationGraphReactFlow repeat blocks', () => {
 
         it("keeps the filter's buried count beside the rank on a block (#2085)", () => {
             // Members named apart from the label, so the filter finds them only inside the blocks.
-            const buriedOperations: OperationDescription[] = [
+            const buriedOperations: GraphFixtureOperation[] = [
                 operation(1, 'prefix', [2]),
                 operation(2, 'layer_a', [3], 'attention.py:1'),
                 operation(3, 'layer_b', [4], 'mlp.py:1'),
@@ -4544,5 +4583,61 @@ describe('OperationGraphReactFlow toolbar focus through a build (#2466)', () => 
         replyWith(harness.sourceOperations ?? sourceFor(OPERATION_LIST));
 
         expect(node).toHaveFocus();
+    });
+});
+
+// An expand's detail is fetched when it is asked for, so a rebuild something else asked for
+// can commit before the one that draws it. The anchor waits for the right one. #2460
+describe('an expand still waiting on its detail', () => {
+    const operations = OPERATION_LIST.map((op) =>
+        op.id === 3 ? withDeviceOperations(op, ['head()', 'body()', 'tail()']) : op,
+    );
+    const subgraph = deviceSubgraphOf(operations[2]);
+
+    it('keeps its viewport anchor through a rebuild something else asked for', () => {
+        const get = vi.spyOn(axiosInstance, 'get').mockReturnValue(new Promise(() => {}));
+        try {
+            renderGraph(operations);
+            queryClient.removeQueries({ queryKey: [OPERATION_DETAIL_QUERY_KEY] });
+            absolutePositionById.set('3', { x: 100 / PANNED_ZOOM, y: 100 / PANNED_ZOOM });
+            setViewport.mockClear();
+
+            fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            fireEvent.click(hideDeallocateSwitch());
+            replyWith(harness.sourceOperations ?? sourceFor(operations));
+
+            expect(setViewport).not.toHaveBeenCalled();
+
+            act(() => {
+                queryClient.setQueryData(operationDetailQueryOptions(3, null).queryKey, detailFor(operations[2]));
+            });
+            rebuildWith(operations, subgraph === null ? [] : [subgraph]);
+
+            expect(setViewport).toHaveBeenCalledTimes(1);
+        } finally {
+            get.mockRestore();
+        }
+    });
+    it('drops the anchor of an expand whose detail failed, rather than spending it on a later rebuild', async () => {
+        const get = vi.spyOn(axiosInstance, 'get').mockRejectedValue(new Error('detail unreadable'));
+        try {
+            renderGraph(operations);
+            queryClient.removeQueries({ queryKey: [OPERATION_DETAIL_QUERY_KEY] });
+            absolutePositionById.set('3', { x: 100 / PANNED_ZOOM, y: 100 / PANNED_ZOOM });
+            setViewport.mockClear();
+
+            fireEvent.click(screen.getByRole('button', { name: 'Show 3 device operations' }));
+            expect(screen.getByRole('button', { name: 'Loading 3 device operations' })).toBeInTheDocument();
+            // Past the detail's own retry backoff, so its last attempt has failed.
+            await act(() => vi.advanceTimersByTimeAsync(1000));
+            expect(screen.getByRole('button', { name: 'Show 3 device operations' })).toBeInTheDocument();
+
+            fireEvent.click(hideDeallocateSwitch());
+            replyWith(harness.sourceOperations ?? sourceFor(operations));
+
+            expect(setViewport).not.toHaveBeenCalled();
+        } finally {
+            get.mockRestore();
+        }
     });
 });

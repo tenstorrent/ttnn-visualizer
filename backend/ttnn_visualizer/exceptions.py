@@ -2,6 +2,7 @@
 #
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import sqlite3
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Optional
 
@@ -11,11 +12,31 @@ from ttnn_visualizer.enums import (
     HostKeyIssue,
     RemoteConnectionFailureReason,
 )
+from werkzeug.exceptions import HTTPException
 
 if TYPE_CHECKING:
     # Only for the annotation: importing models at runtime would make every module
     # that raises an SSH error pull in SQLAlchemy and the Flask extensions.
     from ttnn_visualizer.models import HostKeyStatus
+
+
+def error_payload(
+    status: HTTPStatus,
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    sync_method: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> dict[str, str]:
+    """The body ``error_response`` sends, shared with callers without ``jsonify``."""
+    payload = {"error": message or status.phrase}
+    if detail:
+        payload["detail"] = detail
+    if sync_method:
+        payload["syncMethod"] = sync_method
+    if reason:
+        # A stable code the frontend can match, where `error` is for people.
+        payload["reason"] = reason
+    return payload
 
 
 def error_response(
@@ -25,19 +46,15 @@ def error_response(
     sync_method: Optional[str] = None,
     reason: Optional[str] = None,
 ):
-    payload = {"error": message or status.phrase}
-    if detail:
-        payload["detail"] = detail
-    if sync_method:
-        payload["syncMethod"] = sync_method
-    if reason:
-        # A stable code the frontend can match, where `error` is for people.
-        payload["reason"] = reason
-    return jsonify(payload), status
+    return jsonify(error_payload(status, message, detail, sync_method, reason)), status
 
 
-def response_bad_request(message: Optional[str] = None, detail: Optional[str] = None):
-    return error_response(HTTPStatus.BAD_REQUEST, message, detail)
+def response_bad_request(
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    reason: Optional[str] = None,
+):
+    return error_response(HTTPStatus.BAD_REQUEST, message, detail, reason=reason)
 
 
 def response_not_found(message: Optional[str] = None, detail: Optional[str] = None):
@@ -68,6 +85,16 @@ def response_forbidden(
     reason: Optional[str] = None,
 ):
     return error_response(HTTPStatus.FORBIDDEN, message, detail, reason=reason)
+
+
+def response_insufficient_storage(
+    message: Optional[str] = None,
+    detail: Optional[str] = None,
+    reason: Optional[str] = None,
+):
+    return error_response(
+        HTTPStatus.INSUFFICIENT_STORAGE, message, detail, reason=reason
+    )
 
 
 class RemoteConnectionException(Exception):
@@ -230,6 +257,79 @@ class DatabaseFileNotFoundException(Exception):
     pass
 
 
+# What to do about a journal an interrupted run left. It names no command: the one that
+# clears a journal is a read-write open, which is what a crafted journal waits for, and
+# neither the app nor always the reader knows where a report's folder came from. The
+# command is in docs/src/troubleshooting.md, behind the condition that makes it safe.
+_AFTER_AN_INTERRUPTED_RUN = (
+    "If that run was interrupted, run it again, or finish the write on the machine "
+    "that made the report (see 'A report was left part-way through a write' on the "
+    "documentation's troubleshooting page)."
+)
+
+
+class ReportDatabaseNeedsRecovery(Exception):
+    """A report's database that could only be read by writing to it first.
+
+    Reports are opened read-only (``read_only_connection``), so SQLite refuses to
+    roll back a ``-journal`` file left beside one. That is the state a crafted upload
+    relies on, and also the state of a report copied while the run was still writing
+    it or after the run was killed, so the answer says what to do rather than only
+    that it failed. Carries no path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = (
+        "The memory report's database cannot be read as it is: a -journal file beside "
+        "it means it was left part-way through a write, or its folder is read-only. "
+        "If the run that produced it is still going, copy or sync the report again "
+        f"once it has finished. {_AFTER_AN_INTERRUPTED_RUN}"
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
+class ReportDatabaseRefused(sqlite3.DatabaseError):
+    """A report's database that holds something other than tables and indexes, or
+    whose pages are damaged.
+
+    Why each is refused is with ``read_only_connection``, which raises it before the
+    database's first read, and ``refuse_a_damaged_database``. A
+    ``sqlite3`` error, so a caller that treats an unreadable database as absent treats
+    this one the same. Names nothing from the database: hosted error bodies reach
+    untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = (
+        "The memory report's database cannot be read: it holds a view, trigger, "
+        "virtual table or generated column, and a report written by TT-NN holds only "
+        "tables and indexes."
+    )
+    DAMAGED_MESSAGE = (
+        "The memory report's database cannot be read: it is damaged. Copy or sync "
+        "the report again, or run it again."
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
+class ReportQueryDeadlineExceeded(sqlite3.OperationalError):
+    """One connection's reads of a report took SQLite longer than they may.
+
+    ``read_only_connection`` interrupts the read, so a database crafted to be slow
+    cannot hold a worker. A ``sqlite3`` error, as ``ReportDatabaseRefused`` is.
+    """
+
+    DEFAULT_MESSAGE = (
+        "Reading the memory report's database took longer than a request may, so "
+        "the read was stopped."
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
 class ReportNotLoadedException(Exception):
     """Instance exists but the requested report kind is not loaded.
 
@@ -258,8 +358,53 @@ class PerformanceReportNotLoadedException(ReportNotLoadedException):
     DEFAULT_MESSAGE = "No performance report loaded for this instance"
 
 
+class PerformanceReportFilesNotFoundException(
+    ReportNotLoadedException, FileNotFoundError
+):
+    """The instance's performance report is set but its files are not on disk.
+
+    A hosted upload goes when its retention ends (`hosted_retention.py`), and a tab may
+    still be open on it. Answered with the same 404 as a report that was never loaded;
+    also a `FileNotFoundError`, which callers of the lookups already catch. Carries no
+    path: hosted error bodies reach untrusted callers.
+    """
+
+    DEFAULT_MESSAGE = "Performance report not found."
+
+
 class DataFormatError(Exception):
     pass
+
+
+class UploadHoldsUnfinishedWrite(DataFormatError):
+    """An upload that brought a SQLite rollback journal with its database.
+
+    Unlike other upload refusals, its message is fixed and quotes nothing the client
+    sent, so a route can return it.
+    """
+
+    DEFAULT_MESSAGE = (
+        "This report cannot be uploaded as it is: a -journal file beside its database "
+        "means it was left part-way through a write. If the run that produced it is "
+        "still going, upload the report again once it has finished. "
+        f"{_AFTER_AN_INTERRUPTED_RUN}"
+    )
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
+
+
+class UploadStorageFull(HTTPException):
+    """A hosted upload whose room ran out, or couldn't be checked, as its body arrived,
+    one of whose parts couldn't be spooled, or that would take its worker past its
+    budget of spool files."""
+
+    DEFAULT_MESSAGE = (
+        "The hosted visualizer has no room for new uploads right now. Try again later, "
+        "or open the report in a local install of TT-NN Visualizer."
+    )
+    code = HTTPStatus.INSUFFICIENT_STORAGE
+    description = DEFAULT_MESSAGE
 
 
 class PerfReportExit(DataFormatError):
@@ -301,17 +446,40 @@ class PerformanceReportBuildFailed(Exception):
         self.reason = reason
 
 
-class NPEManifestTooLarge(Exception):
-    """An NPE manifest past the size the caller allowed, refused before it is parsed."""
+class FileTooLarge(Exception):
+    """A file past the size the caller allowed, refused before it is parsed
+    (``read_capped``)."""
 
-    def __init__(self, size: int, max_bytes: int):
+    def __init__(self, size: int, max_bytes: int) -> None:
         super().__init__(f"{size:,} bytes, past {max_bytes:,}")
         self.size = size
         self.max_bytes = max_bytes
 
 
+class NPEManifestTooLarge(FileTooLarge):
+    """An NPE manifest past the size the caller allowed."""
+
+
+class DescriptorTooLarge(FileTooLarge):
+    """A cluster or mesh descriptor past the size the caller allowed."""
+
+
 class InvalidSignpostRange(ValueError):
     """A signpost range the performance report cannot honour as asked."""
+
+
+class InstanceUpdateFailed(Exception):
+    """An instance's report selection could not be stored.
+
+    Raised rather than returned so a route can't carry on and answer as if the
+    report were attached: the session has already been rolled back. Carries no
+    database detail, since hosted error bodies reach untrusted callers. #2746
+    """
+
+    DEFAULT_MESSAGE = "Failed to update tab instance"
+
+    def __init__(self, message: Optional[str] = None) -> None:
+        super().__init__(message or self.DEFAULT_MESSAGE)
 
 
 class InvalidReportPath(Exception):
@@ -320,6 +488,27 @@ class InvalidReportPath(Exception):
 
 class InvalidProfilerPath(Exception):
     pass
+
+
+class UnreadableSshConfigValue(Exception):
+    """An ``ssh -G`` value that names a host or file the app cannot read faithfully.
+
+    Not valid UTF-8, by default: OpenSSH reads config bytes as they are, so once the
+    stray bytes are replaced the value names a host, ``known_hosts`` entry or file that
+    ``ssh`` never uses. ``reason`` says why otherwise. The value is left out of the
+    message: it may be mangled, and may be a local path.
+    """
+
+    def __init__(
+        self, host: str, keyword: str, reason: str = "is not valid UTF-8"
+    ) -> None:
+        super().__init__(
+            f"The SSH config's {keyword} for {host} {reason}, so its host key cannot "
+            "be reviewed from the app. Connect from a terminal to review and verify "
+            "the key there."
+        )
+        self.host = host
+        self.keyword = keyword
 
 
 class SSHException(Exception):

@@ -22,18 +22,34 @@ import dataclasses
 import hashlib
 import logging
 import os
-import shlex
+import re
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from ttnn_visualizer.enums import HostKeyIssue
+from ttnn_visualizer.exceptions import UnreadableSshConfigValue
 from ttnn_visualizer.models import HostKeyOffer, HostKeyStatus, HostKeyTarget
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_KNOWN_HOSTS_PATH = Path.home() / ".ssh" / "known_hosts"
 DEFAULT_SSH_PORT = 22
+
+# The rest of what OpenSSH reads when no config names a file: its compiled-in
+# `UserKnownHostsFile` and `GlobalKnownHostsFile` defaults, after the user's own
+# `known_hosts`. Missing files are skipped by the search, as OpenSSH skips them.
+_OTHER_DEFAULT_KNOWN_HOSTS_PATHS: Tuple[Path, ...] = (
+    Path.home() / ".ssh" / "known_hosts2",
+    Path("/etc/ssh/ssh_known_hosts"),
+    Path("/etc/ssh/ssh_known_hosts2"),
+)
+
+
+def _default_known_hosts_files() -> Tuple[Path, ...]:
+    """Every file a connection that reads no config checks a host key against."""
+    return (DEFAULT_KNOWN_HOSTS_PATH, *_OTHER_DEFAULT_KNOWN_HOSTS_PATHS)
+
 
 # `ssh -G` only reads config files and resolves names; a host that does not exist
 # still answers immediately, so this bounds a pathological ProxyCommand rather than
@@ -58,6 +74,43 @@ _RESOLVED_PROXY_JUMP_KEY = "proxyjump"
 _RESOLVED_PROXY_COMMAND_KEY = "proxycommand"
 _RESOLVED_USER_KNOWN_HOSTS_KEY = "userknownhostsfile"
 _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY = "globalknownhostsfile"
+
+# What `errors="surrogateescape"` turns each byte that is not UTF-8 into: one lone
+# surrogate per byte, U+DC80 to U+DCFF. Unlike U+FFFD, which a config may contain as
+# valid UTF-8, nothing that decoded cleanly can produce one.
+_UNDECODABLE_BYTE_RANGE = ("\udc80", "\udcff")
+
+# What OpenSSH itself treats as blanks around a keyword and its value; also the `\r`
+# of a line that ended `\r\n`.
+_ASCII_BLANKS = " \t\r"
+_FIELD_SEPARATOR = re.compile("[ \t]+")
+
+_AMBIGUOUS_PATHS_REASON = (
+    "names a file whose path holds a space, or a relative path among several; "
+    "ssh -G prints the list unquoted, so the files cannot be told apart"
+)
+
+# Characters OpenSSH's base64 decoder skips, so a key blob holding one is still the same
+# key. Spaces and tabs never reach a blob: they separate the fields.
+_BASE64_SKIPPED = str.maketrans("", "", "\r\n\v\f")
+
+# Keys whose value names the host to scan, the entry to record or a file to read or
+# write. A replaced byte in one names something `ssh` never uses, so the key would be
+# scanned from, or recorded for, the wrong place. The proxy keys are left out: a
+# replaced value still reads as proxied, which is the right verdict.
+_RESOLVED_KEYS_NAMING_TARGETS = (
+    _RESOLVED_HOSTNAME_KEY,
+    _RESOLVED_HOST_KEY_ALIAS_KEY,
+    _RESOLVED_USER_KNOWN_HOSTS_KEY,
+    _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY,
+)
+# Those of them that become paths, held in the filesystem's spelling from the start.
+# The names stay as decoded: they are shown to the user and written into `known_hosts`
+# as UTF-8, and only take that spelling when passed to a program.
+_RESOLVED_KEYS_NAMING_FILES = (
+    _RESOLVED_USER_KNOWN_HOSTS_KEY,
+    _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY,
+)
 
 # `ssh -G` spells an unset ProxyCommand, and an intentionally empty known-hosts
 # file list, as the literal string "none".
@@ -175,11 +228,17 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
     either wrong records a key under a name the real connection never looks up:
     ``-F os.devnull`` when an identity file is set, so the alias stays literal, and
     ``-p`` only for a non-default port, so config's ``Port`` still applies otherwise.
+
+    Raises :class:`UnreadableSshConfigValue` when a value that names the target held a
+    byte that is not UTF-8, or a known-hosts list cannot be split into its files:
+    guessing would scan or record the wrong host or file.
     """
     if (target.identityFile or "").strip():
         # With `-F os.devnull` the connection reads no config, so resolution is the
         # identity function and `ssh -G` would only add a way to fail. The default
-        # known-hosts files still apply — `-F` suppresses the config, not the defaults.
+        # known-hosts files still apply — `-F` suppresses the config, not the defaults —
+        # and that is all of them: a host pinned only in the administrator's global
+        # file has a key, so a different one is a changed key, not a new host to offer.
         return ResolvedSshTarget(
             requested_host=target.host,
             username=target.username,
@@ -187,18 +246,29 @@ def resolve_ssh_target(target: HostKeyTarget) -> ResolvedSshTarget:
             scan_port=target.port,
             entry_name=known_hosts_entry_name(target.host, target.port),
             is_proxied=False,
-            known_hosts_files=(DEFAULT_KNOWN_HOSTS_PATH,),
+            known_hosts_files=_default_known_hosts_files(),
             write_target=DEFAULT_KNOWN_HOSTS_PATH,
         )
 
     resolved = _read_ssh_config_resolution(target)
+    for key in _RESOLVED_KEYS_NAMING_TARGETS:
+        if has_undecodable_bytes(resolved.get(key, "")):
+            logger.warning("SSH config %s for %s is not valid UTF-8", key, target.host)
+            raise UnreadableSshConfigValue(target.host, key)
+        if key in _RESOLVED_KEYS_NAMING_FILES and key in resolved:
+            resolved[key] = _as_os_name(resolved[key])
+
     scan_host = resolved.get(_RESOLVED_HOSTNAME_KEY) or target.host
     scan_port = _coerce_port(resolved.get(_RESOLVED_PORT_KEY), target.port)
     # HostKeyAlias exists precisely to decouple the stored key from the address, so it
     # wins over the resolved hostname when the user set one.
     key_alias = resolved.get(_RESOLVED_HOST_KEY_ALIAS_KEY)
-    user_files = _known_hosts_paths(resolved, _RESOLVED_USER_KNOWN_HOSTS_KEY)
-    global_files = _known_hosts_paths(resolved, _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY)
+    user_files = _known_hosts_paths(
+        resolved, _RESOLVED_USER_KNOWN_HOSTS_KEY, target.host
+    )
+    global_files = _known_hosts_paths(
+        resolved, _RESOLVED_GLOBAL_KNOWN_HOSTS_KEY, target.host
+    )
 
     return ResolvedSshTarget(
         requested_host=target.host,
@@ -265,7 +335,7 @@ def _unresolved_host_key_status(
         scan_port=target.port,
         entry_name=known_hosts_entry_name(target.host, target.port),
         is_proxied=False,
-        known_hosts_files=(DEFAULT_KNOWN_HOSTS_PATH,),
+        known_hosts_files=_default_known_hosts_files(),
         write_target=DEFAULT_KNOWN_HOSTS_PATH,
     )
     return fallback.describe(issue)
@@ -340,21 +410,29 @@ def search_known_hosts(
     revoked_location: Optional[str] = None
 
     if paths is None:
-        search_paths: Sequence[Path] = (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths: Sequence[Path] = _default_known_hosts_files()
     elif isinstance(paths, Path):
         # Normalised rather than rejected: a bare Path is not iterable, so the
         # alternative is a TypeError at the first file instead of a search.
         search_paths = (paths,)
     else:
-        search_paths = tuple(paths) or (DEFAULT_KNOWN_HOSTS_PATH,)
+        search_paths = tuple(paths) or _default_known_hosts_files()
 
     for known_hosts in search_paths:
         try:
-            result = subprocess.run(
-                ["ssh-keygen", "-f", str(known_hosts), "-F", entry_name],
-                capture_output=True,
-                text=True,
+            # `-F` prints the whole matching line, other host patterns and the comment
+            # included, as raw bytes. Only the key material is compared, and it is
+            # base64, so a replaced byte elsewhere changes nothing.
+            result = _run_openssh_tool(
+                [
+                    "ssh-keygen",
+                    "-f",
+                    str(known_hosts),
+                    "-F",
+                    _as_os_name(entry_name),
+                ],
                 timeout=KNOWN_HOSTS_LOOKUP_TIMEOUT,
+                errors="replace",
             )
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("Could not search %s for %s", known_hosts, entry_name)
@@ -393,8 +471,10 @@ def _parse_lookup_output(output: str, known_hosts: Path) -> KnownHostsMatch:
     revoked_location: Optional[str] = None
     found_at: Optional[str] = None
 
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
+    # `\n` only, as OpenSSH writes it: `splitlines()` also breaks on a form feed or
+    # U+2028 inside a comment, and the tail would then read as a pinned key line.
+    for raw_line in output.split("\n"):
+        line = raw_line.strip(_ASCII_BLANKS)
         if not line:
             continue
 
@@ -404,7 +484,7 @@ def _parse_lookup_output(output: str, known_hosts: Path) -> KnownHostsMatch:
                 found_at = f"{known_hosts}:{line_number}"
             continue
 
-        marker = line.split(maxsplit=1)[0]
+        marker = _fields(line, maxsplit=1)[0]
         if marker == _REVOKED_MARKER:
             revoked.append(line)
             revoked_location = revoked_location or found_at or str(known_hosts)
@@ -438,20 +518,20 @@ def _found_line_number(comment: str) -> Optional[str]:
     if not marker:
         return None
 
-    fields = remainder.split()
+    fields = _fields(remainder)
     return fields[0] if fields else None
 
 
 def _key_material(known_hosts_line: str) -> str:
     """The type and blob of a ``known_hosts`` line, without its host field."""
-    fields = known_hosts_line.split()
+    fields = _fields(known_hosts_line)
     # A marker shifts every field along by one, so a comparison that skipped this read
     # the hostname pattern as the key type and never matched anything.
     if fields and fields[0].startswith("@"):
         fields = fields[1:]
     if len(fields) < 3:
-        return known_hosts_line.strip()
-    return f"{fields[1]} {fields[2]}"
+        return known_hosts_line.strip(_ASCII_BLANKS)
+    return f"{fields[1]} {fields[2].translate(_BASE64_SKIPPED)}"
 
 
 def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
@@ -462,11 +542,20 @@ def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
     having parsed at least one key line, never by the exit code.
     """
     try:
-        result = subprocess.run(
-            ["ssh-keyscan", "-T", str(HOST_KEY_SCAN_TIMEOUT), "-p", str(port), host],
-            capture_output=True,
-            text=True,
+        # The `#` banner lines echo the remote server's version string byte for byte,
+        # so the host decides whether stdout is UTF-8. Those lines are dropped by
+        # `_key_lines`; key lines are ASCII.
+        result = _run_openssh_tool(
+            [
+                "ssh-keyscan",
+                "-T",
+                str(HOST_KEY_SCAN_TIMEOUT),
+                "-p",
+                str(port),
+                _as_os_name(host),
+            ],
             timeout=HOST_KEY_SCAN_TIMEOUT + 5,
+            errors="replace",
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not scan host keys for %s:%s", host, port)
@@ -484,7 +573,7 @@ def scan_host_keys(host: str, port: int) -> List[HostKeyOffer]:
 
     offers = []
     for line in key_lines:
-        fields = line.split()
+        fields = _fields(line)
         if len(fields) < 3:
             continue
         key_type, key_blob = fields[1], fields[2]
@@ -509,10 +598,10 @@ def rekey_host_line(known_hosts_line: str, entry_name: str) -> str:
     keeps failing, and because the lookup still finds nothing every retry appends
     another unused copy.
     """
-    fields = known_hosts_line.split(maxsplit=1)
+    fields = _fields(known_hosts_line, maxsplit=1)
     if len(fields) < 2:
-        return known_hosts_line.strip()
-    return f"{entry_name} {fields[1].strip()}"
+        return known_hosts_line.strip(_ASCII_BLANKS)
+    return f"{entry_name} {fields[1]}"
 
 
 def append_host_keys(lines: List[str], path: Optional[Path] = None) -> None:
@@ -534,7 +623,7 @@ def append_host_keys(lines: List[str], path: Optional[Path] = None) -> None:
             # entry appended onto it, corrupting both.
             handle.write("\n")
         for line in lines:
-            handle.write(f"{line.rstrip()}\n")
+            handle.write(f"{line.rstrip(_ASCII_BLANKS + chr(10))}\n")
 
     logger.info("Appended %d host key(s) to %s", len(lines), known_hosts)
 
@@ -557,8 +646,10 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
     argv.append(target.host)
 
     try:
-        result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=SSH_CONFIG_RESOLVE_TIMEOUT
+        # `ssh -G` echoes config values as raw bytes. The keywords are ASCII; only a
+        # stray byte inside a value is escaped, which `resolve_ssh_target` checks.
+        result = _run_openssh_tool(
+            argv, timeout=SSH_CONFIG_RESOLVE_TIMEOUT, errors="surrogateescape"
         )
     except (OSError, subprocess.TimeoutExpired):
         logger.warning("Could not resolve SSH config for %s", target.host)
@@ -566,17 +657,81 @@ def _read_ssh_config_resolution(target: HostKeyTarget) -> Dict[str, str]:
 
     if result.returncode != 0:
         logger.info(
-            "ssh -G failed for %s: %s", target.host, (result.stderr or "").strip()
+            "ssh -G failed for %s: %s",
+            target.host,
+            replace_undecodable_bytes(result.stderr or "").strip(),
         )
         return {}
 
     resolved: Dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        keyword, _, value = line.strip().partition(" ")
+    # `split("\n")`, not `splitlines()`: OpenSSH ends a line at `\n` only, while
+    # `splitlines()` also breaks on characters such as U+2028 that a value may hold,
+    # which would cut a path short and hide whatever followed from the check above.
+    # Likewise only ASCII blanks are stripped: `str.strip()` would also eat a U+2028
+    # or U+00A0 at the end of a path, naming a file OpenSSH never reads.
+    for line in result.stdout.split("\n"):
+        keyword, _, value = line.strip(_ASCII_BLANKS).partition(" ")
         if not keyword:
             continue
-        resolved.setdefault(keyword.lower(), value.strip())
+        resolved.setdefault(keyword.lower(), value.strip(_ASCII_BLANKS))
     return resolved
+
+
+def _run_openssh_tool(
+    argv: List[str], timeout: float, errors: str
+) -> "subprocess.CompletedProcess[str]":
+    """Run an OpenSSH tool, decoding its output as UTF-8 with ``errors``.
+
+    Captured as bytes and decoded here rather than with ``text=True``, for two
+    reasons. Text mode decodes with the locale's encoding, under which (Latin-1, say)
+    every byte decodes and no bad one is ever marked. And it turns a lone ``\r`` into
+    ``\n``, so a carriage return inside a value would end its line early, as
+    ``splitlines()`` did.
+    """
+    result = subprocess.run(argv, capture_output=True, timeout=timeout)
+    return subprocess.CompletedProcess(
+        argv,
+        result.returncode,
+        stdout=(result.stdout or b"").decode("utf-8", errors),
+        stderr=(result.stderr or b"").decode("utf-8", errors),
+    )
+
+
+def _fields(line: str, maxsplit: int = 0) -> List[str]:
+    """``line``'s fields as OpenSSH splits a ``known_hosts`` line: on spaces and tabs.
+
+    ``str.split()`` also breaks on U+00A0, U+2028 and other Unicode whitespace, so one
+    inside a host pattern shifted the key type and blob along, and a pinned key read as
+    changed.
+    """
+    stripped = line.strip(_ASCII_BLANKS)
+    return _FIELD_SEPARATOR.split(stripped, maxsplit) if stripped else []
+
+
+def has_undecodable_bytes(value: str) -> bool:
+    """Whether ``value`` holds a byte that was not UTF-8, as surrogateescape left it."""
+    low, high = _UNDECODABLE_BYTE_RANGE
+    return any(low <= character <= high for character in value)
+
+
+def _as_os_name(value: str) -> str:
+    """``value``, spelled so that passing it to a program or the filesystem gives its
+    UTF-8 bytes: those ``ssh -G`` printed, and those a name is written into
+    ``known_hosts`` with.
+
+    Argv and paths are encoded with the filesystem encoding, which on Linux follows the
+    locale: under Latin-1, a ``café`` read as UTF-8 would reach ``ssh-keygen`` and
+    ``known_hosts`` as different bytes, naming a host or file OpenSSH never reads. Only
+    for argv and paths: a name shown to the user or written into ``known_hosts`` stays
+    as decoded, or it would read and be stored as ``cafÃ©``. An identity wherever that
+    encoding is UTF-8, as on macOS.
+    """
+    return os.fsdecode(value.encode("utf-8"))
+
+
+def replace_undecodable_bytes(text: str) -> str:
+    """``text`` with any escaped bytes replaced, so it can be logged or shown."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _is_proxied(resolved: Dict[str, str]) -> bool:
@@ -591,27 +746,79 @@ def _is_proxied(resolved: Dict[str, str]) -> bool:
     )
 
 
-def _known_hosts_paths(resolved: Dict[str, str], keyword: str) -> List[Path]:
+def _known_hosts_paths(resolved: Dict[str, str], keyword: str, host: str) -> List[Path]:
     """The paths one ``ssh -G`` known-hosts keyword names, in OpenSSH's order.
 
-    ``ssh -G`` prints these already ``~``-expanded and space separated. ``shlex`` rather
-    than ``str.split`` so a quoted path containing a space survives; ``none`` is
-    OpenSSH's way of saying "no file", so it is dropped rather than treated as one.
+    ``ssh -G`` prints them joined by single spaces, *unquoted*: a
+    config's ``"/u/my hosts"`` comes back as ``/u/my hosts``, the same text as the two
+    files ``/u/my`` and ``hosts``. So the value is split on ASCII spaces alone — not
+    with ``shlex``, which strips quotes and backslashes that are part of a name, nor
+    ``str.split``, which also breaks on U+00A0 and the like — and a split that could
+    have cut a path in two is refused rather than guessed: every piece of a list must
+    be absolute or start with ``~``, so a piece left over from a name holding a space
+    shows up. ``UserKnownHostsFile`` comes back ``~``-expanded but
+    ``GlobalKnownHostsFile`` as written, its ``~`` expanded only when the file is
+    opened, so both are expanded here as ``ssh`` would. A path
+    whose space is followed by ``/`` still reads as two; that name is exotic enough to
+    leave. OpenSSH's own default list is recognised whole first, so a home directory
+    holding a space does not make every host unreviewable. ``none`` is OpenSSH's way of
+    saying "no file", so it is dropped.
+
+    Raises :class:`UnreadableSshConfigValue` when the split is ambiguous.
     """
-    value = (resolved.get(keyword) or "").strip()
+    value = (resolved.get(keyword) or "").strip(_ASCII_BLANKS)
     if not value:
         return []
 
-    try:
-        candidates = shlex.split(value)
-    except ValueError:
-        candidates = value.split()
+    defaults = _openssh_default_files(keyword)
+    if value == " ".join(str(path) for path in defaults):
+        return list(defaults)
+
+    candidates = value.split(" ")
+    if len(candidates) > 1 and not all(
+        os.path.isabs(candidate) or candidate.startswith("~")
+        for candidate in candidates
+    ):
+        logger.warning("SSH config %s for %s cannot be split into paths", keyword, host)
+        raise UnreadableSshConfigValue(host, keyword, reason=_AMBIGUOUS_PATHS_REASON)
 
     return [
-        Path(candidate).expanduser()
+        _expand_home(candidate)
         for candidate in candidates
-        if candidate.strip().lower() not in _UNSET_PROXY_VALUES
+        if candidate.lower() not in _UNSET_PROXY_VALUES
     ]
+
+
+def _ssh_home_directory() -> Path:
+    """The directory ``ssh`` expands ``~`` to: the password database's, not ``$HOME``.
+
+    The two differ under ``sudo -E`` and the like, and a default list built from
+    ``$HOME`` would then not be recognised.
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        return Path.home()
+
+
+def _expand_home(candidate: str) -> Path:
+    """``candidate`` with a leading ``~`` or ``~/`` expanded as ``ssh`` does."""
+    if candidate == "~" or candidate.startswith("~/"):
+        return _ssh_home_directory() / candidate[2:]
+    return Path(candidate).expanduser()
+
+
+def _openssh_default_files(keyword: str) -> Tuple[Path, ...]:
+    """The files ``ssh -G`` lists for ``keyword`` when no config names any.
+
+    Read from the home directory at call time, as ``ssh`` expands its ``~``.
+    """
+    if keyword == _RESOLVED_USER_KNOWN_HOSTS_KEY:
+        ssh_directory = _ssh_home_directory() / ".ssh"
+        return (ssh_directory / "known_hosts", ssh_directory / "known_hosts2")
+    return _OTHER_DEFAULT_KNOWN_HOSTS_PATHS[1:]
 
 
 def _coerce_port(value: Optional[str], fallback: int) -> int:
@@ -629,12 +836,12 @@ def _key_lines(output: str) -> List[str]:
     kept every non-empty line would treat them as keys. ``ssh-keygen -F`` output goes
     through :func:`_parse_lookup_output` instead, which has marker lines to classify as
     well as comments to drop.
+
+    Split on ``\n`` only, for the reason :func:`_parse_lookup_output` gives: the banner
+    is the remote server's text, and a separator inside it must not start a key line.
     """
-    return [
-        line.strip()
-        for line in output.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+    lines = (line.strip(_ASCII_BLANKS) for line in output.split("\n"))
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 def host_key_fingerprint(key_blob: str) -> Optional[str]:

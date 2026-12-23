@@ -4,7 +4,7 @@
 
 import { OpPerfLink } from '../model/DeviceOperationMapping';
 
-const clampToRange = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+export const clampToRange = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
 /**
  * @description The op<->perf mapping is resolved against the link-pinned report
@@ -166,8 +166,9 @@ export const mapPerfRangeToOperation = (
 ): [number, number] => {
     const mappedMin = findNearest(index.byPerfId, perfMin)?.opId;
     const mappedMax = findNearest(index.byPerfId, perfMax)?.opId;
-    const min = mappedMin || (perfMin < Number(index.first.perfId ?? 0) ? rangeMin : currentMin);
-    const max = mappedMax || (perfMax > Number(index.last.perfId ?? 0) ? rangeMax : currentMax);
+    // Unlike a perf id, an op id can be 0, as in a device-op-level graph capture
+    const min = mappedMin ?? (perfMin < Number(index.first.perfId ?? 0) ? rangeMin : currentMin);
+    const max = mappedMax ?? (perfMax > Number(index.last.perfId ?? 0) ? rangeMax : currentMax);
 
     return [min, max];
 };

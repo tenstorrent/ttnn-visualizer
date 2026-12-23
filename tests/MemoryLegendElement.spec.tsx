@@ -297,7 +297,7 @@ describe('MemoryLegendElement multiplier placement', () => {
     it('keeps the size cell numeric so it can right-align with plain sizes', () => {
         const container = renderLegendElement(cbChunk, { numCores: 46, deviceCount: 32 });
 
-        const sizeCell = container.querySelector('.format-numbers.monospace.nowrap');
+        const sizeCell = container.querySelector(`[data-testid="${TEST_IDS.MEMORY_LEGEND_SIZE}"]`);
         expect(sizeCell).toBeInTheDocument();
         expect(sizeCell?.textContent).toBe('8 KiB');
         expect(sizeCell?.textContent).not.toContain('devices');

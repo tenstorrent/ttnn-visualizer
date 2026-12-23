@@ -84,11 +84,10 @@ module.exports = defineConfig([
             },
 
             'import/resolver': {
+                // Also resolves the `styles/` alias, from tsconfig.json's `paths`.
                 typescript: {
                     alwaysTryTypes: true,
                 },
-
-                alias: [['styles/*', './src/scss/*']],
             },
         },
 
@@ -325,6 +324,5 @@ module.exports = defineConfig([
         // Agent worktrees are full checkouts of other branches.
         '.claude/worktrees',
         'eslint.config.cjs',
-        'src/libs/blueprintjs/legacySassSvgInlinerFactory.js',
     ]),
 ]);

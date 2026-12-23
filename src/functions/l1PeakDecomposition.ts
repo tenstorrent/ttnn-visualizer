@@ -12,7 +12,7 @@ import {
 } from '../model/L1PeakDecomposition';
 import { Buffer, Node, NodeType, OperationDescription, Tensor } from '../model/APIData';
 import { BufferType, isL1BufferType, isL1StringBufferType } from '../model/BufferType';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
+import { L1_DEFAULT_BANK_COUNT } from '../definitions/L1MemorySize';
 import { getGraphNodeAddress, isGloballyAllocatedCircularBuffer } from './graphNodeParams';
 
 /**
@@ -63,6 +63,8 @@ interface ResidentTensor {
  * 10x13 grids with `l1_num_banks` of 120.
  */
 const perBankBytes = (params: GraphMemoryParams, bankCount: number): number => {
+    // Keeps a recorded 0 and a non-positive bank count as given, unlike Operation details: see `getRecordedSize` and
+    // `getEvenSplit` in bufferFootprints.ts.
     if (params.max_size_per_bank !== undefined) {
         return Number(params.max_size_per_bank);
     }
@@ -86,7 +88,9 @@ const findIntermediates = (operations: readonly { id: number; device_operations:
         const liveOccurrence = new Map<number, number>();
 
         operation.device_operations?.forEach((node) => {
-            const params = node.params as GraphMemoryParams | null;
+            // A captured graph may hold an entry that is not a node: it changes nothing,
+            // as in the backend's `_params`. #2460
+            const params = (node as Node | null)?.params as GraphMemoryParams | null;
 
             const address = isL1ResidentNode(params) ? getGraphNodeAddress(params) : null;
 
@@ -125,8 +129,9 @@ interface ReplayState {
  * so the caller only measures at the instants that can move the peak.
  */
 function applyNode(node: Node, state: ReplayState, operationId: number, context: ReplayContext): boolean {
-    // `capture_start` and `capture_end` carry a null `params`.
-    const params = node.params as GraphMemoryParams | null;
+    // `capture_start` and `capture_end` carry a null `params`; an entry that is not a node
+    // carries none at all. #2460
+    const params = (node as Node | null)?.params as GraphMemoryParams | null;
 
     if (params === null || params === undefined) {
         return false;
@@ -251,6 +256,8 @@ interface AddressLifetimes {
  * unclassified makes the stale figure a floor instead, which is a claim the data supports.
  * #2029
  * Mirrored as `resolve_address_lifetimes` in `backend/ttnn_visualizer/agent/l1_peak.py`.
+ * No view calls it since #2460: `GET /api/l1-peak` serves the port, and the parity golden
+ * holds the port to this.
  */
 export const resolveAddressLifetimes = (operations: readonly OperationDescription[]): AddressLifetimes => {
     const operationNamesById = new Map<number, string>(operations.map((operation) => [operation.id, operation.name]));
@@ -310,15 +317,21 @@ export const resolveAddressLifetimes = (operations: readonly OperationDescriptio
  * local report corpus and appear nowhere in the post-op `buffers` table, so a
  * decomposition built from that table alone describes a minority of the peak. #2025
  * Mirrored as `build_l1_peak` in `backend/ttnn_visualizer/agent/l1_peak.py`.
+ * No view calls it since #2460: `GET /api/l1-peak` serves the port, and the parity golden
+ * holds the port to this.
  */
 export function buildL1PeakDecomposition({
     operations,
     snapshotByOperationId,
     lastUseByAddress,
-    bankCount = L1_NUM_CORES,
+    bankCount,
     capacityBytes,
 }: L1PeakDecompositionParams): L1PeakDecompositionResult {
-    const context: ReplayContext = { bankCount, intermediates: findIntermediates(operations) };
+    const context: ReplayContext = {
+        // Only a missing count falls back, as in build_l1_peak (agent/l1_peak.py): keep the two ports alike.
+        bankCount: bankCount ?? L1_DEFAULT_BANK_COUNT,
+        intermediates: findIntermediates(operations),
+    };
     const byOperationId = new Map<number, L1PeakDecomposition>();
     const state: ReplayState = { tensors: new Map(), circularBuffers: new Map(), allocationsSeen: new Map() };
     let reconciledAwayCount = 0;
@@ -449,6 +462,8 @@ export interface L1PeakTopOperation<T extends L1PeakDecomposition> {
  * on one loop body — operations 130 and 229 are byte-identical. The first occurrence of each
  * composition is kept, with where it repeats.
  * Mirrored as `top_compositions` in `backend/ttnn_visualizer/agent/l1_peak.py`.
+ * No view calls it since #2460: `GET /api/l1-peak` serves the port, and the parity golden
+ * holds the port to this.
  */
 export function getTopL1PeakOperations<T extends L1PeakDecomposition>(
     entries: Iterable<T>,

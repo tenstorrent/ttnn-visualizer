@@ -13,6 +13,7 @@ export const OPERATION_SUMMARIES_QUERY_KEY = 'get-operation-summaries';
 export const OPERATION_RECORDS_QUERY_KEY = 'get-operation-records';
 export const ALLOCATION_FAILURES_QUERY_KEY = 'get-allocation-failures';
 export const DRAM_FALLBACKS_QUERY_KEY = 'get-dram-fallbacks';
+export const L1_PEAK_QUERY_KEY = 'get-l1-peak';
 export const CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY = 'get-circular-buffer-allocations';
 export const REPORT_METADATA_QUERY_KEY = 'get-report-metadata';
 export const REPORT_SOURCE_FILES_QUERY_KEY = 'get-report-source-files';
@@ -34,6 +35,7 @@ export const MEMORY_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     OPERATION_RECORDS_QUERY_KEY,
     ALLOCATION_FAILURES_QUERY_KEY,
     DRAM_FALLBACKS_QUERY_KEY,
+    L1_PEAK_QUERY_KEY,
     CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     REPORT_METADATA_QUERY_KEY,
     REPORT_SOURCE_FILES_QUERY_KEY,
@@ -58,6 +60,9 @@ export const PERFORMANCE_COUNTERS_QUERY_KEY = 'get-performance-counters';
 export const NPE_MANIFEST_QUERY_KEY = 'get-npe-manifest';
 // A trace saved in the performance report's `npe_viz` folder; an uploaded trace is `NPEData.ts`'s.
 export const NPE_TIMELINE_QUERY_KEY = 'get-npe-timeline';
+// The windowed reads of a trace in that folder: its index's summary, and one timestep.
+export const NPE_PERFORMANCE_SUMMARY_QUERY_KEY = 'get-npe-performance-summary';
+export const NPE_PERFORMANCE_WINDOW_QUERY_KEY = 'get-npe-performance-window';
 export const PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY = 'fetch-performance-comparison-candidates';
 
 export const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
@@ -67,6 +72,8 @@ export const PERFORMANCE_REPORT_QUERY_KEYS: ReadonlySet<string> = new Set([
     PERFORMANCE_COUNTERS_QUERY_KEY,
     NPE_MANIFEST_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
+    NPE_PERFORMANCE_SUMMARY_QUERY_KEY,
+    NPE_PERFORMANCE_WINDOW_QUERY_KEY,
     PERFORMANCE_COMPARISON_CANDIDATES_QUERY_KEY,
 ]);
 
