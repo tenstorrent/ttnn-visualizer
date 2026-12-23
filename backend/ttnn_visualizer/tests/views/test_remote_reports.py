@@ -355,6 +355,7 @@ def test_remote_use_ok_when_profiler_synced_locally(app, client, tmp_path):
 
     response = client.post(
         "/api/remote/use",
+        query_string={"instanceId": "pytest-remote-use"},
         json={
             "connection": _remote_connection_payload(),
             "profiler": {
@@ -631,6 +632,24 @@ def test_remote_test_forbidden_when_server_mode(app, client):
     response = client.post("/api/remote/test", json=_remote_connection_payload())
 
     assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_remote_test_refuses_a_username_in_the_host_field(app, client, monkeypatch):
+    """A saved connection spelt `user@host` is refused, and nothing is run for it."""
+    app.config["SERVER_MODE"] = False
+    ran = []
+    monkeypatch.setattr(
+        "ttnn_visualizer.ssh_client.run_bounded",
+        lambda argv, **kwargs: ran.append(argv),
+    )
+
+    response = client.post(
+        "/api/remote/test",
+        json=_remote_connection_payload() | {"host": "tester@remote.example.com"},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert ran == []
 
 
 def test_remote_sync_forbidden_when_server_mode(app, client):
@@ -1788,7 +1807,13 @@ class TestConnectionTestReportStatuses:
                 255, argv, output="", stderr="Host key verification failed.\r\n"
             )
 
-        with patch("subprocess.run", side_effect=run):
+        with (
+            patch("subprocess.run", side_effect=run),
+            patch(
+                "ttnn_visualizer.ssh_client.run_bounded",
+                side_effect=lambda argv, **kwargs: run(argv),
+            ),
+        ):
             response = client.post(
                 "/api/remote/test", json=_remote_connection_payload()
             )
@@ -1820,7 +1845,13 @@ class TestConnectionTestReportStatuses:
                 255, argv, output="", stderr=CHANGED_HOST_STDERR
             )
 
-        with patch("subprocess.run", side_effect=run):
+        with (
+            patch("subprocess.run", side_effect=run),
+            patch(
+                "ttnn_visualizer.ssh_client.run_bounded",
+                side_effect=lambda argv, **kwargs: run(argv),
+            ),
+        ):
             response = client.post(
                 "/api/remote/test", json=_remote_connection_payload()
             )

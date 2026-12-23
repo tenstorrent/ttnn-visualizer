@@ -3,33 +3,56 @@
 # SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import dataclasses
+import functools
 import json
 import logging
 import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
+import threading
 import time
 import urllib
 import urllib.request
 from enum import Enum
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeGuard,
+)
 
 import orjson
 import yaml
 import zstd
 from flask import Blueprint, Response, abort, current_app, jsonify, request, session
 from pydantic import ValidationError
-from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer import descriptor_yaml, hardware_counters, pipeline_stalls
 from ttnn_visualizer.agent.bounds import GraphTooLargeError
 from ttnn_visualizer.agent.failures import (
+    L1_PEAK_TOP_OPERATION_COUNT,
+    L1PeakAnswer,
+    NoDevicesError,
+    UnreadableCapturedGraphError,
+    cached_l1_peak_answer,
+    l1_peak_response,
     report_allocation_failures,
+    report_circular_buffer_allocations,
     report_dram_fallbacks,
+    report_l1_peak,
 )
-from ttnn_visualizer.agent.operations import RankScope, rank_scope
+from ttnn_visualizer.agent.l1_peak import ReplayDeadlineError, ReplayTooCostlyError
+from ttnn_visualizer.agent.operations import RankScope, rank_scope, scoped
 from ttnn_visualizer.csv_queries import (
     REPORT_ROW_ID_OFFSET,
     DeviceLogProfilerQueries,
@@ -37,6 +60,7 @@ from ttnn_visualizer.csv_queries import (
     OpsPerformanceQueries,
     OpsPerformanceReportQueries,
 )
+from ttnn_visualizer.csv_rows import open_perf_csv
 from ttnn_visualizer.decorators import (
     hosted_instance_owner_required,
     local_only,
@@ -44,6 +68,7 @@ from ttnn_visualizer.decorators import (
     remote_exception_handler,
     with_instance,
 )
+from ttnn_visualizer.descriptor_yaml import load_descriptor, load_descriptor_documents
 from ttnn_visualizer.enums import (
     ConnectionTestStates,
     HostKeyIssue,
@@ -63,14 +88,22 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DataFormatError,
+    DescriptorTooLarge,
+    InstanceUpdateFailed,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
     InvalidSignpostRange,
+    NPEManifestTooLarge,
     PerformanceReportBuildFailed,
+    PerformanceReportFilesNotFoundException,
     PerformanceReportNotLoadedException,
     RemoteConnectionException,
     RemoteFileReadException,
+    ReportDatabaseRefused,
+    ReportQueryDeadlineExceeded,
+    UploadHoldsUnfinishedWrite,
+    UploadStorageFull,
     error_response,
     response_bad_request,
     response_forbidden,
@@ -78,6 +111,7 @@ from ttnn_visualizer.exceptions import (
     response_not_found,
     response_unprocessable_entity,
 )
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.file_uploads import (
     discard_uploaded_files,
     extract_uploaded_name,
@@ -85,7 +119,21 @@ from ttnn_visualizer.file_uploads import (
     save_uploaded_files,
     validate_files,
 )
+from ttnn_visualizer.hosted_retention import (
+    UploadFolder,
+    removable_upload,
+    remove_hosted_upload,
+    sweep_aged_uploads,
+    sweep_is_due,
+    sweep_lock_path,
+)
+from ttnn_visualizer.hosted_uploads import (
+    hosted_upload_space_required,
+    release_upload_reservation,
+    upload_storage_full_response,
+)
 from ttnn_visualizer.instances import (
+    any_instance_reads,
     create_instance_from_local_paths,
     get_instances,
     update_instance,
@@ -128,12 +176,22 @@ from ttnn_visualizer.models import (
     sanitise_remote_host_segment,
 )
 from ttnn_visualizer.npe_index import (
-    ensure_index,
-    is_zstd_trace,
+    NotATrace,
+    TraceChanged,
+    TraceRefused,
+    TraceSizeUnknown,
+    TraceTooLarge,
+    cached_index_directory,
+    check_trace_size,
+    get_cached_index_path,
+    held_index,
+    looks_like_trace,
     read_summary,
+    read_trace_json,
     read_window,
 )
 from ttnn_visualizer.operation_summaries import (
+    MAX_GRAPH_LENGTH,
     GraphSummary,
     call_site,
     summarise_graph,
@@ -141,20 +199,32 @@ from ttnn_visualizer.operation_summaries import (
 from ttnn_visualizer.perf_report_cache import (
     ReportFrame,
     performance_report_cache_directory,
+    performance_report_cache_max_bytes,
 )
 from ttnn_visualizer.perf_report_response import (
     not_acceptable,
     not_modified,
     report_response,
 )
-from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.queries import DatabaseQueries, GraphExtent
+from ttnn_visualizer.read_only_sqlite import (
+    read_only_connection,
+    refuse_a_damaged_database,
+    remove_stale_side_files,
+)
 from ttnn_visualizer.report_fingerprint import (
     performance_run_fingerprint,
     profiler_run_fingerprint,
 )
+from ttnn_visualizer.report_removal import (
+    remove_memory_report,
+    remove_npe_upload,
+    remove_performance_report,
+)
 from ttnn_visualizer.report_source_file import (
     list_report_source_files,
     read_report_source_file,
+    report_references_source_path,
     report_source_file_available,
 )
 from ttnn_visualizer.serializers import (
@@ -233,9 +303,35 @@ logger = logging.getLogger(__name__)
 
 api = Blueprint("api", __name__)
 
-# Sent on JSON endpoints that stream report-derived content so browsers can't
-# MIME-sniff the response as HTML and execute embedded markup.
+# Whatever ends a hosted upload's request, the room `hosted_upload_space_required`
+# reserved for it goes back. An upload whose room runs out as its body arrives gets the
+# same refusal as one refused before.
+api.teardown_request(release_upload_reservation)
+api.register_error_handler(UploadStorageFull, upload_storage_full_response)
+
+
+# What `read_only_connection` refuses, whichever route's read met it. On the blueprint:
+# every route that reads a report's database is one of its routes. 409, as for
+# `ReportDatabaseNeedsRecovery`: the frontend reads a 422 from the report metadata
+# route as a legacy report that still opens.
+@api.errorhandler(ReportDatabaseRefused)
+def report_database_refused_response(error: ReportDatabaseRefused):
+    return error_response(HTTPStatus.CONFLICT, str(error))
+
+
+# 503: the same read may fit on a quieter machine, and nothing about the request was
+# wrong. The worker is free again, which is the point of the deadline.
+@api.errorhandler(ReportQueryDeadlineExceeded)
+def report_query_deadline_response(error: ReportQueryDeadlineExceeded):
+    logger.warning("Stopped a memory report read at its deadline")
+    return error_response(HTTPStatus.SERVICE_UNAVAILABLE, str(error))
+
+
+# Every response is already `nosniff` (`_harden_responses`, `app.py`). Stated again on
+# the responses that send a report's raw bytes or strings as JSON, so the guarantee
+# is visible at the route to a reader, or a scanner, that sees only this module.
 _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
 
 # What one permitted page may write into a privacy-reviewed artefact in a single request.
 # Not inherited: hosted `MAX_CONTENT_LENGTH` defaults to a report-sized cap, while local
@@ -244,6 +340,9 @@ _NOSNIFF_HEADERS = {"X-Content-Type-Options": "nosniff"}
 # beside the write-atomicity guarantee it bounds — a full batch of the largest permitted event
 # must still fit inside this.
 MAX_EVENT_LOG_REQUEST_BYTES = 16 * 1024
+
+# A report name and two paths. Not inherited either, for the reason above.
+MAX_NOTIFY_REQUEST_BYTES = 16 * 1024
 
 # Module-private, unlike the cap above: that is part of the contract the tests pin, this
 # is just the envelope's field name. The shape of an event *inside* the envelope belongs
@@ -438,6 +537,24 @@ def _read_remote_stack_source(
     return read_stack_source_remote(SSHClient(remote_connection), file_path)
 
 
+STACK_SOURCE_NOT_IN_REPORT = "The loaded report does not reference this file path."
+
+
+def _may_look_up_stack_source(db: DatabaseQueries, file_path: Optional[str]) -> bool:
+    """Whether ``?filePath=`` may be looked up outside the report, on this machine or
+    over the instance's SSH connection.
+
+    Only a path the report itself names. The remote read runs ``cat`` on whatever
+    absolute path it is given, as the user who owns the SSH keys, so a caller that
+    reached this route could otherwise read any file on the remote host; the local read
+    is held to the tt-metal checkouts, and to the same rule. Never under ``SERVER_MODE``,
+    where neither lookup runs and the traces need not be searched.
+    """
+    if not file_path or current_app.config.get("SERVER_MODE"):
+        return False
+    return report_references_source_path(db, file_path)
+
+
 def _remote_stack_source_path_availability(
     instance: Instance,
     file_path: Optional[str],
@@ -451,10 +568,13 @@ def _remote_stack_source_path_availability(
             return _stack_source_availability_response(
                 True, source=StackSourceOrigin.DATABASE
             )
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
-    if not file_path:
+    # A path the report names nowhere is not probed, or the answer would say which
+    # files exist on this machine or the remote host.
+    if not file_path or not may_look_up:
         return _stack_source_availability_response(False)
 
     # `remapped` is None when the file is unavailable, False on a literal-path hit,
@@ -494,6 +614,7 @@ def _remote_stack_source_read(
         if report_result is not None:
             content, resolved_path = report_result
             return stack_source_response(content, resolved_path)
+        may_look_up = _may_look_up_stack_source(db, file_path)
 
     remote_connection = instance.remote_connection
 
@@ -509,6 +630,9 @@ def _remote_stack_source_read(
         return response_forbidden(
             "Stack source reads are not available in server mode.",
         )
+
+    if not may_look_up:
+        return response_forbidden(STACK_SOURCE_NOT_IN_REPORT)
 
     if remote_connection:
         try:
@@ -534,7 +658,8 @@ def _remote_stack_source_read(
 
 @api.before_request
 def _trim_session_report_lists():
-    """Keep session cookie under size limits by capping report lists (FIFO)."""
+    """Keep session cookie under size limits by capping report lists (FIFO), and
+    delete the hosted uploads the cap drops that no instance still reads."""
     if not current_app.config.get("SERVER_MODE"):
         return
     max_reports = current_app.config["SESSION_MAX_UPLOADED_REPORTS"]
@@ -542,6 +667,25 @@ def _trim_session_report_lists():
         lst = session.get(key, [])
         if len(lst) > max_reports:
             session[key] = lst[-max_reports:]
+            uploads = _UPLOAD_KINDS_BY_SESSION_KEY.get(key)
+            if uploads is not None:
+                _remove_unreachable_hosted_uploads(uploads, lst[:-max_reports])
+
+
+@api.before_request
+def _sweep_aged_hosted_uploads():
+    """Remove hosted uploads past their retention, before the request is handled: an
+    upload is then admitted against the room the sweep has just given back."""
+    # Due first: most requests are not, and need not gather the folders.
+    if not current_app.config.get("SERVER_MODE") or not sweep_is_due():
+        return
+    config = current_app.config
+    sweep_aged_uploads(
+        [_upload_folder(uploads) for uploads in _UPLOAD_KINDS],
+        _local_data_directory(),
+        config["HOSTED_UPLOAD_RETENTION_HOURS"] * 3600,
+        sweep_lock_path(config),
+    )
 
 
 @api.route("/system-capabilities", methods=["GET"])
@@ -562,6 +706,124 @@ def get_system_capabilities():
     )
 
 
+# The most captured graph one hosted request reads, in bytes of text: more than twice
+# the 55.6 MB the largest real report holds. No one graph past the summaries'
+# `MAX_GRAPH_LENGTH` is read either, its bytes being at least its characters. A request
+# at the cap still takes several times the cap: the reads that hold every graph at once
+# hold Python strings, at up to 4 bytes a character past U+FFFF, and parsing takes about
+# 32 bytes a byte. Measured at 8 graphs of 16 MiB, a request peaked near 1 GiB, the L1
+# replay and the circular buffers the most. Local installs keep the bounds they had.
+MAX_HOSTED_CAPTURED_GRAPH_BYTES = 128 * 1024 * 1024
+# The most captured graph rows one hosted request reads: about 6.6 times the 9,940 of
+# the largest real capture measured (#2721). A read holds every row whatever its graph,
+# at about 275 bytes a row in Python against 12 on disk for a row with no graph,
+# measured over 2,000,000 such rows (#2725), so a report of empty graphs passes the
+# byte bound and still costs memory in step with its rows. Local installs have no row
+# bound.
+MAX_HOSTED_CAPTURED_GRAPH_ROWS = 65_536
+_UNMEASURABLE_GRAPHS = (
+    "The memory report's captured graphs are too large for this server to measure. "
+    "Open it in a local install of TT-NN Visualizer instead."
+)
+
+
+def _captured_graph_refusal(extent: GraphExtent) -> Optional[str]:
+    """Why a hosted read of `extent` is refused; else None."""
+    if extent.total > MAX_HOSTED_CAPTURED_GRAPH_BYTES:
+        refused = (
+            f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_BYTES:,} "
+            "bytes of captured graph"
+        )
+        to_open = "it"
+    elif extent.rows > MAX_HOSTED_CAPTURED_GRAPH_ROWS:
+        refused = (
+            f"The memory report holds more than {MAX_HOSTED_CAPTURED_GRAPH_ROWS:,} "
+            "captured graph rows"
+        )
+        to_open = "it"
+    elif extent.largest > MAX_GRAPH_LENGTH:
+        refused = (
+            "One of the memory report's captured graphs holds more than "
+            f"{MAX_GRAPH_LENGTH:,} bytes"
+        )
+        to_open = "the memory report"
+    else:
+        return None
+    logger.warning(
+        "Refused %s bytes of captured graph in %s rows, %s in the largest graph",
+        f"{extent.total:,}",
+        f"{extent.rows:,}",
+        f"{extent.largest:,}",
+    )
+    return _too_large_to_open_here_message(refused, to_open)
+
+
+def _hosted_graph_refusal_message(
+    db: DatabaseQueries, filters: Dict[str, Any]
+) -> Optional[str]:
+    """Under `SERVER_MODE`, why a read of more captured graph, or more of its rows, than
+    this server reads is refused, measured with the `filters` the read uses before it
+    reads any; else None.
+    """
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return _captured_graph_refusal(db.query_captured_graph_extent(filters))
+
+
+def _hosted_graph_refusal(
+    db: DatabaseQueries, filters: Dict[str, Any]
+) -> Optional[Tuple[Response, HTTPStatus]]:
+    """`_hosted_graph_refusal_message`'s refusal, as the 413 that answers it."""
+    message = _hosted_graph_refusal_message(db, filters)
+    if message is None:
+        return None
+    return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
+
+
+def _uploaded_graph_refusal(
+    profiler_path: Path, uploaded: Collection[Path]
+) -> Optional[Tuple[Response, HTTPStatus]]:
+    """The refusal of an uploaded memory report that a hosted read of its largest rank
+    would refuse, the largest by each bound, as the rank with the most rows need not
+    hold the most graph. Opened read-only and immutable, so nothing is written beside
+    the upload, unless a WAL came with it: its rows are read then, as the reads will,
+    and the index SQLite makes beside it is removed. A database that cannot be opened
+    or read is left for the reads, as before; a graph too large to load for measuring,
+    as SQLite before 3.43 must, is refused.
+
+    Before any of that, the refusal of one whose pages are damaged, or which
+    `read_only_connection` refuses: an upload is the one moment the whole file can be
+    checked, and every hosted report arrives as one. On the measure's connection, so
+    the check and the measure share one deadline: two would leave the worker no time
+    to answer inside its own timeout."""
+    with_wal = profiler_path.with_name(f"{profiler_path.name}-wal") in uploaded
+    try:
+        connection = read_only_connection(
+            # The page check runs on another thread under gevent.
+            profiler_path,
+            immutable=not with_wal,
+            check_same_thread=False,
+        )
+        with DatabaseQueries(connection=connection) as db:
+            refuse_a_damaged_database(connection)
+            extent = db.query_largest_rank_graph_extent()
+    except MemoryError:
+        logger.warning("Refused captured graphs too large to measure")
+        return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, _UNMEASURABLE_GRAPHS)
+    # A database every read would refuse, or stop at its deadline, is not kept.
+    except (ReportDatabaseRefused, ReportQueryDeadlineExceeded) as error:
+        return error_response(HTTPStatus.UNPROCESSABLE_ENTITY, str(error))
+    except sqlite3.Error:
+        return None
+    finally:
+        if with_wal:
+            remove_stale_side_files(profiler_path, uploaded)
+    message = _captured_graph_refusal(extent)
+    if message is None:
+        return None
+    return error_response(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
+
+
 @api.route("/operations", methods=["GET"])
 @with_instance
 @timer
@@ -571,6 +833,10 @@ def operation_list(instance: Instance):
         rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
         if rejected is not None:
             return rejected
+        graph_filters = db.merge_rank_filter("captured_graph", None, rank)
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
         operations = list(
             db.query_operations(db.merge_rank_filter("operations", None, rank))
         )
@@ -580,11 +846,7 @@ def operation_list(instance: Instance):
                 db.merge_rank_filter("operation_arguments", None, rank)
             )
         )
-        device_operations = list(
-            db.query_device_operations(
-                db.merge_rank_filter("captured_graph", None, rank)
-            )
-        )
+        device_operations = list(db.query_device_operations(graph_filters))
         stack_traces = list(
             db.query_stack_traces(db.merge_rank_filter("stack_traces", None, rank))
         )
@@ -661,6 +923,10 @@ def operation_summaries(instance: Instance):
         rejected = _reject_nonzero_rank_on_legacy_db(db, rank)
         if rejected is not None:
             return rejected
+        graph_filters = db.merge_rank_filter("captured_graph", None, rank)
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
         operations = list(
             db.query_operations(db.merge_rank_filter("operations", None, rank))
         )
@@ -669,9 +935,7 @@ def operation_summaries(instance: Instance):
         wanted_keys = _operation_row_keys(operations)
         graph_summaries_by_key: Dict[Tuple[int, int], Optional[GraphSummary]] = {
             key: summarise_graph(device_operation.captured_graph)
-            for device_operation in db.iter_device_operations(
-                db.merge_rank_filter("captured_graph", None, rank)
-            )
+            for device_operation in db.iter_device_operations(graph_filters)
             if (key := (device_operation.operation_id, device_operation.rank))
             in wanted_keys
         }
@@ -779,11 +1043,43 @@ def allocation_failures_list(instance: Instance):
         scope, rejected = _agent_rank_scope(db, rank)
         if scope is None:
             return rejected
+        refused = _hosted_graph_refusal(db, scoped(db, "captured_graph", scope))
+        if refused is not None:
+            return refused
         try:
             failures = report_allocation_failures(db, scope)
         except GraphTooLargeError as error:
             return response_unprocessable_entity(str(error))
         return Response(orjson.dumps(failures), mimetype="application/json")
+
+
+@api.route("/circular-buffer-allocations", methods=["GET"])
+@with_instance
+@timer
+def circular_buffer_allocations_list(instance: Instance):
+    """Every circular buffer the Buffers view's allocation-size histogram counts, as
+    `{operation_id, address, size}` in operation id order. #2460
+
+    The answer is `report_circular_buffer_allocations`, the agent's port of the app's
+    `getCircularBufferAllocations`. It lets the Allocation sizes tab count circular
+    buffers without downloading every operation's captured graph from `GET /operations`.
+    A captured graph that is not a JSON list, which the app threw on, is refused with a
+    422 rather than counted as none. Under `SERVER_MODE`, graphs past what the hosted
+    app reads are refused with a 413 before any is read.
+    """
+    rank = _rank_query_param()
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+        refused = _hosted_graph_refusal(db, scoped(db, "captured_graph", scope))
+        if refused is not None:
+            return refused
+        try:
+            allocations = report_circular_buffer_allocations(db, scope)
+        except (GraphTooLargeError, UnreadableCapturedGraphError) as error:
+            return response_unprocessable_entity(str(error))
+        return Response(orjson.dumps(allocations), mimetype="application/json")
 
 
 @api.route("/dram-fallbacks", methods=["GET"])
@@ -807,6 +1103,86 @@ def dram_fallbacks_list(instance: Instance):
             for operation_id in sorted(report.by_operation_id)
         ]
         return Response(orjson.dumps(fallbacks), mimetype="application/json")
+
+
+@api.route("/l1-peak", methods=["GET"])
+@with_instance
+@timer
+def l1_peak_decomposition(instance: Instance):
+    """The memory report's L1 peak per bank, decomposed per operation. #2460
+
+    The answer is `report_l1_peak`, the agent's port of the app's
+    `buildL1PeakDecomposition`, with each operation's largest resident kept for the
+    top operations. It lets the Peak composition tab draw without downloading every
+    operation's captured graph from `GET /operations`. A report without a devices row
+    has no bank count or L1 size to replay against, and is refused with a 422, as is
+    one with a captured graph that is not a JSON list, which the app's replay threw on
+    and the tool reads as empty. Since the replay runs inside the request, so is one in
+    which ties within rounding, between fractional sizes or whole sizes past 2^53,
+    would make the work superlinear, or one still replaying its graphs after about
+    10 s. A replay that finishes past then is answered: its work is already done.
+    Under `SERVER_MODE`, graphs past what the hosted app reads are refused with a 413
+    before any is read.
+
+    The answer, or the refusal, is kept per database file (its path, mtime, ctime,
+    inode and size) and rank (`cached_l1_peak_answer`), so the replay, and the hosted
+    measure before it, run once however often it is asked, and again once the file is
+    rewritten or replaced. A refusal at the deadline is not kept: it depends on how
+    busy the machine was.
+    """
+    rank = _rank_query_param()
+    # Before the database opens: SQLite keeps reading the file it opened. A report
+    # not loaded, or not found, is refused by `DatabaseQueries` as on every route.
+    try:
+        source = (
+            FileSource.at(instance.profiler_path) if instance.profiler_path else None
+        )
+    except OSError:
+        source = None
+    with DatabaseQueries(instance) as db:
+        scope, rejected = _agent_rank_scope(db, rank)
+        if scope is None:
+            return rejected
+
+        def replay() -> L1PeakAnswer:
+            refused = _hosted_graph_refusal_message(
+                db, scoped(db, "captured_graph", scope)
+            )
+            if refused is not None:
+                return L1PeakAnswer(
+                    body=None,
+                    refusal=refused,
+                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+            try:
+                report = report_l1_peak(
+                    db,
+                    scope,
+                    keep_largest_contributor_of_top=L1_PEAK_TOP_OPERATION_COUNT,
+                    refuse_unreadable_graphs=True,
+                    bound_replay_work=True,
+                )
+            except ReplayDeadlineError as error:
+                return L1PeakAnswer(body=None, refusal=str(error), keep=False)
+            except (
+                GraphTooLargeError,
+                NoDevicesError,
+                ReplayTooCostlyError,
+                UnreadableCapturedGraphError,
+            ) as error:
+                return L1PeakAnswer(body=None, refusal=str(error))
+            return L1PeakAnswer(
+                body=orjson.dumps(l1_peak_response(report)), refusal=None
+            )
+
+        answer = (
+            replay()
+            if source is None
+            else cached_l1_peak_answer(source, scope.rank, replay)
+        )
+    if answer.refusal is not None:
+        return error_response(answer.status, answer.refusal)
+    return Response(answer.body, mimetype="application/json")
 
 
 @api.route("/operations/<operation_id>", methods=["GET"])
@@ -834,6 +1210,13 @@ def operation_detail(operation_id, instance: Instance):
             return response_not_found()
 
         operation = operations[0]
+
+        graph_filters = db.merge_rank_filter(
+            "captured_graph", {"operation_id": operation_id}, rank
+        )
+        refused = _hosted_graph_refusal(db, graph_filters)
+        if refused is not None:
+            return refused
 
         buffers = list(
             db.query_buffers(
@@ -917,13 +1300,7 @@ def operation_detail(operation_id, instance: Instance):
                 )
             )
 
-        device_operations = db.query_device_operations(
-            db.merge_rank_filter(
-                "captured_graph",
-                {"operation_id": operation_id},
-                rank,
-            )
-        )
+        device_operations = db.query_device_operations(graph_filters)
 
         producers_consumers = list(
             filter(
@@ -964,6 +1341,11 @@ def operation_detail(operation_id, instance: Instance):
 @with_instance
 @timer
 def operation_history(instance: Instance):
+    # `Path("None").parent` is the working directory, so without a report loaded this
+    # would serve whatever `operation_history.json` the process was started beside.
+    if not instance.profiler_path:
+        return Response(orjson.dumps([]), mimetype="application/json")
+
     operation_history_filename = "operation_history.json"
     operation_history_file = (
         Path(str(instance.profiler_path)).parent / operation_history_filename
@@ -1089,6 +1471,10 @@ def get_config(instance: Instance):
     logical rank 0 (``config_1_of_<world>.json``). Pass ``?rank=<logical_rank>``
     to read another host's file (debugging).
     """
+    # As `operation_history`: no report must not mean the working directory's config.
+    if not instance.profiler_path:
+        return {}
+
     report_dir = Path(str(instance.profiler_path)).parent
     logical_rank = _rank_query_param()
 
@@ -1369,26 +1755,59 @@ class _UploadKind:
     # report folder, the others the upload itself. Instances store paths, and so did
     # session cookies issued before #2623.
     upload_named_by: Callable[[Path], Path]
+    # The instance column that stores the path of the upload a tab has open.
+    instance_path_attr: str
+    # This and the two fields below also reach hosted retention, through
+    # `_upload_folder`, the one place they are handed over.
+    # Removes one upload with what the app derived from it (`report_removal.py`).
+    remove: Callable[[Path], None]
+    # A report is a folder; an NPE trace is a file.
+    is_folder: bool = True
+    # The bundled demo reports that sit beside hosted uploads of this kind.
+    demo_names: frozenset[str] = frozenset()
 
 
 _PROFILER_UPLOADS = _UploadKind(
     session_key=PROFILER_UPLOADS_SESSION_KEY,
     directory_setting="PROFILER_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path.parent,
+    instance_path_attr="profiler_path",
+    remove=remove_memory_report,
+    demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
 )
 _PERFORMANCE_UPLOADS = _UploadKind(
     session_key=PERFORMANCE_UPLOADS_SESSION_KEY,
     directory_setting="PERFORMANCE_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path,
+    instance_path_attr="performance_path",
+    remove=lambda report: remove_performance_report(report, current_app.config),
+    demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
 )
 _NPE_UPLOADS = _UploadKind(
     session_key=NPE_UPLOADS_SESSION_KEY,
     directory_setting="NPE_DIRECTORY_NAME",
     upload_named_by=lambda stored_path: stored_path,
+    instance_path_attr="npe_path",
+    remove=remove_npe_upload,
+    is_folder=False,
 )
 # The upload cap and the cookie trim go by `UPLOAD_SESSION_KEYS`, so a kind added here
 # needs its key there too; a test holds the two together.
 _UPLOAD_KINDS = (_PROFILER_UPLOADS, _PERFORMANCE_UPLOADS, _NPE_UPLOADS)
+_UPLOAD_KINDS_BY_SESSION_KEY = {
+    uploads.session_key: uploads for uploads in _UPLOAD_KINDS
+}
+
+
+def _refused_upload_response(error: DataFormatError):
+    """The 422 for an upload `save_uploaded_files` refused.
+
+    Most refusals quote a file name the client sent, so the body stays generic. A
+    message this app fixed is returned, as it tells the user what to do.
+    """
+    if isinstance(error, UploadHoldsUnfinishedWrite):
+        return response_unprocessable_entity(str(error))
+    return response_unprocessable_entity()
 
 
 def _upload_directory(uploads: _UploadKind) -> Path:
@@ -1397,13 +1816,16 @@ def _upload_directory(uploads: _UploadKind) -> Path:
     Must match `PathResolver.get_base_report_path`: the hosted listing and selection
     drop a recorded upload whose folder differs from it.
     """
-    return (
-        Path(current_app.config["LOCAL_DATA_DIRECTORY"])
-        / current_app.config[uploads.directory_setting]
-    )
+    return _local_data_directory() / current_app.config[uploads.directory_setting]
 
 
-def _is_bare_upload_name(entry: object) -> bool:
+def _local_data_directory() -> Path:
+    """Where uploads are saved, one folder per kind, and the root hosted retention
+    keeps every removal inside."""
+    return Path(current_app.config["LOCAL_DATA_DIRECTORY"])
+
+
+def _is_bare_upload_name(entry: object) -> TypeGuard[str]:
     """Whether a session list entry is one plain name, never `.` or `..`."""
     return (
         isinstance(entry, str)
@@ -1412,8 +1834,33 @@ def _is_bare_upload_name(entry: object) -> bool:
     )
 
 
+def _attach_upload(
+    paths: List[Path], report_dir: Optional[Path], **instance_update
+) -> None:
+    """Attach a saved upload to the request's instance, or discard it if that fails.
+
+    Hosted, an upload the instance can't reference is reachable by nothing: it isn't
+    recorded in the session either, so it only holds shared upload space, and a retry
+    saves another copy. Every hosted upload is a new, timestamped folder, so removing
+    its files loses nothing. Locally a re-upload under the same name overwrites the
+    existing folder's files, so they are kept. #2746
+    """
+    try:
+        update_instance(instance_id=request.args.get("instanceId"), **instance_update)
+    except InstanceUpdateFailed:
+        if current_app.config["SERVER_MODE"]:
+            discard_uploaded_files(paths, report_dir)
+        raise
+
+
 def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
-    """Record *upload*, which sits directly in its kind's upload folder, by name."""
+    """Record *upload*, which sits directly in its kind's upload folder, by name.
+
+    The list keeps its newest `SESSION_MAX_UPLOADED_REPORTS`; an upload that falls off
+    it is removed, unless a tab still has it open. The whole list it had is handed on:
+    what it still holds is skipped there.
+    """
+    recorded = session.get(uploads.session_key, [])
     append_capped(
         session,
         uploads.session_key,
@@ -1421,6 +1868,42 @@ def _record_hosted_upload(uploads: _UploadKind, upload: Path) -> None:
         current_app.config["SESSION_MAX_UPLOADED_REPORTS"],
     )
     session.permanent = True
+    _remove_unreachable_hosted_uploads(uploads, recorded)
+
+
+def _upload_folder(uploads: _UploadKind) -> UploadFolder:
+    """Where hosted retention finds uploads of this kind, and what it must leave."""
+    return UploadFolder(
+        directory=_upload_directory(uploads),
+        is_folder=uploads.is_folder,
+        remove=uploads.remove,
+        demo_names=uploads.demo_names,
+    )
+
+
+def _remove_unreachable_hosted_uploads(
+    uploads: _UploadKind, dropped: Iterable[object]
+) -> None:
+    """Remove each upload in *dropped* that this hosted session's list no longer holds.
+
+    The list was the only way to an upload that no tab has open: no other session ever
+    held its name, and the listing and selection go by the list and by the session's
+    instances. One an instance still reads stays for the retention sweep, so a tab
+    left open on it keeps working.
+    """
+    kept = session.get(uploads.session_key, [])
+    folder = _upload_folder(uploads)
+    root = _local_data_directory()
+    # Only a bare name is an upload's: nothing else is looked up or resolved.
+    for name in dict.fromkeys(
+        entry for entry in dropped if _is_bare_upload_name(entry)
+    ):
+        if name in kept or removable_upload(folder, root, name) is None:
+            continue
+        # After the name and the folder: they answer most entries without the database.
+        if any_instance_reads(uploads.instance_path_attr, folder.directory / name):
+            continue
+        remove_hosted_upload(folder, root, name)
 
 
 def _hosted_recorded_uploads(uploads: _UploadKind) -> List[Path]:
@@ -1490,28 +1973,7 @@ def _drop_server_paths_from_hosted_session():
             session[uploads.session_key] = kept
 
 
-@dataclasses.dataclass(frozen=True)
-class _HostedReportKind:
-    """Where a hosted session's reports of one kind are recorded, and its demos."""
-
-    uploads: _UploadKind
-    instance_path_attr: str
-    demo_names: frozenset[str]
-
-
-_HOSTED_PROFILER_REPORTS = _HostedReportKind(
-    uploads=_PROFILER_UPLOADS,
-    instance_path_attr="profiler_path",
-    demo_names=DEMO_PROFILER_DIRECTORY_NAMES,
-)
-_HOSTED_PERFORMANCE_REPORTS = _HostedReportKind(
-    uploads=_PERFORMANCE_UPLOADS,
-    instance_path_attr="performance_path",
-    demo_names=DEMO_PERFORMANCE_DIRECTORY_NAMES,
-)
-
-
-def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set[str]:
+def _hosted_own_directory_names(kind: _UploadKind, base_path: Path) -> Set[str]:
     """Report folders this hosted session uploaded or has open, by name.
 
     `_hosted_recorded_uploads` vets the session's upload names; only its instances'
@@ -1532,10 +1994,10 @@ def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set
         else []
     )
     report_directories = [
-        kind.uploads.upload_named_by(Path(stored_path))
+        kind.upload_named_by(Path(stored_path))
         for stored_path in instance_paths
         if stored_path
-    ] + _hosted_recorded_uploads(kind.uploads)
+    ] + _hosted_recorded_uploads(kind)
     return {
         directory.name
         for directory in report_directories
@@ -1544,7 +2006,7 @@ def _hosted_own_directory_names(kind: _HostedReportKind, base_path: Path) -> Set
 
 
 def _hosted_directory_names(
-    kind: _HostedReportKind, base_path: Path
+    kind: _UploadKind, base_path: Path
 ) -> Tuple[List[str], List[str]]:
     """Report folders this hosted session may list, and the demo ones among them."""
     demo_directory_names = _list_demo_directory_names(base_path, kind.demo_names)
@@ -1552,9 +2014,7 @@ def _hosted_directory_names(
     return list(own_directory_names | set(demo_directory_names)), demo_directory_names
 
 
-def _hosted_report_selectable(
-    kind: _HostedReportKind, base_path: Path, name: str
-) -> bool:
+def _hosted_report_selectable(kind: _UploadKind, base_path: Path, name: str) -> bool:
     """Whether a hosted session may select *name*: exactly what the listing shows it.
 
     The session's own names come first so a selection doesn't scan the shared folder.
@@ -1588,7 +2048,7 @@ def get_profiler_data_list(instance: Instance):
 
     if current_app.config["SERVER_MODE"]:
         directory_names, demo_directory_names = _hosted_directory_names(
-            _HOSTED_PROFILER_REPORTS, path
+            _PROFILER_UPLOADS, path
         )
     else:
         directory_names = [
@@ -1655,7 +2115,7 @@ def delete_profiler_report(profiler_name, instance: Instance):
         update_instance(instance_id=instance_id, profiler_name="")
 
     if path.exists() and path.is_dir():
-        shutil.rmtree(path)
+        remove_memory_report(path)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -1734,7 +2194,7 @@ def get_performance_data_list(instance: Instance):
 
     if current_app.config["SERVER_MODE"]:
         directory_names, demo_directory_names = _hosted_directory_names(
-            _HOSTED_PERFORMANCE_REPORTS, path
+            _PERFORMANCE_UPLOADS, path
         )
     else:
         # PathResolver already handles remote vs local logic
@@ -1841,7 +2301,7 @@ def delete_performance_report(performance_name, instance: Instance):
         update_instance(instance_id=instance_id, performance_name="")
 
     if path.exists() and path.is_dir():
-        shutil.rmtree(path)
+        remove_performance_report(path, current_app.config)
     else:
         return response_not_found(f"Report does not exist: {path}")
 
@@ -1915,6 +2375,7 @@ def get_performance_results_report(instance: Instance):
     _apply_requested_performance_name(instance)
 
     cache_directory = performance_report_cache_directory(current_app.config)
+    max_bytes = performance_report_cache_max_bytes(current_app.config)
     options = dict(
         start_signpost=start_signpost,
         print_signposts=print_signposts,
@@ -1926,11 +2387,13 @@ def get_performance_results_report(instance: Instance):
         # What the frontend links every device's row of an operation through
         # while devices are unmerged (#2177); only a merged report can carry it.
         device_row_ids=merge_devices,
+        # Read once, for the key a cached copy is checked against and the build alike.
+        log_architecture=DeviceLogProfilerQueries.perf_report_architecture(instance),
     )
 
     def _report() -> ReportFrame:
         return OpsPerformanceReportQueries.generate_report_frame(
-            instance, cache_directory, **options
+            instance, cache_directory, max_bytes=max_bytes, **options
         )
 
     refused = not_acceptable()
@@ -1943,7 +2406,7 @@ def get_performance_results_report(instance: Instance):
         )
         if unchanged is not None:
             return unchanged
-        return report_response(_report(), cache_directory, _report)
+        return report_response(_report(), cache_directory, _report, max_bytes=max_bytes)
     except InvalidSignpostRange as error:
         return response_bad_request(str(error))
     except DataFormatError as error:
@@ -1972,7 +2435,7 @@ def get_performance_counters(perf_id, instance: Instance):
 
     try:
         path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-        with open(path, newline="") as csv_file:
+        with open_perf_csv(path) as csv_file:
             header, row = hardware_counters.read_row(csv_file, position)
     except FileNotFoundError:
         return response_not_found("No performance results file found.")
@@ -2028,6 +2491,9 @@ def get_performance_device_meta(instance: Instance):
 
     try:
         meta = DeviceLogProfilerQueries.read_device_meta(instance)
+    except PerformanceReportFilesNotFoundException:
+        # Deleted since the report was loaded: the same 404 as the other routes.
+        raise
     except Exception:
         # Logged, not returned: an OS error names the device log's absolute path.
         logger.exception("Failed to parse device meta")
@@ -2038,15 +2504,79 @@ def get_performance_device_meta(instance: Instance):
     return jsonify(meta._asdict())
 
 
+# Most a performance report's NPE manifest may hold under SERVER_MODE, which parses it
+# whole: tt-npe writes 75 to 160 bytes per traced op, so this holds over 26,000 ops.
+MAX_HOSTED_NPE_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+def _hosted_npe_trace_cap() -> Optional[int]:
+    """The most JSON an NPE trace may hold here, or None where traces aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return current_app.config["MAX_NPE_TRACE_BYTES"]
+
+
+def _hosted_npe_manifest_cap() -> Optional[int]:
+    """The most an NPE manifest may hold here, or None where manifests aren't capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return MAX_HOSTED_NPE_MANIFEST_BYTES
+
+
+def _too_large_to_open_here_message(refused: str, to_open: str) -> str:
+    return (
+        f"{refused}, the most this server opens. Open {to_open} in a local install of "
+        "TT-NN Visualizer instead."
+    )
+
+
+def _too_large_to_open_here(refused: str, to_open: str) -> Tuple[Response, HTTPStatus]:
+    return error_response(
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+        _too_large_to_open_here_message(refused, to_open),
+    )
+
+
+def _refused_npe_trace(refusal: TraceRefused) -> Tuple[Response, HTTPStatus]:
+    logger.warning("Refused an NPE trace: %s", refusal)
+    if isinstance(refusal, TraceTooLarge):
+        held = (
+            f"is a compressed file of more than {refusal.max_bytes:,} bytes"
+            if refusal.compressed
+            else f"holds more than {refusal.max_bytes:,} bytes of JSON"
+        )
+        return _too_large_to_open_here(f"The NPE trace {held}", "it")
+    if isinstance(refusal, TraceChanged):
+        return response_unprocessable_entity(
+            "The NPE trace changed while it was read. Open it again."
+        )
+    if isinstance(refusal, TraceSizeUnknown):
+        return response_unprocessable_entity(
+            "The NPE trace can't be opened: a .zst trace must be "
+            f"{TraceSizeUnknown.REQUIRED}, and this one either isn't zstd-compressed "
+            "or has a frame that doesn't."
+        )
+    return response_unprocessable_entity("The NPE trace can't be opened.")
+
+
 @api.route("/performance/npe/manifest", methods=["GET"])
 @with_instance
 def get_npe_manifest(instance: Instance):
     try:
-        content = NPEQueries.get_npe_manifest(instance)
+        content = NPEQueries.get_npe_manifest(instance, _hosted_npe_manifest_cap())
     except FileNotFoundError:
         return jsonify([])
+    except NPEManifestTooLarge as refusal:
+        logger.warning("Refused an NPE manifest: %s", refusal)
+        return _too_large_to_open_here(
+            f"The NPE manifest is larger than {refusal.max_bytes:,} bytes",
+            "the report",
+        )
 
     return Response(orjson.dumps(content), mimetype="application/json")
+
+
+_NPE_TRACE_FILENAME_REFUSAL = "The filename must name an NPE trace file."
 
 
 @api.route("/performance/npe/timeline", methods=["GET"])
@@ -2058,13 +2588,24 @@ def get_npe_timeline(instance: Instance):
         return Response(orjson.dumps({}), mimetype="application/json")
 
     filename = Path(filename).name
+    if filename in ("", ".."):
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
 
     try:
-        content = NPEQueries.get_npe_timeline(instance, filename=filename)
+        content = NPEQueries.get_npe_timeline(
+            instance, filename=filename, max_bytes=_hosted_npe_trace_cap()
+        )
     except FileNotFoundError:
         return Response(orjson.dumps({}), mimetype="application/json")
+    except IsADirectoryError:
+        return response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    except TraceRefused as refusal:
+        return _refused_npe_trace(refusal)
+    except zstd.Error as error:
+        logger.error("Error reading NPE file: %s", error)
+        return response_unprocessable_entity()
 
-    return Response(orjson.dumps(content), mimetype="application/json")
+    return Response(content, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 @api.route("/performance/device-log/zone/<zone>", methods=["GET"])
@@ -2117,6 +2658,7 @@ def _created_report_root(paths: List[Path], target_directory: Path) -> Path:
 
 @api.route("/local/upload/profiler", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_profiler_files():
     files = request.files.getlist("files")
     folder_name = request.form.get(
@@ -2139,8 +2681,8 @@ def create_profiler_files():
 
     try:
         paths = save_uploaded_files(files, profiler_directory, parent_folder_name)
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
     report_dir = _created_report_root(paths, profiler_directory)
     # Only the database at the top of the report folder counts. With an explicit
@@ -2154,13 +2696,18 @@ def create_profiler_files():
             "The memory report's db.sqlite must be at the top of its folder."
         )
 
-    instance_id = request.args.get("instanceId")
+    if current_app.config["SERVER_MODE"]:
+        refused = _uploaded_graph_refusal(profiler_path, paths)
+        if refused is not None:
+            discard_uploaded_files(paths, report_dir)
+            return refused
 
     # The stored name must be the folder actually created, timestamp prefix and
     # all: a local update that leaves this report out rebuilds `profiler_path` from
     # it, and the hosted listing and `PUT /instance` check names, not paths.
-    update_instance(
-        instance_id=instance_id,
+    _attach_upload(
+        paths,
+        report_dir,
         profiler_name=report_dir.name,
         profiler_location=ReportLocation.LOCAL.value,
         clear_remote=True,
@@ -2183,6 +2730,7 @@ def create_profiler_files():
 
 @api.route("/local/upload/performance", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_performance_files():
     files = request.files.getlist("files")
     folder_name = request.form.get("folderName")  # Optional folder name
@@ -2213,8 +2761,8 @@ def create_performance_files():
             target_directory,
             parent_folder_name,
         )
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
     # Take the report root from the destination we chose, not from anything in
     # the payload. Two things make a payload scan wrong here:
@@ -2236,9 +2784,9 @@ def create_performance_files():
     report_root = _created_report_root(paths, target_directory)
     performance_path = str(report_root)
 
-    instance_id = request.args.get("instanceId")
-    update_instance(
-        instance_id=instance_id,
+    _attach_upload(
+        paths,
+        report_root,
         performance_name=report_root.name,
         performance_location=ReportLocation.LOCAL.value,
         clear_remote=True,
@@ -2255,6 +2803,7 @@ def create_performance_files():
 
 @api.route("/local/upload/npe", methods=["POST"])
 @hosted_instance_owner_required
+@hosted_upload_space_required
 def create_npe_files():
     files = request.files.getlist("files")
 
@@ -2275,13 +2824,23 @@ def create_npe_files():
 
     try:
         paths = save_uploaded_files(files, target_directory)
-    except DataFormatError:
-        return response_unprocessable_entity()
+    except DataFormatError as error:
+        return _refused_upload_response(error)
 
-    instance_id = request.args.get("instanceId")
+    max_trace_bytes = _hosted_npe_trace_cap()
+    if max_trace_bytes is not None:
+        try:
+            for path in paths:
+                check_trace_size(path, max_trace_bytes)
+        except TraceRefused as refusal:
+            discard_uploaded_files(paths)
+            return _refused_npe_trace(refusal)
+
     npe_path = str(paths[0])
-    update_instance(
-        instance_id=instance_id,
+    # A single trace in the shared NPE folder: no report folder of its own to remove.
+    _attach_upload(
+        paths,
+        None,
         npe_name=npe_name,
         npe_location=ReportLocation.LOCAL.value,
         clear_remote=True,
@@ -2460,6 +3019,24 @@ def _respond_local_synced_folders(list_fn, directory_config_key: str):
     )
 
 
+def _hosted_descriptor_cap() -> Optional[int]:
+    """The most a cluster or mesh descriptor may hold here, or None where it isn't
+    capped."""
+    if not current_app.config["SERVER_MODE"]:
+        return None
+    return descriptor_yaml.MAX_HOSTED_DESCRIPTOR_BYTES
+
+
+def _descriptor_too_large(
+    kind: str, path: Path, refusal: DescriptorTooLarge
+) -> Tuple[Response, HTTPStatus]:
+    logger.warning("Refused %s descriptor %s: %s", kind, path, refusal)
+    return _too_large_to_open_here(
+        f"The {kind} descriptor is larger than {refusal.max_bytes:,} bytes",
+        "the report",
+    )
+
+
 @api.route("/cluster-descriptor", methods=["GET"])
 @with_instance
 def get_cluster_descriptor(instance: Instance):
@@ -2483,8 +3060,7 @@ def get_cluster_descriptor(instance: Instance):
         return response_not_found("cluster_descriptor.yaml not found")
 
     try:
-        with open(path, "r", encoding="utf-8") as cluster_desc_file:
-            cluster_desc = yaml.safe_load(cluster_desc_file)
+        cluster_desc = load_descriptor(path, _hosted_descriptor_cap())
         # Chip unique ids are 64-bit; the browser would round them on parse. #1950
         return jsonify(stringify_chip_unique_ids(cluster_desc)), HTTPStatus.OK
 
@@ -2493,6 +3069,9 @@ def get_cluster_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse cluster descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the cluster descriptor.")
+
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("cluster", path, refusal)
 
     except Exception:
         logger.exception("Failed to read cluster descriptor %s", path)
@@ -2524,17 +3103,16 @@ def get_mesh_descriptor(instance: Instance):
         )
 
     try:
-        with open(path, "r", encoding="utf-8") as mesh_descriptor_path:
-            # Mesh-descriptor files in some multi-host reports are emitted as a
-            # multi-document YAML stream (one ``chips:`` block per rank). The
-            # legacy single-doc shape is still common, so preserve it; expose
-            # multi-doc files under a ``docs`` envelope so the FE can pick the
-            # block that matches the requested rank.
-            docs = [
-                doc
-                for doc in yaml.safe_load_all(mesh_descriptor_path)
-                if isinstance(doc, dict)
-            ]
+        # Mesh-descriptor files in some multi-host reports are emitted as a
+        # multi-document YAML stream (one ``chips:`` block per rank). The
+        # legacy single-doc shape is still common, so preserve it; expose
+        # multi-doc files under a ``docs`` envelope so the FE can pick the
+        # block that matches the requested rank.
+        docs = [
+            doc
+            for doc in load_descriptor_documents(path, _hosted_descriptor_cap())
+            if isinstance(doc, dict)
+        ]
         if not docs:
             # Keep the single-doc contract stable so the FE doesn't have to
             # special-case an empty-payload shape.
@@ -2546,6 +3124,8 @@ def get_mesh_descriptor(instance: Instance):
     except yaml.YAMLError:
         logger.warning("Failed to parse mesh descriptor %s", path, exc_info=True)
         return response_bad_request("Failed to parse the mesh descriptor.")
+    except DescriptorTooLarge as refusal:
+        return _descriptor_too_large("mesh", path, refusal)
 
 
 # Why a table rather than a guard per state: this is the only place that reads
@@ -2661,6 +3241,10 @@ def read_remote_host_key():
     machine. This half only reads, but it names local SSH config and so is gated with
     it. POST rather than GET because the body carries ``identityFile``, a local key
     path that has no business in a query string.
+
+    An SSH config value naming the target that is not UTF-8, or a known-hosts list
+    that cannot be split into its files, answers 422, through the app's
+    ``UnreadableSshConfigValue`` handler.
     """
     if not request.json:
         return response_bad_request("Missing host key target")
@@ -2727,6 +3311,10 @@ def trust_remote_host_key():
     meaningful is that the user made it with the fingerprint in front of them — not
     that we verified anything. Hence the two refusals below, which are the difference
     between reproducing OpenSSH's prompt and quietly disabling verification.
+
+    An SSH config value naming the target that is not UTF-8, or a known-hosts list
+    that cannot be split into its files, answers 422, as the offer does, so nothing is
+    scanned or written for a host or file the config never names.
     """
     if not request.json:
         return response_bad_request("Missing host key trust request")
@@ -2742,7 +3330,7 @@ def trust_remote_host_key():
     if resolved.is_proxied:
         return response_unprocessable_entity(
             f"{resolved.scan_host} is reached through a jump host, so its key cannot "
-            "be fetched. Accept it in a terminal instead."
+            "be fetched. Connect from a terminal to review and verify the key there."
         )
 
     existing = search_known_hosts(resolved.entry_name, resolved.known_hosts_files)
@@ -3335,12 +3923,12 @@ def _hosted_instance_update_refusal(
 
     base_paths = create_path_resolver(current_app)
     for name_key, location_key, resolver_kind, report_kind in (
-        ("profiler_name", "profiler_location", "profiler", _HOSTED_PROFILER_REPORTS),
+        ("profiler_name", "profiler_location", "profiler", _PROFILER_UPLOADS),
         (
             "performance_name",
             "performance_location",
             "performance",
-            _HOSTED_PERFORMANCE_REPORTS,
+            _PERFORMANCE_UPLOADS,
         ),
     ):
         name = active_report.get(name_key)
@@ -3417,6 +4005,16 @@ def update_current_instance(instance: Instance):
         )
 
 
+def _is_network_share_path(path: str) -> bool:
+    """Whether *path* names a share by host (`\\\\host\\share`, `//host/share`).
+
+    Looking at one makes Windows sign in to whichever host it names, and the path here
+    is a link's choice, not the reader's: checked on the text, before anything resolves
+    or stats it. A share mounted at a drive letter or a directory is an ordinary path.
+    """
+    return len(path) >= 2 and path[0] in "\\/" and path[1] in "\\/"
+
+
 @api.route("/instance/local-paths", methods=["POST"])
 @local_only
 def open_local_report_paths():
@@ -3447,6 +4045,8 @@ def open_local_report_paths():
             continue
         if not isinstance(path, str) or not Path(path).is_absolute():
             return response_bad_request(f"{key} must be an absolute path.")
+        if _is_network_share_path(path):
+            return response_bad_request(f"{key} must not be a network share.")
         try:
             directory = Path(path).resolve()
             is_report = is_valid(directory)
@@ -3489,26 +4089,68 @@ def get_npe_data(instance: Instance):
 
     try:
         # The rule `npe_index` reads the same file by, so /npe and the index agree.
-        if is_zstd_trace(npe_path):
-            with open(npe_path, "rb") as file:
-                npe_data = zstd.uncompress(file.read())
-        else:
-            with open(npe_path, "r") as file:
-                npe_data = file.read()
+        npe_data = read_trace_json(npe_path, _hosted_npe_trace_cap())
+    except TraceRefused as refusal:
+        return _refused_npe_trace(refusal)
     except Exception as e:
         logger.error(f"Error reading NPE file: {e}")
         return response_unprocessable_entity()
 
-    return Response(npe_data, mimetype="application/json")
+    return Response(npe_data, mimetype="application/json", headers=_NOSNIFF_HEADERS)
 
 
 def _npe_index_json_response(payload: dict) -> Response:
-    # nosniff: the body echoes report-derived strings; pinning the type stops a
-    # browser from content-sniffing this JSON as HTML (defence-in-depth XSS).
     return Response(
         orjson.dumps(payload),
         mimetype="application/json",
         headers=_NOSNIFF_HEADERS,
+    )
+
+
+def _windowed_npe_trace(
+    instance: Instance,
+) -> tuple[Optional[Path], Optional[Path], Any]:
+    """The trace an NPE index route reads and where its index goes, or no trace and
+    the refusal to answer with.
+
+    Without `filename` it is the uploaded NPE report, indexed beside the upload. With
+    one, it is that trace in the performance report's `npe_viz` folder, indexed under
+    the app data directory: that folder may be the user's own TT-Metal tree, or
+    read-only. Presence of the parameter decides, so an empty one is refused rather
+    than falling back to the upload.
+    """
+    if "filename" not in request.args:
+        if not instance.npe_path or not Path(instance.npe_path).exists():
+            logger.error("NPE path is not set or file missing.")
+            return None, None, response_not_found()
+        return Path(instance.npe_path), None, None
+
+    filename = Path(request.args["filename"]).name
+    if filename in ("", ".."):
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+
+    if not instance.performance_path:
+        return None, None, response_not_found()
+
+    trace_folder = Path(instance.performance_path, NPEQueries.NPE_FOLDER)
+    trace = trace_folder / filename
+    try:
+        if not trace.exists():
+            return None, None, response_not_found()
+        # A link in `npe_viz` must not point the build at a file elsewhere.
+        if trace.resolve().parent != trace_folder.resolve() or not trace.is_file():
+            return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    except OSError:
+        # A name the filesystem refuses outright, such as one past its length limit.
+        return None, None, response_bad_request(_NPE_TRACE_FILENAME_REFUSAL)
+    # Another file of the report, such as its `manifest.json`, as the upload refuses it.
+    if not looks_like_trace(trace):
+        return None, None, response_unprocessable_entity()
+
+    return (
+        trace,
+        get_cached_index_path(trace, cached_index_directory(current_app.config)),
+        None,
     )
 
 
@@ -3518,21 +4160,26 @@ def _resolve_npe_index(
     """Shared path-check + index build + error mapping for the NPE index routes.
 
     Returns (payload, None) on success or (None, error_response). Keeping
-    ensure_index() and the read under one except map means /summary and /window
+    held_index() and the read under one except map means /summary and /window
     can't drift on status handling (they already diverged once on zstd.Error).
     """
-    if not instance.npe_path or not Path(instance.npe_path).exists():
-        logger.error("NPE path is not set or file missing.")
-        return None, response_not_found()
+    trace, index_path, refusal = _windowed_npe_trace(instance)
+    if trace is None:
+        return None, refusal
 
     try:
-        db_path = ensure_index(instance.npe_path)
-        return reader(db_path), None
+        max_cache_bytes = (
+            None
+            if index_path is None
+            else current_app.config["NPE_INDEX_CACHE_MAX_BYTES"]
+        )
+        with held_index(str(trace), index_path, max_cache_bytes) as db_path:
+            return reader(db_path), None
     except FileNotFoundError:
         return None, response_not_found()
-    except (orjson.JSONDecodeError, zstd.Error):
-        # A corrupt/truncated upload — bad JSON or an undecodable .zst — is a
-        # malformed report (422), not a server fault. zstd.Error is NOT a
+    except (orjson.JSONDecodeError, zstd.Error, NotATrace):
+        # A corrupt/truncated upload — bad JSON, an undecodable .zst or JSON that is
+        # no object — is a malformed report (422), not a server fault. zstd.Error is NOT a
         # ValueError, so it must be named or it falls through to the 500 arm.
         logger.exception("Malformed NPE report while building index")
         return None, response_unprocessable_entity()
@@ -3541,11 +4188,13 @@ def _resolve_npe_index(
         return None, response_internal_server_error()
 
 
-# @local_only: ensure_index() parses the whole report and writes a large sidecar
-# DB. The SPA calls these routes from any local (non-SERVER_MODE) build — dev and
-# local prod — behind the same SERVER_MODE gate, but the blueprint registers them
-# unconditionally, so on a hosted (SERVER_MODE) deploy an untrusted caller could
-# still reach ensure_index() directly — a DoS + disk-growth vector. The gate
+# @local_only: held_index() parses the whole report and writes a large sidecar
+# DB — beside an uploaded report, or under the app data directory for a performance
+# report's trace named by `filename`, where it also evicts older indexes past
+# NPE_INDEX_CACHE_MAX_BYTES. The SPA calls these routes from any local
+# (non-SERVER_MODE) build — dev and local prod — behind the same SERVER_MODE gate,
+# but the blueprint registers them unconditionally, so on a hosted (SERVER_MODE)
+# deploy an untrusted caller could still reach held_index() directly — a DoS + disk-growth vector. The gate
 # returns 403 under SERVER_MODE, matching the feature's local-only scope; hosted
 # promotion (build/RSS/disk quotas) is tracked in #1802.
 @api.route("/npe/summary", methods=["GET"])
@@ -3606,9 +4255,13 @@ def get_mlir_json(instance: Instance):
 
 
 @api.route("/notify", methods=["POST"])
+@local_only
 def notify_report_update():
-    """
-    Endpoint to receive notifications about report updates and broadcast them via websockets.
+    """Broadcast a "report generated" notice from a local test run to this install's tabs.
+
+    ``@local_only``: the notice goes to every connected socket, and its only sender is
+    the pytest plugin posting to the user's own install. Hosted, anyone could have
+    broadcast to every visitor.
     """
     from ttnn_visualizer.sockets import (
         ExitStatus,
@@ -3616,17 +4269,25 @@ def notify_report_update():
         emit_report_generated,
     )
 
+    # Before anything reads the stream, and outside the ``try`` below, which would turn
+    # the 413 into a 500. See ``MAX_EVENT_LOG_REQUEST_BYTES`` for why it is set here.
+    request.max_content_length = MAX_NOTIFY_REQUEST_BYTES
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return response_bad_request("Expected a JSON object")
+
+    report_name = data.get("report_name")
+    exit_status_str = data.get("exit_status")
+
+    if not isinstance(report_name, str) or not report_name:
+        return response_bad_request("report_name is required")
+
+    # The body is broadcast as it came, so each field is held to the type the client reads.
+    for optional_text in ("exit_status", "profiler_path", "performance_path"):
+        if not isinstance(data.get(optional_text), (str, type(None))):
+            return response_bad_request(f"{optional_text} must be a string")
+
     try:
-        data = request.get_json()
-        if not data:
-            return response_bad_request("No JSON data provided")
-
-        report_name = data.get("report_name")
-        exit_status_str = data.get("exit_status")
-
-        if not report_name:
-            return response_bad_request("report_name is required")
-
         # Validate status
         try:
             exit_status = (
@@ -3644,7 +4305,8 @@ def notify_report_update():
         )
         emit_report_generated(report_generated)
 
-        logger.info(f"Report generated notification processed: {report_name}")
+        # %r escapes control characters, so a crafted name can't forge a log line.
+        logger.info("Report generated notification processed: %r", report_name)
 
         return Response(
             orjson.dumps(
@@ -3664,29 +4326,92 @@ def notify_report_update():
         return response_internal_server_error("Internal server error")
 
 
+# One PyPI answer serves every caller for this long. The route is anonymous and hosted,
+# so fetching per request would let any visitor drive outbound requests from the server.
+LATEST_VERSION_CACHE_SECONDS = 15 * 60
+# Shorter, so a blip is retried soon, but long enough that failing fetches (each waits
+# out the timeout) cannot be driven back to back either.
+LATEST_VERSION_FAILURE_CACHE_SECONDS = 60
+# The feed is a few kilobytes; anything approaching this is not the feed.
+_MAX_RELEASES_FEED_BYTES = 1024 * 1024
+_RELEASES_FEED_URL = "https://pypi.org/rss/project/ttnn-visualizer/releases.xml"
+
+
+@dataclasses.dataclass(frozen=True)
+class _LatestVersionAnswer:
+    expires_at: float
+    fetched: bool
+    version: Optional[str]
+
+
+# Per worker: with several workers each fetches once per window, which is still a
+# fixed ceiling on outbound requests whatever the request rate.
+_latest_version_answer: Optional[_LatestVersionAnswer] = None
+
+
+@functools.lru_cache(maxsize=None)
+def _latest_version_lock() -> threading.Lock:
+    """Held across the fetch, so requests arriving together wait for one answer rather
+    than each starting their own.
+
+    Made on first use, not at import, so under gevent it is the patched, cooperative
+    lock: a real one would stall the worker's whole loop for as long as the fetch takes.
+    """
+    return threading.Lock()
+
+
+def _fetch_latest_version() -> Optional[str]:
+    releases_request = urllib.request.Request(
+        _RELEASES_FEED_URL,
+        headers={"Content-Type": "application/xml"},
+        method="GET",
+    )
+
+    with urllib.request.urlopen(releases_request, timeout=2) as url_response:
+        response = url_response.read(_MAX_RELEASES_FEED_BYTES).decode("utf-8")
+
+    match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
+    return match.group(1) if match else None
+
+
+def _latest_version() -> _LatestVersionAnswer:
+    global _latest_version_answer
+
+    with _latest_version_lock():
+        previous = _latest_version_answer
+        if previous is not None and time.monotonic() < previous.expires_at:
+            return previous
+
+        try:
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_CACHE_SECONDS,
+                fetched=True,
+                version=_fetch_latest_version(),
+            )
+        except Exception:
+            logger.exception("Error fetching releases XML")
+            # A version already known outlives a failed refresh: the feed being
+            # unreachable for a moment says nothing about what the latest release is.
+            answer = _LatestVersionAnswer(
+                expires_at=time.monotonic() + LATEST_VERSION_FAILURE_CACHE_SECONDS,
+                fetched=previous is not None and previous.fetched,
+                version=previous.version if previous is not None else None,
+            )
+
+        _latest_version_answer = answer
+        return answer
+
+
 @api.route("/latest-version", methods=["GET"])
 def get_latest_version():
-    try:
-        headers = {"Content-Type": "application/xml"}
-        releases_request = urllib.request.Request(
-            "https://pypi.org/rss/project/ttnn-visualizer/releases.xml",
-            headers=headers,
-            method="GET",
-        )
-
-        with urllib.request.urlopen(releases_request, timeout=2) as url_response:
-            response = url_response.read().decode("utf-8")
-
-        match = re.search(r"<title>(\d+\.\d+\.\d+)</title>", response)
-        latest_version = match.group(1) if match else None
-
-        return Response(
-            orjson.dumps(latest_version),
-            mimetype="application/json",
-        )
-    except Exception as e:
-        logger.error(f"Error fetching releases XML: {str(e)}")
+    answer = _latest_version()
+    if not answer.fetched:
         return response_internal_server_error("Failed to fetch releases")
+
+    return Response(
+        orjson.dumps(answer.version),
+        mimetype="application/json",
+    )
 
 
 @api.route("/event-log/events", methods=["POST"])

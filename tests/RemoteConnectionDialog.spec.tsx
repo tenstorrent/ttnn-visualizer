@@ -39,7 +39,12 @@ import getButtonWithText from './helpers/getButtonWithText';
 import { FAILED_NO_CONNECTION } from '../src/functions/getConnectionTestPrecheckFailure';
 import { QueryProvider } from './helpers/queryClientProvider';
 import { MULTIHOST_CHECKBOX_NAME } from './helpers/multihostCheckbox';
-import { SshConfigHostsQueryResult, noSshConfigResult, sshConfigHostsResult } from './helpers/sshConfigFixtures';
+import {
+    SshConfigHostsQueryResult,
+    byteOrderMarkSshConfigResult,
+    noSshConfigResult,
+    sshConfigHostsResult,
+} from './helpers/sshConfigFixtures';
 import { ExistingTarget, describeSshConfigPrefillContract } from './helpers/sshConfigPrefillContract';
 
 // Declared inside the hoisted factory: it runs before module-scope consts initialise.
@@ -118,6 +123,21 @@ describe('RemoteConnectionDialog defaults', () => {
         expect(screen.getByLabelText(SSH_PORT_LABEL)).toHaveValue('2222');
         expect(screen.getByLabelText(REMOTE_MEMORY_PATH_LABEL)).toHaveValue('/mem');
         expect(screen.getByLabelText(REMOTE_PERFORMANCE_PATH_LABEL)).toHaveValue('/perf');
+        expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
+    });
+
+    it('shows the byte-order mark warning and the form at once, with no host choice to wait on', () => {
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult());
+
+        render(
+            <RemoteConnectionDialog
+                open
+                onClose={vi.fn()}
+                onAddConnection={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK)).toBeInTheDocument();
         expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
     });
 
@@ -866,11 +886,11 @@ describe('RemoteConnectionDialog host key failures', () => {
 
     it('offers the fingerprint and a trust action for an unknown key', async () => {
         testConnectionMock.mockRejectedValue(
-            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'aus-wh-05', port: 2222 }),
+            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'gpu-host-05', port: 2222 }),
         );
         fetchHostKeyOfferMock.mockResolvedValue({
             issue: HostKeyIssue.UNKNOWN,
-            host: 'aus-wh-05',
+            host: 'gpu-host-05',
             port: 2222,
             offers: [{ keyType: 'ssh-ed25519', fingerprint: FINGERPRINT, line: 'line' }],
         });
@@ -886,11 +906,11 @@ describe('RemoteConnectionDialog host key failures', () => {
 
     it('re-runs the test after trusting, so the save gate sees a fresh result', async () => {
         testConnectionMock.mockRejectedValueOnce(
-            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'aus-wh-05', port: 2222 }),
+            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'gpu-host-05', port: 2222 }),
         );
         fetchHostKeyOfferMock.mockResolvedValue({
             issue: HostKeyIssue.UNKNOWN,
-            host: 'aus-wh-05',
+            host: 'gpu-host-05',
             port: 2222,
             offers: [{ keyType: 'ssh-ed25519', fingerprint: FINGERPRINT, line: 'line' }],
         });
@@ -945,10 +965,10 @@ describe('RemoteConnectionDialog host key failures', () => {
             hostKeyFailure(
                 {
                     issue: HostKeyIssue.CHANGED,
-                    host: 'aus-wh-05',
+                    host: 'gpu-host-05',
                     port: 2222,
                     knownHostsEntry: '/home/u/.ssh/known_hosts:3',
-                    removalCommand: "ssh-keygen -R '[aus-wh-05]:2222'",
+                    removalCommand: "ssh-keygen -R '[gpu-host-05]:2222'",
                 },
                 'The SSH host key has changed',
             ),
@@ -959,14 +979,14 @@ describe('RemoteConnectionDialog host key failures', () => {
 
         await waitFor(() => expect(screen.getByText('The SSH host key has changed')).toBeInTheDocument());
         expect(screen.queryByTestId(TEST_IDS.HOST_KEY_TRUST_BUTTON)).not.toBeInTheDocument();
-        expect(screen.getByText("ssh-keygen -R '[aus-wh-05]:2222'")).toBeInTheDocument();
+        expect(screen.getByText("ssh-keygen -R '[gpu-host-05]:2222'")).toBeInTheDocument();
         expect(fetchHostKeyOfferMock).not.toHaveBeenCalled();
     });
 
     it('hides the trust affordance under SERVER_MODE', async () => {
         getServerConfigMock.mockReturnValue({ ...SERVER_CONFIG, SERVER_MODE: true });
         testConnectionMock.mockRejectedValue(
-            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'aus-wh-05', port: 2222 }),
+            hostKeyFailure({ issue: HostKeyIssue.UNKNOWN, host: 'gpu-host-05', port: 2222 }),
         );
 
         renderDialog();

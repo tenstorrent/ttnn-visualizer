@@ -3,8 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { join } from 'path';
-import { sassNodeModulesLoadPaths } from '@blueprintjs/node-build-scripts';
-import { legacySassSvgInlinerFactory } from './legacySassSvgInlinerFactory.js';
+import { sassSvgInlinerFactory } from './sassSvgInliner.js';
 
 /**
  * Sass options for compiling the app's stylesheets against Blueprint's Sass sources. Vite builds with
@@ -15,13 +14,9 @@ export const createSassOptions = (rootDirectory) => ({
     // warnings bury our own. Still needed as of Blueprint 6.21.
     quietDeps: true,
     functions: {
-        'svg-icon($path, $selectors: null)': legacySassSvgInlinerFactory(
-            join(rootDirectory, 'src/libs/blueprintjs/icons'),
-            {
-                optimize: true,
-                encodingFormat: 'uri',
-            },
-        ),
+        'svg-icon($path, $selectors: null)': sassSvgInlinerFactory(join(rootDirectory, 'src/libs/blueprintjs/icons')),
     },
-    loadPaths: sassNodeModulesLoadPaths,
+    // Blueprint's Sass sources import each other by bare package path (`@blueprintjs/core/...`),
+    // so they resolve only with node_modules on the load path.
+    loadPaths: [join(rootDirectory, 'node_modules')],
 });

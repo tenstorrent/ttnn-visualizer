@@ -56,7 +56,8 @@ function inputBuffers() {
     return [buildBufferData({ address: ADDRESS, buffer_type: BufferType.L1, max_size_per_bank: 4096 })];
 }
 
-vi.mock('../src/hooks/useAPI', () => ({
+vi.mock('../src/hooks/useAPI', async () => ({
+    ...(await import('./helpers/operationDetailsPageMocks')).useAPIMock,
     useGetClusterDescription: () => ({ data: undefined }),
     useOperationRecords: () => ({
         data: [
@@ -69,9 +70,6 @@ vi.mock('../src/hooks/useAPI', () => ({
             }),
         ],
     }),
-    useGetL1StartMarker: () => 0,
-    useGetL1SmallMarker: () => 1_500_000,
-    useTensors: () => ({ data: [] }),
     useOperationDetails: (operationId: number) => ({
         operationDetails: {
             data: buildOperationDetailsData({
@@ -84,15 +82,6 @@ vi.mock('../src/hooks/useAPI', () => ({
             isLoading: false,
             status: 'success',
         },
-    }),
-    usePreviousOperationDetails: (operationId: number) => ({
-        operationDetails: { data: buildOperationDetailsData({ id: operationId - 1 }), isLoading: false },
-    }),
-    useGetTensorDeallocationReportByOperation: () => ({
-        lateDeallocationsByOperation: new Map(),
-        nonDeallocatedTensorList: new Map(),
-        status: 'success',
-        operationRange: null,
     }),
 }));
 

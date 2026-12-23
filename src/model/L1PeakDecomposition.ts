@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { AxiosError } from 'axios';
 import { L1PeakPrecision, L1PeakStatus, L1ResidentKind } from '../definitions/L1PeakDecomposition';
 import { Buffer, Node } from './APIData';
 
@@ -49,9 +50,9 @@ export interface L1PeakDecompositionParams {
     lastUseByAddress: ReadonlyMap<number, number>;
     /**
      * Bank count for the `size / num_cores` fallback when a node omits `max_size_per_bank`.
-     * Pass `devices[].l1_num_banks`; it is 120, not 64, on 10x13 grids.
+     * Pass `devices[].l1_num_banks`, or null for `L1_DEFAULT_BANK_COUNT`; it is 120, not 64, on 10x13 grids.
      */
-    bankCount?: number;
+    bankCount: number | null;
     /**
      * Per-core L1 budget, i.e. `devices[].worker_l1_size`. Used only to judge whether the
      * result is believable — see `exceedsCapacity`.
@@ -87,9 +88,77 @@ export interface L1PeakDecompositionResult {
     exceedsCapacity: boolean;
 }
 
+/** One operation's figures as `GET /api/l1-peak` sends them: everything but its residents. #2460 */
+export type L1PeakOperationTotals = Omit<L1PeakDecomposition, 'contributors'>;
+
+/** A row of the "Tightest operations" table: `getTopL1PeakOperations`' entry, with its largest resident only. */
+export interface L1PeakTopRow extends L1PeakOperationTotals {
+    name: string | null;
+    /** Later operations with an identical composition. */
+    alsoAt: number[];
+    largestContributor: L1PeakContributor | null;
+}
+
+/**
+ * The run's L1 peak as `GET /api/l1-peak` serves it: the server's port of
+ * `buildL1PeakDecomposition` and `getTopL1PeakOperations`, so the Peak composition tab
+ * downloads no captured graph. Figures the server sends as null, for a non-finite value, are
+ * read back as NaN. #2460
+ */
+export interface L1PeakResponse {
+    /** Every operation, in id order. */
+    operations: L1PeakOperationTotals[];
+    top: L1PeakTopRow[];
+    peak: L1PeakOperationTotals | null;
+    capacityBytes: number | null;
+    exceedsCapacity: boolean;
+    reconciledAwayCount: number;
+    unattributableStaleAddressCount: number;
+    deviceCount: number;
+}
+
+/** One operation's figures on the wire: the agent tool's names, and null for a non-finite figure. */
+export interface L1PeakTotalsPayload {
+    operation_id: number;
+    total_bytes: number | null;
+    circular_buffer_bytes: number | null;
+    intermediate_tensor_bytes: number | null;
+    persistent_tensor_bytes: number | null;
+    stale_tensor_bytes: number | null;
+    precision: L1PeakPrecision;
+    reconciled_away_count: number;
+}
+
+export interface L1PeakResidentPayload {
+    address: number | null;
+    bytes: number | null;
+    kind: L1ResidentKind;
+    last_used_by_operation_id: number | null;
+}
+
+export interface L1PeakTopRowPayload extends L1PeakTotalsPayload {
+    operation_name: string | null;
+    also_at: number[];
+    largest_contributor: L1PeakResidentPayload | null;
+}
+
+/** `GET /api/l1-peak`'s body, which `toL1PeakResponse` reads as an `L1PeakResponse`. #2460 */
+export interface L1PeakResponsePayload {
+    operations: L1PeakTotalsPayload[];
+    top: L1PeakTopRowPayload[];
+    peak: L1PeakTotalsPayload | null;
+    capacity_bytes: number | null;
+    exceeds_capacity: boolean;
+    reconciled_away_count: number;
+    unattributable_stale_address_count: number;
+    device_count: number;
+}
+
 export interface L1PeakDecompositionState {
     status: L1PeakStatus;
-    data: L1PeakDecompositionResult | null;
+    data: L1PeakResponse | null;
+    /** Why the route refused or failed, when `status` is ERROR. */
+    error: AxiosError | null;
     /**
      * Addresses hosting more than one tensor lifetime, where staleness cannot be attributed
      * to the tensor actually resident. Those are left unclassified, so the stale figure is a

@@ -4,7 +4,7 @@
 
 import type { Annotations, ClickAnnotationEvent, Layout, LayoutAxis, PlotData, PlotMouseEvent } from 'plotly.js';
 import classNames from 'classnames';
-import { useId, useMemo, useRef } from 'react';
+import { ReactNode, useId, useMemo, useRef } from 'react';
 import Plot from '../../libs/PlotComponent';
 import {
     AxisConfig,
@@ -13,6 +13,7 @@ import {
     getPerfChartLayout,
 } from '../../definitions/PlotConfigurations';
 import PerfChartFrame, { type PerfChartFrameProps } from './PerfChartFrame';
+import { type PerfChartHintItem } from './PerfChartHint';
 import { useNearViewport } from '../../hooks/useNearViewport';
 import { getPerfChartFrameIds } from '../../functions/getPerfChartFrameIds';
 import 'styles/components/PerfChart.scss';
@@ -26,7 +27,9 @@ interface PerfChartSharedProps extends Pick<PerfChartFrameProps, 'chartId' | 'id
     /** Fires for annotations declared with `captureevents`, e.g. in-plot filter controls. */
     onAnnotationClick?: (event: Readonly<ClickAnnotationEvent>) => void;
     /** Lines below the click hint: guidance for in-plot controls, or how the plotted data is summarised. */
-    hints?: string[];
+    hints?: PerfChartHintItem[];
+    /** Keyboard-operable equivalents of the in-plot click targets; see PerfChartFrame. */
+    controls?: ReactNode;
 }
 
 /** Custom layout (e.g. pie) — mutually exclusive with configuration. */
@@ -98,7 +101,7 @@ function getCartesianLayout(configuration: PlotConfiguration): Partial<Layout> {
 }
 
 function PerfChart(props: PerfChartProps) {
-    const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints } = props;
+    const { chartData, chartId, id, subtitle, className, onPlotClick, onAnnotationClick, hints, controls } = props;
     const isClickable = onPlotClick != null;
     const isCustomLayout = props.layout != null;
     const idPrefix = useId();
@@ -137,6 +140,7 @@ function PerfChart(props: PerfChartProps) {
             subtitle={subtitle}
             isClickable={isClickable}
             hints={hints}
+            controls={controls}
         >
             {/* Plotly drawing is the Charts tab's cost, so a chart plots only as it nears the viewport.
                 The frame and this fixed-height slot stay, so jump links and the scroll spy still find it. */}

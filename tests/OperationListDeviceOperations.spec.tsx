@@ -80,6 +80,7 @@ const SUMMARIES: OperationSummariesResponse = {
         call_site: null,
         stack_trace_source_file_id: null,
         device_operation_names: DEVICE_OPERATION_NAMES[id],
+        graph_device_operation_count: 0,
         linkable_device_operations: { starts: [], ends: [] },
         has_error: false,
     })),

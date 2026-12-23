@@ -10,6 +10,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AxiosError, AxiosResponse, HttpStatusCode } from 'axios';
 import OperationList from '../src/components/OperationList';
 import { EventLogEvent, FilterSurface } from '../src/definitions/EventLogEvent';
 import { TEST_IDS } from '../src/definitions/TestIds';
@@ -257,5 +258,33 @@ describe('OperationList device time', () => {
                 [2, 40.5],
             ]),
         );
+    });
+});
+
+describe('OperationList when its operations cannot be read', () => {
+    // The server says what to do about a report left part-way through a write (409); the
+    // request's own message only says that it failed.
+    it("shows the server's reason, not the request's status line", () => {
+        const response = {
+            status: HttpStatusCode.Conflict,
+            data: { error: 'Copy or sync the report again once the run has finished.' },
+        } as AxiosResponse;
+        vi.mocked(useOperationRecords).mockReturnValue({
+            data: undefined,
+            error: new AxiosError(
+                'Request failed with status code 409',
+                AxiosError.ERR_BAD_REQUEST,
+                undefined,
+                undefined,
+                response,
+            ),
+            isLoading: false,
+        } as unknown as ReturnType<typeof useOperationRecords>);
+        vi.mocked(useReportErrors).mockReturnValue({ data: [] } as unknown as ReturnType<typeof useReportErrors>);
+
+        render(listTree());
+
+        expect(screen.getByText(/Copy or sync the report again once the run has finished\./)).toBeInTheDocument();
+        expect(screen.queryByText(/status code 409/)).not.toBeInTheDocument();
     });
 });

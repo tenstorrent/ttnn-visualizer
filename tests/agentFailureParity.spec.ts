@@ -6,12 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { getAllocationFailureDiagnosis, parseAllocationFailure } from '../src/functions/parseAllocationFailure';
 import { getFailedDeviceOperationNames } from '../src/functions/scopeOutcomes';
 import { getDramFallbacks } from '../src/functions/getDramFallbacks';
+import { DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS, DramFallbackSignal } from '../src/definitions/DramFallback';
 import {
     buildL1PeakDecomposition,
     getTopL1PeakOperations,
     resolveAddressLifetimes,
 } from '../src/functions/l1PeakDecomposition';
 import { processMemoryAllocations } from '../src/functions/processMemoryAllocations';
+import { getL1BufferFootprints } from '../src/functions/bufferFootprints';
 import { AllocationFailure } from '../src/model/AllocationFailure';
 import { Buffer, Node, Operation, OperationDescription } from '../src/model/APIData';
 import { L1PeakDecomposition } from '../src/model/L1PeakDecomposition';
@@ -66,6 +68,18 @@ describe('getDramFallbacks', () => {
             byKey(fallbacks as [number, unknown][]),
         );
     });
+
+    it('flags implicit requests for the same ops as the agent', () => {
+        // The golden holds one flagged case per op in the agent's list, so an op added to
+        // either list alone fails here.
+        const flagged = golden.dramFallbacks.flatMap(({ operations, fallbacks }) =>
+            (fallbacks as [number, { signal: string }][])
+                .filter(([, fallback]) => fallback.signal === DramFallbackSignal.IMPLICIT_REQUEST)
+                .map(([id]) => operations.find((operation) => operation.id === id)?.name),
+        );
+
+        expect(new Set(flagged)).toEqual(DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS);
+    });
 });
 
 describe('resolveAddressLifetimes', () => {
@@ -80,7 +94,27 @@ describe('resolveAddressLifetimes', () => {
     );
 });
 
+// A decomposition's byte fields, in the order the golden's top-operation entries list them after the id.
+const BYTE_FIELDS = [
+    'totalBytes',
+    'circularBufferBytes',
+    'intermediateTensorBytes',
+    'persistentTensorBytes',
+    'staleTensorBytes',
+] as const;
+
 describe('buildL1PeakDecomposition', () => {
+    // A bank count of 0 splits over no banks, and the golden carries the NaN and Infinity that gives as strings.
+    const goldenNumber = (value: number) => (Number.isFinite(value) ? value : String(value));
+    const asGolden = (decomposition: L1PeakDecomposition) => ({
+        ...decomposition,
+        ...Object.fromEntries(BYTE_FIELDS.map((field) => [field, goldenNumber(decomposition[field])])),
+        contributors: decomposition.contributors.map((contributor) => ({
+            ...contributor,
+            bytes: goldenNumber(contributor.bytes),
+        })),
+    });
+
     it.each(indexedCases(golden.l1Peak))(
         'case %i matches the agent',
         (_, { operations, snapshot, lastUseByAddress, bankCount, capacityBytes, result }) => {
@@ -88,11 +122,13 @@ describe('buildL1PeakDecomposition', () => {
                 operations: operations as unknown as { id: number; device_operations: Node[] }[],
                 snapshotByOperationId: new Map(snapshot as unknown as [number, Buffer[]][]),
                 lastUseByAddress: new Map(lastUseByAddress as [number, number][]),
-                bankCount: bankCount ?? undefined,
+                bankCount,
                 capacityBytes: capacityBytes ?? undefined,
             });
 
-            expect([...built.byOperationId.entries()]).toEqual(result.byOperationId);
+            expect([...built.byOperationId.entries()].map(([id, entry]) => [id, asGolden(entry)])).toEqual(
+                result.byOperationId,
+            );
             expect(built.peak?.operationId ?? null).toBe(result.peakOperationId);
             expect(built.reconciledAwayCount).toBe(result.reconciledAwayCount);
             expect(built.capacityBytes).toBe(result.capacityBytes);
@@ -104,25 +140,13 @@ describe('buildL1PeakDecomposition', () => {
 describe('getTopL1PeakOperations', () => {
     it.each(indexedCases(golden.topOperations))('case %i matches the agent', (_, { entries, count, top }) => {
         // The golden carries NaN and Infinity as the strings `Number()` reads.
-        const decompositions = (entries as (number | string)[][]).map((fields) => {
-            const [
-                operationId,
-                totalBytes,
-                circularBufferBytes,
-                intermediateTensorBytes,
-                persistentTensorBytes,
-                staleTensorBytes,
-            ] = fields.map(Number);
-
-            return {
-                operationId,
-                totalBytes,
-                circularBufferBytes,
-                intermediateTensorBytes,
-                persistentTensorBytes,
-                staleTensorBytes,
-            } as L1PeakDecomposition;
-        });
+        const decompositions = (entries as (number | string)[][]).map(
+            ([operationId, ...bytes]) =>
+                ({
+                    operationId: Number(operationId),
+                    ...Object.fromEntries(BYTE_FIELDS.map((field, index) => [field, Number(bytes[index])])),
+                }) as L1PeakDecomposition,
+        );
 
         expect(
             getTopL1PeakOperations(decompositions, count).map(({ entry, alsoAt }) => [entry.operationId, alsoAt]),
@@ -151,7 +175,8 @@ describe('processMemoryAllocations circular-buffer snapshots', () => {
 
     it.each(indexedCases(golden.circularBuffers))('case %i matches the agent', (_, { nodes, snapshots }) => {
         // Cloned because it writes the allocating operation onto each node's params.
-        const { cbPressureByOpId } = processMemoryAllocations(structuredClone(nodes) as Node[]);
+        const graph = structuredClone(nodes) as Node[];
+        const { cbPressureByOpId } = processMemoryAllocations(graph, getL1BufferFootprints(graph, [], null));
 
         expect([...cbPressureByOpId.entries()].map(([opId, snapshot]) => [opId, projected(snapshot)])).toEqual(
             snapshots,

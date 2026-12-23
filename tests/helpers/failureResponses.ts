@@ -4,15 +4,26 @@
 
 import { AllocationFailureKind } from '../../src/definitions/AllocationFailure';
 import { DramFallbackSignal } from '../../src/definitions/DramFallback';
+import assertNever from '../../src/functions/assertNever';
 import { getAllocationFailureDetail } from '../../src/functions/parseAllocationFailure';
 import {
     AllocationFailureDetail,
     AllocationFailureResponseEntry,
     BankAllocationFailure,
+    CircularBufferCoreRange,
+    CircularBufferCoreRangeResponse,
 } from '../../src/model/AllocationFailure';
 import { BufferType } from '../../src/model/BufferType';
 import { DramFallback, DramFallbackResponseEntry } from '../../src/model/DramFallback';
 import { Operation } from '../../src/model/APIData';
+
+const getCoreRangeResponseFields = ({
+    coreRange,
+    coreRangeFullLength,
+}: CircularBufferCoreRange): CircularBufferCoreRangeResponse =>
+    coreRangeFullLength === undefined
+        ? { core_range: coreRange }
+        : { core_range: coreRange, core_range_full_length: coreRangeFullLength };
 
 /**
  * What `GET /api/allocation-failures` sends for an app-shaped detail: the inverse of
@@ -44,7 +55,7 @@ export const toAllocationFailureResponse = ({
             ...operation,
             failure: {
                 kind: failure.kind,
-                core_range: failure.coreRange,
+                ...getCoreRangeResponseFields(failure),
                 circular_buffer_region_end: failure.circularBufferRegionEnd,
                 max_l1_bytes: failure.maxL1Bytes,
             },
@@ -56,7 +67,7 @@ export const toAllocationFailureResponse = ({
             ...operation,
             failure: {
                 kind: failure.kind,
-                core_range: failure.coreRange,
+                ...getCoreRangeResponseFields(failure),
                 circular_buffer_region_end: failure.circularBufferRegionEnd,
                 l1_buffer_address: failure.l1BufferAddress,
             },
@@ -91,20 +102,25 @@ export const toDramFallbackResponse = (fallback: DramFallback): DramFallbackResp
         output_count: fallback.outputCount,
     };
 
-    if (fallback.signal === DramFallbackSignal.ARGUMENT_MISMATCH) {
-        return {
-            ...outputs,
-            signal: fallback.signal,
-            requested_buffer_type: BufferType[fallback.requestedBufferType] as keyof typeof BufferType,
-        };
+    switch (fallback.signal) {
+        case DramFallbackSignal.ARGUMENT_MISMATCH:
+            return {
+                ...outputs,
+                signal: fallback.signal,
+                requested_buffer_type: BufferType[fallback.requestedBufferType] as keyof typeof BufferType,
+            };
+        case DramFallbackSignal.RETRY_AFTER_FAILURE:
+            return {
+                ...outputs,
+                signal: fallback.signal,
+                failed_operation_id: fallback.failedOperationId,
+                failed_operation_name: fallback.failedOperationName,
+            };
+        case DramFallbackSignal.IMPLICIT_REQUEST:
+            return { ...outputs, signal: fallback.signal };
+        default:
+            return assertNever(fallback);
     }
-
-    return {
-        ...outputs,
-        signal: fallback.signal,
-        failed_operation_id: fallback.failedOperationId,
-        failed_operation_name: fallback.failedOperationName,
-    };
 };
 
 /**

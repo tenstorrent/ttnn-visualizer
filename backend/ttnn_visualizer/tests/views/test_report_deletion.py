@@ -15,9 +15,12 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from ttnn_visualizer import perf_report_cache
 from ttnn_visualizer.app import create_app
+from ttnn_visualizer.csv_queries import NPEQueries, linked_view_options
 from ttnn_visualizer.decorators import DIRECT_REPORT_MODE_DELETE_REFUSAL
 from ttnn_visualizer.extensions import db
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.instances import (
     KEY_PERFORMANCE_LOCATION,
     KEY_PERFORMANCE_NAME,
@@ -25,7 +28,19 @@ from ttnn_visualizer.instances import (
     KEY_PROFILER_NAME,
 )
 from ttnn_visualizer.models import InstanceTable, RemoteConnection, ReportLocation
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.npe_index import (
+    CACHED_INDEX_DIRECTORY_NAME,
+    ensure_index,
+    get_cached_index_path,
+)
+from ttnn_visualizer.perf_report_cache import (
+    ENTRY_SUFFIX,
+    GZIP_SUFFIX,
+    entry_key,
+    performance_report_cache_directory,
+    write_entry,
+)
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES, base_test_settings
 from ttnn_visualizer.utils import create_path_resolver
 
 API = "/api"
@@ -104,6 +119,26 @@ def _tt_metal_reports(app, report_type, *names):
     return parent
 
 
+def _cache_report(report_directory, cache_directory):
+    """Store an entry for the report in `report_directory`, as viewing it would."""
+    csv_path = report_directory / "ops_perf_results.csv"
+    csv_path.write_text("OP TYPE,OP CODE\n")
+    key = entry_key(FileSource.at(csv_path), linked_view_options(str(report_directory)))
+    write_entry(cache_directory, key, b'{"report": []}', max_bytes=CACHE_BYTES)
+    return key
+
+
+def _index_trace(report_directory, index_folder):
+    """Index a trace in the report's `npe_viz` as opening it would, and return the index."""
+    npe_viz = report_directory / NPEQueries.NPE_FOLDER
+    npe_viz.mkdir()
+    trace = npe_viz / "_ID1.npeviz.json"
+    trace.write_text('{"noc_transfers": [], "timestep_data": []}')
+    index = ensure_index(str(trace), get_cached_index_path(trace, index_folder))
+    Path(f"{index}.lock").touch()
+    return index
+
+
 def _register_instance(app, instance_id, active_report, *, remote=False):
     with app.app_context():
         db.session.add(
@@ -141,6 +176,66 @@ class TestPerformanceReportDeletion:
         assert response.status_code == 204
         assert not (parent / "delete_me").exists()
         assert (parent / "keep_me").is_dir()
+
+    def test_deleting_a_report_removes_its_cache_entries(self, app, client):
+        parent = _local_reports(
+            app, "PERFORMANCE_DIRECTORY_NAME", "keep_me", "delete_me"
+        )
+        cache_directory = performance_report_cache_directory(app.config)
+        _cache_report(parent / "delete_me", cache_directory)
+        kept = _cache_report(parent / "keep_me", cache_directory)
+        _register_instance(app, "perf-local", {})
+
+        response = client.delete(
+            f"{API}/performance/delete_me", query_string={"instanceId": "perf-local"}
+        )
+
+        assert response.status_code == 204
+        assert sorted(path.name for path in cache_directory.glob("*.json.*")) == [
+            f"{kept}{GZIP_SUFFIX}",
+            f"{kept}{ENTRY_SUFFIX}",
+        ]
+
+    def test_deleting_a_report_removes_its_trace_indexes(self, app, client):
+        parent = _local_reports(
+            app, "PERFORMANCE_DIRECTORY_NAME", "keep_me", "delete_me"
+        )
+        index_folder = Path(app.config["APP_DATA_DIRECTORY"]) / (
+            CACHED_INDEX_DIRECTORY_NAME
+        )
+        deleted = _index_trace(parent / "delete_me", index_folder)
+        kept = _index_trace(parent / "keep_me", index_folder)
+        _register_instance(app, "perf-local", {})
+
+        response = client.delete(
+            f"{API}/performance/delete_me", query_string={"instanceId": "perf-local"}
+        )
+
+        assert response.status_code == 204
+        assert not deleted.exists()
+        assert not Path(f"{deleted}.lock").exists()
+        assert kept.exists()
+
+    def test_a_cache_removal_failure_does_not_fail_the_delete(
+        self, app, client, monkeypatch
+    ):
+        parent = _local_reports(app, "PERFORMANCE_DIRECTORY_NAME", "delete_me")
+        cache_directory = performance_report_cache_directory(app.config)
+        _cache_report(parent / "delete_me", cache_directory)
+        _register_instance(app, "perf-local", {})
+
+        def _refuse(directory):
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(perf_report_cache, "_size_ledger", _refuse)
+
+        response = client.delete(
+            f"{API}/performance/delete_me", query_string={"instanceId": "perf-local"}
+        )
+
+        assert response.status_code == 204
+        assert not (parent / "delete_me").exists()
+        assert list(cache_directory.glob("*.json.*"))
 
     def test_active_remote_report_does_not_redirect_the_delete(self, app, client):
         """The tree is chosen by the listing, not by what happens to be active.

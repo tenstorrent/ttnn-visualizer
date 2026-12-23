@@ -3,9 +3,14 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
-import { StringBufferType } from '../model/BufferType';
-import { AllocationDetails, CBAllocationSummary, CBDeviceFanout, CBPressureSnapshot } from '../model/MemoryAllocations';
+import {
+    AllocationDetails,
+    BufferFootprint,
+    CBAllocationSummary,
+    CBDeviceFanout,
+    CBPressureSnapshot,
+} from '../model/MemoryAllocations';
+import { getBufferFootprint, isL1BufferEventNode } from './bufferFootprints';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getCoresInRangeList } from './math';
 import { ScopeClose, ScopeOutcomes, getScopeOutcomes } from './scopeOutcomes';
@@ -21,8 +26,10 @@ export { SINGLE_DEVICE_KEY } from './cbDeviceSlots';
 // Scopes close where `getScopeOutcomes` closes them, so a stray end or a scope a failed
 // launch left open cannot unwind the wrong op. A caller that already holds the outcomes
 // for `graph` passes them, so both read the same closes. #2099
+// L1 buffers count the per-core sizes `getL1BufferFootprints` resolved into `bufferFootprintByNodeId`.
 export function processMemoryAllocations(
     graph: Node[],
+    bufferFootprintByNodeId: ReadonlyMap<number, BufferFootprint>,
     scopeOutcomes: ScopeOutcomes = getScopeOutcomes(graph, false),
 ): {
     peakMemoryLoad: number;
@@ -234,22 +241,14 @@ export function processMemoryAllocations(
             resetLiveCBs();
         }
 
-        if (node.node_type === NodeType.buffer_allocate && node.params.type === StringBufferType.L1) {
-            const numCores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-            const totalSize = parseInt(node.params.size, 10);
-            totalBuffer += totalSize / numCores;
+        if (isL1BufferEventNode(node)) {
+            const { perCoreSize } = getBufferFootprint(node, bufferFootprintByNodeId);
+
+            totalBuffer += node.node_type === NodeType.buffer_allocate ? perCoreSize : -perCoreSize;
         }
 
         if (node.node_type === NodeType.function_end) {
             scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
-        }
-
-        if (node.node_type === NodeType.buffer_deallocate) {
-            if (node.params.type === 'L1') {
-                const cores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-                const size = parseInt(node.params.size, 10) / cores;
-                totalBuffer -= size;
-            }
         }
 
         const cbPeak = cbPeakPerCore;
@@ -275,15 +274,23 @@ export function processMemoryAllocations(
     return { peakMemoryLoad, memoryAllocationList, cbPressureByOpId, cbFanout };
 }
 
+const isNodeObject = (node: unknown): node is Node => typeof node === 'object' && node !== null && !Array.isArray(node);
+
 export const processInputsOutputs = (graph: Node[]): DeviceOperationNode[] => {
     if (!Array.isArray(graph)) {
         return [];
     }
     const operations: DeviceOperationNode[] = [];
-    const nodeByNodeId = new Map<number, Node>(graph.map((op) => [op.id, { ...op }]));
+    // A captured graph is the report's own JSON: skip any entry that is not a node object,
+    // as the backend's operation summaries do, rather than throw on it. #2460
+    const nodeByNodeId = new Map<number, Node>(graph.filter(isNodeObject).map((op) => [op.id, { ...op }]));
 
+    // A field that is not a list, in a hand-edited or corrupt report, joins nothing. #2460
+    const listOf = (ids: unknown): number[] => (Array.isArray(ids) ? ids : []);
     const connected = (node: Node): Node[] =>
-        (node.connections ?? []).map((id) => nodeByNodeId.get(id)).filter((n): n is Node => Boolean(n));
+        listOf(node.connections)
+            .map((id) => nodeByNodeId.get(id))
+            .filter((n): n is Node => Boolean(n));
 
     for (const op of nodeByNodeId.values()) {
         if (op.node_type !== NodeType.function_start) {
@@ -293,7 +300,7 @@ export const processInputsOutputs = (graph: Node[]): DeviceOperationNode[] => {
 
         operations.push(op);
 
-        op.inputs = (op.input_tensors ?? [])
+        op.inputs = listOf(op.input_tensors)
             .map((id) => nodeByNodeId.get(id))
             .filter((n): n is Node => Boolean(n && n.node_type === NodeType.tensor));
 

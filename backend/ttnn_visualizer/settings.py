@@ -5,8 +5,10 @@
 import ipaddress
 import logging
 import os
+import re
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Set
+from typing import Any, Callable, List, Mapping, Optional, Set, TypeVar, Union, overload
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy.pool import NullPool
@@ -20,6 +22,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    gunicorn_bind_address,
     is_loopback_host,
     is_running_in_container,
     parse_bool,
@@ -92,7 +95,11 @@ def _names_this_machine(host: str, bind_host: str) -> bool:
     operator chose for this machine; every other name — a proxy's, notably — has to go
     in ``ALLOWED_ORIGINS``.
     """
-    hostname = _hostname_of(host)
+    return _hostname_names_this_machine(_hostname_of(host), bind_host)
+
+
+def _hostname_names_this_machine(hostname: str, bind_host: str) -> bool:
+    """:func:`_names_this_machine` for a hostname already taken from its header."""
     if not hostname:
         return False
 
@@ -165,6 +172,80 @@ def build_socketio_origin_check(
         return origin in _request_own_origins(environ, bind_host)
 
     return is_allowed_origin
+
+
+def _origin_hostname(origin: str) -> str:
+    """Hostname of an ``ALLOWED_ORIGINS`` entry, or ``""`` where it names none."""
+    try:
+        return urlsplit(origin).hostname or ""
+    except ValueError:
+        # A bracketed authority that is not an IPv6 address raises.
+        return ""
+
+
+# The forms a browser writes a ``Host`` header in: a name or IPv4 address, or a bracketed
+# IPv6 address, each with an optional port. ``_hostname_of`` reads the text before the
+# first colon and ignores the rest, so it would take ``localhost:8000,x`` or
+# ``localhost:8000@x`` for ``localhost``; a request's ``Host`` is read by this instead.
+_HOST_HEADER = re.compile(
+    r"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<name>[A-Za-z0-9._-]+))(?::[0-9]{1,5})?"
+)
+
+
+def _parsed_host(host: str) -> Optional[str]:
+    """The hostname of a ``Host`` header a browser could have written, lowercased and
+    without port or brackets, or ``None`` for any other text."""
+    match = _HOST_HEADER.fullmatch(host)
+    if match is None:
+        return None
+    bracketed = match.group("ipv6")
+    if bracketed is None:
+        return match.group("name").lower()
+    try:
+        ipaddress.IPv6Address(bracketed)
+    except ValueError:
+        return None
+    return bracketed.lower()
+
+
+def host_names_this_app(
+    host: Optional[str], allowed_origins: List[str], bind_host: str = ""
+) -> bool:
+    """Whether a request's ``Host`` header is one a local install answers to.
+
+    DNS rebinding makes a page on ``attacker.example`` same-origin with a local install,
+    so no origin check ever sees its reads; the ``Host`` it sends still says
+    ``attacker.example``, which is the one thing left to refuse it by. Served are the
+    hosts :func:`_names_this_machine` accepts and the hostname of each
+    ``ALLOWED_ORIGINS`` entry, which the operator has already vouched for. The port is
+    not compared: the name is what a rebinding page cannot choose.
+
+    ``X-Forwarded-Host`` is deliberately not read. A same-origin page sets any header it
+    likes on its own requests, so only the ``Host`` the browser itself writes counts.
+
+    A missing or empty ``Host`` is served: every browser sends one, so only a
+    non-browser client, which rebinding cannot drive, arrives without it. One that is
+    not in a form a browser writes is refused whatever it starts with, so a relay that
+    joins two ``Host`` headers, or passes a malformed one on, cannot lend an attacker's
+    name this machine's.
+
+    An ``ALLOWED_ORIGINS`` entry is trusted by name alone, so it is only as good as that
+    name's resolution: one anybody on the network can answer for, as with mDNS, can be
+    rebound like any other.
+    """
+    if not host:
+        return True
+
+    # Parsed once, here: the hostname every comparison below reads is the one the
+    # strict parse found, never a laxer second reading of the same header.
+    hostname = _parsed_host(host)
+    if hostname is None:
+        return False
+
+    if _hostname_names_this_machine(hostname, bind_host):
+        return True
+
+    return any(hostname == _origin_hostname(origin) for origin in allowed_origins)
 
 
 class _AllowedOrigins:
@@ -284,6 +365,40 @@ def _parse_ssh_port(env_value: Optional[str]) -> int:
     return parse_tcp_port(env_value, default=_DEFAULT_SSH_PORT)
 
 
+_T = TypeVar("_T")
+_D = TypeVar("_D")
+
+
+def _require_whole_number_at_least(env_value: str, minimum: int, unit: str) -> int:
+    """A whole number of `unit` no less than `minimum`, else ``ValueError``: the strict
+    half's check for a count, which the override loop reports before keeping the
+    declared value."""
+    number = int(env_value, 10)
+    if number < minimum:
+        raise ValueError(f"{number} {unit} is below the least allowed, {minimum}")
+
+    return number
+
+
+def _parse_or_default(
+    env_value: Optional[str], require: Callable[[str], _T], default: _D
+) -> Union[_T, _D]:
+    """The lenient half of a setting, for the class body: `require`'s reading of
+    `env_value`, or `default` when it is unset, blank or unusable.
+
+    For settings whose default is the safe guess, since the class body has no declared
+    value to keep. The override loop calls `require` alone, so a bad value is still
+    reported there.
+    """
+    if env_value is None or not env_value.strip():
+        return default
+
+    try:
+        return require(env_value)
+    except ValueError:
+        return default
+
+
 _MIN_SESSION_MAX_UPLOADED_REPORTS = 1
 _DEFAULT_SESSION_MAX_UPLOADED_REPORTS = 10
 
@@ -301,14 +416,9 @@ def _require_session_max_uploaded_reports(env_value: str) -> int:
     rather report a bad one than substitute silently. Same split as
     :func:`require_tcp_port` against :func:`_parse_ssh_port`.
     """
-    cap = int(env_value, 10)
-    if cap < _MIN_SESSION_MAX_UPLOADED_REPORTS:
-        raise ValueError(
-            f"cap {cap} is below the smallest meaningful one, "
-            f"{_MIN_SESSION_MAX_UPLOADED_REPORTS}"
-        )
-
-    return cap
+    return _require_whole_number_at_least(
+        env_value, _MIN_SESSION_MAX_UPLOADED_REPORTS, "reports"
+    )
 
 
 def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
@@ -319,13 +429,134 @@ def _parse_session_max_uploaded_reports(env_value: Optional[str]) -> int:
     cannot drop a protection the operator wanted. The override loop still reports the bad
     value, so nobody is left guessing why their setting was ignored.
     """
-    if env_value is None or not env_value.strip():
-        return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
+    return _parse_or_default(
+        env_value,
+        _require_session_max_uploaded_reports,
+        _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
+    )
 
-    try:
-        return _require_session_max_uploaded_reports(env_value)
-    except ValueError:
-        return _DEFAULT_SESSION_MAX_UPLOADED_REPORTS
+
+# Hosted serves a trace whole and the browser parses it as one string: Chromium stops
+# near 512 MiB, while Firefox and Safari take more, so raise this to serve those.
+_DEFAULT_MAX_NPE_TRACE_BYTES = 512 * 1024 * 1024
+
+
+def _require_positive_byte_count(env_value: str) -> int:
+    """Strict half of a byte count, a cap or a floor, for the override loop: a whole
+    number of bytes above zero, else ``ValueError``, which the loop reports before
+    keeping the declared value.
+    """
+    return _require_whole_number_at_least(env_value, 1, "bytes")
+
+
+@overload
+def _parse_byte_count(env_value: Optional[str], default: int) -> int: ...
+
+
+@overload
+def _parse_byte_count(
+    env_value: Optional[str], default: None = None
+) -> Optional[int]: ...
+
+
+def _parse_byte_count(
+    env_value: Optional[str], default: Optional[int] = None
+) -> Optional[int]:
+    """Lenient half of a byte count, for the class body: anything unusable is `default`,
+    so a typo can't remove the cap or floor it sets. A None default is one the caller
+    derives instead, such as the hosted floor from its volume's size."""
+    return _parse_or_default(env_value, _require_positive_byte_count, default)
+
+
+# Most bytes of NPE trace indexes kept under the app data directory, for the traces of
+# performance reports (#2461). An index is about the size of its trace's JSON, so this
+# keeps several of the largest traces: an 845 MiB trace's index is about 0.9 GB.
+# Quoted in .env.sample's MIN_HOSTED_FREE_BYTES text and in CONVENTIONS.md, "Hosted
+# uploads reserve room as their body arrives".
+_DEFAULT_NPE_INDEX_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
+
+
+# Most bytes of performance reports kept under the app data directory (#2647). An
+# 80.8k-row report is 94 MB of JSON and about 7 MB as a zstd frame (it compresses
+# ~13.8x), with a gzip body of similar size beside it, so this keeps roughly 75 large
+# reports or far more small ones.
+# Quoted in .env.sample's PERFORMANCE_REPORT_CACHE_MAX_BYTES text, and summed into the
+# 5 GiB of its MIN_HOSTED_FREE_BYTES text and of CONVENTIONS.md, "Hosted uploads
+# reserve room as their body arrives".
+_DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+
+
+# A pebibyte: past any volume the cache could fill, and far inside what its float
+# arithmetic (`EVICTION_LOW_WATER_FRACTION`) can hold.
+_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES = 1 << 50
+
+
+def _require_byte_count_or_zero(env_value: str) -> int:
+    """Strict half of a cache cap that `0` turns off, for the override loop: a whole
+    number of bytes, from zero to `_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES`, else
+    ``ValueError``, which the loop reports before keeping the declared value."""
+    max_bytes = _require_whole_number_at_least(env_value, 0, "bytes")
+    if max_bytes > _MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES:
+        raise ValueError(
+            f"{max_bytes} bytes is above the most allowed, "
+            f"{_MAX_PERFORMANCE_REPORT_CACHE_MAX_BYTES}"
+        )
+    return max_bytes
+
+
+# What a hosted upload must leave free on its volume, unless configured: a tenth of the
+# volume, and never less than this, so the report cache, its build workspaces, the app
+# database and logs keep room however the volume is sized. Uploads are refused somewhat
+# early: what one in flight has already written counts once in the volume's free space
+# and again in its reservation.
+_DEFAULT_MIN_HOSTED_FREE_BYTES = 5 * 1024 * 1024 * 1024
+_DEFAULT_MIN_HOSTED_FREE_DIVISOR = 10
+
+
+def get_min_hosted_free_bytes(configured: Optional[int], volume_bytes: int) -> int:
+    """The free space hosted uploads must leave on a volume of `volume_bytes`."""
+    if configured is not None:
+        return configured
+    return max(
+        _DEFAULT_MIN_HOSTED_FREE_BYTES, volume_bytes // _DEFAULT_MIN_HOSTED_FREE_DIVISOR
+    )
+
+
+# How long a SERVER_MODE upload is kept, counted from when it was saved. A week: long
+# enough to come back to a report over a working week and its weekend, short enough
+# that a volume someone filled on purpose has room again within days. Never less than
+# an hour: an upload's folder is named when its save starts, once its body has arrived,
+# and a save takes far less, so none is swept while it is still being written.
+_DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS = 7 * 24
+_MIN_HOSTED_UPLOAD_RETENTION_HOURS = 1
+# Over a century: past anything a deployment would keep, and far inside what the
+# sweep's arithmetic on the clock can hold.
+_MAX_HOSTED_UPLOAD_RETENTION_HOURS = 1_000_000
+
+
+def _require_hosted_upload_retention_hours(env_value: str) -> int:
+    """Strict half, for the override loop: a whole number of hours, at least one and at
+    most `_MAX_HOSTED_UPLOAD_RETENTION_HOURS`, else ``ValueError``, which the loop
+    reports before keeping the declared retention."""
+    hours = _require_whole_number_at_least(
+        env_value, _MIN_HOSTED_UPLOAD_RETENTION_HOURS, "hours"
+    )
+    if hours > _MAX_HOSTED_UPLOAD_RETENTION_HOURS:
+        raise ValueError(
+            f"{hours} hours is above the most allowed, "
+            f"{_MAX_HOSTED_UPLOAD_RETENTION_HOURS}"
+        )
+    return hours
+
+
+def _parse_hosted_upload_retention_hours(env_value: Optional[str]) -> int:
+    """Lenient half, for the class body: anything unusable is the default, which still
+    removes uploads, so a typo can't keep them for good or remove them at once."""
+    return _parse_or_default(
+        env_value,
+        _require_hosted_upload_retention_hours,
+        _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS,
+    )
 
 
 # Settings whose class body parses more richly than their type. Keyed by name because
@@ -335,6 +566,11 @@ _ENV_PARSERS: Mapping[str, Callable[[str], Any]] = {
     "SSH_DEFAULT_PORT": require_tcp_port,
     "MAX_CONTENT_LENGTH": _parse_max_content_length,
     "SESSION_MAX_UPLOADED_REPORTS": _require_session_max_uploaded_reports,
+    "MAX_NPE_TRACE_BYTES": _require_positive_byte_count,
+    "NPE_INDEX_CACHE_MAX_BYTES": _require_positive_byte_count,
+    "PERFORMANCE_REPORT_CACHE_MAX_BYTES": _require_byte_count_or_zero,
+    "MIN_HOSTED_FREE_BYTES": _require_positive_byte_count,
+    "HOSTED_UPLOAD_RETENTION_HOURS": _require_hosted_upload_retention_hours,
 }
 
 # Booleans an unreadable value must stop the app over rather than warn about. Registered
@@ -575,6 +811,30 @@ class DefaultConfig(object):
     MALWARE_SCANNER = os.getenv("MALWARE_SCANNER")
     BASE_PATH = os.getenv("BASE_PATH", "/")
     MAX_CONTENT_LENGTH = _parse_max_content_length(os.getenv("MAX_CONTENT_LENGTH", ""))
+    # Most JSON an NPE trace may hold under SERVER_MODE; local installs aren't capped.
+    MAX_NPE_TRACE_BYTES = _parse_byte_count(
+        os.getenv("MAX_NPE_TRACE_BYTES"), _DEFAULT_MAX_NPE_TRACE_BYTES
+    )
+    # Most bytes the app data directory's NPE trace indexes may hold before the least
+    # recently used are removed. #2461
+    NPE_INDEX_CACHE_MAX_BYTES = _parse_byte_count(
+        os.getenv("NPE_INDEX_CACHE_MAX_BYTES"), _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES
+    )
+    # Most bytes the performance report cache may hold before the least recently used
+    # are removed; 0 stores none, so every report is built for its request. #2647
+    PERFORMANCE_REPORT_CACHE_MAX_BYTES = _parse_or_default(
+        os.getenv("PERFORMANCE_REPORT_CACHE_MAX_BYTES"),
+        _require_byte_count_or_zero,
+        _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
+    )
+    # Free space SERVER_MODE uploads must leave on their volume; None, the default for an
+    # unusable value too, derives it from the volume's size (`get_min_hosted_free_bytes`).
+    MIN_HOSTED_FREE_BYTES = _parse_byte_count(os.getenv("MIN_HOSTED_FREE_BYTES"))
+    # Hours a SERVER_MODE upload is kept before the retention sweep removes it
+    # (`hosted_retention.py`); local installs keep theirs until the user deletes them.
+    HOSTED_UPLOAD_RETENTION_HOURS = _parse_hosted_upload_retention_hours(
+        os.getenv("HOSTED_UPLOAD_RETENTION_HOURS")
+    )
 
     # Path Settings
     DB_VERSION = "0.113.0"  # App version when DB schema last changed
@@ -649,7 +909,7 @@ class DefaultConfig(object):
 
     ALLOWED_ORIGINS = _AllowedOrigins()
 
-    GUNICORN_BIND = f"{HOST}:{PORT}"
+    GUNICORN_BIND = gunicorn_bind_address(HOST, PORT)
     GUNICORN_APP_MODULE = os.getenv(
         "GUNICORN_APP_MODULE", "ttnn_visualizer.app:create_app()"
     )
@@ -793,7 +1053,7 @@ class DefaultConfig(object):
         db_file_path = str(Path(self.APP_DATA_DIRECTORY) / f"ttnn_{self.DB_VERSION}.db")
         self.SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_file_path}"
 
-        self.GUNICORN_BIND = f"{self.HOST}:{self.PORT}"
+        self.GUNICORN_BIND = gunicorn_bind_address(self.HOST, self.PORT)
         self.SESSION_COOKIE_SECURE = self.SERVER_MODE
         self.MAX_CONTENT_LENGTH = get_effective_max_content_length(
             self.SERVER_MODE,

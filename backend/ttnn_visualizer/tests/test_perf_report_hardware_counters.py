@@ -22,6 +22,7 @@ from ttnn_visualizer.tests.hardware_counter_capture import (
     label_values,
     stat_column,
     write_counter_capture,
+    write_device_log,
 )
 from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
 
@@ -151,9 +152,13 @@ class TestWithCounters:
         )
         assert (row["hw_fpu_util_min"], row["hw_fpu_util_max"]) == (minimum, maximum)
 
-    def test_the_counter_columns_change_no_other_field(self, counted, smoke):
+    def test_the_counter_columns_change_no_other_field(self, counted, tmp_path):
+        # Beside the same device log: a CSV naming no architecture takes the log's.
+        write_ops_perf(tmp_path / "plain", smoke_rows())
+        write_device_log(tmp_path / "plain")
+        plain = Instance(instance_id="plain", performance_path=str(tmp_path / "plain"))
         counted_report = OpsPerformanceReportQueries.generate_report(counted)["report"]
-        plain_report = OpsPerformanceReportQueries.generate_report(smoke)["report"]
+        plain_report = OpsPerformanceReportQueries.generate_report(plain)["report"]
 
         assert [
             {key: value for key, value in row.items() if key not in CAPTURED_KEYS}

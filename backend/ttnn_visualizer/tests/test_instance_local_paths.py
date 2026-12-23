@@ -6,10 +6,18 @@
 
 import json
 import os
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from ttnn_visualizer.app import _create_preloaded_instance, parse_args
+from ttnn_visualizer import app as app_module
+from ttnn_visualizer.app import (
+    _create_preloaded_instance,
+    _prebuild_preloaded_report,
+    parse_args,
+)
+from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries, linked_view_options
 from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
 from ttnn_visualizer.instances import (
     KEY_MLIR_NAME,
@@ -19,29 +27,51 @@ from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
 )
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.settings import Config
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
+from ttnn_visualizer.tests.report_folders import local_mode  # noqa: F401 (fixture)
+from ttnn_visualizer.tests.report_folders import (
+    OPS_PERF_CSV,
+    PERFORMANCE_RUN,
+    memory_report,
+    performance_report,
+)
 
 ENDPOINT = "/api/instance/local-paths"
 
 
 @pytest.fixture
-def local_mode(app):
-    """The test settings run hosted, and this endpoint is local-only."""
-    previous = app.config["SERVER_MODE"]
-    app.config["SERVER_MODE"] = False
-    yield
-    app.config["SERVER_MODE"] = previous
+def report_dirs(tmp_path):
+    return (
+        memory_report(tmp_path / "bge_m3"),
+        performance_report(tmp_path / PERFORMANCE_RUN),
+    )
 
 
 @pytest.fixture
-def report_dirs(tmp_path):
-    profiler = tmp_path / "bge_m3"
-    profiler.mkdir()
-    (profiler / "db.sqlite").touch()
-    performance = tmp_path / "2026_08_19_16_47_08"
-    performance.mkdir()
-    (performance / "profile_log_device.csv").touch()
-    (performance / "ops_perf_results_2026_08_19_16_47_08.csv").touch()
-    return profiler, performance
+def prebuilds(monkeypatch):
+    """The performance reports opening an instance started prebuilding (#2649).
+
+    Recorded at `start_prebuild`, which holds the size check `report_dirs`'s empty
+    CSVs would fail, so the CSV picked and the view's options are checked too.
+    """
+    calls = []
+
+    def _record(source, options, directory, key, build_inline, max_bytes):
+        calls.append((source.path, options, directory, max_bytes))
+        return False
+
+    monkeypatch.setattr("ttnn_visualizer.csv_queries.start_prebuild", _record)
+    return calls
+
+
+def _prebuilt(performance, cache_directory, max_bytes=CACHE_BYTES):
+    """What `prebuilds` records for the linked view of the report in `performance`."""
+    csv_path = str((performance / OPS_PERF_CSV).resolve())
+    return [
+        (csv_path, linked_view_options(str(performance)), cache_directory, max_bytes)
+    ]
 
 
 def _a_file(tmp_path):
@@ -105,6 +135,10 @@ class TestLocalPaths:
             ("/reports/bge_m3", "Expected a JSON object."),
             ({"profiler_path": "relative/report"}, "must be an absolute path"),
             ({"profiler_path": 7}, "must be an absolute path"),
+            # Refused on its text, on every platform: only Windows would look the host
+            # up, and by then it has offered that host the reader's credentials.
+            ({"profiler_path": "//files.example.com/share/report"}, "network share"),
+            ({"performance_path": "//files.example.com/share"}, "network share"),
             ({"performance_path": "/no/such/report"}, "No performance report"),
             ({"profiler_path": "", "performance_path": ""}, "One of profiler_path"),
         ],
@@ -160,6 +194,34 @@ class TestLocalPaths:
         instance = _instance(client, response.get_json()["instance_id"])
         assert instance["profiler_path"] == f"{profiler.resolve()}/db.sqlite"
 
+    def test_it_prebuilds_the_resolved_performance_report(
+        self, app, client, report_dirs, prebuilds
+    ):
+        _, performance = report_dirs
+        roundabout = performance / ".." / performance.name
+
+        response = client.post(ENDPOINT, json={"performance_path": str(roundabout)})
+
+        assert response.status_code == 200
+        assert prebuilds == _prebuilt(
+            performance.resolve(), performance_report_cache_directory(app.config)
+        )
+
+    def test_a_failed_prebuild_still_opens_the_report(
+        self, client, report_dirs, monkeypatch, caplog
+    ):
+        def _fail(*args):
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _fail)
+        _, performance = report_dirs
+
+        response = client.post(ENDPOINT, json={"performance_path": str(performance)})
+
+        assert response.status_code == 200
+        assert response.get_json()["instance_id"]
+        assert "Could not start prebuilding" in caplog.text
+
     @pytest.mark.skipif(
         hasattr(os, "geteuid") and os.geteuid() == 0,
         reason="root reads a directory whatever its mode",
@@ -197,9 +259,9 @@ class TestCreateInstanceFromLocalPaths:
     keys, so a location added here would leave that case testing a shape the app no
     longer stores.
 
-    The missing locations are also why picking another report undoes this one (#2119).
-    Whoever fixes that should update the spec's fixture with it: the shape is pinned
-    here as current behaviour, not as a contract.
+    The missing locations are also what keeps these paths when the reader picks or
+    uploads another report (`test_reports_opened_by_path.py`, #2119), so the shape is a
+    contract: a location added here would have to pin the paths some other way.
     """
 
     def test_it_names_the_folders_and_stores_no_location(self, app, report_dirs):
@@ -233,6 +295,59 @@ class TestCreateInstanceFromLocalPaths:
             assert instance.active_report[KEY_PROFILER_NAME] == ""
             assert instance.profiler_path is None
 
+    def test_it_prebuilds_the_performance_report(self, app, report_dirs, prebuilds):
+        _, performance = report_dirs
+
+        with app.app_context():
+            create_instance_from_local_paths(
+                profiler_path=None, performance_path=str(performance)
+            )
+
+        assert prebuilds == _prebuilt(
+            performance, performance_report_cache_directory(app.config)
+        )
+
+    def test_without_prebuild_it_starts_none(self, app, report_dirs, prebuilds):
+        _, performance = report_dirs
+
+        with app.app_context():
+            create_instance_from_local_paths(
+                profiler_path=None, performance_path=str(performance), prebuild=False
+            )
+
+        assert prebuilds == []
+
+    def test_without_a_performance_path_it_prebuilds_nothing(
+        self, app, report_dirs, prebuilds
+    ):
+        profiler, _ = report_dirs
+
+        with app.app_context():
+            create_instance_from_local_paths(
+                profiler_path=str(profiler), performance_path=None
+            )
+
+        assert prebuilds == []
+
+    def test_a_failed_prebuild_still_creates_the_instance(
+        self, app, report_dirs, monkeypatch, caplog
+    ):
+        def _fail(*args):
+            raise OSError("disk gone")
+
+        monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _fail)
+        _, performance = report_dirs
+        before = _instance_count(app)
+
+        with app.app_context():
+            instance = create_instance_from_local_paths(
+                profiler_path=None, performance_path=str(performance)
+            )
+
+        assert instance is not None
+        assert _instance_count(app) == before + 1
+        assert "Could not start prebuilding" in caplog.text
+
     @pytest.mark.parametrize(
         "make_bad", [lambda tmp: tmp / "missing", _a_file], ids=["missing", "a_file"]
     )
@@ -244,7 +359,7 @@ class TestCreateInstanceFromLocalPaths:
         ],
     )
     def test_it_refuses_a_path_that_is_not_a_directory(
-        self, app, tmp_path, make_bad, key, error
+        self, app, tmp_path, prebuilds, make_bad, key, error
     ):
         """`TestCliPreload` pins the exit message the CLI turns each of these into."""
         paths = {"profiler_path": None, "performance_path": None}
@@ -255,6 +370,7 @@ class TestCreateInstanceFromLocalPaths:
             create_instance_from_local_paths(**paths)
 
         assert _instance_count(app) == before
+        assert prebuilds == []
 
 
 class TestCliPreload:
@@ -316,3 +432,179 @@ class TestCliPreload:
 
         assert str(exit_info.value.code) == f"❌ {message}: {missing}"
         assert _instance_count(app) == before
+
+    def test_it_leaves_the_prebuild_to_main(self, report_dirs, prebuilds):
+        """A launch can still exit after this, at the port check (#2649)."""
+        _, performance = report_dirs
+
+        _create_preloaded_instance(parse_args(["--performance-path", str(performance)]))
+
+        assert prebuilds == []
+
+
+_LAUNCHER_CACHE_BYTES = 12345
+
+
+class TestPrebuildPreloadedReport:
+    """`main()` prebuilds the `--performance-path` report once past its early exits,
+    or the first Performance page waits on a cold build (#2649)."""
+
+    @pytest.fixture
+    def config(self, tmp_path):
+        return SimpleNamespace(
+            to_dict=lambda: {
+                "APP_DATA_DIRECTORY": str(tmp_path),
+                "PERFORMANCE_REPORT_CACHE_MAX_BYTES": _LAUNCHER_CACHE_BYTES,
+            }
+        )
+
+    def test_a_performance_path_is_prebuilt(self, report_dirs, prebuilds, config):
+        _, performance = report_dirs
+
+        _prebuild_preloaded_report(
+            parse_args(["--performance-path", str(performance)]), config
+        )
+
+        # The launcher's own cap, not the default: it builds outside any app.
+        assert prebuilds == _prebuilt(
+            performance,
+            performance_report_cache_directory(config.to_dict()),
+            _LAUNCHER_CACHE_BYTES,
+        )
+
+    def test_a_daemon_launch_prebuilds_nothing(self, report_dirs, prebuilds, config):
+        """The launcher exits at once, dropping the lock its build's child runs on."""
+        _, performance = report_dirs
+
+        _prebuild_preloaded_report(
+            parse_args(["--performance-path", str(performance), "--daemon"]), config
+        )
+
+        assert prebuilds == []
+
+    def test_a_memory_report_alone_prebuilds_nothing(
+        self, report_dirs, prebuilds, config
+    ):
+        profiler, _ = report_dirs
+
+        _prebuild_preloaded_report(
+            parse_args(["--memory-report-path", str(profiler)]), config
+        )
+
+        assert prebuilds == []
+
+
+class TestMainStartsThePrebuild:
+    """Where `main()` starts the CLI prebuild: past the port check and migrations,
+    just before serving, so a launch refused at the port check builds nothing (#2649).
+
+    Every collaborator that binds, migrates, records or serves is stubbed, so only
+    `main()`'s own order runs.
+    """
+
+    @pytest.fixture
+    def steps(self, monkeypatch, tmp_path, report_dirs):
+        steps = []
+        _, performance = report_dirs
+        # A fresh `Config`, built from this environment; the variables `main()` and
+        # its CLI overrides write are set here so monkeypatch restores them.
+        monkeypatch.setattr(Config, "_instance", None)
+        for name, value in {
+            "FLASK_ENV": "production",
+            "SERVER_MODE": "false",
+            "HOST": "localhost",
+            "PORT": "8000",
+            "APP_DATA_DIRECTORY": str(tmp_path / "app"),
+            "REPORT_DATA_DIRECTORY": str(tmp_path / "reports"),
+            "LAUNCH_BROWSER_ON_START": "false",
+        }.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            sys, "argv", ["ttnn-visualizer", "--performance-path", str(performance)]
+        )
+
+        def _step(name):
+            return lambda *args, **kwargs: steps.append(name)
+
+        monkeypatch.setattr(
+            app_module, "_create_preloaded_instance", lambda args: "instance"
+        )
+        monkeypatch.setattr(app_module, "check_socket_bind", lambda *a: (True, None))
+        monkeypatch.setattr(app_module, "run_alembic_migrations", _step("migrate"))
+        monkeypatch.setattr(app_module, "_prebuild_preloaded_report", _step("prebuild"))
+        monkeypatch.setattr(app_module, "_record_launch", lambda config: None)
+        monkeypatch.setattr(app_module, "_serve", _step("serve"))
+        return steps
+
+    def test_a_serving_launch_prebuilds_after_migrating(self, steps):
+        app_module.main()
+
+        assert steps == ["migrate", "prebuild", "serve"]
+
+    def test_a_launch_refused_at_the_port_check_prebuilds_nothing(
+        self, steps, monkeypatch
+    ):
+        monkeypatch.setattr(
+            app_module, "check_socket_bind", lambda *a: (False, "in use")
+        )
+
+        with pytest.raises(SystemExit) as exit_info:
+            app_module.main()
+
+        assert exit_info.value.code == 1
+        assert steps == []
+
+
+class TestServeStopsPrebuilds:
+    """A build the launcher started would outlive it: its child stops itself only at
+    its deadline (#2649)."""
+
+    @pytest.fixture
+    def cancelled(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(app_module, "cancel_prebuilds", lambda: calls.append(1))
+        return calls
+
+    def test_when_gunicorn_ends(self, cancelled):
+        app_module._serve([sys.executable, "-c", "pass"], None)
+
+        assert cancelled == [1]
+
+    def test_when_gunicorn_fails_to_boot(self, cancelled):
+        with pytest.raises(SystemExit):
+            app_module._serve([sys.executable, "-c", "raise SystemExit(3)"], None)
+
+        assert cancelled == [1]
+
+
+@pytest.mark.parametrize(
+    "path, is_share",
+    [
+        ("//host/share/report", True),
+        ("\\\\host\\share\\report", True),
+        ("\\/host/share", True),
+        ("/home/user/report", False),
+        ("C:\\reports\\run", False),
+        ("/", False),
+        ("", False),
+    ],
+)
+def test_a_share_named_by_host_is_told_apart_from_a_local_path(path, is_share):
+    from ttnn_visualizer.views import _is_network_share_path
+
+    assert _is_network_share_path(path) is is_share
+
+
+@pytest.mark.usefixtures("local_mode")
+def test_a_network_share_is_refused_before_it_is_looked_at(client, monkeypatch):
+    def fail(self, *args, **kwargs):
+        raise AssertionError(f"{self} must not be resolved")
+
+    monkeypatch.setattr("pathlib.Path.resolve", fail)
+
+    response = client.post(
+        ENDPOINT, json={"profiler_path": "//files.example.com/share/report"}
+    )
+
+    assert response.status_code == 400
+    assert "network share" in response.get_json()["error"]

@@ -17,11 +17,8 @@ const apiMock = vi.hoisted(() => ({
     isPreviousLoading: false,
 }));
 
-vi.mock('../src/hooks/useAPI', () => ({
-    useOperationRecords: () => ({ data: [{ id: 0 }, { id: 1 }].map((op) => ({ ...op, name: 'op' })) }),
-    useGetL1StartMarker: () => 0,
-    useGetL1SmallMarker: () => 1_500_000,
-    useTensors: () => ({ data: [] }),
+vi.mock('../src/hooks/useAPI', async () => ({
+    ...(await import('./helpers/operationDetailsPageMocks')).useAPIMock,
     useOperationDetails: (operationId: number) => ({
         operationDetails: {
             data: buildOperationDetailsData({
@@ -39,12 +36,6 @@ vi.mock('../src/hooks/useAPI', () => ({
             data: apiMock.isPreviousLoading ? undefined : buildOperationDetailsData({ id: operationId - 1 }),
             isLoading: apiMock.isPreviousLoading,
         },
-    }),
-    useGetTensorDeallocationReportByOperation: () => ({
-        lateDeallocationsByOperation: new Map(),
-        nonDeallocatedTensorList: new Map(),
-        status: 'success',
-        operationRange: null,
     }),
 }));
 

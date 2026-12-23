@@ -1,1 +1,5 @@
-npx lint-staged
+# Not `pnpm exec`: pnpm checks dependencies before running a command, so a stale
+# node_modules would make every commit run `pnpm install`. Husky already puts
+# node_modules/.bin on PATH.
+lint-staged
+scripts/cycode-precommit.sh

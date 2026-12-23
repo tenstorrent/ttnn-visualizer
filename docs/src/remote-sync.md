@@ -96,8 +96,8 @@ sync the individual reports you would like to use.
 
 1. Open TT-NN Visualizer and navigate to the Reports tab.
 2. In the "Remote Sync" section, click "+ Add New Connection".
-3. Optionally choose an **SSH config host** from the dropdown (populated from your local `~/.ssh/config`; local installs only — not available when `SERVER_MODE` is enabled). This prefills the Host alias, username, and port, and names the connection after the alias if you haven’t typed a name yourself. Selecting a config host clears the identity file so OpenSSH can still apply ProxyJump, IdentityFile, and other config for that alias, and discards any earlier connection-test result, since it was run against a different target. Saved connections live in browser localStorage separately — the dropdown is only a prefiller, not a second connection list.
-4. Enter or adjust SSH connection details (hostname or Host alias, username, and report paths). The app always connects as `user@host`, so the form’s username overrides any `User` in SSH config (including `Host *`). The port is only passed explicitly when it isn’t 22: leave it at 22 and SSH config’s `Port` for the alias still applies, set anything else and it overrides. Either can differ from bare `ssh my-alias` in a terminal. Editing any field the test exercises — host, username, port, identity file, either report path, or the multihost performance setting — discards an earlier test result; renaming the connection does not.
+3. Optionally choose an **SSH config host** from the dropdown (populated from your local `~/.ssh/config`; local installs only — not available when `SERVER_MODE` is enabled). This prefills the Host alias, username, and port, and names the connection after the alias if you haven’t typed a name yourself. Selecting a config host clears the identity file so OpenSSH can still apply ProxyJump, IdentityFile, and other config for that alias, and discards any earlier connection-test result, since it was run against a different target. Saved connections live in browser localStorage separately — the dropdown is only a prefiller, not a second connection list. If a file of your SSH config, `~/.ssh/config` or one it includes, starts with a UTF-8 byte-order mark, OpenSSH rejects the whole config, so the dropdown is replaced by a warning naming that file: save it as UTF-8 without a byte-order mark.
+4. Enter or adjust SSH connection details (hostname or Host alias, username, and report paths). The app always connects as `user@host`, so the form’s username overrides any `User` in SSH config (including `Host *`). The port is only passed explicitly when it isn’t 22: leave it at 22 and SSH config’s `Port` for the alias still applies, set anything else and it overrides. Either can differ from bare `ssh my-alias` in a terminal. Editing any field the test exercises — host, username, port, identity file, either report path, or the multihost performance setting — discards an earlier test result; renaming the connection does not. The host must be a hostname, a Host alias or an IP address: letters, digits, `.`, `-` and `_`, plus `:` for an IPv6 address and `%` for its zone. Put the username in its own field, not as `user@host`.
 5. SSH identity file (optional): Path to your private key on this machine (e.g. `~/.ssh/id_ed25519` or `/Users/you/break_id_ed25519_test`). Leave empty to use SSH’s default and honour `~/.ssh/config` for the Host alias. When set, the app uses only this key and ignores `~/.ssh/config` for this connection.
 6. Passphrase: The app never prompts for a passphrase. If your key has one, run `ssh-add /path/to/your_private_key` once (in the same terminal you use to start the app, or in an environment the app can see), then start the app.
 7. Click "Test Connection". If it succeeds, click "Add connection".
@@ -157,6 +157,12 @@ After saving the SSH connection details, you must fetch the list of remote folde
 and performance reports that were found at the provided report paths will appear in the respective
 dropdowns. Choose which report you would like to sync, and press the sync button beside the
 dropdown to perform the sync.
+
+A file or folder whose name the sync cannot carry safely is skipped, and the rest of the report
+still syncs: a name holding a control character or a backslash, a path that leads outside the
+report folder, or one too long for a single sftp command (about 2,000 bytes together with its
+local path), or a name that is not UTF-8. Each skip is logged as a warning in the server log, with
+the reason. If every file in the folder is skipped, the sync fails and says so.
 
 ### Troubleshooting
 

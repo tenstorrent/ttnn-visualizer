@@ -10,7 +10,7 @@ import NpeWindowedView from '../src/components/npe/NpeWindowedView';
 import { useNpeSummary, useNpeWindow } from '../src/hooks/useAPI';
 import { NpeSummary, NpeWindow } from '../src/model/NPEModel';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { NPEValidationError } from '../src/definitions/NPEData';
+import { NPEValidationError, NpeTraceOrigin } from '../src/definitions/NPEData';
 import { fabricTransfer, npeWindow, summary } from './helpers/npeFixtures';
 
 vi.mock('../src/hooks/useAPI', () => ({
@@ -34,9 +34,10 @@ const mockedWindow = vi.mocked(useNpeWindow);
 const onInitialLoadSuccess = vi.fn();
 const onInitialLoadFailure = vi.fn();
 
-const windowedView = (loadAttemptId: number | null = null) => (
+const windowedView = (loadAttemptId: number | null = null, origin = NpeTraceOrigin.UPLOAD) => (
     <NpeWindowedView
         fileName='trace.json'
+        origin={origin}
         loadAttempt={{
             id: loadAttemptId,
             complete: onInitialLoadSuccess,
@@ -57,6 +58,19 @@ afterEach(() => {
 });
 
 describe('NpeWindowedView', () => {
+    it.each([NpeTraceOrigin.UPLOAD, NpeTraceOrigin.PERFORMANCE_REPORT])(
+        'reads the %s trace through both hooks',
+        (origin) => {
+            mockedSummary.mockReturnValue(settledSummary(summary));
+            mockedWindow.mockReturnValue(settledWindow());
+
+            render(windowedView(null, origin));
+
+            expect(mockedSummary).toHaveBeenCalledWith('trace.json', origin);
+            expect(mockedWindow).toHaveBeenCalledWith('trace.json', origin, expect.any(Number));
+        },
+    );
+
     it('surfaces and records index-build errors instead of an infinite spinner', async () => {
         mockedSummary.mockReturnValue({
             data: undefined,

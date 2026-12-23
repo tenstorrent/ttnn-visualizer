@@ -55,6 +55,12 @@ export default defineConfig(({ command }) => {
         },
         plugins: [react()],
         server: {
+            // Refuses framing as Flask does; `vite preview` reuses these unless given its own preview.headers.
+            // Must match FRAME_REFUSAL_POLICY and FRAME_REFUSAL_OPTIONS in backend/ttnn_visualizer/app.py.
+            headers: {
+                'Content-Security-Policy': "frame-ancestors 'none'",
+                'X-Frame-Options': 'DENY',
+            },
             proxy: {
                 '/api': 'http://localhost:8000',
                 '/socket.io': {
@@ -64,6 +70,8 @@ export default defineConfig(({ command }) => {
             },
         },
         resolve: {
+            // `styles/` is also wired in tsconfig.json `paths` and tests/helpers/compiledStylesheets.ts;
+            // Vitest inherits these through mergeConfig.
             alias: {
                 'styles/': `${path.resolve(import.meta.dirname, 'src/scss')}/`,
                 '@blueprintjs': path.resolve(import.meta.dirname, './node_modules/@blueprintjs'),
