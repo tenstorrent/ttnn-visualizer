@@ -75,9 +75,11 @@ def _perf_id(position):
 
 def _ops_csv_unreadable_once(registry, handle):
     """An `open_perf_csv` for `csv_queries` that refuses its first open of the ops CSV,
-    as a passing permission error would. The handle's report, which opens it there too,
-    is generated first, so the open refused is the sum-profiling scan's."""
+    as a passing permission error would. The handle's report and counter table, which
+    open it there too, are read first, so the open refused is the sum-profiling scan's.
+    """
     tools.canonical_report(registry, handle)
+    tools.counter_table(registry, handle)
     denied = []
 
     def opener(path, *args, **kwargs):
