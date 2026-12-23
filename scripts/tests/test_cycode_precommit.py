@@ -634,16 +634,24 @@ def test_cache_checked_for_the_opt_in_is_the_one_used(harness):
     ["", "tt-cycode-precommit", "tt-cycode-precommit/v0.0.1"],
     ids=["xdg_cache_home", "cache_root", "version_dir"],
 )
-def test_wrapper_in_a_cache_others_can_write_to_is_not_an_opt_in(harness, folder):
+@pytest.mark.parametrize("cli", [True, False], ids=["cli", "no_cli"])
+def test_wrapper_in_a_cache_others_can_write_to_is_not_an_opt_in(harness, folder, cli):
     # Any of those users could have left it there.
-    harness.install_cycode()
+    if cli:
+        harness.install_cycode()
     harness.seed_cache(FAKE_WRAPPER, version="v0.0.1")
-    (harness.cache / folder).chmod(0o777)
+    shared = harness.cache / folder
+    shared.chmod(0o777)
 
     result = harness.run(CYCODE_PRECOMMIT_URL="")
 
+    # Someone set up through the cache alone is told their commits stopped
+    # being scanned, but the commit goes through.
     assert result.returncode == 0, result.stderr
-    assert "CYCODE_PRECOMMIT_URL is not set" in result.stderr
+    assert (
+        "this commit was NOT scanned: ignoring the cached wrapper, as "
+        f"{shared} is a symlink or other users can write to it" in result.stderr
+    )
     assert result.stdout == ""
     assert harness.curl_calls() == []
 

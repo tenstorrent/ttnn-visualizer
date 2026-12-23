@@ -193,6 +193,11 @@ if [ "${HOOK_MODE}" = "1" ]; then
     fi
 
     if [ "${SET_UP}" = "0" ]; then
+        # Set only when a wrapper was found and refused: its owner may have set
+        # up through the cache alone, and believes their commits are scanned.
+        if [ -n "${CACHE_REFUSED}" ]; then
+            printf '[cycode] WARNING: this commit was NOT scanned: ignoring the cached wrapper, as %s is a symlink or other users can write to it.\n' "${CACHE_REFUSED}" >&2
+        fi
         if [ "${HAS_CLI}" = "1" ]; then
             printf '[cycode] Cycode scan skipped: CYCODE_PRECOMMIT_URL is not set (staff: see scripts/cycode-precommit.sh).\n' >&2
         fi
