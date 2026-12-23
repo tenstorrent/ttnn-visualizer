@@ -59,7 +59,7 @@ afterEach(cleanup);
 describe('usePerfMetas', () => {
     it.each([
         ['location', ReportLocation.REMOTE, '/synced/remote-host', ReportLocation.LOCAL, '/data/performance-reports'],
-        // Two folders at one location, as an upload and a report opened by path will be (#2119).
+        // Two folders at one location: only the folder tells their namesakes apart.
         ['folder', ReportLocation.LOCAL, '/data/performance-reports', ReportLocation.LOCAL, '/tmp/runs'],
     ])(
         'asks again for a namesake picked in another %s',

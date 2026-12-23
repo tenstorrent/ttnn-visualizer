@@ -26,11 +26,17 @@ let cachedInstanceId: string | null = null;
 // `utils.is_valid_hosted_instance_id`: a hosted server refuses any other ID.
 const HOSTED_INSTANCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+// Each byte is two hex digits, so no more than 32 fit the 64 characters HOSTED_INSTANCE_ID_PATTERN allows.
+const INSTANCE_ID_BYTES = 24;
+
 const isUsableInstanceId = (instanceId: string | null): instanceId is string =>
     !!instanceId && (!serverConfig?.SERVER_MODE || HOSTED_INSTANCE_ID_PATTERN.test(instanceId));
 
-// 0 in base 36 is "0", which has no fraction digits to take, so it would add nothing to the ID.
-const randomIdPart = () => Math.random().toString(36).substring(2, 15) || '0';
+// Not `crypto.randomUUID`, which exists only in secure contexts: the app can be opened over plain HTTP.
+const createInstanceId = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(INSTANCE_ID_BYTES)), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+    ).join('');
 
 const resolveInstanceId = () => {
     const urlInstanceId = new URLSearchParams(window.location.search).get('instanceId');
@@ -44,7 +50,7 @@ const resolveInstanceId = () => {
     }
 
     if (!instanceId) {
-        instanceId = randomIdPart() + randomIdPart() + randomIdPart() + randomIdPart();
+        instanceId = createInstanceId();
         sessionStorage.setItem('displayInitialMessage', 'true');
         sessionStorage.setItem('instanceId', instanceId);
     }

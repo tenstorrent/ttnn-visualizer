@@ -204,7 +204,7 @@ def test_a_failed_graph_past_the_guard_is_unprocessable(
 ):
     instance_id = make_report(_FAILED_REPORT, schema_sql=SCHEMA_V2_1)
     monkeypatch.setattr(
-        "ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_CHARS",
+        "ttnn_visualizer.agent.bounds.MAX_CAPTURED_GRAPH_BYTES",
         len(_FAILED_GRAPH) - 1,
     )
 

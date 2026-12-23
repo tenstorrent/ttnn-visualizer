@@ -12,6 +12,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AxiosError, AxiosResponse, HttpStatusCode } from 'axios';
 import TensorList from '../src/components/TensorList';
 import { DrilldownTarget, EventLogEvent, FilterSurface } from '../src/definitions/EventLogEvent';
 import { Tensor } from '../src/model/APIData';
@@ -206,5 +207,30 @@ describe('TensorList buffer details event', () => {
             event: EventLogEvent.DRILLDOWN_OPENED,
             details: { drilldown_target: DrilldownTarget.BUFFER_DETAILS },
         });
+    });
+});
+
+describe('TensorList when its tensors cannot be read', () => {
+    it("shows the server's reason, not the request's status line", () => {
+        const response = {
+            status: HttpStatusCode.Conflict,
+            data: { error: 'Copy or sync the report again once the run has finished.' },
+        } as AxiosResponse;
+        vi.mocked(useTensors).mockReturnValue({
+            data: undefined,
+            error: new AxiosError(
+                'Request failed with status code 409',
+                AxiosError.ERR_BAD_REQUEST,
+                undefined,
+                undefined,
+                response,
+            ),
+            isLoading: false,
+        } as unknown as ReturnType<typeof useTensors>);
+
+        renderList();
+
+        expect(screen.getByText(/Copy or sync the report again once the run has finished\./)).toBeDefined();
+        expect(screen.queryByText(/status code 409/)).toBeNull();
     });
 });

@@ -4,7 +4,7 @@
 
 import logging
 from pathlib import Path
-from typing import List
+from typing import List, Set
 
 import pytest
 from ttnn_visualizer.ssh_config import MAX_INCLUDE_DEPTH, load_ssh_config_hosts
@@ -28,16 +28,16 @@ def _serve_config(app, monkeypatch, config: Path) -> None:
     )
 
 
-def _deny_read_text(monkeypatch, denied: Path) -> None:
+def _deny_read_bytes(monkeypatch, denied: Path) -> None:
     """Make only ``denied`` unreadable, so unrelated reads still behave normally."""
-    original_read_text = Path.read_text
+    original_read_bytes = Path.read_bytes
 
-    def read_text(self: Path, *args, **kwargs):
+    def read_bytes(self: Path, *args, **kwargs):
         if self == denied:
             raise PermissionError("nope")
-        return original_read_text(self, *args, **kwargs)
+        return original_read_bytes(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
 
 
 @pytest.fixture
@@ -47,14 +47,14 @@ def config_reads(monkeypatch) -> List[Path]:
     Asserting on the resulting host set alone passes whether or not the parser
     revisits files, which is the failure mode these tests exist to catch.
     """
-    original_read_text = Path.read_text
+    original_read_bytes = Path.read_bytes
     reads: List[Path] = []
 
-    def recording_read_text(self: Path, *args, **kwargs):
+    def recording_read_bytes(self: Path, *args, **kwargs):
         reads.append(self)
-        return original_read_text(self, *args, **kwargs)
+        return original_read_bytes(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", recording_read_text)
+    monkeypatch.setattr(Path, "read_bytes", recording_read_bytes)
     return reads
 
 
@@ -262,7 +262,7 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     tmp_path: Path, monkeypatch, caplog
 ):
     config = _write_config(tmp_path, "Host lab")
-    _deny_read_text(monkeypatch, config)
+    _deny_read_bytes(monkeypatch, config)
 
     with caplog.at_level(logging.WARNING):
         result = load_ssh_config_hosts(config)
@@ -270,6 +270,109 @@ def test_load_ssh_config_hosts_existing_but_unreadable(
     assert result.configExists is True
     assert result.hosts == []
     assert "Unable to read SSH config" in caplog.text
+
+
+_BYTE_ORDER_MARK_BYTES = b"\xef\xbb\xbf"
+
+
+def _write_with_byte_order_mark(path: Path, text: str) -> Path:
+    """``_write_config`` writes plain UTF-8, which can't put a BOM at the start."""
+    path.write_bytes(_BYTE_ORDER_MARK_BYTES + text.encode("utf-8"))
+    return path
+
+
+def test_load_ssh_config_hosts_reports_a_byte_order_mark(tmp_path: Path, caplog):
+    # The repro from #2719: decoded as UTF-8, the BOM stuck to the first keyword and
+    # only `other` was offered, though `ssh` refuses the file for every host.
+    config = _write_with_byte_order_mark(
+        tmp_path / "config",
+        "Host lab\n"
+        "    HostName lab.example.com\n"
+        "    User alice\n"
+        "\n"
+        "Host other\n"
+        "    HostName other.example.com\n",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = load_ssh_config_hosts(config)
+
+    assert result.configExists is True
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(config)
+    assert "byte-order mark" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "after_mark",
+    [
+        "# comment\nHost lab\n",
+        "\nHost lab\n",
+        "",
+        " Host lab\n",
+        "Match all\nHost lab\n",
+    ],
+    ids=["comment-line", "blank-line", "mark-only", "leading-space", "match-line"],
+)
+def test_load_ssh_config_hosts_reports_a_byte_order_mark_whatever_follows_it(
+    tmp_path: Path, after_mark: str
+):
+    # OpenSSH 10.2p1 refuses each of these at line 1: neither a comment nor a blank
+    # line after the mark makes the file acceptable to it.
+    config = _write_with_byte_order_mark(tmp_path / "config", after_mark)
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(config)
+
+
+@pytest.mark.parametrize(
+    "include_line",
+    ["Include {included}\n", "Host foo\n    Include {included}\n"],
+    ids=["top-level", "under-another-host"],
+)
+def test_load_ssh_config_hosts_reports_a_byte_order_mark_in_an_include(
+    tmp_path: Path, include_line: str
+):
+    # OpenSSH reads an included file even under a Host block for a different host,
+    # and refuses the whole config for every host when that file starts with a BOM.
+    included = _write_with_byte_order_mark(
+        tmp_path / "extra", "Host included-host\n    User carol\n"
+    )
+    config = _write_config(
+        tmp_path,
+        include_line.format(included=included)
+        + "\nHost main\n    HostName main.example.com\n",
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    # Names the file that needs re-saving, not the entry file the user opened.
+    assert result.byteOrderMarkFile == str(included)
+
+
+def test_load_ssh_config_hosts_names_the_first_byte_order_mark_file(tmp_path: Path):
+    first = _write_with_byte_order_mark(tmp_path / "a", "Host a-host\n")
+    second = _write_with_byte_order_mark(tmp_path / "b", "Host b-host\n")
+    config = _write_config(tmp_path, f"Include {first}\nInclude {second}\n")
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(first)
+
+
+def test_load_ssh_config_hosts_ignores_a_byte_order_mark_after_the_start(
+    tmp_path: Path,
+):
+    config = _write_config(tmp_path, "# note \ufeff here\nHost lab\n")
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.byteOrderMarkFile is None
+    assert [host.host for host in result.hosts] == ["lab"]
 
 
 def test_load_ssh_config_hosts_tolerates_non_utf8_bytes(tmp_path: Path):
@@ -311,6 +414,20 @@ Host main
     assert hosts["included-host"].user == "carol"
 
 
+def test_load_ssh_config_hosts_reports_a_byte_order_mark_with_non_utf8_bytes(
+    tmp_path: Path,
+):
+    config = tmp_path / "config"
+    config.write_bytes(
+        _BYTE_ORDER_MARK_BYTES + b"# Caf\xe9\nHost lab\n    HostName lab.example.com\n"
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert result.hosts == []
+    assert result.byteOrderMarkFile == str(config)
+
+
 @pytest.mark.parametrize(
     "config_bytes",
     [
@@ -334,10 +451,9 @@ def test_load_ssh_config_hosts_reads_lines_with_a_bad_byte_in_a_comment(
 def test_load_ssh_config_hosts_does_not_split_a_comment_on_a_lone_nel_byte(
     tmp_path: Path,
 ):
-    """A Latin-1 decode would turn 0x85 into U+0085, which ``splitlines`` breaks on.
+    """A Latin-1 decode would turn 0x85 into U+0085 rather than U+FFFD.
 
-    That would promote the rest of the comment to a ``Host`` line. OpenSSH splits on
-    ``\\n`` only, so ``injected`` is never a host to it.
+    OpenSSH splits on ``\n`` only, so ``injected`` is never a host to it.
     """
     config = tmp_path / "config"
     config.write_bytes(b"# see the note below\x85 Host injected\nHost lab\n")
@@ -352,8 +468,8 @@ def test_load_ssh_config_hosts_drops_tokens_that_a_bad_byte_has_changed(
 ):
     """A replaced byte names something other than what ``ssh`` reads.
 
-    Offering ``b\\ufffdro`` would send an alias no stanza matches, or one a wildcard
-    stanza matches instead, and prefilling ``m\\ufffdller`` would log in as the wrong
+    Offering ``b\ufffdro`` would send an alias no stanza matches, or one a wildcard
+    stanza matches instead, and prefilling ``m\ufffdller`` would log in as the wrong
     user. Keeping only what the file says unambiguously is the safe reading.
     """
     config = tmp_path / "config"
@@ -375,7 +491,7 @@ def test_load_ssh_config_hosts_drops_tokens_that_a_bad_byte_has_changed(
 def test_load_ssh_config_hosts_does_not_offer_a_replaced_alias_through_a_wildcard(
     tmp_path: Path,
 ):
-    """``b\\ufffdro`` matches ``Host b*``, so offering it would reach the wrong host."""
+    """``b\ufffdro`` matches ``Host b*``, so offering it would reach the wrong host."""
     config = tmp_path / "config"
     config.write_bytes(
         b"Host b\xfcro\n"
@@ -440,7 +556,7 @@ def test_load_ssh_config_hosts_does_not_fill_a_dropped_value_from_a_later_stanza
 ):
     """``ssh`` keeps the first value it reads, so a dropped one is still taken.
 
-    ``ssh -G -F`` gives ``user m\\374ller`` for the first case; filling ``fallback``
+    ``ssh -G -F`` gives ``user m\374ller`` for the first case; filling ``fallback``
     from the later stanza would connect as a user the config never selects for it.
     """
     config = tmp_path / "config"
@@ -449,6 +565,39 @@ def test_load_ssh_config_hosts_does_not_fill_a_dropped_value_from_a_later_stanza
     result = load_ssh_config_hosts(config)
 
     assert [(h.host, h.hostName, h.user) for h in result.hosts] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("included_bytes", "main_fallback"),
+    [
+        pytest.param(
+            b"Host other\n    User m\xfcller\n",
+            "Host other\n    User fallback\n",
+            id="user",
+        ),
+        pytest.param(
+            b"Host other\n    HostName b\xfccher.example.com\n",
+            "Host other\n    HostName fallback.example.com\n",
+            id="hostname",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_does_not_fill_a_dropped_value_across_include(
+    tmp_path: Path, included_bytes: bytes, main_fallback: str
+):
+    """A dropped value in an included file still blocks a fallback stanza in the main config."""
+    included = tmp_path / "extra"
+    included.write_bytes(included_bytes)
+    config = _write_config(
+        tmp_path,
+        f"Include {included}\n\n{main_fallback}",
+    )
+
+    result = load_ssh_config_hosts(config)
+
+    assert [(h.host, h.hostName, h.user) for h in result.hosts] == [
+        ("other", None, None)
+    ]
 
 
 def test_load_ssh_config_hosts_ignores_match_blocks(tmp_path: Path):
@@ -485,6 +634,330 @@ Host commented # trailing comment on the Host line
     assert set(hosts) == {"commented"}
     assert hosts["commented"].user == "carol"
     assert hosts["commented"].hostName is None
+
+
+# Characters `str.splitlines()` and `str.split()` break on that OpenSSH reads as
+# ordinary text inside a line and inside a word, as UTF-8 bytes.
+_OPENSSH_ORDINARY_CHARACTERS = [
+    pytest.param(b"\xc2\x85", id="nel-u0085"),
+    pytest.param(b"\xe2\x80\xa8", id="line-separator-u2028"),
+    pytest.param(b"\xe2\x80\xa9", id="paragraph-separator-u2029"),
+    pytest.param(b"\x0b", id="vertical-tab"),
+    pytest.param(b"\x0c", id="form-feed"),
+    pytest.param(b"\x1c", id="file-separator"),
+    pytest.param(b"\x1d", id="group-separator"),
+    pytest.param(b"\x1e", id="record-separator"),
+    pytest.param(b"\r", id="lone-carriage-return"),
+]
+
+
+@pytest.mark.parametrize("separator", _OPENSSH_ORDINARY_CHARACTERS)
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        pytest.param(
+            b"# see the note below",
+            b"Host injected\nHost lab\n    User alice\n",
+            id="comment-tail",
+        ),
+        pytest.param(
+            b"Host lab\n    User alice",
+            b"Host injected\n",
+            id="directive-tail",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_splits_lines_on_newline_only(
+    tmp_path: Path, separator: bytes, before: bytes, after: bytes
+):
+    """OpenSSH ends a line at ``\\n`` alone, so ``Host injected`` is never a line.
+
+    Only the host set is pinned here; how the rest of a directive line is split into
+    words is covered by the tests that follow. Written with ``write_bytes`` because the
+    inputs are bytes; it also pins the bytes read, since ``read_text`` would turn a lone
+    ``\\r`` into a line break before any split.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(before + separator + after)
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"lab"}
+
+
+def test_load_ssh_config_hosts_reads_a_crlf_config(tmp_path: Path):
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab\r\n"
+        b'    HostName "lab.example.com"\r\n'
+        b"    # a comment\r\n"
+        b"    User alice\r\n"
+        b"    Port 2222\r\n"
+    )
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"lab"}
+    assert hosts["lab"].hostName == "lab.example.com"
+    assert hosts["lab"].user == "alice"
+    assert hosts["lab"].port == 2222
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [*_OPENSSH_ORDINARY_CHARACTERS, pytest.param(b"\xc2\xa0", id="no-break-space")],
+)
+def test_load_ssh_config_hosts_splits_host_patterns_on_space_and_tab_only(
+    tmp_path: Path, separator: bytes
+):
+    """``Host lab<sep>injected`` is the one pattern ``lab<sep>injected`` to OpenSSH.
+
+    No name a user can type matches it, so neither half is offered.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab" + separator + b"injected\n    User alice\nHost real\n"
+    )
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+def test_load_ssh_config_hosts_reads_a_carriage_return_only_config_as_one_line(
+    tmp_path: Path,
+):
+    """OpenSSH reads this whole file as one Host line, split on spaces and tabs.
+
+    Its patterns are ``lab\\r``, ``User``, ``alice\\rHost``, ``other\\r``, ``User``
+    and ``bob``. ``ssh -G`` matches ``User`` and ``bob`` (OpenSSH 10.2p1), so the
+    picker offers those two, and the following line's ``User zed`` applies to both.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab\r    User alice\rHost other\r    User bob\n    User zed\n"
+    )
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"User", "bob"}
+    assert hosts["bob"].user == "zed"
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        pytest.param(b"Host a\tb  c\n", {"a", "b", "c"}, id="unquoted-tab"),
+        pytest.param("Host café\n".encode(), {"café"}, id="printable-non-ascii"),
+        pytest.param(
+            b'Host "a b"\tc "lab\xc2\x85injected"\n', {"a b", "c"}, id="quoted-nel"
+        ),
+        # Quoting sends the argument through the lexer, whose default whitespace
+        # would split on this carriage return.
+        pytest.param(b'Host "a b" lab\rinjected\n', {"a b"}, id="quoted-lone-cr"),
+        # Unbalanced quotes fall back to the plain split, which must still split on
+        # spaces and tabs only.
+        pytest.param(
+            b'Host "unclosed lab\xc2\x85injected\n',
+            {'"unclosed'},
+            id="unbalanced-quote-nel",
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_splits_host_patterns_like_openssh(
+    tmp_path: Path, line: bytes, expected: Set[str]
+):
+    config = tmp_path / "config"
+    config.write_bytes(line)
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == expected
+
+
+# A carriage return does end a keyword in OpenSSH, so it is left out here.
+_KEYWORD_ORDINARY_CHARACTERS = [
+    param
+    for param in _OPENSSH_ORDINARY_CHARACTERS
+    if param.id != "lone-carriage-return"
+]
+
+
+@pytest.mark.parametrize("separator", _KEYWORD_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_keeps_an_ordinary_character_in_the_keyword(
+    tmp_path: Path, separator: bytes
+):
+    """``Host<sep>lab`` and ``HostName<sep>evil`` are unknown keywords to OpenSSH."""
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host" + separator + b"injected\n"
+        b"Host lab\n"
+        b"    HostName" + separator + b"evil.example.com\n"
+        b"    User" + separator + b"mallory\n"
+    )
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"lab"}
+    assert hosts["lab"].hostName is None
+    assert hosts["lab"].user is None
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [
+        *_KEYWORD_ORDINARY_CHARACTERS,
+        pytest.param(b"\xc2\xa0", id="no-break-space"),
+        pytest.param(b"\xe2\x80\x83", id="em-space-u2003"),
+    ],
+)
+@pytest.mark.parametrize("keyword", [b"Host", b"Match"])
+def test_load_ssh_config_hosts_closes_the_open_stanza_at_a_keyword_holding_whitespace(
+    tmp_path: Path, separator: bytes, keyword: bytes
+):
+    """A broken ``Host`` or ``Match`` line must not hand its values to the stanza above."""
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host a\n"
+        b"    HostName a.example.com\n" + keyword + separator + b"b\n"
+        b"    HostName b.example.com\n"
+        b"    User mallory\n"
+        b"Host c\n"
+        b"    User carol\n"
+    )
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"a", "c"}
+    assert hosts["a"].hostName == "a.example.com"
+    assert hosts["a"].user is None
+    assert hosts["c"].user == "carol"
+
+
+def test_load_ssh_config_hosts_ends_a_keyword_at_a_carriage_return(tmp_path: Path):
+    # `ssh -G` reads `Host<CR>lab` as `Host lab` (OpenSSH 10.2p1).
+    config = tmp_path / "config"
+    config.write_bytes(b"Host\rlab\n    User\ralice\n")
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert set(hosts) == {"lab"}
+    assert hosts["lab"].user == "alice"
+
+
+@pytest.mark.parametrize("separator", _OPENSSH_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_reads_an_include_argument_like_openssh(
+    tmp_path: Path, separator: bytes
+):
+    """``Include a.conf<sep>b.conf`` names one file, which does not exist."""
+    (tmp_path / "a.conf").write_text("Host from-a\n", encoding="utf-8")
+    (tmp_path / "b.conf").write_text("Host from-b\n", encoding="utf-8")
+    config = tmp_path / "config"
+    config.write_bytes(b"Include a.conf" + separator + b"b.conf\nHost real\n")
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+def test_load_ssh_config_hosts_skips_an_empty_quoted_alias(tmp_path: Path):
+    config = _write_config(tmp_path, 'Host "" lab')
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"lab"}
+
+
+_LEADING_ORDINARY_CHARACTERS = [
+    *_KEYWORD_ORDINARY_CHARACTERS,
+    pytest.param(b"\xc2\xa0", id="no-break-space"),
+]
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+@pytest.mark.parametrize("gap", [b" ", b"=", b" = "])
+def test_load_ssh_config_hosts_keeps_a_leading_character_in_the_first_word(
+    tmp_path: Path, separator: bytes, gap: bytes
+):
+    """``Host <VT>lab`` is the alias ``<VT>lab`` to OpenSSH, so ``ssh lab`` matches none.
+
+    The parts of the line before and after the gap are written as they are, so the
+    character is the first thing after the blanks and ``=`` OpenSSH skips.
+    """
+    config = tmp_path / "config"
+    config.write_bytes(b"Host" + gap + separator + b"lab\n    User alice\nHost real\n")
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_reads_a_value_as_one_word_as_openssh_does(
+    tmp_path: Path, separator: bytes
+):
+    """``ssh -G`` reports ``user <VT>alice`` and ``hostname a<VT>b`` for these lines."""
+    config = tmp_path / "config"
+    config.write_bytes(
+        b"Host lab\n"
+        b"    User " + separator + b"alice\n"
+        b"    HostName a" + separator + b"b.example.com\n"
+    )
+
+    character = separator.decode("utf-8")
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts["lab"].user == character + "alice"
+    assert hosts["lab"].hostName == "a" + character + "b.example.com"
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [*_LEADING_ORDINARY_CHARACTERS, pytest.param(b"\r", id="carriage-return")],
+)
+@pytest.mark.parametrize(
+    "tail", [pytest.param(b' "c"', id="quoted"), pytest.param(b' "c', id="unbalanced")]
+)
+def test_load_ssh_config_hosts_reads_a_quoted_value_as_openssh_does(
+    tmp_path: Path, separator: bytes, tail: bytes
+):
+    """Quoting sends a value through the lexer, which must split on spaces and tabs only."""
+    config = tmp_path / "config"
+    config.write_bytes(b"Host lab\n    User a" + separator + b"b" + tail + b"\n")
+
+    hosts = {host.host: host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts["lab"].user == "a" + separator.decode("utf-8") + "b"
+
+
+@pytest.mark.parametrize("separator", _LEADING_ORDINARY_CHARACTERS)
+def test_load_ssh_config_hosts_keeps_a_leading_character_in_an_include_path(
+    tmp_path: Path, separator: bytes
+):
+    (tmp_path / "a.conf").write_text("Host from-a\n", encoding="utf-8")
+    config = tmp_path / "config"
+    config.write_bytes(b"Include " + separator + b"a.conf\nHost real\n")
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == {"real"}
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(b"Host lab#x\n", {"lab#x"}, id="hash-inside-a-word"),
+        pytest.param(b"Host lab\t#x\n", {"lab"}, id="hash-after-a-tab"),
+        pytest.param(b"Host=#x lab\nHost real\n", {"real"}, id="hash-after-equals"),
+        pytest.param(
+            b"Host =#x lab\nHost real\n", {"real"}, id="hash-after-space-equals"
+        ),
+        pytest.param(
+            b"Host = #x lab\nHost real\n", {"real"}, id="hash-after-spaced-equals"
+        ),
+        # The first word is `<VT>#x`, so `lab` is a second pattern, not a comment.
+        pytest.param(b"Host=\x0b#x lab\n", {"lab"}, id="hash-after-a-vertical-tab"),
+        # OpenSSH's words here are `lab<CR>#`, `comment<CR>Host` and `other`
+        # (`ssh -G other` matches; `ssh -G lab` does not).
+        pytest.param(
+            b"Host lab\r# comment\rHost other\n", {"other"}, id="hash-after-a-cr"
+        ),
+    ],
+)
+def test_load_ssh_config_hosts_starts_a_comment_only_where_a_word_starts(
+    tmp_path: Path, text: bytes, expected: Set[str]
+):
+    config = tmp_path / "config"
+    config.write_bytes(text)
+
+    hosts = {host.host for host in load_ssh_config_hosts(config).hosts}
+    assert hosts == expected
 
 
 def test_load_ssh_config_hosts_parses_keyword_equals_value(tmp_path: Path):
@@ -758,7 +1231,7 @@ def test_ssh_config_hosts_endpoint_existing_but_unreadable(
     app, client, tmp_path: Path, monkeypatch
 ):
     config = _write_config(tmp_path, "Host lab")
-    _deny_read_text(monkeypatch, config)
+    _deny_read_bytes(monkeypatch, config)
     _serve_config(app, monkeypatch, config)
 
     response = client.get(SSH_CONFIG_HOSTS_ENDPOINT)
@@ -767,6 +1240,22 @@ def test_ssh_config_hosts_endpoint_existing_but_unreadable(
     # An unreadable config still answers 200 rather than erroring; the empty host list
     # is what hides the picker.
     assert response.get_json() == {"configExists": True, "hosts": []}
+
+
+def test_ssh_config_hosts_endpoint_reports_a_byte_order_mark(
+    app, client, tmp_path: Path, monkeypatch
+):
+    config = _write_with_byte_order_mark(tmp_path / "config", "Host lab\n")
+    _serve_config(app, monkeypatch, config)
+
+    response = client.get(SSH_CONFIG_HOSTS_ENDPOINT)
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "configExists": True,
+        "hosts": [],
+        "byteOrderMarkFile": str(config),
+    }
 
 
 def test_ssh_config_hosts_endpoint_tolerates_non_utf8_bytes(

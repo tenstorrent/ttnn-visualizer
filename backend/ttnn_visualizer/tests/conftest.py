@@ -14,7 +14,12 @@ from collections import OrderedDict
 from pathlib import Path
 
 import pytest
-from ttnn_visualizer import event_logging, usage_collection
+from ttnn_visualizer import (
+    event_logging,
+    hosted_uploads,
+    perf_report_cache,
+    usage_collection,
+)
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
@@ -26,8 +31,12 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.fixture_settings import (
+    ROOMY_UPLOAD_VOLUME,
+    base_test_settings,
+)
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
 from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
@@ -103,7 +112,7 @@ def captured_report_kwargs(monkeypatch):
     def _report_entry_key(instance, **kwargs):
         return "captured"
 
-    def _generate_report_frame(instance, cache_directory, **kwargs):
+    def _generate_report_frame(instance, cache_directory, *, max_bytes, **kwargs):
         captured.update(kwargs)
         return ReportFrame(compress_report(b'{"report":[]}'), None)
 
@@ -123,10 +132,13 @@ def captured_report_kwargs(monkeypatch):
 @pytest.fixture(autouse=True)
 def csv_read_caches_cleared():
     """What a CSV holds is cached per process, so it would outlive its test: whether
-    it ran with sum profiling, and the signposts a report range is checked against."""
+    it ran with sum profiling, the signposts a report range is checked against, and
+    what report builds that failed or degraded came to, by keys tests reuse."""
     clear_csv_read_caches()
+    clear_kept_outcomes()
     yield
     clear_csv_read_caches()
+    clear_kept_outcomes()
 
 
 @pytest.fixture
@@ -163,6 +175,69 @@ def cp1252_locale(monkeypatch):
     monkeypatch.setattr("io.open", open_on_cp1252)
     # 3.10's `Path.open` calls the `io.open` its accessor bound at import.
     monkeypatch.setattr(Path, "open", path_open_on_cp1252)
+
+
+_measure_upload_volume = hosted_uploads.measure_volume
+
+
+@pytest.fixture(autouse=True)
+def roomy_upload_volume(monkeypatch):
+    """Hosted uploads measure a volume with room to spare, not the runner's disk, so a
+    machine short of blocks or inodes can't turn a suite's uploads into 507s."""
+    monkeypatch.setattr(
+        hosted_uploads, "measure_volume", lambda path: ROOMY_UPLOAD_VOLUME
+    )
+
+
+@pytest.fixture
+def real_upload_volume(roomy_upload_volume, monkeypatch):
+    """`hosted_uploads.measure_volume` as shipped, for the tests of measuring itself."""
+    monkeypatch.setattr(hosted_uploads, "measure_volume", _measure_upload_volume)
+
+
+_measure_cache_volume = perf_report_cache._free_bytes
+
+# Far past the free-space floor and anything a test stores.
+ROOMY_CACHE_VOLUME_FREE_BYTES = 1 << 40
+
+
+@pytest.fixture(autouse=True)
+def roomy_cache_volume(monkeypatch):
+    """Performance report cache writes in this process see a volume with room to
+    spare, not the runner's disk, so a machine short of space still stores entries.
+
+    A patch can't reach a real builder child, which stores against the runner's own
+    free space: tests that run one take `needs_real_cache_room`.
+    """
+    monkeypatch.setattr(
+        perf_report_cache,
+        "_free_bytes",
+        lambda directory: ROOMY_CACHE_VOLUME_FREE_BYTES,
+    )
+
+
+# Room past the floor for what a test's child or subprocess stores.
+_REAL_CACHE_TEST_BYTES = 256 * 1024 * 1024
+
+
+@pytest.fixture
+def needs_real_cache_room(tmp_path):
+    """Skip a test whose child or subprocess stores entries against the runner's own
+    disk, which `roomy_cache_volume` can't reach, when that disk is too full for it
+    to store any: a nearly full disk is no failure of the code under test."""
+    free = shutil.disk_usage(tmp_path).free
+    needed = perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _REAL_CACHE_TEST_BYTES
+    if free < needed:
+        pytest.skip(
+            f"{free} bytes free where the cache is; a real child stores nothing "
+            f"under {needed}"
+        )
+
+
+@pytest.fixture
+def real_cache_volume(roomy_cache_volume, monkeypatch):
+    """`perf_report_cache._free_bytes` as shipped, for the tests of measuring itself."""
+    monkeypatch.setattr(perf_report_cache, "_free_bytes", _measure_cache_volume)
 
 
 @pytest.fixture(autouse=True)

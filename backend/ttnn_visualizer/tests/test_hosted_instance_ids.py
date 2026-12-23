@@ -9,6 +9,8 @@ never have made is refused before anything is stored. Local installs take any ID
 """
 
 import logging
+import random
+import re
 import uuid
 from http import HTTPStatus
 from io import BytesIO
@@ -17,7 +19,6 @@ from urllib.parse import unquote
 
 import pytest
 from socketio import packet
-from ttnn_visualizer import sockets
 from ttnn_visualizer.decorators import (
     INSTANCE_ID_MALFORMED,
     INVALID_HOSTED_INSTANCE_ID,
@@ -26,6 +27,7 @@ from ttnn_visualizer.decorators import (
 from ttnn_visualizer.extensions import db, socketio
 from ttnn_visualizer.instances import create_random_instance_id
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.tests.socket_rooms import room_sids, socket_sid
 from ttnn_visualizer.utils import (
     MAX_HOSTED_INSTANCE_ID_LENGTH,
     is_valid_hosted_instance_id,
@@ -104,14 +106,6 @@ def _written_files(app):
     return sorted(path for path in root.rglob("*") if path.is_file())
 
 
-@pytest.fixture
-def tab_clients():
-    """The module-global map of joined sockets, empty before and after the test."""
-    sockets.tab_clients.clear()
-    yield sockets.tab_clients
-    sockets.tab_clients.clear()
-
-
 def test_a_hosted_instance_id_may_be_up_to_64_characters():
     # A literal: the ID length bounds what each hosted request can store.
     assert MAX_HOSTED_INSTANCE_ID_LENGTH == 64
@@ -120,19 +114,39 @@ def test_a_hosted_instance_id_may_be_up_to_64_characters():
 @pytest.mark.parametrize(
     "instance_id",
     [
-        # The SPA joins four `Math.random().toString(36).substring(2, 15)`: up to 52
-        # base-36 digits.
+        "f" * 48,
         "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdef",
         "z" * 52,
         "k3j",
-        create_random_instance_id(),
-        str(uuid.uuid4()),
         "pytest_instance-1",
         "A" * 64,
     ],
 )
 def test_every_id_the_app_makes_is_accepted(instance_id):
     assert is_valid_hosted_instance_id(instance_id)
+
+
+def test_every_freshly_made_id_is_accepted():
+    assert is_valid_hosted_instance_id(create_random_instance_id())
+    assert is_valid_hosted_instance_id(str(uuid.uuid4()))
+
+
+def test_a_server_made_id_is_45_lowercase_letters_and_digits():
+    assert re.fullmatch(r"[a-z0-9]{45}", create_random_instance_id())
+
+
+def test_a_server_made_id_does_not_repeat_when_random_is_reseeded():
+    # Reseeding `random` alike repeats what it draws; `secrets` cannot be seeded.
+    state = random.getstate()
+    try:
+        random.seed(0)
+        first = create_random_instance_id()
+        random.seed(0)
+        second = create_random_instance_id()
+    finally:
+        random.setstate(state)
+
+    assert first != second
 
 
 @pytest.mark.parametrize("instance_id", ["", *_MALFORMED_IDS.values()])
@@ -232,19 +246,23 @@ def test_the_message_names_the_shape_an_id_must_have():
     ],
 )
 def test_a_socket_joins_only_with_an_id_the_app_could_make(
-    app, tab_clients, caplog, server_mode, instance_id, connected
+    app, caplog, server_mode, instance_id, connected
 ):
     caplog.set_level(logging.DEBUG)
     app.config["SERVER_MODE"] = server_mode
+    http = app.test_client()
+    # A hosted socket joins only its own session's instance, so this session has one.
+    with http.session_transaction() as flask_session:
+        flask_session["instance_owner"] = "socket-test-owner"
     sio = socketio.test_client(
         app,
         query_string=f"instanceId={instance_id}",
-        flask_test_client=app.test_client(),
+        flask_test_client=http,
     )
     try:
         assert sio.is_connected("/") is connected
         received = unquote(instance_id)
-        assert (received in tab_clients) is connected
+        assert (socket_sid(sio) in room_sids(received)) is connected
         if not connected:
             assert not [r for r in caplog.records if received in r.getMessage()]
     finally:

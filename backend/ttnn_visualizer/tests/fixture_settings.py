@@ -2,7 +2,8 @@
 #
 # SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-"""One baseline for the settings every app-building test fixture starts from.
+"""One baseline for the settings every app-building test fixture starts from, and the
+upload volume hosted uploads measure.
 
 A module of its own rather than part of ``conftest.py`` so that ``test_settings.py`` can
 import the inventory below without importing a conftest.
@@ -13,14 +14,30 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
+from ttnn_visualizer.hosted_uploads import Volume
 from ttnn_visualizer.settings import (
     _DEFAULT_MAX_NPE_TRACE_BYTES,
     _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+    _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
     _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
     DEFAULT_SECRET_KEY,
     MIN_HOSTED_SECRET_KEY_BYTES,
     DefaultConfig,
     _build_allowed_origins,
+)
+
+# The performance report cache's budget, for a test that writes entries without testing
+# the budget itself: the shipped default, as `base_test_settings` pins.
+CACHE_BYTES = _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES
+
+# Room in bytes and inodes for anything a test uploads, at any floor a test sets. Every
+# test measures it unless it fakes a volume of its own (conftest's `roomy_upload_volume`).
+ROOMY_UPLOAD_VOLUME = Volume(
+    total_bytes=1 << 40,
+    free_bytes=1 << 39,
+    total_inodes=10**9,
+    free_inodes=10**9,
+    block_bytes=4096,
 )
 
 # The hosted validator needs two properties of this value, so both are named here
@@ -42,10 +59,13 @@ PINNED_ENV_SETTINGS = frozenset(
     {
         "BASE_PATH",
         "DEBUG",
+        "HOSTED_UPLOAD_RETENTION_HOURS",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "MIN_HOSTED_FREE_BYTES",
         "NPE_INDEX_CACHE_MAX_BYTES",
+        "PERFORMANCE_REPORT_CACHE_MAX_BYTES",
         "SECRET_KEY",
         "SERVER_MODE",
         "SESSION_MAX_UPLOADED_REPORTS",
@@ -115,6 +135,15 @@ def base_test_settings(tmpdir: str, **overrides: Any) -> Dict[str, Any]:
         "SESSION_MAX_UPLOADED_REPORTS": _DEFAULT_SESSION_MAX_UPLOADED_REPORTS,
         "MAX_NPE_TRACE_BYTES": _DEFAULT_MAX_NPE_TRACE_BYTES,
         "NPE_INDEX_CACHE_MAX_BYTES": _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+        "PERFORMANCE_REPORT_CACHE_MAX_BYTES": CACHE_BYTES,
+        # Not the shipped default, a share of the volume; the floor's own tests set it.
+        # The volume itself is faked, by conftest's `roomy_upload_volume`.
+        "MIN_HOSTED_FREE_BYTES": 1,
+        # Not the shipped default: tests name hosted uploads by fixed, long-past times,
+        # and the first hosted request of a run would sweep them. Over a century, so
+        # the sweep runs and finds nothing; retention's own tests set it. The most the
+        # setting allows.
+        "HOSTED_UPLOAD_RETENTION_HOURS": 1_000_000,
         "SSH_DEFAULT_PORT": 22,
         "SSH_DEFAULT_MEMORY_REPORT_PATH": "",
         "SSH_DEFAULT_PERFORMANCE_PATH": "",

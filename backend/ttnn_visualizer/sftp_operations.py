@@ -10,11 +10,10 @@ import subprocess
 import time
 from enum import Enum
 from http import HTTPStatus
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from typing import Callable, List, NamedTuple, NoReturn, Optional
 
-import yaml
 from flask import current_app
 from ttnn_visualizer.decorators import remote_exception_handler
 from ttnn_visualizer.enums import (
@@ -29,25 +28,36 @@ from ttnn_visualizer.exceptions import (
     RemoteConnectionException,
     SSHException,
 )
+from ttnn_visualizer.known_hosts import (
+    has_undecodable_bytes,
+    replace_undecodable_bytes,
+)
 from ttnn_visualizer.models import (
-    Instance,
     RemoteConnection,
     RemoteReportFolder,
     folder_segment_from_remote_path,
     rank_from_remote_path,
     remote_folder_newest_first_key,
 )
+from ttnn_visualizer.read_only_sqlite import remove_stale_side_files
 from ttnn_visualizer.remote_command import (
+    SFTP_BATCH_ENCODING,
     RemoteCommand,
     remote_arg,
     remote_glob_arg,
     remote_scp_target,
+    sftp_get_batch,
 )
 from ttnn_visualizer.sockets import FileProgress, FileStatus, emit_file_status
-from ttnn_visualizer.ssh_client import SSHClient, raise_for_ssh_subprocess_error
+from ttnn_visualizer.ssh_client import (
+    SSH_OUTPUT_ENCODING,
+    SSH_OUTPUT_ERRORS,
+    SSHClient,
+    is_scp_host_key_failure,
+    raise_for_ssh_subprocess_error,
+)
 from ttnn_visualizer.utils import (
     PROFILER_CONFIG_BASENAME,
-    pick_cluster_descriptor_path,
     ranked_profiler_config_basenames,
     update_last_synced,
 )
@@ -221,6 +231,25 @@ def handle_ssh_subprocess_error(
     raise_for_ssh_subprocess_error(e, remote_connection)
 
 
+def _raise_for_ssh_exit(
+    result: subprocess.CompletedProcess,
+    ssh_cmd: List[str],
+    remote_connection: RemoteConnection,
+) -> None:
+    """Raise when ssh itself failed, for a command run without ``check=True``.
+
+    ssh exits 255 for its own failures (refused, unreachable, authentication), so
+    whatever the remote command printed before then is not an answer.
+    """
+    if result.returncode == 255:
+        handle_ssh_subprocess_error(
+            subprocess.CalledProcessError(
+                result.returncode, ssh_cmd, result.stdout, result.stderr
+            ),
+            remote_connection,
+        )
+
+
 def start_background_task(task, *args):
     with current_app.app_context():
         if current_app.config["USE_WEBSOCKETS"]:
@@ -256,6 +285,8 @@ def resolve_file_path(remote_connection, file_path: str) -> str:
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 check=True,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
@@ -285,18 +316,6 @@ def resolve_file_path(remote_connection, file_path: str) -> str:
     return file_path
 
 
-def get_cluster_desc(instance: Instance, logical_rank: int = 0):
-    if not instance.profiler_path:
-        return None
-    report_path = Path(instance.profiler_path).parent
-    cluster_path, _err = pick_cluster_descriptor_path(report_path, logical_rank)
-    if cluster_path is None:
-        return None
-
-    with open(cluster_path, "r", encoding="utf-8") as cluster_desc_file:
-        return yaml.safe_load(cluster_desc_file)
-
-
 def is_excluded(file_path, exclude_patterns):
     """Check if a file path should be excluded based on patterns."""
     for pattern in exclude_patterns:
@@ -321,6 +340,113 @@ def _is_unsupported_printf_error(stderr: str) -> bool:
         marker in lowered
         for marker in ("unknown", "unrecognized", "not supported", "illegal option")
     )
+
+
+# A listing is the remote host's bytes, and the names in it are checked as characters
+# before they reach sftp (`sftp_get_batch`). Decoded in this machine's locale, a
+# Shift-JIS, Big5 or GBK one would turn a byte pair ending in a backslash into a single
+# harmless-looking character. As UTF-8 a backslash byte is always a backslash. A name
+# that is not UTF-8 comes through holding surrogates, to be refused on its own rather
+# than failing the whole listing.
+_LISTING_ENCODING = "utf-8"
+_LISTING_ERRORS = "surrogateescape"
+
+
+def _run_remote_listing(
+    remote_connection: RemoteConnection,
+    ssh_cmd: List[str],
+    remote_folder: str,
+    listing_name: str,
+) -> Optional[subprocess.CompletedProcess]:
+    """Run a sync's `find` listing, keeping its output whatever it exits with.
+
+    Deliberately not `check=True`: `find` exits 1 for any subfolder it could not
+    read, having already printed everything else, and one unreadable folder on a
+    shared machine must not discard the rest (`_log_listing_exit` reports it).
+
+    Raises for an SSH failure. ``None`` when the listing could not be run at all,
+    with the reason logged.
+    """
+    try:
+        result = subprocess.run(
+            ssh_cmd,
+            capture_output=True,
+            text=True,
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
+            timeout=_ssh_subprocess_timeout_seconds(),
+        )
+    except subprocess.TimeoutExpired:
+        logger.error("Timeout getting %s from: %s", listing_name, remote_folder)
+        return None
+    except Exception as e:
+        logger.error("Error getting %s from %s: %s", listing_name, remote_folder, e)
+        return None
+
+    _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
+    return result
+
+
+def _log_listing_exit(
+    result: subprocess.CompletedProcess,
+    remote_folder: str,
+    listing_name: str,
+    entries_printed: int,
+) -> None:
+    """Log a listing's non-zero exit: a warning if `find` printed entries, else an error."""
+    if result.returncode == 0:
+        return
+    stderr = (result.stderr or "").strip() or "no stderr"
+    if entries_printed:
+        logger.warning(
+            "%s of %s: find exited %d; kept %d entries: %s",
+            listing_name,
+            remote_folder,
+            result.returncode,
+            entries_printed,
+            stderr,
+        )
+    else:
+        logger.error(
+            "Error getting %s from %s (exit %d): %s",
+            listing_name,
+            remote_folder,
+            result.returncode,
+            stderr,
+        )
+
+
+def _local_destination(
+    remote_path: str, remote_folder: str, destination_dir: Path
+) -> Path:
+    """Where a path the remote host listed lands under ``destination_dir``.
+
+    The listing is the remote host's word, and the names in it belong to whoever can
+    write to the folder being synced, so each one is checked before it names a local
+    file or reaches a transfer command. Raises ``ValueError`` for a path that is not
+    under ``remote_folder``, that climbs with ``..`` (``relative_to`` is lexical, so
+    ``/base/../../x`` counts as under ``/base``), that resolves outside
+    ``destination_dir`` or cannot be resolved at all, or that an sftp batch cannot
+    fetch (``sftp_get_batch``).
+    """
+    relative_path = PurePosixPath(remote_path).relative_to(remote_folder)
+    if ".." in relative_path.parts:
+        raise ValueError(f"'..' in a listed remote path: {remote_path!r}")
+    local_path = destination_dir.joinpath(*relative_path.parts)
+    # Called for its refusal: the download builds the same batch again from these.
+    # Before the path is resolved, so an over-long one is refused, not looked up.
+    sftp_get_batch(remote_path, local_path)
+    try:
+        stays_inside = local_path.resolve().is_relative_to(destination_dir.resolve())
+    except (OSError, RuntimeError) as error:
+        # Before Python 3.13 a symlink loop already in the destination raises
+        # RuntimeError. Refused like any other path, so the rest still syncs.
+        raise ValueError(
+            f"listed remote path cannot be resolved locally: {remote_path!r}"
+        ) from error
+    if not stays_inside:
+        raise ValueError(f"listed remote path leaves the destination: {remote_path!r}")
+    return local_path
 
 
 @remote_exception_handler
@@ -354,15 +480,18 @@ def sync_files_and_directories(
         remote_connection, remote_profiler_folder, exclude_patterns
     )
 
-    logger.info(f"Found {len(all_files)} files and {len(all_dirs)} directories to sync")
-
     # `find -type d` on an existing readable folder always returns at least
-    # the folder itself, so an empty dir list is the unambiguous "listing
-    # failed" signal (permission denied, missing path, SSH downgrade to
-    # fallback after a real error, etc.). Surface it as a real error rather
-    # than letting the loop fall through to a misleading "0 files synced"
-    # FINISHED. The list helpers already log the underlying stderr.
-    if not all_dirs:
+    # the folder itself, and `get_remote_directory_list` returns nothing when
+    # it could not read the folder, so an empty dir list is the unambiguous
+    # "listing failed" signal (permission denied on the folder, missing path,
+    # timeout, etc.). The file listing says so with `None` instead, since a
+    # folder can hold no files. An unreadable subfolder is neither: the
+    # listings keep what `find` printed around it, unless that left no files
+    # at all, when finishing would stamp an empty folder as synced. Surface
+    # either as a real error rather than letting the loop fall through to a
+    # misleading "0 files synced" FINISHED. The list helpers already log the
+    # underlying stderr.
+    if all_files is None or not all_dirs:
         if current_app.config["USE_WEBSOCKETS"]:
             # Emit FAILED before raising so the overlay closes even if a
             # caller swallows the exception; flush ordering matters because
@@ -390,17 +519,64 @@ def sync_files_and_directories(
             http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
         )
 
+    logger.info(f"Found {len(all_files)} files and {len(all_dirs)} directories to sync")
+
     # Create local directory structure
     logger.info("Creating local directory structure...")
     for remote_dir in all_dirs:
         try:
-            # Calculate relative path from the base remote folder
-            relative_path = Path(remote_dir).relative_to(remote_profiler_folder)
-            local_dir = destination_dir / relative_path
-            local_dir.mkdir(parents=True, exist_ok=True)
-        except ValueError:
-            # Skip if remote_dir is not relative to remote_profiler_folder
+            local_dir = _local_destination(
+                remote_dir, remote_profiler_folder, destination_dir
+            )
+        except ValueError as error:
+            # %r: the name is the remote host's, and may hold a newline.
+            logger.warning("Skipping unsafe remote directory %r: %s", remote_dir, error)
             continue
+        try:
+            local_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            # One folder this machine cannot make must not end the whole sync; the
+            # files under it fail on their own and are counted.
+            logger.warning("Could not create %s: %s", local_dir, error)
+
+    # Refused before the totals are taken, so a name this sync will not fetch is not
+    # counted as a file it failed to.
+    files_to_download: List[tuple[str, int, Path]] = []
+    for remote_file, remote_file_size in all_files:
+        try:
+            local_file = _local_destination(
+                remote_file, remote_profiler_folder, destination_dir
+            )
+        except ValueError as error:
+            logger.warning("Skipping unsafe remote file %r: %s", remote_file, error)
+            continue
+        files_to_download.append((remote_file, remote_file_size, local_file))
+
+    # Files were listed and not one can be fetched: a backslash or an over-long path in
+    # the folder the user chose refuses everything under it. Finishing here would stamp
+    # an empty folder as synced, and the report would then fail to open with no reason.
+    if all_files and not files_to_download:
+        if current_app.config["USE_WEBSOCKETS"]:
+            emit_file_status(
+                FileProgress(
+                    current_file_name="",
+                    number_of_files=0,
+                    percent_of_current=0,
+                    finished_files=0,
+                    status=FileStatus.FAILED,
+                ),
+                sid,
+            )
+        raise RemoteConnectionException(
+            message=(
+                f"Nothing was synced: none of the {len(all_files)} file(s) in "
+                f"{remote_profiler_folder!r} has a path this sync can carry safely. "
+                "A path may not hold a backslash or a control character, and may not "
+                "be very long. The server log names each file and the reason."
+            ),
+            status=ConnectionTestStates.FAILED,
+            http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+        )
 
     # Download files with progress reporting.
     #
@@ -410,8 +586,9 @@ def sync_files_and_directories(
     # large file is in flight (compounded by the 500ms debounce in
     # emit_file_status). Acceptable for v1 — streaming byte progress would
     # require Paramiko or rsync.
-    total_files = len(all_files)
-    total_bytes = sum(size for _, size in all_files)
+    total_files = len(files_to_download)
+    total_bytes = sum(size for _, size, _ in files_to_download)
+    synced_this_run = {local_file for _, _, local_file in files_to_download}
     finished_files = 0
     failed_count = 0
     bytes_transferred = 0
@@ -444,91 +621,130 @@ def sync_files_and_directories(
             sid,
         )
 
-    for remote_file, remote_file_size in all_files:
-        try:
-            # Calculate relative path from the base remote folder
-            relative_path = Path(remote_file).relative_to(remote_profiler_folder)
-            local_file = destination_dir / relative_path
+    # One guard from STARTED to FINISHED: however the sync ends without FINISHED
+    # (a fatal SSH error, failed downloads, the stamp failing, or a BaseException
+    # such as a gevent timeout that `except Exception` lets past), it sends one
+    # FAILED on the way out. Without a terminal status, a DOWNLOADING the debounce
+    # has queued can land after the client has cleared the overlay on the failed
+    # response and reopen it. Failures before STARTED send their own FAILED above.
+    finished = False
+    try:
+        for remote_file, remote_file_size, local_file in files_to_download:
+            relative_path = local_file.relative_to(destination_dir)
+            try:
+                if should_emit_progress:
+                    emit_file_status(
+                        FileProgress(
+                            current_file_name=str(relative_path),
+                            number_of_files=total_files,
+                            percent_of_current=0,
+                            finished_files=finished_files,
+                            bytes_transferred=bytes_transferred,
+                            bytes_total=total_bytes,
+                            current_file_size=remote_file_size,
+                            status=FileStatus.DOWNLOADING,
+                        ),
+                        sid,
+                    )
 
-            if should_emit_progress:
-                emit_file_status(
-                    FileProgress(
-                        current_file_name=str(relative_path),
-                        number_of_files=total_files,
-                        percent_of_current=0,
-                        finished_files=finished_files,
-                        bytes_transferred=bytes_transferred,
-                        bytes_total=total_bytes,
-                        current_file_size=remote_file_size,
-                        status=FileStatus.DOWNLOADING,
-                    ),
-                    sid,
+                # Download the file using SFTP (or scp fallback)
+                methods_used.add(
+                    download_single_file_sftp(
+                        remote_connection, remote_file, local_file
+                    )
+                )
+                # A `-wal` or `-journal` an earlier sync left beside this file would be
+                # read with the copy that has just replaced it.
+                remove_stale_side_files(local_file, synced_this_run)
+
+                finished_files += 1
+                bytes_transferred += remote_file_size
+
+                # Emit progress
+                progress = FileProgress(
+                    current_file_name=str(relative_path),
+                    number_of_files=total_files,
+                    percent_of_current=100,  # We don't get per-file progress with SFTP
+                    finished_files=finished_files,
+                    bytes_transferred=bytes_transferred,
+                    bytes_total=total_bytes,
+                    current_file_size=remote_file_size,
+                    status=FileStatus.DOWNLOADING,
                 )
 
-            # Download the file using SFTP (or scp fallback)
-            methods_used.add(
-                download_single_file_sftp(remote_connection, remote_file, local_file)
-            )
+                if should_emit_progress:
+                    emit_file_status(progress, sid)
 
-            finished_files += 1
-            bytes_transferred += remote_file_size
+                if finished_files % 10 == 0:  # Log every 10 files
+                    logger.info(f"Downloaded {finished_files}/{total_files} files")
 
-            # Emit progress
-            progress = FileProgress(
-                current_file_name=str(relative_path),
-                number_of_files=total_files,
-                percent_of_current=100,  # We don't get per-file progress with SFTP
-                finished_files=finished_files,
-                bytes_transferred=bytes_transferred,
-                bytes_total=total_bytes,
-                current_file_size=remote_file_size,
-                status=FileStatus.DOWNLOADING,
-            )
+            except (
+                HostKeyVerificationException,
+                AuthenticationException,
+                NoValidConnectionsError,
+                SSHException,
+            ):
+                # Fatal SSH errors must not be swallowed — the decorator maps host-key
+                # and auth failures to actionable 422 responses; connectivity
+                # (NoValidConnectionsError) surfaces as a 500. The guard below sends
+                # FAILED on the way out.
+                raise
+            except Exception as e:
+                last_download_error = f"{remote_file}: {e}"
+                logger.error("Failed to download %s: %s", remote_file, e)
+                failed_count += 1
+                # Best-effort: try remaining files, but do not report success if any fail.
+                continue
 
-            if should_emit_progress:
-                emit_file_status(progress, sid)
-
-            if finished_files % 10 == 0:  # Log every 10 files
-                logger.info(f"Downloaded {finished_files}/{total_files} files")
-
-        except ValueError:
-            # Skip if remote_file is not relative to remote_profiler_folder
-            logger.warning(f"Skipping file outside base folder: {remote_file}")
-            continue
-        except (
-            HostKeyVerificationException,
-            AuthenticationException,
-            NoValidConnectionsError,
-            SSHException,
-        ):
-            # Fatal SSH errors must not be swallowed — the decorator maps host-key
-            # and auth failures to actionable 422 responses; connectivity
-            # (NoValidConnectionsError) surfaces as a 500.
-            raise
-        except Exception as e:
-            last_download_error = f"{remote_file}: {e}"
-            logger.error("Failed to download %s: %s", remote_file, e)
-            failed_count += 1
-            # Best-effort: try remaining files, but do not report success if any fail.
-            continue
-
-    # scp wins the label if any file needed the fallback; otherwise sftp.
-    run_sync_method = (
-        SyncMethod.SCP if SyncMethod.SCP in methods_used else SyncMethod.SFTP
-    )
-
-    sync_incomplete = total_files > 0 and finished_files < total_files
-    if sync_incomplete:
-        sync_method = run_sync_method
-        logger.error(
-            "%s sync incomplete: downloaded %s/%s files (%s failed). Last error: %s",
-            sync_method.value,
-            finished_files,
-            total_files,
-            failed_count,
-            last_download_error or "unknown",
+        # scp wins the label if any file needed the fallback; otherwise sftp.
+        run_sync_method = (
+            SyncMethod.SCP if SyncMethod.SCP in methods_used else SyncMethod.SFTP
         )
-        if current_app.config["USE_WEBSOCKETS"]:
+
+        sync_incomplete = total_files > 0 and finished_files < total_files
+        if sync_incomplete:
+            sync_method = run_sync_method
+            logger.error(
+                "%s sync incomplete: downloaded %s/%s files (%s failed). Last error: %s",
+                sync_method.value,
+                finished_files,
+                total_files,
+                failed_count,
+                last_download_error or "unknown",
+            )
+            message = (
+                f"Sync incomplete: downloaded {finished_files} of {total_files} "
+                f"file(s) ({failed_count} failed) via {sync_method.value}."
+            )
+            if last_download_error:
+                message = f"{message} Last error: {last_download_error}"
+            raise RemoteConnectionException(
+                message=message,
+                status=ConnectionTestStates.FAILED,
+                http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+                detail=last_download_error,
+                sync_method=sync_method.value,
+            )
+
+        # Only stamp success after every queued file downloaded.
+        update_last_synced(destination_dir)
+
+        final_progress = FileProgress(
+            current_file_name="",
+            number_of_files=total_files,
+            percent_of_current=100,
+            finished_files=finished_files,
+            bytes_transferred=bytes_transferred,
+            bytes_total=total_bytes,
+            current_file_size=0,
+            status=FileStatus.FINISHED,
+        )
+
+        if should_emit_progress:
+            emit_file_status(final_progress, sid)
+        finished = True
+    finally:
+        if should_emit_progress and not finished:
             emit_file_status(
                 FileProgress(
                     current_file_name="",
@@ -542,36 +758,6 @@ def sync_files_and_directories(
                 ),
                 sid,
             )
-        message = (
-            f"Sync incomplete: downloaded {finished_files} of {total_files} "
-            f"file(s) ({failed_count} failed) via {sync_method.value}."
-        )
-        if last_download_error:
-            message = f"{message} Last error: {last_download_error}"
-        raise RemoteConnectionException(
-            message=message,
-            status=ConnectionTestStates.FAILED,
-            http_status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail=last_download_error,
-            sync_method=sync_method.value,
-        )
-
-    # Only stamp success after every queued file downloaded.
-    update_last_synced(destination_dir)
-
-    final_progress = FileProgress(
-        current_file_name="",
-        number_of_files=total_files,
-        percent_of_current=100,
-        finished_files=finished_files,
-        bytes_transferred=bytes_transferred,
-        bytes_total=total_bytes,
-        current_file_size=0,
-        status=FileStatus.FINISHED,
-    )
-
-    if should_emit_progress:
-        emit_file_status(final_progress, sid)
 
     logger.info(
         "%s sync completed. Downloaded %s/%s files.",
@@ -584,11 +770,14 @@ def sync_files_and_directories(
 
 def get_remote_file_list(
     remote_connection: RemoteConnection, remote_folder: str, exclude_patterns=None
-) -> List[tuple[str, int]]:
+) -> Optional[List[tuple[str, int]]]:
     """Get a list of (path, size_bytes) for all files in the remote directory.
 
     Uses GNU find's -printf to fetch size and path in one SSH call; falls back
     to plain -type f (sizes = 0) if the remote find lacks -printf support.
+
+    ``None`` when the folder could not be listed: the listing timed out, or
+    `find` failed without printing a file. A folder holding no files is ``[]``.
     """
     exclude_patterns = exclude_patterns or []
 
@@ -604,94 +793,84 @@ def get_remote_file_list(
         ),
     )
 
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
+    result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
+    if result is None:
+        return None
 
-        entries: List[tuple[str, int]] = []
-        for record in result.stdout.split("\x00"):
-            if not record:
-                continue
-            size_str, separator, path_str = record.partition("\t")
-            if not separator or not path_str or is_excluded(path_str, exclude_patterns):
-                continue
-            try:
-                size = int(size_str)
-            except ValueError:
-                size = 0
-            entries.append((path_str, size))
-
-        return entries
-
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        stderr = (e.stderr or "").strip()
-        # Only fall back when stderr indicates the remote find lacks -printf
-        # support (BSD/busybox find variants). Other non-255 failures
-        # (permission denied, missing directory, etc.) must surface as an
-        # empty list + error log instead of triggering a second SSH call
-        # that would hide the real cause.
-        if _is_unsupported_printf_error(stderr):
-            logger.warning(
-                "find -printf unsupported on remote (%s); retrying without size information.",
-                stderr or "no stderr",
-            )
-            return _get_remote_file_list_without_sizes(
-                remote_connection, remote_folder, exclude_patterns
-            )
-        logger.error(
-            "Error getting file list from %s: %s",
-            remote_folder,
+    records = [record for record in result.stdout.split("\x00") if record]
+    stderr = (result.stderr or "").strip()
+    # Only fall back when stderr indicates the remote find lacks -printf support
+    # (BSD/busybox find variants). Other failures (permission denied, missing
+    # directory, etc.) must not trigger a second SSH call that would hide the
+    # real cause. A `find` that rejects -printf does so while parsing its
+    # arguments, before printing anything; once it has printed records, stderr
+    # is a partial listing's, naming folders whose names the remote chose.
+    if result.returncode != 0 and not records and _is_unsupported_printf_error(stderr):
+        logger.warning(
+            "find -printf unsupported on remote (%s); retrying without size information.",
             stderr or "no stderr",
         )
-        return []
-    except subprocess.TimeoutExpired:
-        logger.error(f"Timeout getting file list from: {remote_folder}")
-        return []
-    except Exception as e:
-        logger.error(f"Error getting file list: {e}")
-        return []
+        return _get_remote_file_list_without_sizes(
+            remote_connection, remote_folder, exclude_patterns
+        )
+
+    _log_listing_exit(result, remote_folder, "file list", len(records))
+    if result.returncode != 0 and not records:
+        return None
+
+    entries: List[tuple[str, int]] = []
+    for record in records:
+        size_str, separator, path_str = record.partition("\t")
+        if not separator or not path_str or is_excluded(path_str, exclude_patterns):
+            continue
+        try:
+            size = int(size_str)
+        except ValueError:
+            size = 0
+        entries.append((path_str, size))
+
+    return entries
 
 
 def _get_remote_file_list_without_sizes(
     remote_connection: RemoteConnection,
     remote_folder: str,
     exclude_patterns: List[str],
-) -> List[tuple[str, int]]:
-    """Fallback when GNU find -printf is unavailable. Sizes default to 0."""
+) -> Optional[List[tuple[str, int]]]:
+    """Fallback when GNU find -printf is unavailable. Sizes default to 0.
+
+    ``None`` when the folder could not be listed, as for `get_remote_file_list`.
+    """
+    # NUL-separated like the -printf records, so a name holding a newline stays
+    # one path. BSD find, busybox and GNU find all have -print0.
     ssh_cmd = _ssh_argv(
         remote_connection,
-        RemoteCommand.of("find", remote_folder, "-type", "f"),
+        RemoteCommand.of("find", remote_folder, "-type", "f", "-print0"),
     )
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
-        entries: List[tuple[str, int]] = []
-        for line in result.stdout.splitlines():
-            path = line.strip()
-            if not path or is_excluded(path, exclude_patterns):
-                continue
-            entries.append((path, 0))
-        return entries
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        logger.error(f"Error getting file list: {e.stderr}")
-        return []
-    except Exception as e:
-        logger.error(f"Error getting file list: {e}")
-        return []
+    result = _run_remote_listing(remote_connection, ssh_cmd, remote_folder, "file list")
+    if result is None:
+        return None
+
+    paths = [path for path in result.stdout.split("\x00") if path]
+    _log_listing_exit(result, remote_folder, "file list", len(paths))
+    if result.returncode != 0 and not paths:
+        return None
+    return [(path, 0) for path in paths if not is_excluded(path, exclude_patterns)]
+
+
+def _names_a_path_inside(stderr: str, folder: str) -> bool:
+    """Whether `find` reported on a path inside ``folder``, which it reached by reading it.
+
+    Matched on the path, which `find` echoes as given. A trailing slash on
+    ``folder`` is the folder itself when what follows ends its error's path:
+    at most a space and one mark that closes a quote (', ’, “, », 」 and the
+    like), then a colon. A name inside it, even one starting with a colon or a
+    quote, continues with more of the name.
+    """
+    inside = (
+        re.escape(folder.rstrip("/")) + r"/+" + r"(?!\s?[^\w\s/]?:(?:\s|$))" + r"(?=.)"
+    )
+    return re.search(inside, stderr, re.MULTILINE) is not None
 
 
 def get_remote_directory_list(
@@ -706,36 +885,37 @@ def get_remote_directory_list(
         RemoteCommand.of("find", remote_folder, "-type", "d"),
     )
 
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=_ssh_subprocess_timeout_seconds(),
-        )
-
-        all_dirs = result.stdout.strip().splitlines()
-
-        # Filter out excluded directories
-        filtered_dirs = []
-        for dir_path in all_dirs:
-            if not is_excluded(dir_path, exclude_patterns):
-                filtered_dirs.append(dir_path.strip())
-
-        return filtered_dirs
-
-    except subprocess.CalledProcessError as e:
-        if e.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(e, remote_connection)  # always raises
-        logger.error(f"Error getting directory list: {e.stderr}")
+    result = _run_remote_listing(
+        remote_connection, ssh_cmd, remote_folder, "directory list"
+    )
+    if result is None:
         return []
-    except subprocess.TimeoutExpired:
-        logger.error(f"Timeout getting directory list from: {remote_folder}")
+
+    all_dirs = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+    # The only directory `find` can print before failing to read the root is the
+    # root itself (GNU prints it, BSD does not), and the sync reads an empty list
+    # as "this folder could not be listed". Counted before the exclusions, since
+    # an excluded subfolder still shows the root was read. So does an error about
+    # a path inside the root, for a root whose only subfolder `find` could not
+    # examine, which leaves the root alone in the listing.
+    #
+    # Neither reads the wording of stderr, which differs between GNU, BSD and bfs
+    # and follows the remote locale, quotes included. Were one misread, the sync
+    # would still fail: `find` prints no file from a root it could not read, and
+    # the file listing returns ``None``.
+    if (
+        result.returncode != 0
+        and len(all_dirs) <= 1
+        and not _names_a_path_inside(result.stderr or "", remote_folder)
+    ):
+        _log_listing_exit(result, remote_folder, "directory list", 0)
         return []
-    except Exception as e:
-        logger.error(f"Error getting directory list: {e}")
-        return []
+    _log_listing_exit(result, remote_folder, "directory list", len(all_dirs))
+
+    return [
+        dir_path for dir_path in all_dirs if not is_excluded(dir_path, exclude_patterns)
+    ]
 
 
 def download_single_file_scp(
@@ -750,6 +930,8 @@ def download_single_file_scp(
             scp_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=300,
         )
@@ -762,7 +944,9 @@ def download_single_file_scp(
             e.returncode,
             (e.stderr or "").strip() or "no stderr",
         )
-        if e.returncode == 255:
+        # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
+        # failure is recognised from ssh's own line on stderr instead.
+        if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
             handle_ssh_subprocess_error(e, remote_connection)  # always raises
         detail = (e.stderr or "").strip() or "no stderr"
         raise RuntimeError(f"Failed to download {remote_file}: {detail}")
@@ -782,10 +966,11 @@ def download_single_file_sftp(
     if transfer_key in _sftp_subsystem_unavailable:
         return download_single_file_scp(remote_connection, remote_file, local_file)
 
-    local_file.parent.mkdir(parents=True, exist_ok=True)
     sftp_cmd = _sftp_cmd_prefix(remote_connection)
-    # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
-    sftp_commands = f"get {remote_arg(remote_file)} {remote_arg(local_file)}\nquit\n"
+    # A batch that cannot be written safely raises ValueError here, before anything is
+    # run or created.
+    sftp_commands = sftp_get_batch(remote_file, local_file)
+    local_file.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         subprocess.run(
@@ -793,6 +978,10 @@ def download_single_file_sftp(
             input=sftp_commands,
             capture_output=True,
             text=True,
+            # Not the locale's: sftp must read the bytes the batch rules checked.
+            encoding=SFTP_BATCH_ENCODING,
+            # For sftp's stderr, which may quote a name in any encoding.
+            errors="replace",
             check=True,
             timeout=300,  # 5 minute timeout per file
         )
@@ -862,6 +1051,8 @@ def _profiler_config_paths(
         list_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         check=True,
         timeout=_ssh_subprocess_timeout_seconds(),
     )
@@ -877,6 +1068,8 @@ def _remote_file_exists(remote_connection: RemoteConnection, path: str) -> bool:
         test_cmd,
         capture_output=True,
         text=True,
+        encoding=SSH_OUTPUT_ENCODING,
+        errors=SSH_OUTPUT_ERRORS,
         timeout=_ssh_remote_check_timeout_seconds(),
     )
     return result.returncode == 0
@@ -922,6 +1115,8 @@ def get_remote_profiler_folder_from_config_path(
             cat_cmd,
             capture_output=True,
             text=True,
+            encoding=SSH_OUTPUT_ENCODING,
+            errors=SSH_OUTPUT_ERRORS,
             check=True,
             timeout=_ssh_subprocess_timeout_seconds(),
         ).stdout
@@ -1336,6 +1531,8 @@ def _remote_directory_mtimes(
                 ssh_cmd,
                 capture_output=True,
                 text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
                 timeout=_ssh_subprocess_timeout_seconds(),
             )
         except subprocess.TimeoutExpired:
@@ -1345,13 +1542,7 @@ def _remote_directory_mtimes(
             mtimes.extend([None] * len(batch))
             continue
 
-        if result.returncode == 255:
-            handle_ssh_subprocess_error(
-                subprocess.CalledProcessError(
-                    result.returncode, ssh_cmd, result.stdout, result.stderr
-                ),
-                remote_connection,
-            )
+        _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
 
         lines = result.stdout.splitlines() if result.stdout else []
         for offset in range(len(batch)):
@@ -1407,6 +1598,10 @@ def find_folders_by_files(
             ssh_cmd,
             capture_output=True,
             text=True,
+            # Escaped, not replaced, so a name that is not UTF-8 can be told apart and
+            # left out below. Stderr is replaced straight after, before it is read.
+            encoding=_LISTING_ENCODING,
+            errors=_LISTING_ERRORS,
             # The probes run inside this call, so it inherits the longer budget.
             # Deliberately not `check=True`: `find` exits nonzero for an unreadable
             # subtree after printing everything it did match, and those matches are
@@ -1416,6 +1611,12 @@ def find_folders_by_files(
     except subprocess.TimeoutExpired:
         logger.error(f"Timeout finding folders in: {root_folder}")
         return RemoteFolderSearch(folders=[], root_state=RemoteSearchRootState.UNKNOWN)
+
+    listed = result.stdout or ""
+    # Only the names need the escape: anything else read from here, stderr in a
+    # message or log above all, is replaced so no lone surrogate reaches it.
+    result.stdout = replace_undecodable_bytes(listed)
+    result.stderr = replace_undecodable_bytes(result.stderr or "")
 
     if result.returncode == _MISSING_ROOT_EXIT_CODE:
         logger.info("Search root does not exist or cannot be accessed: %s", root_folder)
@@ -1428,23 +1629,26 @@ def find_folders_by_files(
         )
 
     matched_folders = [
-        directory.strip()
-        for directory in result.stdout.splitlines()
-        if directory.strip()
+        directory.strip() for directory in listed.splitlines() if directory.strip()
     ]
+    # A folder whose name is not UTF-8 cannot be shown or synced faithfully: replaced,
+    # it would sort as the newest report, collide with a sibling differing only in
+    # those bytes, and sync whatever folder really bears the replaced name.
+    readable_folders = [d for d in matched_folders if not has_undecodable_bytes(d)]
+    if len(readable_folders) < len(matched_folders):
+        logger.warning(
+            "Left out %d folder(s) under %s whose names are not UTF-8",
+            len(matched_folders) - len(readable_folders),
+            root_folder,
+        )
+    matched_folders = readable_folders
     if directory_filter is not None:
         matched_folders = [
             directory for directory in matched_folders if directory_filter(directory)
         ]
 
     if result.returncode != 0:
-        if result.returncode == 255:  # SSH protocol errors
-            handle_ssh_subprocess_error(
-                subprocess.CalledProcessError(
-                    result.returncode, ssh_cmd, result.stdout, result.stderr
-                ),
-                remote_connection,
-            )
+        _raise_for_ssh_exit(result, ssh_cmd, remote_connection)
         stderr = result.stderr or ""
         # `find` exits nonzero for any subtree it could not read, having already
         # printed everything it did match. Reports it found are still reports.

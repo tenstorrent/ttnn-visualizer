@@ -11,6 +11,7 @@ end to end; these name the rule each one keeps.
 
 import csv
 import io
+import sys
 import tracemalloc
 from pathlib import Path
 from typing import List
@@ -22,6 +23,8 @@ from ttnn_visualizer.csv_queries import (
     _generate_performance_report,
     _physical_line_count,
 )
+from ttnn_visualizer.csv_rows import MAX_PERF_CSV_FIELD_CHARS
+from ttnn_visualizer.exceptions import DataFormatError
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.tests.smoke_capture import smoke_rows
 
@@ -129,6 +132,44 @@ def test_a_csv_without_records_has_none(text):
     )
     assert not cells.has_records
     assert cells.get(0, "a") is None
+
+
+def test_a_cell_past_the_csv_modules_default_is_read():
+    """128 Ki characters, which tt-perf-report's pandas read takes. #2524"""
+    long_cell = "x" * (128 * 1024 + 1)
+    cells = OpsPerformanceReportQueries.read_raw_cells(
+        io.StringIO(f"a,b\n{long_cell},2\n3,4\n"), {0, 1}, _all_columns
+    )
+
+    assert cells.get(0, "a") == long_cell
+    assert cells.get(1, "b") == "4"
+
+
+def test_a_cell_past_the_bound_is_unreadable_wherever_it_is():
+    """As every other read of the CSV answers it, in a record kept or not. #2524"""
+    long_cell = "x" * (MAX_PERF_CSV_FIELD_CHARS + 1)
+
+    with pytest.raises(DataFormatError, match=r"field larger than field limit"):
+        OpsPerformanceReportQueries.read_raw_cells(
+            io.StringIO(f"a,b\n1,2\n{long_cell},4\n"), {0}, _all_columns
+        )
+
+
+def test_a_nul_in_a_cell_is_read_where_the_csv_module_reads_one():
+    """Python 3.11's `csv` reads a NUL; 3.10's refuses its line, which the report then
+    refuses as every other read of the CSV does."""
+    text = "a,b\nx\x00y,2\n"
+
+    if sys.version_info >= (3, 11):
+        cells = OpsPerformanceReportQueries.read_raw_cells(
+            io.StringIO(text), {0}, _all_columns
+        )
+        assert cells.get(0, "a") == "x\x00y"
+    else:
+        with pytest.raises(DataFormatError, match="line contains NUL"):
+            OpsPerformanceReportQueries.read_raw_cells(
+                io.StringIO(text), {0}, _all_columns
+            )
 
 
 def _repeated_smoke_capture(path: Path) -> Path:

@@ -62,6 +62,14 @@
         }
     }
 
+    // Stands in for the timeline scrubber on a trace of one timestep, at a slider's height so the layout holds
+    .single-timestep {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 40px;
+    }
+
     .bp6-slider-progress {
         background-color: $tt-black;
 

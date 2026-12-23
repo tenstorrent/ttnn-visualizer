@@ -14,6 +14,7 @@ import ROUTES from '../definitions/Routes';
 import { ScrollLocations } from '../definitions/VirtualLists';
 import { SortingOptions } from '../definitions/SortingOptions';
 import { StackTraceLanguage } from '../definitions/StackTrace';
+import getResponseError from '../functions/getResponseError';
 import { formatSize } from '../functions/math';
 import { formatOperationIdLabel } from '../functions/formatting';
 import {
@@ -612,7 +613,7 @@ const OperationList = () => {
                         ) : (
                             <>
                                 {isLoading ? <LoadingSpinner /> : <p>No results</p>}
-                                {error && <div>An error occurred: {error.message}</div>}
+                                {error && <div>An error occurred: {getResponseError(error)}</div>}
                             </>
                         )}
                     </ul>

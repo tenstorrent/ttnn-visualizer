@@ -20,6 +20,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from typing import (
@@ -34,9 +35,11 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
+    TypedDict,
     Union,
     cast,
     overload,
@@ -50,12 +53,16 @@ import orjson
 import pandas as pd
 from tt_perf_report import perf_report
 from ttnn_visualizer import hardware_counters, pipeline_stalls
-from ttnn_visualizer.csv_rows import open_perf_csv
+from ttnn_visualizer.capped_read import read_capped
+
+# Importing `csv_rows` also sets the `csv` field limit every read here relies on.
+from ttnn_visualizer.csv_rows import open_perf_csv, readable_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     NPEManifestTooLarge,
+    PerformanceReportFilesNotFoundException,
     PerformanceReportNotLoadedException,
     PerformanceSourceChanged,
     PerfReportExit,
@@ -221,6 +228,8 @@ _OP_CODE_COLUMN = "OP CODE"
 _HOST_START_COLUMN = "HOST START TS"
 # Read in the same pass for the agent's `load_report`, which reports the device count.
 _DEVICE_ID_COLUMN = "DEVICE ID"
+# Read in the same pass, so the build knows if the CSV names its architecture. #2528
+_DEVICE_ARCH_COLUMN = "DEVICE ARCH"
 
 # The `OP TYPE` of a device op: the only rows `merge_device_rows` groups across devices.
 _DEVICE_OP_TYPE = "tt_dnn_device"
@@ -863,6 +872,65 @@ class _Unheld(Exception):
         self.rows_read = rows_read
 
 
+class ReportArchitectureSource(str, Enum):
+    """Where the architecture a report's FLOPs %, DRAM %, bound and available cores are
+    worked out for was read. #2528"""
+
+    PERFORMANCE_CSV = "performance_csv"
+    DEVICE_LOG = "device_log"
+    # Neither the CSV nor the device log names one tt-perf-report knows: Wormhole.
+    TT_PERF_REPORT_DEFAULT = "tt_perf_report_default"
+
+
+def _perf_report_architectures() -> Dict[DeviceArchitecture, str]:
+    """The device log's architectures tt-perf-report has a spec for, by its name for
+    each. Not a log naming none, which tt-perf-report would read as Wormhole."""
+    known: Dict[DeviceArchitecture, str] = {}
+    for architecture in DeviceArchitecture:
+        if architecture is DeviceArchitecture.UNKNOWN:
+            continue
+        try:
+            spec = perf_report.ArchitectureSpec.from_name(architecture.value)
+        except ValueError:
+            continue
+        known[architecture] = spec.name
+    return known
+
+
+_PERF_REPORT_ARCHITECTURES = _perf_report_architectures()
+
+
+def _perf_report_architecture(architecture: DeviceArchitecture) -> Optional[str]:
+    """tt-perf-report's name for a device log's architecture, or None for one it has no
+    spec for: a report naming none is then worked out for its default."""
+    return _PERF_REPORT_ARCHITECTURES.get(architecture)
+
+
+class ReportArchitecture(TypedDict):
+    """A report's `architecture`: tt-perf-report's name for it, and where that was
+    read, which JSON writes as its value."""
+
+    name: str
+    source: ReportArchitectureSource
+
+
+def _report_architecture(
+    csv_architecture: Optional[str], log_architecture: Optional[str]
+) -> ReportArchitecture:
+    """The architecture tt-perf-report worked a report out for, as it names it, and
+    where that was read: the CSV's own, else the device log's, else its default."""
+    if csv_architecture is not None:
+        source, named = ReportArchitectureSource.PERFORMANCE_CSV, csv_architecture
+    elif log_architecture is not None:
+        source, named = ReportArchitectureSource.DEVICE_LOG, log_architecture
+    else:
+        source, named = ReportArchitectureSource.TT_PERF_REPORT_DEFAULT, None
+    return {
+        "name": perf_report.ArchitectureSpec.from_name(named).name,
+        "source": source,
+    }
+
+
 @dataclass(frozen=True)
 class _PerformanceReportOptions:
     start_signpost: Optional[str]
@@ -878,6 +946,9 @@ class _PerformanceReportOptions:
     # more than their own. Opt-in: the agent's registry keeps its reports' dicts per
     # handle and no tool reads them.
     device_row_ids: bool
+    # The device log's architecture, as `_perf_report_architecture` names it, for a CSV
+    # naming none: an option, so the cache key names it. #2528
+    log_architecture: Optional[str]
 
 
 @dataclass
@@ -935,6 +1006,39 @@ def _physical_line_count(text_file: IO[str]) -> int:
     return newlines + 1
 
 
+def _performance_files_missing(
+    file_path: Union[str, Path],
+) -> PerformanceReportFilesNotFoundException:
+    """What a read raises for a performance report whose file isn't there. The path
+    stays in the log: hosted error bodies reach untrusted callers."""
+    # Debug, not a warning: a tab left open on a swept report asks again on each poll,
+    # and the 404 already tells it what happened.
+    logger.debug("Performance report file not found: %s", file_path)
+    return PerformanceReportFilesNotFoundException()
+
+
+@contextmanager
+def _reading_performance_file(file_path: Union[str, Path]) -> Iterator[None]:
+    """Turn the file at `file_path` going missing into `PerformanceReportFilesNotFoundException`.
+
+    Wrap every step that finds, opens or reopens a performance report's file: a hosted
+    upload is deleted when its retention ends, and that can land between any two of
+    them. Answered with the same 404 as a report that was never loaded, never a 500.
+    """
+    try:
+        yield
+    except PerformanceReportFilesNotFoundException:
+        raise
+    except FileNotFoundError as error:
+        raise _performance_files_missing(file_path) from error
+    except PerformanceSourceChanged as error:
+        # Removing a file changes its ctime, so one deleted while open reads as
+        # changed; with nothing left at its path, it is gone, not rewritten.
+        if os.path.exists(file_path):
+            raise
+        raise _performance_files_missing(file_path) from error
+
+
 class LocalCSVQueryRunner:
     def __init__(
         self,
@@ -961,11 +1065,12 @@ class LocalCSVQueryRunner:
     def __enter__(self):
         # Load the CSV file
         try:
-            self.df = pd.read_csv(
-                self.file_path,
-                skiprows=self.offset,
-                nrows=0 if self.stream else self.max_rows,
-            )
+            with _reading_performance_file(self.file_path):
+                self.df = pd.read_csv(
+                    self.file_path,
+                    skiprows=self.offset,
+                    nrows=0 if self.stream else self.max_rows,
+                )
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1055,23 +1160,25 @@ class LocalCSVQueryRunner:
         collected = 0
 
         try:
-            chunks = pd.read_csv(
-                self.file_path, skiprows=self.offset, chunksize=CSV_CHUNK_SIZE
-            )
-            for chunk in chunks:
-                if self.strip_columns:
-                    chunk.columns = chunk.columns.str.strip()
+            # Reopened here after `__enter__` read its header.
+            with _reading_performance_file(self.file_path):
+                chunks = pd.read_csv(
+                    self.file_path, skiprows=self.offset, chunksize=CSV_CHUNK_SIZE
+                )
+                for chunk in chunks:
+                    if self.strip_columns:
+                        chunk.columns = chunk.columns.str.strip()
 
-                matched = self._apply_filters(chunk, filters)
-                if limit is not None:
-                    matched = matched.head(limit - collected)
+                    matched = self._apply_filters(chunk, filters)
+                    if limit is not None:
+                        matched = matched.head(limit - collected)
 
-                if not matched.empty:
-                    frames.append(matched)
-                    collected += len(matched)
+                    if not matched.empty:
+                        frames.append(matched)
+                        collected += len(matched)
 
-                if limit is not None and collected >= limit:
-                    break
+                    if limit is not None and collected >= limit:
+                        break
         except (pd.errors.EmptyDataError, pd.errors.ParserError) as error:
             raise self._unparseable(error) from error
 
@@ -1129,17 +1236,7 @@ class NPEQueries:
             NPEQueries.NPE_FOLDER,
             NPEQueries.MANIFEST_FILE,
         )
-        if max_bytes is None:
-            with open(file_path, "r") as f:
-                return json.load(f)
-        with open(file_path, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
-            if size > max_bytes:
-                raise NPEManifestTooLarge(size, max_bytes)
-            data = f.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise NPEManifestTooLarge(len(data), max_bytes)
-        return json.loads(data)
+        return json.loads(read_capped(file_path, max_bytes, NPEManifestTooLarge))
 
     @staticmethod
     def get_npe_timeline(
@@ -1166,12 +1263,20 @@ class DeviceLogMeta(NamedTuple):
     max_cores: Optional[int] = None
 
 
-# Twice the longest first-line name or value tt-metal writes, a 32-character RUN_ID, so a
-# field it adds still reads while a crafted one cannot fill an answer. #2256
+# Twice the longest first-line value tt-metal writes, a 32-character RUN_ID, so a
+# longer one of a known field is left out rather than filling an answer. #2256
 MAX_CAPTURE_FIELD_CHARS = 64
-# Four times the fields tt-metal writes, for the same reason. The patterns below read
-# past it, so a clock or ARCH after the cap reaches only the tools that use them. #2292
-MAX_CAPTURE_FIELDS = 16
+# The fields a device log's first line is known to open with, and the shape of each
+# one's value: tt-metal's `writeCSVHeader` writes the first three, and some 2026
+# captures a RUN_ID. Anything else on the line is not returned: the line is the
+# capture's text, and any `key: value` it held once reached an agent as server-named
+# fields, whatever file the log turned out to be.
+CAPTURE_FIELD_VALUES: Dict[str, Pattern[str]] = {
+    "ARCH": re.compile(r"[A-Za-z0-9_]+"),
+    "CHIP_FREQ[MHz]": re.compile(r"[0-9]+(?:\.[0-9]+)?"),
+    "Max Compute Cores": re.compile(r"[0-9]+"),
+    "RUN_ID": re.compile(r"[A-Za-z0-9_-]+"),
+}
 # Searched for anywhere on the line, so a missing comma or a leading BOM still reads. A
 # number of ten digits or more is no count, rather than an int too long to parse.
 _META_FREQUENCY = re.compile(r"CHIP_FREQ\[MHz\]:\s*(\d{1,9})(?!\d)")
@@ -1194,6 +1299,12 @@ def parse_device_meta(line: str) -> DeviceLogMeta:
         frequency=int(frequency.group(1)) if frequency else None,
         max_cores=int(max_cores.group(1)) if max_cores else None,
     )
+
+
+def _architecture_of_meta(meta: Optional[DeviceLogMeta]) -> DeviceArchitecture:
+    """The architecture a device log's first line names, unknown where it names none
+    or there is no log: `architecture_in` and `perf_report_architecture_of` alike."""
+    return architecture_of(DeviceLogProfilerQueries.raw_architecture_of(meta))
 
 
 class DeviceLogProfilerQueries:
@@ -1390,9 +1501,10 @@ class DeviceLogProfilerQueries:
     def read_capture_metadata(cls, instance: Instance) -> Dict[str, str]:
         """The `ARCH: …, CHIP_FREQ[MHz]: …` line every device log opens with.
 
-        A field whose name or value is over `MAX_CAPTURE_FIELD_CHARS` characters, and
-        any after the first `MAX_CAPTURE_FIELDS` names, is left out, so a key the line
-        holds can be missing here.
+        Only the fields of `CAPTURE_FIELD_VALUES`, each where its value has that
+        field's shape and at most `MAX_CAPTURE_FIELD_CHARS` characters, so a key the
+        line holds can be missing here. A field the line repeats keeps the first value
+        that reads, as `parse_device_meta` does.
 
         `__enter__` skips the line (`offset=1`) because pandas would read it as a
         header, so the only way to the clock is to read the line directly — and
@@ -1408,19 +1520,30 @@ class DeviceLogProfilerQueries:
         path = Path(instance.performance_path, cls.DEVICE_LOG_FILE)
         try:
             with open(path, "rb") as handle:
-                first_line = handle.readline(_META_LINE_LIMIT).decode("utf-8")
+                raw = handle.readline(_META_LINE_LIMIT)
+                first_line = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return {}
 
+        fields = first_line.split(",")
+        if len(raw) == _META_LINE_LIMIT and not raw.endswith(b"\n"):
+            # The read stopped inside the line, so its last field may be cut short:
+            # a clock cut from 1000 to 10 still has a clock's shape.
+            fields = fields[:-1]
         metadata: Dict[str, str] = {}
-        for field in first_line.split(","):
+        for field in fields:
             key, separator, value = field.partition(":")
             key, value = key.strip(), value.strip()
-            if not separator or max(len(key), len(value)) > MAX_CAPTURE_FIELD_CHARS:
+            shape = CAPTURE_FIELD_VALUES.get(key)
+            if (
+                not separator
+                or shape is None
+                or key in metadata
+                or len(value) > MAX_CAPTURE_FIELD_CHARS
+                or shape.fullmatch(value) is None
+            ):
                 continue
             metadata[key] = value
-            if len(metadata) == MAX_CAPTURE_FIELDS:
-                break
         return metadata
 
     def _zone_phase(self, purpose: str) -> Tuple[Optional[str], str, str]:
@@ -1476,15 +1599,19 @@ class DeviceLogProfilerQueries:
         assert runner is not None, "checked by `_zone_phase`"
         wanted = set(columns)
         try:
-            # Closed as the generator is, so a read given up partway leaves no file open.
-            with pd.read_csv(
-                runner.file_path,
-                skiprows=runner.offset,
-                chunksize=CSV_CHUNK_SIZE,
-                # The header carries a leading space on every field after the
-                # first, so the names are matched stripped.
-                usecols=lambda name: name.strip() in wanted,
-            ) as chunks:
+            # Reopened for each pass, after `__enter__` read its header. Closed as the
+            # generator is, so a read given up partway leaves no file open.
+            with (
+                _reading_performance_file(runner.file_path),
+                pd.read_csv(
+                    runner.file_path,
+                    skiprows=runner.offset,
+                    chunksize=CSV_CHUNK_SIZE,
+                    # The header carries a leading space on every field after the
+                    # first, so the names are matched stripped.
+                    usecols=lambda name: name.strip() in wanted,
+                ) as chunks,
+            ):
                 for chunk in chunks:
                     chunk.columns = chunk.columns.str.strip()
                     yield chunk
@@ -1493,46 +1620,101 @@ class DeviceLogProfilerQueries:
 
     @classmethod
     def device_log_path(cls, instance: Instance) -> Optional[Path]:
-        """The report's device log, or None where it has none: a directory is none."""
-        if not instance.performance_path:
+        """`device_log_in` the report's folder."""
+        return cls.device_log_in(instance.performance_path)
+
+    @classmethod
+    def device_log_in(cls, performance_path: Optional[str]) -> Optional[Path]:
+        """The device log in the report folder `performance_path`, or None where it has
+        none: a directory is none."""
+        if not performance_path:
             return None
-        path = Path(instance.performance_path, cls.DEVICE_LOG_FILE)
+        path = Path(performance_path, cls.DEVICE_LOG_FILE)
         return path if path.is_file() else None
 
     @classmethod
     def read_device_meta(cls, instance: Instance) -> Optional[DeviceLogMeta]:
+        """`read_device_meta_in` the report's folder."""
+        return cls.read_device_meta_in(instance.performance_path)
+
+    @classmethod
+    def read_device_meta_in(
+        cls, performance_path: Optional[str]
+    ) -> Optional[DeviceLogMeta]:
         """The device log's first line as `/api/performance/device-log/meta` reads it,
-        or None where the report has no device log.
+        or None where the report folder `performance_path` has no device log.
 
         The route and the agent's flags read the device's core count through this one
         reader, so they cannot disagree about a device. Decoded leniently: a stray byte
         anywhere in the first block of the file must not cost the line.
         """
-        path = cls.device_log_path(instance)
+        path = cls.device_log_in(performance_path)
         if path is None:
             return None
-        with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+        with (
+            _reading_performance_file(path),
+            open(path, "r", encoding="utf-8", errors="ignore") as handle,
+        ):
             return parse_device_meta(handle.readline(_META_LINE_LIMIT).strip())
 
     @classmethod
     def architecture(cls, instance: Instance) -> DeviceArchitecture:
-        """The architecture the device log names, unknown where it names none or cannot
-        be read; the counters route and the agent name fill hints for it alike."""
+        """`architecture_in` the report's folder."""
+        return cls.architecture_in(instance.performance_path)
+
+    @classmethod
+    def architecture_in(cls, performance_path: Optional[str]) -> DeviceArchitecture:
+        """The architecture the device log in the report folder `performance_path`
+        names, unknown where it names none or cannot be read; the counters route and
+        the agent name fill hints for it alike."""
         try:
-            meta = cls.read_device_meta(instance)
+            meta = cls.read_device_meta_in(performance_path)
         except OSError:
-            return DeviceArchitecture.UNKNOWN
-        return architecture_of(meta.architecture if meta is not None else None)
+            meta = None
+        return _architecture_of_meta(meta)
+
+    @staticmethod
+    def raw_architecture_of(meta: Optional[DeviceLogMeta]) -> Optional[str]:
+        """The architecture a device log's first line names, as it spells it, or None:
+        not tt-perf-report's name for it, which `perf_report_architecture_of` gives."""
+        return meta.architecture if meta is not None else None
+
+    @classmethod
+    def perf_report_architecture(cls, instance: Instance) -> Optional[str]:
+        """`perf_report_architecture_in` the report's folder."""
+        return cls.perf_report_architecture_in(instance.performance_path)
+
+    @classmethod
+    def perf_report_architecture_in(
+        cls, performance_path: Optional[str]
+    ) -> Optional[str]:
+        """tt-perf-report's name for the architecture the device log in the report
+        folder `performance_path` names, which a CSV naming none is worked out for, or
+        None.
+
+        The one reader of it every key of the report is built from: the route's, the
+        prebuild's and the agent's. #2528
+        """
+        return _perf_report_architecture(cls.architecture_in(performance_path))
+
+    @staticmethod
+    def perf_report_architecture_of(meta: Optional[DeviceLogMeta]) -> Optional[str]:
+        """`perf_report_architecture` of a first line the caller has read already."""
+        return _perf_report_architecture(_architecture_of_meta(meta))
 
     @classmethod
     def clock_mhz(cls, instance: Instance) -> Optional[int]:
-        """The device clock the log's first line names, or None where it names none.
+        """`clock_of` the device log's first line."""
+        return cls.clock_of(cls.read_device_meta(instance))
+
+    @staticmethod
+    def clock_of(meta: Optional[DeviceLogMeta]) -> Optional[int]:
+        """The device clock a device log's first line names, or None where it names none.
 
         A zero clock is none: no cycle count can be read as time against it. The
         agent's inventory, `core_spread` and `zone_intervals` all ask this, so each
         tool is listed exactly when it can read cycles as time.
         """
-        meta = cls.read_device_meta(instance)
         return meta.frequency if meta is not None and meta.frequency else None
 
     def query_zone_summary(self) -> ZoneSummary:
@@ -1957,7 +2139,7 @@ class DeviceLogProfilerQueries:
         file_path = Path(
             instance.performance_path, DeviceLogProfilerQueries.DEVICE_LOG_FILE
         )
-        with open(file_path, "r") as f:
+        with _reading_performance_file(file_path), open(file_path, "r") as f:
             return f.read()
 
 
@@ -1989,11 +2171,11 @@ class OpsPerformanceQueries:
             raise PerformanceReportNotLoadedException()
         performance_path = Path(instance.performance_path)
 
-        latest_file = newest_ops_perf_file(performance_path)
+        # A file can be listed, then gone before its time is read.
+        with _reading_performance_file(performance_path):
+            latest_file = newest_ops_perf_file(performance_path)
         if latest_file is None:
-            raise FileNotFoundError(
-                f"No performance results file found at {performance_path}"
-            )
+            raise _performance_files_missing(performance_path)
         return str(latest_file)
 
     @staticmethod
@@ -2008,9 +2190,11 @@ class OpsPerformanceQueries:
 
     @staticmethod
     def get_raw_csv(instance):
-        with open_perf_csv(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance), newline=None
-        ) as f:
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with (
+            _reading_performance_file(file_path),
+            open_perf_csv(file_path, newline=None) as f,
+        ):
             return f.read()
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -2202,7 +2386,7 @@ class OpsPerformanceReportQueries:
     DEFAULT_PRINT_SIGNPOSTS = True
     DEFAULT_MIN_PERCENTAGE = 0.5
     DEFAULT_ID_RANGE = None
-    DEFAULT_ARCH = None
+    DEFAULT_LOG_ARCHITECTURE = None
     DEFAULT_NO_ADVICE = False
     DEFAULT_TRACING_MODE = False
     DEFAULT_RAW_OP_CODES = True
@@ -2268,31 +2452,35 @@ class OpsPerformanceReportQueries:
         row would hold: the header is the first record even when it is blank, blank
         records are skipped and not counted, a short record has `None` past its end,
         and a column named twice is read from the later one.
+
+        A record it can't read, such as one with a cell past `MAX_PERF_CSV_FIELD_CHARS`,
+        is a `DataFormatError`, as in every other read of the CSV. #2524
         """
         csv_file.seek(0)
-        reader = csv.reader(csv_file)
-        header = next(reader, None)
-        if header is None:
-            return _RawCells(header=[], has_records=False)
+        with readable_csv():
+            reader = csv.reader(csv_file)
+            header = next(reader, None)
+            if header is None:
+                return _RawCells(header=[], has_records=False)
 
-        position_by_name = {name: position for position, name in enumerate(header)}
-        wanted = [
-            name
-            for name in dict.fromkeys(columns_for(header))
-            if name in position_by_name
-        ]
-        positions = [position_by_name[name] for name in wanted]
-        cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
-        index = -1
-        for record in reader:
-            if not record:
-                continue
-            index += 1
-            if index in kept_indexes:
-                cells_by_index[index] = tuple(
-                    record[position] if position < len(record) else None
-                    for position in positions
-                )
+            position_by_name = {name: position for position, name in enumerate(header)}
+            wanted = [
+                name
+                for name in dict.fromkeys(columns_for(header))
+                if name in position_by_name
+            ]
+            positions = [position_by_name[name] for name in wanted]
+            cells_by_index: Dict[int, Tuple[Optional[str], ...]] = {}
+            index = -1
+            for record in reader:
+                if not record:
+                    continue
+                index += 1
+                if index in kept_indexes:
+                    cells_by_index[index] = tuple(
+                        record[position] if position < len(record) else None
+                        for position in positions
+                    )
         return _RawCells(
             header=header,
             has_records=index >= 0,
@@ -2341,9 +2529,9 @@ class OpsPerformanceReportQueries:
         The newest `ops_perf_results` file, so a capture written later is a
         different source, and so is the same file rewritten in place.
         """
-        return FileSource.at(
-            OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
-        )
+        file_path = OpsPerformanceQueries.get_local_ops_perf_file_path(instance)
+        with _reading_performance_file(file_path):
+            return FileSource.at(file_path)
 
     @staticmethod
     def read_sum_profiled(path: str) -> bool:
@@ -2375,58 +2563,91 @@ class OpsPerformanceReportQueries:
             return degraded.report
 
     @classmethod
-    def generate_report_strict(cls, instance, **kwargs) -> Dict:
+    def generate_report_strict(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> Dict:
         """`generate_report`, but a report built with swallowed errors is raised.
 
         `DegradedPerformanceReport` carries it, so a caller that keeps reports
-        beyond one request can keep a partial one apart from a healthy one.
+        beyond one request can keep a partial one apart from a healthy one. A caller
+        that has pinned the CSV passes it as `source`, which the build refuses if it
+        has been rewritten since.
+
+        A CSV naming no architecture is built for `log_architecture` if that key is
+        passed, even as None (tt-perf-report's default), and for the device log's if
+        it is left out.
         """
-        source = cls.report_source(instance)
-        return _generate_performance_report(source, cls._report_options(**kwargs))
+        return _generate_performance_report(
+            *cls._source_and_options(instance, kwargs, source=source)
+        )
 
     @classmethod
-    def generate_report_json(cls, instance, **kwargs) -> bytes:
-        """The performance report as JSON, built afresh in this process.
+    def generate_report_json(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> bytes:
+        """The performance report as JSON, built afresh in this process, from `source`
+        as `generate_report_strict` builds it.
 
         Uncached: the route serves reports through `generate_report_frame`.
         """
         return build_report_json(
-            cls.report_source(instance), cls._report_options(**kwargs)
+            *cls._source_and_options(instance, kwargs, source=source)
         )[0]
 
     @classmethod
     def generate_report_frame(
-        cls, instance, cache_directory: Path, **kwargs
+        cls,
+        instance,
+        cache_directory: Path,
+        *,
+        max_bytes: int,
+        source: Optional[FileSource] = None,
+        **kwargs,
     ) -> ReportFrame:
-        """The performance report as a zstd frame, stored in `cache_directory`.
+        """The performance report as a zstd frame, stored in `cache_directory`, built
+        from `source` as `generate_report_strict` builds it.
 
         A large CSV builds in a child process, once however many requests want it.
         A degraded report is served with no key and never stored, and a build that
-        raises stores nothing. The frame is not decoded here, so a damaged entry
-        surfaces in `decoded_report`. #2333
+        raises stores nothing, though a worker whose builds of it fail or degrade
+        twice in a row answers as the second did for a while, if it failed with an
+        error the route answers (`perf_report_builder.report_frame`). The frame is
+        not decoded here, so a damaged entry surfaces in `decoded_report`.
+        #2333
 
         A signpost range is checked first; see `_range_checked_options`.
         """
-        source = cls.report_source(instance)
-        options = cls._range_checked_options(source, **kwargs)
+        source, options = cls._source_and_options(
+            instance, kwargs, range_checked=True, source=source
+        )
         return report_frame(
             source,
             options,
             cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
+            max_bytes=max_bytes,
         )
 
     @classmethod
-    def report_entry_key(cls, instance, **kwargs) -> str:
-        """The key a healthy report of `instance` built with `kwargs` is stored
-        under, without building it: what a client's cached copy is validated by.
-        Raises as `generate_report_frame` would for a range the report can't honour."""
-        source = cls.report_source(instance)
-        return entry_key(source, cls._range_checked_options(source, **kwargs))
+    def report_entry_key(
+        cls, instance, *, source: Optional[FileSource] = None, **kwargs
+    ) -> str:
+        """The key a healthy report of `instance` built with `kwargs`, from `source` if
+        the caller pinned one, is stored under, without building it: what a client's
+        cached copy is validated by. `kwargs` are read as `generate_report_strict` reads
+        them. Raises as `generate_report_frame` would for a range the report can't
+        honour."""
+        return entry_key(
+            *cls._source_and_options(
+                instance, kwargs, range_checked=True, source=source
+            )
+        )
 
     @staticmethod
-    def prebuild_linked_view(performance_path: str, cache_directory: Path) -> bool:
+    def prebuild_linked_view(
+        performance_path: str, cache_directory: Path, max_bytes: int
+    ) -> bool:
         """Start building the view a newly opened report first shows, if large.
 
         Returns whether a build started; see `start_prebuild`.
@@ -2435,13 +2656,40 @@ class OpsPerformanceReportQueries:
         if csv_path is None:
             return False
         source = FileSource.at(csv_path)
+        options = linked_view_options(performance_path)
         return start_prebuild(
             source,
-            LINKED_VIEW_OPTIONS,
+            options,
             cache_directory,
-            entry_key(source, LINKED_VIEW_OPTIONS),
-            lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+            entry_key(source, options),
+            lambda: build_report_json(source, options),
+            max_bytes=max_bytes,
         )
+
+    @classmethod
+    def _source_and_options(
+        cls,
+        instance,
+        kwargs: Dict[str, Any],
+        range_checked: bool = False,
+        source: Optional[FileSource] = None,
+    ) -> Tuple[FileSource, _PerformanceReportOptions]:
+        """The CSV a report of `instance` is built from, `source` if the caller pinned
+        one, and the options it is built and keyed with: `kwargs`, with the device
+        log's architecture unless they name one, even None.
+        """
+        if source is None:
+            source = cls.report_source(instance)
+        if "log_architecture" not in kwargs:
+            kwargs = {
+                **kwargs,
+                "log_architecture": DeviceLogProfilerQueries.perf_report_architecture(
+                    instance
+                ),
+            }
+        if range_checked:
+            return source, cls._range_checked_options(source, **kwargs)
+        return source, cls._report_options(**kwargs)
 
     @classmethod
     def _report_options(cls, **kwargs) -> _PerformanceReportOptions:
@@ -2458,6 +2706,9 @@ class OpsPerformanceReportQueries:
             ),
             detail_columns=kwargs.get("detail_columns", cls.DEFAULT_DETAIL_COLUMNS),
             device_row_ids=kwargs.get("device_row_ids", cls.DEFAULT_DEVICE_ROW_IDS),
+            log_architecture=kwargs.get(
+                "log_architecture", cls.DEFAULT_LOG_ARCHITECTURE
+            ),
         )
 
     @classmethod
@@ -2500,11 +2751,20 @@ class OpsPerformanceReportQueries:
         # Resolved before generating, so a range tt-perf-report would answer from
         # other rows is refused without running it, and the `signposts` list below
         # offers only ranges this accepts.
-        resolved_signposts = read_signposts(csv_file, options.tracing_mode)
+        resolved_signposts = read_signposts(
+            csv_file, options.tracing_mode, read_architecture=True
+        )
         check_signpost_range(
             resolved_signposts, options.start_signpost, options.end_signpost
         )
         _check_device_count(resolved_signposts)
+        # tt-perf-report reads a CSV's own architecture and takes Wormhole for one
+        # naming none, so only then is it given the device log's. #2528
+        log_architecture = (
+            options.log_architecture
+            if resolved_signposts.architecture is None
+            else None
+        )
 
         # Determine if we should skip stacked report
         data_row_count = line_count - 1
@@ -2515,7 +2775,10 @@ class OpsPerformanceReportQueries:
             no_stacked_report = True
 
         # A swallowed failure still returns a report, but one that may only be
-        # missing rows by chance (EMFILE, a full temp dir), so it must not be cached.
+        # missing rows by chance (EMFILE, a full temp dir), so it is never stored; a
+        # worker serves one again only if the build before it failed or degraded too.
+        # A fault in the rows' own data is refused instead (`DataFormatError`); only
+        # the optional stacked report degrades for one.
         degraded = False
 
         try:
@@ -2556,7 +2819,7 @@ class OpsPerformanceReportQueries:
                         print_signposts,
                         cls.DEFAULT_MIN_PERCENTAGE,
                         cls.DEFAULT_ID_RANGE,
-                        cls.DEFAULT_ARCH,
+                        log_architecture,
                         csv_output_file.name,
                         cls.DEFAULT_NO_ADVICE,
                         tracing_mode,
@@ -2669,15 +2932,36 @@ class OpsPerformanceReportQueries:
                                             )
                                         )
                                     except (ValueError, IndexError) as e:
-                                        logger.error(f"Error processing row {row}: {e}")
+                                        # Its start only: a cell can hold
+                                        # MAX_PERF_CSV_FIELD_CHARS characters.
+                                        logger.error(
+                                            "Skipping report row %.40r: %s; "
+                                            "it starts %.200r",
+                                            (
+                                                row[id_index]
+                                                if id_index is not None
+                                                and id_index < len(row)
+                                                else None
+                                            ),
+                                            e,
+                                            row,
+                                        )
                                         continue
                     except csv.Error as e:
-                        logger.error(f"CSV parsing error: {e}")
-                        raise DataFormatError() from e
+                        logger.exception("Could not read tt-perf-report's output")
+                        raise DataFormatError(
+                            f"the report tt-perf-report wrote could not be read: {e}"
+                        ) from e
                 else:
                     logger.warning(
                         f"CSV output file not created: {csv_output_file.name}"
                     )
+            except DataFormatError:
+                # tt-perf-report can write a cell longer than any reader takes from a
+                # CSV whose own cells are shorter: a halo op's code is four slices of
+                # its attributes. Refused, as the raw read refuses, rather than served
+                # as a report with no rows. #2524
+                raise
             except Exception as e:
                 logger.error(f"Error processing CSV output file: {e}")
                 parsed_rows = []
@@ -2715,6 +2999,11 @@ class OpsPerformanceReportQueries:
                 # Signpost names are not unique, but tt-perf-report resolves a name
                 # to one of its rows, so the list holds one entry per name at that row.
                 signposts = resolved_signposts.listing()
+            except DataFormatError:
+                # The CSV's own data, which every build would fail on alike: refused,
+                # as the counters route refuses it, rather than served without the
+                # columns only this read finds. #2524
+                raise
             except Exception:
                 logger.exception("Error reading the raw CSV's cells")
                 raw_cells = _RawCells(header=[], has_records=False)
@@ -2771,43 +3060,40 @@ class OpsPerformanceReportQueries:
                 try:
                     logger.info(f"Processing stacked report file: {summary_csv_path}")
                     if os.path.exists(summary_csv_path):
-                        try:
-                            with open(summary_csv_path, newline="") as csvfile:
-                                reader = csv.reader(csvfile, delimiter=",")
-                                next(reader, None)
+                        with open(summary_csv_path, newline="") as csvfile:
+                            reader = csv.reader(csvfile, delimiter=",")
+                            next(reader, None)
 
-                                # Use the appropriate column list based on merge_devices flag
-                                stacked_columns = (
-                                    cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
-                                    if not merge_devices
-                                    else cls.STACKED_REPORT_COLUMNS
-                                )
+                            # Use the appropriate column list based on merge_devices flag
+                            stacked_columns = (
+                                cls.STACKED_REPORT_COLUMNS_WITH_DEVICE
+                                if not merge_devices
+                                else cls.STACKED_REPORT_COLUMNS
+                            )
 
-                                for row in reader:
-                                    processed_row = {
-                                        column: row[index]
-                                        for index, column in enumerate(stacked_columns)
-                                        if index < len(row)
-                                    }
+                            for row in reader:
+                                processed_row = {
+                                    column: row[index]
+                                    for index, column in enumerate(stacked_columns)
+                                    if index < len(row)
+                                }
 
-                                    # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
-                                    if "OP Code Joined" in processed_row:
-                                        processed_row["op_code"] = processed_row[
-                                            "OP Code Joined"
-                                        ]
-                                        del processed_row["OP Code Joined"]
+                                # Map "OP Code Joined" to "op_code" for consistency with non-stacked report
+                                if "OP Code Joined" in processed_row:
+                                    processed_row["op_code"] = processed_row[
+                                        "OP Code Joined"
+                                    ]
+                                    del processed_row["OP Code Joined"]
 
-                                    stacked_report.append(processed_row)
-                        except csv.Error as e:
-                            logger.error(f"CSV parsing error in stacked report: {e}")
-                            raise DataFormatError() from e
+                                stacked_report.append(processed_row)
                     else:
                         logger.warning(
                             f"Stacked report file not created: {summary_csv_path}"
                         )
-                except Exception as e:
-                    logger.error(f"Error processing stacked report: {e}")
-                    # Don't raise, just log - stacked report is optional
+                except Exception:
+                    # Optional, unlike the rows: one it can't read, a cell past the
+                    # bound or a parse error included, leaves the rest served, degraded.
+                    logger.exception("Error processing stacked report")
                     degraded = True
             else:
                 logger.info("Skipping stacked report processing as per configuration")
@@ -2828,6 +3114,10 @@ class OpsPerformanceReportQueries:
                 # A merged row is one device's, so a reader names which on a report
                 # of more than one.
                 "device_count": resolved_signposts.device_count,
+                # What FLOPs %, DRAM %, bound and available cores are worked out for.
+                "architecture": _report_architecture(
+                    resolved_signposts.architecture, log_architecture
+                ),
             }
             if degraded:
                 raise DegradedPerformanceReport(result)
@@ -2856,6 +3146,9 @@ class ResolvedSignposts:
     # Distinct finite `DEVICE ID`s the rows name, read as numbers as tt-perf-report
     # reads them, or None when the CSV has no such column.
     device_count: Optional[int] = None
+    # The first `DEVICE ARCH` the rows name, as tt-perf-report picks one, or None:
+    # read only when asked.
+    architecture: Optional[str] = None
 
     def _in_bound_order(self) -> List[Tuple[str, List[int]]]:
         return sorted(self.positions_by_name.items(), key=lambda item: item[1][0])
@@ -2877,7 +3170,10 @@ class ResolvedSignposts:
 
 
 def resolve_signposts(
-    csv_file: IO[str], tracing_mode: bool = False, low_memory: bool = False
+    csv_file: IO[str],
+    tracing_mode: bool = False,
+    low_memory: bool = False,
+    read_architecture: bool = False,
 ) -> ResolvedSignposts:
     """Read a perf CSV's signposts as `generate_perf_report` orders them.
 
@@ -2892,8 +3188,12 @@ def resolve_signposts(
     numeric names with a blank reads "7" as 7.0 -- so a host time, name or device id
     read that way is read again as text, in one more chunked pass for all of them:
     the text a whole-file parse keeps for a column it cannot type.
+
+    `read_architecture` also reads `DEVICE ARCH`, which only a report's build needs.
     """
     wanted = {_OP_TYPE_COLUMN, _OP_CODE_COLUMN, _HOST_START_COLUMN, _DEVICE_ID_COLUMN}
+    if read_architecture:
+        wanted.add(_DEVICE_ARCH_COLUMN)
 
     def read(columns: Set[str], as_text: bool = False) -> pd.DataFrame:
         csv_file.seek(0)
@@ -2925,6 +3225,10 @@ def resolve_signposts(
                 rows[column] = as_text[column]
     csv_file.seek(0)
 
+    architecture = None
+    if _DEVICE_ARCH_COLUMN in rows.columns:
+        # Before the sort: tt-perf-report takes the first in file order.
+        architecture = _first_architecture(rows.pop(_DEVICE_ARCH_COLUMN))
     sorted_by_host_time = _HOST_START_COLUMN in rows.columns and not tracing_mode
     if sorted_by_host_time:
         rows = rows.sort_values(by=_HOST_START_COLUMN)
@@ -2945,11 +3249,24 @@ def resolve_signposts(
         # a number none, so they are counted as it counts them.
         device_ids = pd.to_numeric(rows[_DEVICE_ID_COLUMN], errors="coerce")
         device_count = int(device_ids[np.isfinite(device_ids)].nunique())
-    return ResolvedSignposts(dict(positions_by_name), sorted_by_host_time, device_count)
+    return ResolvedSignposts(
+        dict(positions_by_name), sorted_by_host_time, device_count, architecture
+    )
+
+
+def _first_architecture(column: pd.Series) -> Optional[str]:
+    """`ArchitectureSpec._get_arch_name_from_df`'s pick from `DEVICE ARCH`, before it
+    falls back to Wormhole: the first neither missing nor empty. #2528"""
+    named = column.dropna()
+    named = named[named != ""]
+    return None if named.empty else str(named.iloc[0])
 
 
 def read_signposts(
-    csv_file: IO[str], tracing_mode: bool = False, low_memory: bool = False
+    csv_file: IO[str],
+    tracing_mode: bool = False,
+    low_memory: bool = False,
+    read_architecture: bool = False,
 ) -> ResolvedSignposts:
     """`resolve_signposts`, with an unreadable capture answered as the caller's data.
 
@@ -2959,7 +3276,7 @@ def read_signposts(
     same through either.
     """
     try:
-        return resolve_signposts(csv_file, tracing_mode, low_memory)
+        return resolve_signposts(csv_file, tracing_mode, low_memory, read_architecture)
     except ValueError as error:
         raise DataFormatError(
             f"could not read the report's signposts: {error}"
@@ -3065,7 +3382,7 @@ def check_signpost_range(
 
 
 class DegradedPerformanceReport(Exception):
-    """A report generated with swallowed errors, raised so no cache keeps it.
+    """A report generated with swallowed errors, raised so the cache never stores it.
 
     The partial report rides on the exception, so a caller that stores reports
     stores only those returned; the agent's registry likewise keeps it per handle,
@@ -3083,7 +3400,10 @@ def _generate_performance_report(
     csv_path = Path(source.path)
     # With universal newlines, as `read_text` read it, so a cell's line breaks read as
     # they did when the whole text was held. #2333
-    with open_perf_csv(csv_path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(csv_path),
+        open_perf_csv(csv_path, newline=None) as csv_file,
+    ):
         # The file is read in several passes, not held whole, so it must be the one
         # `source` names from open to the last read: a rewrite in place between two
         # passes would join one capture's rows to another's cells. #2333
@@ -3093,11 +3413,18 @@ def _generate_performance_report(
                 csv_file, options
             )
         except PerfReportExit as e:
+            # tt-perf-report exits on a capture rewritten in place mid-read too.
+            _require_unchanged(source, csv_file)
             # Named here, not in the cached generator, so its signature stays
             # (csv_file, options). The basename only: hosted error bodies reach users.
             raise PerfReportExit(e.exit_code, subject=csv_path.name) from e.__cause__
         except DegradedPerformanceReport:
             # A partial report is still served, so it must not mix captures either.
+            _require_unchanged(source, csv_file)
+            raise
+        except DataFormatError:
+            # A capture rewritten in place mid-read can fail to parse for that alone,
+            # which `PerformanceSourceChanged` says.
             _require_unchanged(source, csv_file)
             raise
         _require_unchanged(source, csv_file)
@@ -3122,14 +3449,25 @@ def report_options(fields: Dict[str, Any]) -> _PerformanceReportOptions:
 
 
 # What the Performance route asks for with no filter touched, which is also the
-# view the operations list links to: one prebuild serves both. The route's
-# `hide_host_ops` default differs from the class's, so a test pins this to what the
-# route parses from the SPA's query.
+# view the operations list links to: one prebuild serves both, keyed as
+# `linked_view_options` keys it. The route's `hide_host_ops` default differs from the
+# class's, so a test pins this to what the route parses from the SPA's query.
 LINKED_VIEW_OPTIONS = OpsPerformanceReportQueries._report_options(
     hide_host_ops=True,
     group_by="operation",
     device_row_ids=True,
 )
+
+
+def linked_view_options(performance_path: str) -> _PerformanceReportOptions:
+    """`LINKED_VIEW_OPTIONS` for the report folder `performance_path`, with the
+    architecture its device log names: the options its prebuild is keyed by."""
+    return replace(
+        LINKED_VIEW_OPTIONS,
+        log_architecture=DeviceLogProfilerQueries.perf_report_architecture_in(
+            performance_path
+        ),
+    )
 
 
 def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
@@ -3152,7 +3490,10 @@ def signposts_record(source: FileSource, tracing_mode: bool) -> SignpostsRecord:
 
     Opened as the build opens it, so names read alike, and read in chunks.
     """
-    with open_perf_csv(source.path, newline=None) as csv_file:
+    with (
+        _reading_performance_file(source.path),
+        open_perf_csv(source.path, newline=None) as csv_file,
+    ):
         _require_unchanged(source, csv_file)
         try:
             signposts = read_signposts(csv_file, tracing_mode, low_memory=True)

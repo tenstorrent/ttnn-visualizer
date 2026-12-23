@@ -15,9 +15,12 @@ crosses a pipe.
 
 One build runs per key at a time: concurrent requests for it, in this worker or
 another sharing the cache directory, wait for its entry instead of building again.
+With the cache off (`PERFORMANCE_REPORT_CACHE_MAX_BYTES` of 0) no entry ever comes, so
+only requests in one worker share a build, and other workers build their own. #2647
 A child build that fails fails them all with its error, through a record beside
 the entry; an inline one fails fast enough that another worker's waiter builds it
-again.
+again. A key whose request builds fail, or degrade and so are never stored, twice in
+a row is answered alike by its worker for a while after, without building again.
 """
 
 import argparse
@@ -53,9 +56,11 @@ from ttnn_visualizer.exceptions import (
     DataFormatError,
     InvalidSignpostRange,
     PerformanceReportBuildFailed,
+    PerformanceReportFilesNotFoundException,
 )
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.perf_report_cache import (
+    MIN_FREE_BYTES_AFTER_WRITE,
     ReportFrame,
     clear_failure,
     compress_report,
@@ -109,8 +114,9 @@ _CANCEL_FILE_NAME = "cancel"
 CANCEL_POLL_SECONDS = 0.1
 
 # A child's workspace goes on the cache's disk only with this much free per CSV
-# byte, plus the margin, for tt-perf-report's temporary CSVs and the frame; with
-# less, the system's temporary directory serves.
+# byte, plus the margin, for tt-perf-report's temporary CSVs and the frame, on top
+# of the cache's free-space floor; with less, the system's temporary directory
+# serves.
 WORKSPACE_FREE_BYTES_PER_CSV_BYTE = 4
 WORKSPACE_FREE_MARGIN_BYTES = 64 << 20
 
@@ -143,6 +149,23 @@ MAX_CHECKED_SIGNPOST_NAMES = 1_000
 MAX_CHECKED_SIGNPOST_NAME_CHARS = 64 * 1024
 KEPT_POSITIONS_PER_NAME = 2
 
+# A request build that fails or degrades, started within this long of the last one of
+# its key doing so, is kept to answer that key with for this long, without building: a
+# request repeated in a loop costs two builds, then none for this long, rather than one
+# each. Not the first, so a failure of the moment (a full disk, a killed child) that
+# the next build gets past is never repeated. A build past its deadline is kept like
+# any other: it is the costliest to repeat. #2524
+KEPT_OUTCOME_SECONDS = 60
+
+# Outcomes a worker keeps at once, and the bytes of the degraded reports among them;
+# a degraded report larger than that is served but not kept. Each is per gunicorn
+# worker, so N workers hold up to N times as much and build a failing key up to 2N
+# times a minute. Kept per key, these bound one request repeated, not requests cycling
+# through more keys than are kept, which one CSV's view options alone allow: each of
+# those builds, as before.
+MAX_KEPT_OUTCOMES = 64
+MAX_KEPT_DEGRADED_BYTES = 64 << 20
+
 _RESULT_FILE_NAME = "result.json"
 _FRAME_FILE_NAME = "report.json.zst"
 _STDERR_FILE_NAME = "stderr.log"
@@ -157,6 +180,8 @@ class _Outcome:
     INVALID_SIGNPOST_RANGE = "invalid_signpost_range"
     DATA_FORMAT = "data_format"
     OTHER_CODE = "other_code"
+    # The CSV went before the child read it: a hosted upload's retention ended.
+    NOT_FOUND = "not_found"
 
 
 @dataclasses.dataclass
@@ -181,7 +206,8 @@ class _SharedFailure:
 
     Shared only with workers already waiting on that build, whether or not another
     build would fail alike: a `DataFormatError` may wrap a passing `MemoryError` or
-    full disk. A request that arrives later builds again.
+    full disk. A request that arrives later builds again, unless its own worker keeps
+    the failure, as it does a second in a row (`_kept_outcome`).
     """
 
     BUILD_FAILED = "build_failed"
@@ -231,6 +257,21 @@ class SignpostsRecord(TypedDict, total=False):
     error: str
 
 
+@dataclasses.dataclass(frozen=True)
+class _KeptOutcome:
+    """A request's build of a key that the cache never stores, and when it ended: the
+    degraded report it returned, or how it failed, as `_failure_kind` gives it. Neither
+    for the first in a row, which only dates it.
+
+    A `DataFormatError` subclass is answered as a plain one with its message, as the
+    route answers both; `PerformanceSourceChanged` names a CSV since changed, whose key
+    is not asked for again."""
+
+    kept_at: float
+    report: Optional[ReportFrame] = None
+    failure: Optional[Tuple[str, str]] = None
+
+
 _flights_by_key: Dict[str, _Flight] = {}
 _flights_lock = threading.Lock()
 
@@ -238,6 +279,10 @@ _child_signposts: "OrderedDict[Tuple[FileSource, bool], SignpostsRecord]" = (
     OrderedDict()
 )
 _child_signposts_lock = threading.Lock()
+
+# Oldest first, as every outcome is kept for as long.
+_kept_outcomes: "OrderedDict[str, _KeptOutcome]" = OrderedDict()
+_kept_outcomes_lock = threading.Lock()
 
 
 def builds_inline(source: FileSource) -> bool:
@@ -331,22 +376,30 @@ def report_frame(
     key: str,
     build_inline: InlineBuild,
     background: bool = False,
+    *,
+    max_bytes: int,
 ) -> ReportFrame:
     """The report as a zstd frame: the stored entry, or one built once for `key`.
 
     `options` is the report's options dataclass. `build_inline` builds it in this
     process, for a CSV too small to be worth a child. A degraded report is returned
     with no key and never stored; a failed build raises the same exception to every
-    request waiting on it. `background` is for a prebuild, which never waits on
-    another build and gives way to requests (`_PrebuildYielded`).
+    request waiting on it. The second of either in a row is then kept, unless only a
+    prebuild wanted it (`_kept_outcome`). `background` is for a prebuild, which never
+    waits on another build and gives way to requests (`_PrebuildYielded`).
+    `max_bytes` is the cache's budget, and 0 stores nothing.
     """
+    with _kept_outcomes_lock:
+        _drop_outcomes_past_their_time()
     while True:
         frame = read_entry(directory, key)
         if frame is not None:
             return ReportFrame(frame, key)
         flight, is_leader = _join_flight(key, background)
         if is_leader:
-            return _lead_flight(flight, source, options, directory, key, build_inline)
+            return _lead_flight(
+                flight, source, options, directory, key, build_inline, max_bytes
+            )
         report = _follow_flight(flight)
         if report is not None:
             return report
@@ -387,10 +440,11 @@ def _lead_flight(
     directory: Path,
     key: str,
     build_inline: InlineBuild,
+    max_bytes: int,
 ) -> ReportFrame:
     try:
-        flight.report = _build_once_across_workers(
-            source, options, directory, key, build_inline
+        flight.report = _kept_or_built(
+            flight, source, options, directory, key, build_inline, max_bytes
         )
         return flight.report
     except BaseException as error:
@@ -402,26 +456,143 @@ def _lead_flight(
         flight.done.set()
 
 
+def _kept_or_built(
+    flight: _Flight,
+    source: FileSource,
+    options: Any,
+    directory: Path,
+    key: str,
+    build_inline: InlineBuild,
+    max_bytes: int,
+) -> ReportFrame:
+    """What this worker kept for `key`, or a build of it, keeping what that comes to.
+
+    Looked up only as the leader, once no other build of `key` runs here: one that
+    ended after this request found no entry has kept its outcome by then. A failure
+    another worker's build left for its waiters counts as this request's build too.
+    """
+    kept = _kept_outcome(key)
+    if kept is not None and kept.failure is not None:
+        # Made afresh, as one instance raised again gains a traceback each time.
+        error = _failure_from_record(*kept.failure)
+        if error is not None:
+            logger.info("Not building %s again: it failed twice lately", key)
+            raise error
+    if kept is not None and kept.report is not None:
+        return kept.report
+    # Decided now, as the build may run past the dated outcome's time.
+    in_a_row = kept is not None
+    try:
+        report = _build_once_across_workers(
+            source, options, directory, key, build_inline, max_bytes
+        )
+    except _SHARED_FAILURES as error:
+        if not flight.background:
+            _keep_outcome(key, in_a_row, failure=_failure_kind(error))
+        raise
+    if report.key is not None:
+        _forget_outcome(key)
+    elif not flight.background:
+        _keep_outcome(key, in_a_row, report=report)
+    return report
+
+
+def _kept_outcome(key: str) -> Optional[_KeptOutcome]:
+    """What a request build of `key` that failed or degraded in the last
+    `KEPT_OUTCOME_SECONDS` came to, kept to answer with or only dated; else None.
+    #2524"""
+    with _kept_outcomes_lock:
+        _drop_outcomes_past_their_time()
+        return _kept_outcomes.get(key)
+
+
+def _keep_outcome(
+    key: str,
+    in_a_row: bool,
+    report: Optional[ReportFrame] = None,
+    failure: Optional[Tuple[str, str]] = None,
+) -> None:
+    """Date what a request's build of `key` came to, and keep it to answer with if it
+    is `in_a_row` and fits. Past the count, the oldest go first; past the bytes, the
+    oldest degraded reports, as a failure frees none."""
+    fits = report is None or len(report.frame) <= MAX_KEPT_DEGRADED_BYTES
+    with _kept_outcomes_lock:
+        _kept_outcomes.pop(key, None)
+        _kept_outcomes[key] = (
+            _KeptOutcome(time.monotonic(), report, failure)
+            if in_a_row and fits
+            else _KeptOutcome(time.monotonic())
+        )
+        while len(_kept_outcomes) > MAX_KEPT_OUTCOMES:
+            _kept_outcomes.popitem(last=False)
+        degraded = [
+            (kept_key, len(kept.report.frame))
+            for kept_key, kept in _kept_outcomes.items()
+            if kept.report is not None
+        ]
+        degraded_bytes = sum(frame_bytes for _, frame_bytes in degraded)
+        for oldest_key, frame_bytes in degraded:
+            if degraded_bytes <= MAX_KEPT_DEGRADED_BYTES:
+                break
+            del _kept_outcomes[oldest_key]
+            degraded_bytes -= frame_bytes
+
+
+def _drop_outcomes_past_their_time() -> None:
+    """Called holding the lock, by every request that looks a report up, whatever its
+    key and whether its report is stored, so an outcome isn't held past its time for
+    want of its own key being asked for again. One answered 304 looks nothing up."""
+    oldest_kept_at = time.monotonic() - KEPT_OUTCOME_SECONDS
+    while _kept_outcomes:
+        oldest_key, oldest = next(iter(_kept_outcomes.items()))
+        if oldest.kept_at > oldest_kept_at:
+            return
+        del _kept_outcomes[oldest_key]
+
+
+def _forget_outcome(key: str) -> None:
+    """Forget what builds of `key` came to: one since has come out healthy."""
+    with _kept_outcomes_lock:
+        _kept_outcomes.pop(key, None)
+
+
+def clear_kept_outcomes() -> None:
+    """Forget every outcome this worker keeps, as a test needs between keys it reuses."""
+    with _kept_outcomes_lock:
+        _kept_outcomes.clear()
+
+
 def start_prebuild(
     source: FileSource,
     options: Any,
     directory: Path,
     key: str,
     build_inline: InlineBuild,
+    *,
+    max_bytes: int,
 ) -> bool:
     """Build `key` in the background, so the first view of it is a hit.
 
     Only for a CSV a child would build: a smaller one builds on demand in about as
     long as a prebuild would take to start, and a prebuild in the worker would stall
-    the loop unasked. Returns whether one was started. A failure is logged, never
-    raised: the request that wanted it will build it again and report the error.
+    the loop unasked. Nor with the cache off (`max_bytes` of 0): nothing would keep
+    the report for the view. Returns whether one was started. A failure is logged,
+    never raised: the request that wanted it will build it again and report the error.
     """
-    if builds_inline(source):
+    if max_bytes == 0 or builds_inline(source):
         return False
 
     def _prebuild() -> None:
         try:
-            report_frame(source, options, directory, key, build_inline, background=True)
+            report_frame(
+                source,
+                options,
+                directory,
+                key,
+                build_inline,
+                background=True,
+                max_bytes=max_bytes,
+            )
         except _PrebuildYielded as reason:
             logger.info("Not prebuilding the report of %s: %s", source.path, reason)
         except Exception:
@@ -438,57 +609,104 @@ def _build_once_across_workers(
     directory: Path,
     key: str,
     build_inline: InlineBuild,
+    max_bytes: int,
 ) -> ReportFrame:
+    if max_bytes == 0:
+        # No entry will come of another worker's build, so waiting on its lock
+        # would only put this build after it, and nobody waits to read a failure.
+        if builds_inline(source):
+            return _stored_or_built(directory, key, build_inline, max_bytes)
+        return _in_build_slot(
+            key, lambda: _build_in_child(source, options, directory, key, max_bytes)
+        )
+
     if builds_inline(source):
         with _cross_worker_lock(directory, key):
             # Another worker may have stored it while this one waited for the lock.
-            return _stored_or_built(directory, key, build_inline)
+            return _stored_or_built(directory, key, build_inline, max_bytes)
 
     # A worker holds a slot only with the lock, and the lock only while it builds:
     # it waits for each holding neither, so waiting on another key's build in the
     # same stripe never takes a slot from this worker's other reports.
-    flight = _flights_by_key.get(key)
-    slots = _build_slots()
     while True:
         with _cross_worker_lock(directory, key):
             frame = read_entry(directory, key)
             if frame is not None:
                 return ReportFrame(frame, key)
-            if slots.acquire(blocking=False):
-                if flight is not None:
-                    flight.lock_path = build_lock_path(directory, key)
-                    flight.building = True
-                try:
-                    return _build_sharing_failure(source, options, directory, key)
-                finally:
-                    if flight is not None:
-                        flight.building = False
-                    slots.release()
-        # This worker's slots are busy. A request stops any prebuild holding one,
-        # then waits for one and tries again. So does a prebuild, as the report a
-        # session moved to is the one it will view next; but it doesn't queue
-        # behind a request.
-        stopped = _cancel_prebuilds()
-        if flight is not None and flight.background and not stopped:
-            raise _PrebuildYielded("this worker's build slot is busy")
-        with slots:
-            pass
+            report = _built_if_slot_free(
+                key,
+                lambda: _build_sharing_failure(
+                    source, options, directory, key, max_bytes
+                ),
+                lock_path=build_lock_path(directory, key),
+            )
+        if report is not None:
+            return report
+        _wait_for_build_slot(key)
 
 
-def _stored_or_built(directory: Path, key: str, build: InlineBuild) -> ReportFrame:
-    """`key`'s stored report, or one `build` makes now: stored if healthy, else
-    returned with no key and never stored. For a build in the worker or a child."""
+def _in_build_slot(key: str, build: Callable[[], ReportFrame]) -> ReportFrame:
+    """`build`'s report, once this worker has a build slot for it."""
+    while True:
+        report = _built_if_slot_free(key, build, lock_path=None)
+        if report is not None:
+            return report
+        _wait_for_build_slot(key)
+
+
+def _built_if_slot_free(
+    key: str, build: Callable[[], ReportFrame], lock_path: Optional[Path]
+) -> Optional[ReportFrame]:
+    """`build`'s report if one of this worker's build slots is free, else None."""
+    flight = _flights_by_key.get(key)
+    slots = _build_slots()
+    if not slots.acquire(blocking=False):
+        return None
+    if flight is not None:
+        flight.lock_path = lock_path
+        flight.building = True
+    try:
+        return build()
+    finally:
+        if flight is not None:
+            flight.building = False
+        slots.release()
+
+
+def _wait_for_build_slot(key: str) -> None:
+    """Wait for one of this worker's build slots to be free.
+
+    A request stops any prebuild holding one, then waits for one. So does a
+    prebuild, as the report a session moved to is the one it will view next; but it
+    doesn't queue behind a request.
+    """
+    flight = _flights_by_key.get(key)
+    stopped = _cancel_prebuilds()
+    if flight is not None and flight.background and not stopped:
+        raise _PrebuildYielded("this worker's build slot is busy")
+    with _build_slots():
+        pass
+
+
+def _stored_or_built(
+    directory: Path, key: str, build: InlineBuild, max_bytes: int
+) -> ReportFrame:
+    """`key`'s stored report, or one `build` makes now: stored if healthy and the
+    cache has room, else returned with no key and never stored. For a build in the
+    worker or a child."""
     frame = read_entry(directory, key)
     if frame is not None:
         return ReportFrame(frame, key)
     report_json, healthy = build()
     if healthy:
-        return ReportFrame(write_entry(directory, key, report_json), key)
+        return ReportFrame(
+            write_entry(directory, key, report_json, max_bytes=max_bytes), key
+        )
     return ReportFrame(compress_report(report_json), None)
 
 
 def _build_sharing_failure(
-    source: FileSource, options: Any, directory: Path, key: str
+    source: FileSource, options: Any, directory: Path, key: str, max_bytes: int
 ) -> ReportFrame:
     """A child build of `key` whose failure is recorded for other workers' waiters.
 
@@ -499,7 +717,7 @@ def _build_sharing_failure(
     lock and leaves without building keeps it for those still waiting.
     """
     try:
-        report = _build_in_child(source, options, directory, key)
+        report = _build_in_child(source, options, directory, key, max_bytes)
     except _SHARED_FAILURES as error:
         if fcntl is not None:
             write_failure(directory, key, *_failure_kind(error))
@@ -630,8 +848,10 @@ def _raise_shared_failure(directory: Path, key: str, waiting_since_ns: int) -> N
     Workers waiting on that build would each build it again, each waiting through
     the others' retries: with N workers a hung report took N times its deadline to
     fail, and a large CSV that can't be read was read N times. They fail with a
-    child build's error at once instead; an inline build records none. A request that arrives after the failure builds afresh, so a
-    transient one isn't repeated.
+    child build's error at once instead; an inline build records none. A request
+    that arrives after the failure builds afresh, so a transient one isn't repeated,
+    unless its own worker keeps the failure, as it does a second in a row
+    (`_kept_outcome`).
     """
     record = read_failure(directory, key)
     if record is None:
@@ -685,7 +905,7 @@ def build_lock_path(directory: Path, key: str) -> Path:
 
 
 def _build_in_child(
-    source: FileSource, options: Any, directory: Path, key: str
+    source: FileSource, options: Any, directory: Path, key: str, max_bytes: int
 ) -> ReportFrame:
     workspace = _new_workspace(directory, source.size)
     flight = _flights_by_key.get(key)
@@ -704,6 +924,8 @@ def _build_in_child(
             orjson.dumps(dataclasses.asdict(options)).decode(),
             "--cache-directory",
             str(directory),
+            "--cache-max-bytes",
+            str(max_bytes),
             "--key",
             key,
             "--workspace",
@@ -782,6 +1004,9 @@ def _child_report(
     if outcome == _Outcome.DATA_FORMAT:
         # The subclass stays in the child; every one is a 422 with its message.
         raise DataFormatError(result["message"])
+    if outcome == _Outcome.NOT_FOUND:
+        logger.info("Performance report %s was removed during its build", source.path)
+        raise PerformanceReportFilesNotFoundException()
     # Not always the key asked for: a range the CSV ignores is under the one all
     # share, and a degraded report, never stored, has none. It names cache files.
     stored_under = result["key"]
@@ -835,7 +1060,12 @@ def _new_workspace(directory: Path, csv_bytes: int) -> Path:
     files, which would fail the build rather than only its entry.
     """
     parent = directory / WORKSPACE_DIRECTORY_NAME
-    needed = WORKSPACE_FREE_BYTES_PER_CSV_BYTE * csv_bytes + WORKSPACE_FREE_MARGIN_BYTES
+    # Past the floor too: the cache's disk may be the app's database's.
+    needed = (
+        WORKSPACE_FREE_BYTES_PER_CSV_BYTE * csv_bytes
+        + WORKSPACE_FREE_MARGIN_BYTES
+        + MIN_FREE_BYTES_AFTER_WRITE
+    )
     try:
         parent.mkdir(parents=True, exist_ok=True)
         _remove_abandoned_workspaces(parent)
@@ -864,6 +1094,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--source", required=True)
     parser.add_argument("--options", required=True)
     parser.add_argument("--cache-directory", required=True, type=Path)
+    # Optional, and storing nothing when absent: a child an older parent started
+    # since an in-place upgrade gets none, and answers `OTHER_CODE` before storing.
+    parser.add_argument("--cache-max-bytes", type=int, default=0)
     parser.add_argument("--key", required=True)
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--deadline-seconds", type=float)
@@ -928,11 +1161,14 @@ def _build(args: argparse.Namespace) -> int:
             args.cache_directory,
             entry_key(source, options),
             lambda: build_report_json(source, options),
+            args.cache_max_bytes,
         )
     except InvalidSignpostRange as error:
         result = {"outcome": _Outcome.INVALID_SIGNPOST_RANGE, "message": str(error)}
     except DataFormatError as error:
         result = {"outcome": _Outcome.DATA_FORMAT, "message": str(error)}
+    except PerformanceReportFilesNotFoundException:
+        result = {"outcome": _Outcome.NOT_FOUND}
     else:
         (args.workspace / _FRAME_FILE_NAME).write_bytes(report.frame)
         result = {"outcome": _Outcome.OK, "key": report.key}

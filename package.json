@@ -1,7 +1,7 @@
 {
   "name": "ttnn-visualizer",
   "private": true,
-  "version": "0.115.2",
+  "version": "0.116.1",
   "type": "module",
   "description": "A tool for visualizing the Tenstorrent Neural Network model (TT-NN)",
   "repository": {
@@ -46,7 +46,7 @@
     "perf:generation-golden": "UPDATE_PERF_GENERATION_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_perf_report_generation_parity.py -k golden",
     "perf:golden": "UPDATE_PERF_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_perf_report_contract.py",
     "agent:parity-golden": "UPDATE_AGENT_PARITY_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_agent_failure_parity.py backend/ttnn_visualizer/tests/test_agent_perf_flags_parity.py backend/ttnn_visualizer/tests/test_agent_l1_pressure_parity.py backend/ttnn_visualizer/tests/test_agent_late_deallocation_parity.py backend/ttnn_visualizer/tests/test_agent_critical_path_parity.py backend/ttnn_visualizer/tests/test_agent_source_lines_parity.py backend/ttnn_visualizer/tests/test_operation_summaries_parity.py backend/ttnn_visualizer/tests/test_circular_buffer_allocations_parity.py",
-    "preinstall": "npx only-allow pnpm",
+    "preinstall": "node -e \"(process.env.npm_config_user_agent || '').startsWith('pnpm/') || (console.error('This repository installs with pnpm: run pnpm install.'), process.exit(1))\"",
     "prepare": "husky",
     "preview": "vite preview",
     "release:major": "node scripts/release.mjs -major",
@@ -111,7 +111,6 @@
     "eslint": "^10.17.0",
     "eslint-config-airbnb-base": "^15.0.0",
     "eslint-config-prettier": "^10.1.8",
-    "eslint-import-resolver-alias": "^1.1.2",
     "eslint-import-resolver-typescript": "^4.4.5",
     "eslint-plugin-compat": "^7.0.2",
     "eslint-plugin-import": "^2.32.0",
@@ -129,7 +128,6 @@
     "jsdom": "^26.1.0",
     "lint-staged": "^15.5.2",
     "mini-svg-data-uri": "^1.4.4",
-    "only-allow": "^1.2.2",
     "prettier": "3.8.1",
     "sass": "^1.106.0",
     "stylelint": "^17.16.0",

@@ -32,8 +32,12 @@ from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
 )
 from ttnn_visualizer.settings import (
+    _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS,
     _DEFAULT_MAX_NPE_TRACE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_DIVISOR,
     _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+    _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -41,6 +45,8 @@ from ttnn_visualizer.settings import (
     _ENV_OVERRIDE_SKIP,
     _ENV_OVERRIDE_UNCONFIGURED,
     _ENV_PARSERS,
+    _MAX_HOSTED_UPLOAD_RETENTION_HOURS,
+    _MIN_HOSTED_UPLOAD_RETENTION_HOURS,
     _RECOMPUTE_HONOURS,
     _STRICT_BOOLEANS,
     DEFAULT_SECRET_KEY,
@@ -51,9 +57,12 @@ from ttnn_visualizer.settings import (
     TestingConfig,
     _build_allowed_origins,
     _coerce_env_value,
+    _origin_hostname,
     _parse_env_bool,
     _parse_max_content_length,
     build_socketio_origin_check,
+    get_min_hosted_free_bytes,
+    host_names_this_app,
 )
 from ttnn_visualizer.tests.fixture_settings import (
     PINNED_ENV_SETTINGS,
@@ -90,6 +99,30 @@ def test_environment_output_redacts_the_secret_key(capsys):
     output = capsys.readouterr().out
     assert "SECRET_KEY=***REDACTED***" in output
     assert config.SECRET_KEY not in output
+
+
+def test_environment_output_redacts_the_malware_scanner(capsys):
+    """Its command line can carry a credential for a scanning service."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = "scan --api-key a-key-that-must-not-be-printed"
+
+    _print_environment(config)
+
+    output = capsys.readouterr().out
+    assert "MALWARE_SCANNER=***REDACTED***" in output
+    assert "a-key-that-must-not-be-printed" not in output
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "", "   ", "\t\n"])
+def test_environment_output_shows_an_unset_malware_scanner(capsys, malware_scanner):
+    """Nothing to hide, and an operator reading it learns that uploads go unscanned.
+    A blank value configures no scanner either, so it reads the same as an unset one."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = malware_scanner
+
+    _print_environment(config)
+
+    assert "MALWARE_SCANNER=None" in capsys.readouterr().out
 
 
 def test_create_app_refuses_the_development_secret_in_server_mode(tmp_path):
@@ -655,19 +688,21 @@ def test_the_npe_index_cache_cap_defaults_to_4_gib():
     assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
 
 
-# Byte caps parsed by `_parse_byte_cap` and `_require_positive_byte_count`.
-_BYTE_CAPS = pytest.mark.parametrize(
+# Byte counts parsed by `_parse_byte_count` and `_require_positive_byte_count`: two
+# caps, and the hosted floor, whose None default is derived from the volume's size.
+_BYTE_COUNTS = pytest.mark.parametrize(
     "name, default",
     [
         ("MAX_NPE_TRACE_BYTES", _DEFAULT_MAX_NPE_TRACE_BYTES),
         ("NPE_INDEX_CACHE_MAX_BYTES", _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES),
+        ("MIN_HOSTED_FREE_BYTES", None),
     ],
 )
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
+def test_env_override_sets_a_byte_count(name, default, env_value, monkeypatch):
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
@@ -676,14 +711,13 @@ def test_env_override_sets_a_byte_cap(name, default, env_value, monkeypatch):
     assert getattr(config, name) == 1048576
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_an_unusable_byte_cap_keeps_the_declared_one(
+def test_an_unusable_byte_count_keeps_the_declared_one(
     name, default, env_value, monkeypatch, caplog
 ):
-    # Zero or a negative cap would refuse every trace, or evict every index but the one
-    # just built. An empty one is reported here too, unlike at import, so an operator
-    # expecting it to lift the cap is told it didn't.
+    # Zero or a negative value would refuse every trace, evict all but the newest index
+    # or remove the hosted floor. An empty one is reported here too, unlike at import.
     monkeypatch.setenv(name, env_value)
 
     config = DefaultConfig()
@@ -694,21 +728,23 @@ def test_an_unusable_byte_cap_keeps_the_declared_one(
     assert name in caplog.text
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
-def test_importing_settings_substitutes_the_default_byte_cap(name, default, env_value):
+def test_importing_settings_substitutes_the_default_byte_count(
+    name, default, env_value
+):
     result = _import_settings_with(
         f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
         **{name: env_value},
     )
 
     assert result.returncode == 0, result.stderr
-    assert int(result.stdout.strip()) == default
+    assert result.stdout.strip() == str(default)
 
 
-@_BYTE_CAPS
+@_BYTE_COUNTS
 @pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
-def test_importing_settings_reads_a_byte_cap(name, default, env_value):
+def test_importing_settings_reads_a_byte_count(name, default, env_value):
     result = _import_settings_with(
         f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
         **{name: env_value},
@@ -716,6 +752,166 @@ def test_importing_settings_reads_a_byte_cap(name, default, env_value):
 
     assert result.returncode == 0, result.stderr
     assert int(result.stdout.strip()) == 1048576
+
+
+def test_the_performance_report_cache_cap_defaults_to_1_gib():
+    # A literal, not the constant: the default is a policy decision, room for about 75
+    # of the largest reports, and a change to it should fail here. #2647
+    assert _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES == 1_073_741_824
+
+
+_CACHE_CAP = "PERFORMANCE_REPORT_CACHE_MAX_BYTES"
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [("0", 0), ("2147483648", 2147483648), (str(1 << 50), 1 << 50)],
+)
+def test_env_override_sets_the_performance_report_cache_cap(
+    env_value, expected, monkeypatch
+):
+    # Unlike the other byte counts, 0 is a cap: it turns the cache off.
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == expected
+
+
+@pytest.mark.parametrize(
+    "env_value",
+    # The last is past the float arithmetic every cache write does with the cap.
+    ["-1", "512MiB", "1.5", "", "   ", str((1 << 50) + 1), "9" * 400],
+)
+def test_an_unusable_performance_report_cache_cap_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == (
+        DefaultConfig.PERFORMANCE_REPORT_CACHE_MAX_BYTES
+    )
+    assert _CACHE_CAP in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [
+        ("0", 0),
+        ("2147483648", 2147483648),
+        ("-1", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("512MiB", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+    ],
+)
+def test_importing_settings_reads_the_performance_report_cache_cap(env_value, expected):
+    result = _import_settings_with(
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{_CACHE_CAP})",
+        **{_CACHE_CAP: env_value},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == expected
+
+
+_GIB = 1024 * 1024 * 1024
+
+
+def test_the_hosted_free_space_floor_is_a_tenth_of_the_volume_and_at_least_5_gib():
+    # Literals, not the constants: how much of the volume uploads must leave free is a
+    # policy decision, and a change to it should fail here.
+    assert _DEFAULT_MIN_HOSTED_FREE_BYTES == 5_368_709_120
+    assert _DEFAULT_MIN_HOSTED_FREE_DIVISOR == 10
+    assert get_min_hosted_free_bytes(None, 100 * _GIB) == 10 * _GIB
+    assert get_min_hosted_free_bytes(None, 20 * _GIB) == 5 * _GIB
+    assert get_min_hosted_free_bytes(None, 0) == 5 * _GIB
+
+
+def test_a_configured_hosted_free_space_floor_replaces_the_derived_one():
+    assert get_min_hosted_free_bytes(4096, 100 * _GIB) == 4096
+    assert get_min_hosted_free_bytes(200 * _GIB, 100 * _GIB) == 200 * _GIB
+
+
+def test_the_hosted_free_space_floor_is_derived_unless_configured():
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
+        absent_env=("MIN_HOSTED_FREE_BYTES",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None"
+
+
+def test_hosted_uploads_are_kept_a_week_and_never_less_than_an_hour():
+    # Literals, not the constants: how long a visitor's upload is kept is a policy
+    # decision, and a change to it should fail here.
+    assert _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS == 168
+    assert _MIN_HOSTED_UPLOAD_RETENTION_HOURS == 1
+    assert _MAX_HOSTED_UPLOAD_RETENTION_HOURS == 1_000_000
+
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        absent_env=("HOSTED_UPLOAD_RETENTION_HOURS",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
+
+
+@pytest.mark.parametrize("env_value", ["72", " 72 ", "1", "1000000"])
+def test_env_override_sets_the_hosted_upload_retention(env_value, monkeypatch):
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.HOSTED_UPLOAD_RETENTION_HOURS == int(env_value)
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_an_unusable_hosted_upload_retention_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero would remove every upload as it lands; anything unreadable is reported,
+    # never obeyed.
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert (
+        config.HOSTED_UPLOAD_RETENTION_HOURS
+        == DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS
+    )
+    assert "HOSTED_UPLOAD_RETENTION_HOURS" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_importing_settings_keeps_the_default_retention_for_an_unusable_value(
+    env_value,
+):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        HOSTED_UPLOAD_RETENTION_HOURS=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
 
 
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
@@ -1213,11 +1409,14 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "GUNICORN_WORKERS",
         "GUNICORN_WORKER_CLASS",
         "HOST",
+        "HOSTED_UPLOAD_RETENTION_HOURS",
         "LAUNCH_BROWSER_ON_START",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
         "MAX_NPE_TRACE_BYTES",
+        "MIN_HOSTED_FREE_BYTES",
         "NPE_INDEX_CACHE_MAX_BYTES",
+        "PERFORMANCE_REPORT_CACHE_MAX_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",
@@ -2021,6 +2220,109 @@ def test_socketio_is_wired_with_the_origin_check(app):
     assert callable(origin_check)
     assert origin_check("http://localhost:8000", _wsgi_environ("localhost:8000"))
     assert not origin_check("http://evil.example", _wsgi_environ("localhost:8000"))
+
+
+# The Host a request arrives under, which is all that tells a rebound page's reads from
+# the app's own. The wiring is pinned in `test_local_mode_hosts.py`.
+@pytest.mark.parametrize(
+    "host",
+    [
+        None,
+        "",
+        "localhost",
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "[::1]:8000",
+        "10.0.0.5:8000",
+        "viz.lan",
+        "viz.lan:9999",
+        "bound.lan:8000",
+        # Werkzeug's test client lowercases its host, so only a direct call pins the
+        # case folding.
+        "LOCALHOST:8000",
+        "VIZ.LAN:9999",
+        "Bound.Lan",
+    ],
+)
+def test_a_host_naming_this_app_is_recognised(host):
+    assert host_names_this_app(host, ["https://viz.lan:8443"], bind_host="bound.lan")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "attacker.example:8000",
+        "localhost.attacker.example",
+        "viz.lan.attacker.example",
+        "notviz.lan",
+        ":8000",
+        "[",
+        # What a server builds from two Host headers, and other forms no browser
+        # writes: each starts as this machine's name and goes on as another's.
+        "localhost:8000,attacker.example",
+        "localhost:8000, attacker.example",
+        "localhost:8000@attacker.example",
+        "attacker.example@localhost",
+        "localhost:evil.example",
+        "localhost:",
+        "localhost:800000",
+        "[::1].attacker.example",
+        "[::1]attacker.example",
+        "[localhost]",
+        "[viz.lan]",
+        # Hex and dots alone pass for the inside of brackets until read as an address.
+        "[abc]",
+        "[cafe]:8000",
+        "[1.2.3.4]",
+        "[:::]",
+        "[::1",
+        "::1",
+        " localhost",
+        "localhost ",
+        "localhost/",
+        "localhost:8000\n",
+        "localhost\t",
+        "viz.lan.",
+    ],
+)
+def test_a_host_naming_anything_else_is_not(host):
+    assert not host_names_this_app(
+        host, ["https://viz.lan:8443", "*", "viz.lan.", "http://cafe", "http://abc"]
+    )
+
+
+@pytest.mark.parametrize(
+    "origin, hostname",
+    [
+        ("https://viz.lan:8443", "viz.lan"),
+        ("HTTP://VIZ.LAN:1", "viz.lan"),
+        ("http://[2001:DB8::1]:9000", "2001:db8::1"),
+        # No origin, so no hostname: a wildcard, a bare name and a broken authority.
+        ("*", ""),
+        ("viz.lan", ""),
+        ("http://[viz.lan", ""),
+        ("", ""),
+    ],
+)
+def test_the_hostname_of_an_allowlist_entry(origin, hostname):
+    assert _origin_hostname(origin) == hostname
+
+
+# The Vite proxy passes the browser's Host on for `/socket.io` (`/api` is a string entry,
+# which Vite expands with `changeOrigin`), so in development the socket reaches the
+# backend under the dev server's name, which only the default allowlist vouches for.
+def test_the_default_allowlist_names_the_dev_server_host():
+    allowlist = _build_allowed_origins(
+        None, "8000", "devbox.lan", "5173", "development"
+    )
+
+    assert host_names_this_app("devbox.lan:5173", allowlist)
+
+
+def test_the_production_allowlist_does_not_name_the_dev_server_host():
+    allowlist = _build_allowed_origins(None, "8000", "devbox.lan", "5173", "production")
+
+    assert not host_names_this_app("devbox.lan:5173", allowlist)
 
 
 # The HTTP half of the same boundary: flask_cors withholds the header rather than

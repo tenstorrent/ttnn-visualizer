@@ -3,9 +3,14 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
-import { L1_NUM_CORES } from '../definitions/L1MemorySize';
-import { StringBufferType } from '../model/BufferType';
-import { AllocationDetails, CBAllocationSummary, CBDeviceFanout, CBPressureSnapshot } from '../model/MemoryAllocations';
+import {
+    AllocationDetails,
+    BufferFootprint,
+    CBAllocationSummary,
+    CBDeviceFanout,
+    CBPressureSnapshot,
+} from '../model/MemoryAllocations';
+import { getBufferFootprint, isL1BufferEventNode } from './bufferFootprints';
 import { cbDeviceKey, createCbSlotKeys } from './cbDeviceSlots';
 import { getCoresInRangeList } from './math';
 import { ScopeClose, ScopeOutcomes, getScopeOutcomes } from './scopeOutcomes';
@@ -21,8 +26,10 @@ export { SINGLE_DEVICE_KEY } from './cbDeviceSlots';
 // Scopes close where `getScopeOutcomes` closes them, so a stray end or a scope a failed
 // launch left open cannot unwind the wrong op. A caller that already holds the outcomes
 // for `graph` passes them, so both read the same closes. #2099
+// L1 buffers count the per-core sizes `getL1BufferFootprints` resolved into `bufferFootprintByNodeId`.
 export function processMemoryAllocations(
     graph: Node[],
+    bufferFootprintByNodeId: ReadonlyMap<number, BufferFootprint>,
     scopeOutcomes: ScopeOutcomes = getScopeOutcomes(graph, false),
 ): {
     peakMemoryLoad: number;
@@ -234,22 +241,14 @@ export function processMemoryAllocations(
             resetLiveCBs();
         }
 
-        if (node.node_type === NodeType.buffer_allocate && node.params.type === StringBufferType.L1) {
-            const numCores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-            const totalSize = parseInt(node.params.size, 10);
-            totalBuffer += totalSize / numCores;
+        if (isL1BufferEventNode(node)) {
+            const { perCoreSize } = getBufferFootprint(node, bufferFootprintByNodeId);
+
+            totalBuffer += node.node_type === NodeType.buffer_allocate ? perCoreSize : -perCoreSize;
         }
 
         if (node.node_type === NodeType.function_end) {
             scopeOutcomes.closesByIndex.get(index)?.forEach(closeScope);
-        }
-
-        if (node.node_type === NodeType.buffer_deallocate) {
-            if (node.params.type === 'L1') {
-                const cores = parseInt(node.params.num_cores, 10) || L1_NUM_CORES;
-                const size = parseInt(node.params.size, 10) / cores;
-                totalBuffer -= size;
-            }
         }
 
         const cbPeak = cbPeakPerCore;

@@ -156,9 +156,9 @@ export const getPerformanceReportQueryKey = ({
  * `directory` is the folder the comparisons were picked from. `?name=` reads from
  * whichever folder holds the active report, and `location` does not tell two folders at
  * one location apart, so a namesake picked in each would otherwise share an entry. A
- * report opened by path restores with no location today (#2119), which keeps it from an
- * upload's entries; once it stores one, this is what does. It also keeps a comparison
- * from sharing the active report's entry for the same name.
+ * report opened by path restores with no location (#2119), which keeps it from an
+ * upload's entries. `directory` also keeps a comparison from sharing the active report's
+ * entry for the same name.
  */
 export const getPerformanceComparisonReportQueryKey = ({
     name,

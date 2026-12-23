@@ -8,8 +8,14 @@ import { useAtomValue } from 'jotai';
 import { Marker } from '../../definitions/PerfTable';
 import { TypedPerfTableRow } from '../../model/PerfTable';
 import { PlotConfiguration } from '../../definitions/PlotConfigurations';
-import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
+import {
+    OnOpCodeClick,
+    OpCountVsRuntimeColumn,
+    PERF_CHART_LABELS,
+    PerfChartId,
+} from '../../definitions/PerformanceCharts';
 import { useHandlePerfChartPlotClick } from '../../hooks/useHandlePerfChartPlotClick';
+import { escapePlotlyTemplateText } from '../../functions/formatting';
 import getPlotLabel from '../../functions/getPlotLabel';
 import { groupPerfRowsByOpCode } from '../../functions/groupPerfRowsByOpCode';
 import PerfChart from './PerfChart';
@@ -62,11 +68,11 @@ function PerfOpCountVsRuntimeChart({
                 filteredOpCodes.map(
                     (opCode) =>
                         ({
-                            x: [`Op Count % ${datasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
+                            x: [`${OpCountVsRuntimeColumn.OpCount} ${datasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
                             y: [(groupedDatasets[dataIndex].byOpCode.get(opCode)?.count ?? 0) / data.length],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                            hovertemplate: `${opCode}<br />%{y:.1%}`,
+                            hovertemplate: `${escapePlotlyTemplateText(opCode)}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
                                 color: colourByOpCode.get(opCode),
@@ -83,11 +89,17 @@ function PerfOpCountVsRuntimeChart({
                 filteredOpCodes.map(
                     (opCode) =>
                         ({
-                            x: [`Device Time % ${groupedDatasets.length > 1 ? `(${dataIndex + 1})` : ''}`],
-                            y: [(grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime],
+                            x: [
+                                `${OpCountVsRuntimeColumn.DeviceTime} ${groupedDatasets.length > 1 ? `(${dataIndex + 1})` : ''}`,
+                            ],
+                            y: [
+                                grouped.totalDeviceTime > 0
+                                    ? (grouped.byOpCode.get(opCode)?.deviceTime ?? 0) / grouped.totalDeviceTime
+                                    : 0,
+                            ],
                             type: 'bar',
                             name: getPlotLabel(dataIndex, perfReport?.reportName, comparisonReportList),
-                            hovertemplate: `${opCode}<br />%{y:.1%}`,
+                            hovertemplate: `${escapePlotlyTemplateText(opCode)}<br />%{y:.1%}`,
                             customdata: [opCode],
                             marker: {
                                 color: colourByOpCode.get(opCode),

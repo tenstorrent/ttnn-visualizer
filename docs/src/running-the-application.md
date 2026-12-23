@@ -62,6 +62,9 @@ it only ever listens on the machine's loopback interface: a `--host` or `HOST` n
 other address is replaced with `localhost`, and a warning says so. A local-mode server started
 some other way, such as `gunicorn` or `flask run` on a wider address, still listens there, but
 the app answers 403 to every request whose connection does not come from a loopback address.
+It also answers 403 to a request addressed to any name but the machine's own: open it as
+`localhost` or by IP address, as the tunnel above does. To reach it under another hostname,
+see {ref}`the troubleshooting entry <local-mode-host-refused>`.
 A request relayed by something on the machine itself, such as the SSH tunnel above or a local
 reverse proxy, arrives from loopback and is served, unless the server rewrites the client
 address (`REMOTE_ADDR`) from a header, as uvicorn does by default for a proxy on `127.0.0.1`
@@ -70,6 +73,8 @@ on the machine that accepts connections from other machines passes their request
 way, so they are served too: a service-mesh sidecar such as Istio's Envoy,
 `kubectl port-forward --address 0.0.0.0`, a tunnel such as ngrok or cloudflared, or a VS Code
 port forwarded with public visibility. Run the visualizer with `--server` behind any of these.
+In local mode, one that passes requests on under a hostname of its own is refused unless
+`ALLOWED_ORIGINS` lists that hostname.
 A proxy that reaches the server over a unix socket instead (`gunicorn -b unix:/path`) gets a
 403 on every request, because a unix socket reports no IP address
 ([#2678](https://github.com/tenstorrent/ttnn-visualizer/issues/2678)). When working directly
@@ -95,6 +100,12 @@ reachable without it. Either:
   and it needs **HTTPS** in front of it, such as a reverse proxy terminating TLS: its session
   cookies are marked Secure, so a browser reaching it over plain HTTP never sends them back,
   loses its session, and is refused the reports it uploaded. Behind a proxy, also set `ALLOWED_ORIGINS` to the
-  origin the browser uses (see [running from source](running-from-source.md)); or
+  origin the browser uses (see [running from source](running-from-source.md)). Server mode
+  keeps an uploaded report or NPE trace for a week (`HOSTED_UPLOAD_RETENTION_HOURS`, 168 by
+  default), then deletes it, and a tab still open on it is told the report was not found. A
+  browser session also keeps only the newest ten uploads of each kind
+  (`SESSION_MAX_UPLOADED_REPORTS`); an older one is deleted when it drops off that list,
+  unless a tab has it open then, in which case it stays until its week is up. Keep a
+  local copy of any report you want to come back to; or
 - keep local mode and reach it from the same machine, for example with host networking
   (`docker run --network host`) and an SSH tunnel as above.

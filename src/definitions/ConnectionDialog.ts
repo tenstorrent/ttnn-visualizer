@@ -75,7 +75,7 @@ export const HOST_KEY_TRUST_IN_PROGRESS_LABEL = 'Trusting…';
 /** Shown when the host is reached through a jump host, which cannot be scanned. */
 export const HOST_KEY_PROXIED_NOTICE =
     'This host is reached through a jump host, so its key cannot be fetched directly. ' +
-    'Connect once in a terminal and accept the key there.';
+    'Connect from a terminal to review and verify the key there.';
 
 /** Shown when the scan came back with nothing, so there is no fingerprint to show. */
 export const HOST_KEY_NO_OFFER_NOTICE = 'No host key could be fetched. Check the host and port, then try again.';

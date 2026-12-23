@@ -36,7 +36,7 @@ from ttnn_visualizer.agent.late_deallocations import (
 )
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType
 
-# `L1_NUM_CORES`: the bank count a node without `max_size_per_bank` falls back to.
+# The app's `L1_DEFAULT_BANK_COUNT`, for a device that records no bank count.
 DEFAULT_BANK_COUNT = 64
 
 _CPP_ENUM_PREFIX = "BufferType::"
@@ -97,6 +97,8 @@ def _param(params: Dict, key: str) -> float:
 
 
 def _per_bank_bytes(params: Dict, bank_count: int) -> float:
+    # Keeps a recorded 0 and a non-positive bank count on purpose: see
+    # `getRecordedSize` and `getEvenSplit` in bufferFootprints.ts.
     if "max_size_per_bank" in params:
         return js_number(params["max_size_per_bank"])
     cores = _param(params, "num_cores")
@@ -585,7 +587,7 @@ class ReplayTooCostlyError(ValueError):
     Only a request bounds it (`bound_work`): fractional sizes, or whole sizes past 2^53,
     can leave instants within rounding of each other, and each such tie is summed
     afresh. A non-finite total is compared exactly, so never ties. The main pass is
-    linear, but over graphs that may run to 2^30 characters together, so it is bounded
+    linear, but over graphs that may run to 2^30 bytes together, so it is bounded
     by time alone (`ReplayDeadlineError`). #2460
     """
 
@@ -608,7 +610,7 @@ _MEASURED_RESIDENT_COST = 5
 # 80 ns a character of graph, so the whole bounded replay also stops at
 # `_REPLAY_DEADLINE_SECONDS`. It is checked before each graph is read and every
 # `_DEADLINE_CHECK_NODES` nodes, so one graph's parse, up to about 11 s at
-# `MAX_CAPTURED_GRAPH_CHARS`, can run past it; the request still ends well inside a
+# `MAX_CAPTURED_GRAPH_BYTES`, can run past it; the request still ends well inside a
 # worker's 60 s timeout. Nothing is checked once the last graph is replayed: the
 # deadline stops work still to do, and refusing a finished replay would save none.
 # `GET /api/l1-peak` keeps its answer per report

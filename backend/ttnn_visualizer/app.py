@@ -45,24 +45,34 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.exceptions import (
     DatabaseFileNotFoundException,
+    InstanceUpdateFailed,
     InvalidProfilerPath,
     InvalidReportPath,
     InvalidRequestPayload,
+    ReportDatabaseNeedsRecovery,
     ReportNotLoadedException,
+    UnreadableSshConfigValue,
     error_payload,
     response_forbidden,
+    response_internal_server_error,
+    response_unprocessable_entity,
 )
+from ttnn_visualizer.hosted_uploads import HostedUploadRequest
 from ttnn_visualizer.instances import (
     create_instance_from_local_paths,
     prebuild_performance_report,
 )
 from ttnn_visualizer.perf_report_builder import cancel_prebuilds
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    performance_report_cache_directory,
+    performance_report_cache_max_bytes,
+)
 from ttnn_visualizer.settings import (
     Config,
     DefaultConfig,
     build_socketio_origin_check,
     get_effective_max_content_length,
+    host_names_this_app,
 )
 from ttnn_visualizer.startup_requirements import enforce
 from ttnn_visualizer.startup_requirements import report as report_startup_requirements
@@ -89,7 +99,9 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 logger = logging.getLogger(__name__)
-SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY"})
+# Printed as redacted at startup. ``MALWARE_SCANNER`` is a command line, which can
+# carry a credential for a scanning service.
+SENSITIVE_CONFIG_KEYS = frozenset({"SECRET_KEY", "MALWARE_SCANNER"})
 OTHER_MACHINE_REFUSAL = "Local mode serves this machine only"
 OTHER_MACHINE_REMEDY = (
     "Set SERVER_MODE=true (--server on the ttnn-visualizer CLI) and SECRET_KEY "
@@ -100,15 +112,19 @@ REFUSED_PEERS_REMEMBERED = 1024
 # How much of each remembered peer is kept: an IPv6 address with its scope id fits,
 # and a peer a server took from a header can't grow the memory past the bound.
 REFUSED_PEER_KEY_CHARS = 64
+# What each check's limiter counts, as its window notices name it: a refused Host comes
+# from this machine, so calling it a peer would point the reader at the wrong thing.
+REFUSED_PEERS_NOUN = "peers"
+REFUSED_HOSTS_NOUN = "Host headers"
 # First refusals each worker logs as warnings per window; the rest log at debug level.
 REFUSAL_WARNINGS_PER_WINDOW = 20
 REFUSAL_WARNING_WINDOW_SECONDS = 60
 REFUSAL_CAP_NOTICE = (
-    "Refused %d new peers within %g s; further refusals log at debug level until that "
+    "Refused %d new %s within %g s; further refusals log at debug level until that "
     "window ends"
 )
 REFUSALS_HELD_BACK_NOTICE = (
-    "Refused %d more new peers in a %g s window that ended %.1f s ago; those refusals "
+    "Refused %d more new %s in a %g s window that ended %.1f s ago; those refusals "
     "logged at debug level"
 )
 
@@ -124,10 +140,24 @@ CROSS_SITE_WRITE_REMEDY = (
     f"The page's origin is not this app's own; add it to {ALLOWED_ORIGINS_SETTING} "
     "if it should be allowed to write."
 )
+# A page whose name was rebound to this machine is same-origin with the app, so the
+# Host header is the only thing that tells its reads from the app's own.
+OTHER_HOST_REFUSAL = "Local mode answers only to this machine's own names"
+OTHER_HOST_REMEDY = (
+    "The request's Host header names neither this machine (localhost, an IP address "
+    f"or the --host address) nor a host in {ALLOWED_ORIGINS_SETTING}; add the origin "
+    f"the browser uses to {ALLOWED_ORIGINS_SETTING} if it should be served."
+)
 # Nothing needs to frame the app, and clicks in a framed local app pass the cross-site
 # write check. server.headers in vite.config.ts must send the same values.
 FRAME_REFUSAL_POLICY = "frame-ancestors 'none'"
 FRAME_REFUSAL_OPTIONS = "DENY"
+
+CONTENT_TYPE_OPTIONS_HEADER = "X-Content-Type-Options"
+CONTENT_TYPE_OPTIONS = "nosniff"
+# What an API response says when its route chose no caching policy itself.
+API_CACHE_CONTROL = "no-store"
+API_BLUEPRINT_NAME = "api"
 
 
 def _claimed_origin(headers: Mapping[str, str]) -> Optional[str]:
@@ -234,6 +264,27 @@ def _refuse_framing(app: flask.Flask) -> None:
         return response
 
 
+def _harden_responses(app: flask.Flask) -> None:
+    """Headers every response carries so a browser or cache cannot repurpose it.
+
+    Reports are other people's bytes: an upload's names and cells come back in JSON, and
+    a response a browser is willing to sniff as HTML is one a crafted report can script.
+    """
+
+    @app.after_request
+    def harden_response(response: flask.Response) -> flask.Response:
+        response.headers[CONTENT_TYPE_OPTIONS_HEADER] = CONTENT_TYPE_OPTIONS
+        # An API answer belongs to the session that asked, while its URL names only the
+        # instance: a cache keyed on the URL would hand it to whoever asks next. Only
+        # where the route set no policy of its own, so the performance report keeps its
+        # revalidated copy and downloads keep theirs.
+        if flask.request.blueprint == API_BLUEPRINT_NAME and (
+            "Cache-Control" not in response.headers
+        ):
+            response.headers["Cache-Control"] = API_CACHE_CONTROL
+        return response
+
+
 def _get_client_username(server_mode: bool) -> str | None:
     if server_mode:
         return None
@@ -304,7 +355,11 @@ def _validate_startup_requirements(config: Mapping[str, Any]) -> None:
 def _print_environment(config: DefaultConfig) -> None:
     print("\nENVIRONMENT:")
     for key, value in config.to_dict().items():
-        rendered_value = "***REDACTED***" if key in SENSITIVE_CONFIG_KEYS else value
+        rendered_value = value
+        if key in SENSITIVE_CONFIG_KEYS:
+            # A blank value configures nothing (an empty or whitespace-only scanner
+            # leaves uploads unscanned), so it prints as unset rather than hidden.
+            rendered_value = "***REDACTED***" if str(value or "").strip() else None
         print(f"{key}={rendered_value}")
 
 
@@ -365,6 +420,8 @@ class _RefusalLimiter:
     """Limits how refusals are logged: a warning for a peer's first, within a cap.
 
     A sender that varies its address, as any IPv6 /64 can, makes every refusal a first.
+    The key need not be a peer: the ``Host`` check remembers the refused ``Host`` in
+    its place, and *what* is the plural the window notices call the things counted.
 
     *lock* guards the window and its count; it is a new ``threading.Lock`` unless given.
     """
@@ -376,7 +433,9 @@ class _RefusalLimiter:
         window_seconds: float,
         clock: Callable[[], float] = time.monotonic,
         lock: Optional[AbstractContextManager[Any]] = None,
+        what: str = REFUSED_PEERS_NOUN,
     ) -> None:
+        self._what = what
         self._recent_peers = _RecentPeers(peers_remembered)
         self._warnings_per_window = warnings_per_window
         self._window_seconds = window_seconds
@@ -409,57 +468,97 @@ class _RefusalLimiter:
             logger.warning(
                 REFUSALS_HELD_BACK_NOTICE,
                 held_back,
+                self._what,
                 self._window_seconds,
                 ended_ago,
             )
         if past_cap == 1:
             logger.warning(
-                REFUSAL_CAP_NOTICE, self._warnings_per_window, self._window_seconds
+                REFUSAL_CAP_NOTICE,
+                self._warnings_per_window,
+                self._what,
+                self._window_seconds,
             )
         return logging.WARNING if past_cap <= 0 else logging.DEBUG
 
 
 def _refuse_other_machines(app: flask.Flask) -> None:
-    """Refuse every request that reaches a local-mode app from another machine.
+    """Refuse every request that reaches a local-mode app from another machine, or
+    under a name that is not this machine's.
 
-    Covers servers ``main()`` did not start, which bind wherever they were told
-    (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set, ``flask run``).
+    The peer check covers servers ``main()`` did not start, which bind wherever they
+    were told (``gunicorn -b 0.0.0.0:8000``, bare ``gunicorn`` with ``PORT`` set,
+    ``flask run``). The ``Host`` check covers DNS rebinding, where the peer is the
+    user's own browser and the page is same-origin, so nothing else tells its reads
+    from the app's own.
     """
     wsgi_app = app.wsgi_app
-    refusal_limiter = _RefusalLimiter(
-        REFUSED_PEERS_REMEMBERED,
-        REFUSAL_WARNINGS_PER_WINDOW,
-        REFUSAL_WARNING_WINDOW_SECONDS,
-    )
+
+    def new_limiter(what: str) -> _RefusalLimiter:
+        return _RefusalLimiter(
+            REFUSED_PEERS_REMEMBERED,
+            REFUSAL_WARNINGS_PER_WINDOW,
+            REFUSAL_WARNING_WINDOW_SECONDS,
+            what=what,
+        )
+
+    # One per check: a refused Host arrives from loopback, so its limiter remembers
+    # the Host in the peer's place, and neither check's refusals use up the other's cap.
+    peer_refusals = new_limiter(REFUSED_PEERS_NOUN)
+    host_refusals = new_limiter(REFUSED_HOSTS_NOUN)
+
     # jsonify, and so response_forbidden, needs an app context, which WSGI
     # middleware runs outside of.
-    refusal_body = json.dumps(
-        error_payload(HTTPStatus.FORBIDDEN, OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY)
-    ).encode()
+    def refusal_body(refusal: str, remedy: str) -> bytes:
+        return json.dumps(error_payload(HTTPStatus.FORBIDDEN, refusal, remedy)).encode()
+
+    other_machine_body = refusal_body(OTHER_MACHINE_REFUSAL, OTHER_MACHINE_REMEDY)
+    other_host_body = refusal_body(OTHER_HOST_REFUSAL, OTHER_HOST_REMEDY)
+
+    def refuse(body: bytes, environ, start_response):
+        # A Response holds per-request state, so only the body is shared.
+        response = flask.Response(
+            body, status=HTTPStatus.FORBIDDEN, mimetype="application/json"
+        )
+        return response(environ, start_response)
 
     def serve_this_machine_only(environ, start_response):
         # Read per request, like the cross-site check: tests flip it after creation.
         if is_flag_enabled(app.config["SERVER_MODE"]):
             return wsgi_app(environ, start_response)
-        peer = _connection_peer(environ)
-        if is_loopback_peer(peer):
-            return wsgi_app(environ, start_response)
 
-        # %r escapes control characters, so a crafted path can't forge a log line.
-        logger.log(
-            refusal_limiter.note_refusal(peer),
-            "Refused %r %r from %r: %s. %s",
-            environ.get("REQUEST_METHOD"),
-            environ.get("PATH_INFO"),
-            peer,
-            OTHER_MACHINE_REFUSAL,
-            OTHER_MACHINE_REMEDY,
-        )
-        # A Response holds per-request state, so only the body is shared.
-        response = flask.Response(
-            refusal_body, status=HTTPStatus.FORBIDDEN, mimetype="application/json"
-        )
-        return response(environ, start_response)
+        peer = _connection_peer(environ)
+        if not is_loopback_peer(peer):
+            # %r escapes control characters, so a crafted path can't forge a log line.
+            logger.log(
+                peer_refusals.note_refusal(peer),
+                "Refused %r %r from %r: %s. %s",
+                environ.get("REQUEST_METHOD"),
+                environ.get("PATH_INFO"),
+                peer,
+                OTHER_MACHINE_REFUSAL,
+                OTHER_MACHINE_REMEDY,
+            )
+            return refuse(other_machine_body, environ, start_response)
+
+        # The header as the server received it: ProxyFix is inside this wrapper, and
+        # X-Forwarded-Host is the sender's to write, so neither can stand in for it.
+        host = environ.get("HTTP_HOST")
+        if not host_names_this_app(
+            host, app.config[ALLOWED_ORIGINS_SETTING], app.config["HOST"]
+        ):
+            logger.log(
+                host_refusals.note_refusal(host),
+                "Refused %r %r for Host %r: %s. %s",
+                environ.get("REQUEST_METHOD"),
+                environ.get("PATH_INFO"),
+                host,
+                OTHER_HOST_REFUSAL,
+                OTHER_HOST_REMEDY,
+            )
+            return refuse(other_host_body, environ, start_response)
+
+        return wsgi_app(environ, start_response)
 
     app.wsgi_app = serve_this_machine_only
 
@@ -514,6 +613,9 @@ def create_app(settings_override=None):
     # Hosted session IDs identify the event log, so browsers must never send them over
     # an unencrypted connection. ``settings_override`` bypasses Config's recomputation.
     app.config["SESSION_COOKIE_SECURE"] = is_flag_enabled(app.config["SERVER_MODE"])
+
+    # Werkzeug's own behaviour outside SERVER_MODE, which it checks on each request.
+    app.request_class = HostedUploadRequest
 
     _validate_startup_requirements(app.config)
     middleware(app)
@@ -614,6 +716,7 @@ def middleware(app: flask.Flask):
     """
     _refuse_cross_site_writes(app)
     _refuse_framing(app)
+    _harden_responses(app)
 
     @app.errorhandler(DatabaseFileNotFoundException)
     @app.errorhandler(ReportNotLoadedException)
@@ -622,9 +725,27 @@ def middleware(app: flask.Flask):
         response.status_code = HTTPStatus.NOT_FOUND
         return response
 
+    # 409, not 422: the frontend reads a 422 from the report metadata route as a
+    # legacy report that still opens.
+    @app.errorhandler(ReportDatabaseNeedsRecovery)
+    def handle_report_database_needs_recovery(error: ReportDatabaseNeedsRecovery):
+        return jsonify({"error": str(error)}), HTTPStatus.CONFLICT
+
+    # Its own handler so the JSON error body holds in debug mode too, where the
+    # catch-all below is not registered.
+    @app.errorhandler(InstanceUpdateFailed)
+    def handle_instance_update_failed(error: InstanceUpdateFailed):
+        return response_internal_server_error(str(error))
+
     @app.errorhandler(InvalidRequestPayload)
     def handle_invalid_request_payload(error: InvalidRequestPayload):
         return jsonify({"error": str(error)}), HTTPStatus.BAD_REQUEST
+
+    # Both host-key routes resolve the target, so one handler gives them the same
+    # answer, and in debug mode too, where the catch-all below is not registered.
+    @app.errorhandler(UnreadableSshConfigValue)
+    def handle_unreadable_ssh_config_value(error: UnreadableSshConfigValue):
+        return response_unprocessable_entity(str(error))
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
@@ -1080,8 +1201,11 @@ def _prebuild_preloaded_report(args: argparse.Namespace, config) -> None:
     """
     if not args.performance_path or args.daemon:
         return
+    config_values = config.to_dict()
     prebuild_performance_report(
-        args.performance_path, performance_report_cache_directory(config.to_dict())
+        args.performance_path,
+        performance_report_cache_directory(config_values),
+        performance_report_cache_max_bytes(config_values),
     )
 
 

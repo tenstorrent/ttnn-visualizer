@@ -6,9 +6,9 @@
 
 ``scripts/startup_requirements_diff.py`` is the only thing that tells the person
 publishing a release that it demands configuration the previous one did not (#2004).
-It runs once per release, in CI, where nobody is watching it — so the failure mode
-worth guarding is silence: a real change that renders as an empty section and is
-appended to a PR body unnoticed.
+It runs once per release, when the release PR is opened, and its output is pasted
+into the PR body unread — so the failure mode worth guarding is silence: a real change
+that renders as an empty section and goes unnoticed.
 """
 
 import importlib.util
@@ -164,6 +164,16 @@ def test_the_release_version_is_read_from_package_json():
             "version"
         ]
     )
+
+
+def test_a_ref_that_looks_like_an_option_is_read_as_a_ref(tmp_path):
+    """A ``--base`` or ``--head`` value must never reach git as one of its options."""
+    target = tmp_path / "written"
+    # Without a working git in a checkout, nothing would be written either way.
+    assert diff.release_version("HEAD") is not None
+
+    assert diff.release_version(f"--output={target}") is None
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(

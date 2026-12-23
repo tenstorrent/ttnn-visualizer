@@ -114,7 +114,6 @@ The following separate and independent dependencies are utilized by this project
 - eslint - MIT - https://github.com/eslint/eslint/blob/main/LICENSE
 - eslint-config-airbnb-base - MIT - https://github.com/airbnb/javascript/blob/master/packages/eslint-config-airbnb-base/LICENSE.md
 - eslint-config-prettier - MIT - https://github.com/prettier/eslint-config-prettier/blob/main/LICENSE
-- eslint-import-resolver-alias - MIT - https://github.com/johvin/eslint-import-resolver-alias/blob/master/LICENSE
 - eslint-import-resolver-typescript - ISC - https://github.com/import-js/eslint-import-resolver-typescript/blob/master/LICENSE
 - eslint-plugin-compat - MIT - https://github.com/amilajack/eslint-plugin-compat/blob/main/LICENSE
 - eslint-plugin-import - MIT - https://github.com/import-js/eslint-plugin-import/blob/main/LICENSE
@@ -172,7 +171,6 @@ The following separate and independent dependencies are utilized by this project
 - isort - MIT - https://github.com/PyCQA/isort/blob/main/LICENSE
 - mypy - MIT - https://github.com/python/mypy/blob/master/LICENSE
 - myst_parser - MIT - https://github.com/executablebooks/MyST-Parser
-- nbsphinx - MIT - https://github.com/spatialaudio/nbsphinx/
 - orjson - Dual-license Apache-2.0 or MIT - https://github.com/ijl/orjson/blob/master/LICENSE-APACHE and https://github.com/ijl/orjson/blob/master/LICENSE-MIT
 - pandas - BSD‑3‑Clause - https://github.com/pandas-dev/pandas/blob/main/LICENSE
 - playwright - Apache-2.0 - https://github.com/microsoft/playwright-python/blob/main/LICENSE

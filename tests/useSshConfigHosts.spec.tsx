@@ -11,7 +11,7 @@ import Endpoints from '../src/definitions/Endpoints';
 import { getSshConfigHostLabel } from '../src/functions/formatting';
 import useSshConfigHosts from '../src/hooks/useSshConfigHosts';
 import axiosInstance from '../src/libs/axiosInstance';
-import { MOCK_SSH_CONFIG_HOST } from './helpers/sshConfigFixtures';
+import { MOCK_SSH_CONFIG_HOST, byteOrderMarkSshConfigResponse } from './helpers/sshConfigFixtures';
 
 const getServerConfigMock = vi.hoisted(() => vi.fn(() => ({ SERVER_MODE: false })));
 
@@ -73,6 +73,29 @@ describe('useSshConfigHosts', () => {
 
         await waitFor(() => expect(result.current.isSuccess).toBe(true));
         expect(result.current.data).toEqual({ configExists: true, hosts: [MOCK_SSH_CONFIG_HOST] });
+    });
+
+    it('passes the file holding a byte-order mark through', async () => {
+        mockedGet.mockResolvedValue({ data: byteOrderMarkSshConfigResponse() });
+
+        const { result } = renderHook(() => useSshConfigHosts(), { wrapper: makeWrapper() });
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.data).toEqual(byteOrderMarkSshConfigResponse());
+    });
+
+    it.each([
+        ['an empty string', ''],
+        ['a number', 42],
+        ['null', null],
+    ])('leaves out a byte-order mark file that is %s', async (_label, byteOrderMarkFile) => {
+        mockedGet.mockResolvedValue({ data: { configExists: true, hosts: [], byteOrderMarkFile } });
+
+        const { result } = renderHook(() => useSshConfigHosts(), { wrapper: makeWrapper() });
+
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        // toEqual ignores an undefined key, so pin that the key itself is absent.
+        expect(result.current.data).not.toHaveProperty('byteOrderMarkFile');
     });
 
     it('collapses a null body', async () => {

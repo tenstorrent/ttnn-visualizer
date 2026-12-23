@@ -119,24 +119,43 @@ def _owned_hosted_instance(
     return instance, None
 
 
+def session_owns_hosted_instance(instance_id: str) -> bool:
+    """Whether this hosted session may join the socket room *instance_id* names.
+
+    The same decision a request gets, so a tab's room is its own session's. A
+    handshake cannot set a cookie, so an owner token minted here would be lost and the
+    instance left with an owner no request can match: a session that has none yet
+    owns nothing. The page mints one before its socket connects (`app.catch_all`).
+    """
+    # The shape first, as for a request: looking an instance up can store one.
+    if not is_valid_hosted_instance_id(instance_id):
+        return False
+    if not session.get("instance_owner"):
+        return False
+    return _hosted_instance_for_session(instance_id) is not None
+
+
 def hosted_instance_owner_required(func):
-    """Refuse a hosted request naming no instance, or one this session may not use.
+    """Refuse a request naming no instance, or, hosted, one this session may not use.
 
     For routes that read `instanceId` themselves, only once their upload is saved.
-    Locally there is one user, so every instance is theirs.
+    Locally there is one user, so every instance is theirs, but one must still be
+    named: otherwise the upload is saved and attached to nothing (#2746).
     """
 
     @wraps(func)
     def wrapper(*args, **kwargs):
         from flask import current_app
 
+        instance_id = request.args.get("instanceId")
         if current_app.config["SERVER_MODE"]:
-            instance_id = request.args.get("instanceId")
             if instance_id is None:
                 abort(400, description=MISSING_INSTANCE_ID)
             _, refusal = _owned_hosted_instance(instance_id)
             if refusal is not None:
                 return refusal
+        elif not instance_id:
+            abort(400, description=MISSING_INSTANCE_ID)
 
         return func(*args, **kwargs)
 

@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import '@testing-library/jest-dom/vitest';
+import { AxiosError } from 'axios';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { ReactNode, useEffect, useState } from 'react';
@@ -372,6 +373,61 @@ describe('Performance route', () => {
         const lastProps = perfReportProps.mock.calls.at(-1)?.[0];
         expect(lastProps?.isLoading).toBe(true);
         expect(lastProps?.data).toHaveLength(0);
+    });
+
+    // The report holds its filters while this is set. A failed read isn't loading, yet still leaves no rows (#2498).
+    it.each([
+        { state: 'loading', report: { data: undefined, isLoading: true, error: null }, range: null, expected: true },
+        {
+            state: 'a failed read',
+            report: {
+                data: undefined,
+                isLoading: false,
+                error: new AxiosError('Request failed', AxiosError.ERR_BAD_REQUEST),
+            },
+            range: null,
+            expected: true,
+        },
+        // Its query is disabled, so it neither loads nor fails: only `!perfData` covers it, not an error check.
+        {
+            state: 'no active report',
+            activeReport: null,
+            report: { data: undefined, isLoading: false, error: null },
+            range: null,
+            expected: true,
+        },
+        // Only this row needs the isTableLoading half of isAwaitingRows: 'loading' passes with either half removed.
+        {
+            state: 'rows with no range yet',
+            report: {
+                data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
+                isLoading: false,
+                error: null,
+            },
+            range: null,
+            expected: true,
+        },
+        {
+            state: 'loaded rows',
+            report: {
+                data: { report: [DRAM_PERF_ROW], stacked_report: [], signposts: [] },
+                isLoading: false,
+                error: null,
+            },
+            range: [1, 1],
+            expected: false,
+        },
+    ])('passes isAwaitingRows $expected for $state', ({ activeReport = REPORT_A, report, range, expected }) => {
+        (usePerformanceReport as Mock).mockReturnValue(report);
+        (usePerformanceRange as Mock).mockReturnValue(range);
+
+        render(
+            <TestProviders initialAtomValues={activeReport ? [[activePerformanceReportAtom, activeReport]] : []}>
+                <Performance />
+            </TestProviders>,
+        );
+
+        expect(perfReportProps.mock.calls.at(-1)?.[0]?.isAwaitingRows).toBe(expected);
     });
 
     it('annotates comparison report rows with heuristic flags', () => {
@@ -1174,6 +1230,68 @@ describe('Performance route', () => {
         fireEvent.click(screen.getByTestId('remount-performance'));
 
         expect(screen.getByTestId('selected-row-probe')).toHaveTextContent(String(SELECTED_ROW_ID));
+    });
+
+    // The footer disables every performance range control during a comparison (#2772), so this
+    // reset is the only thing that clears a range narrowed before the comparison started
+    describe('the selected range during a comparison', () => {
+        const PERF_RANGE: [number, number] = [1, 10];
+        const NARROWED_RANGE: [number, number] = [3, 7];
+        // A probe this spec alone renders, so its id stays here rather than in the app's TEST_IDS
+        const SELECTED_RANGE_PROBE_TEST_ID = 'selected-range-probe';
+
+        function SelectedRangeProbe() {
+            const selectedRange = useAtomValue(selectedPerformanceRangeAtom);
+
+            return <span data-testid={SELECTED_RANGE_PROBE_TEST_ID}>{selectedRange?.join('-') ?? 'none'}</span>;
+        }
+
+        function ComparisonStarter() {
+            const setComparisonReportList = useSetAtom(comparisonPerformanceReportListAtom);
+
+            return (
+                <button
+                    type='button'
+                    onClick={() => setComparisonReportList([REPORT_B.reportName])}
+                >
+                    Start comparison
+                </button>
+            );
+        }
+
+        const renderWithRange = (comparisons: string[] | null) =>
+            render(
+                <TestProviders
+                    initialAtomValues={[
+                        [activePerformanceReportAtom, REPORT_A],
+                        [selectedPerformanceRangeAtom, NARROWED_RANGE],
+                        [comparisonPerformanceReportListAtom, comparisons],
+                    ]}
+                >
+                    <Performance />
+                    <SelectedRangeProbe />
+                    <ComparisonStarter />
+                </TestProviders>,
+            );
+
+        beforeEach(() => {
+            (usePerformanceRange as Mock).mockReturnValue(PERF_RANGE);
+        });
+
+        it('resets a narrowed range to the full track when the route opens with a comparison', () => {
+            renderWithRange([REPORT_B.reportName]);
+
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('1-10');
+        });
+
+        it('resets a narrowed range to the full track when a comparison starts', () => {
+            renderWithRange(null);
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('3-7');
+
+            fireEvent.click(screen.getByRole('button', { name: 'Start comparison' }));
+
+            expect(screen.getByTestId(SELECTED_RANGE_PROBE_TEST_ID)).toHaveTextContent('1-10');
+        });
     });
 });
 

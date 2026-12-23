@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { countDeviceOperations } from '../src/components/operation-graph/opGraphDeviceSubgraph';
 import { getDeviceOperationNames, getLinkableDeviceOperations } from '../src/functions/linkableDeviceOperations';
 import { processInputsOutputs } from '../src/functions/processMemoryAllocations';
-import { getCallSiteFrame } from '../src/functions/stackTraceSource';
+import { getCallSiteFrame, parseStackTraceFrames } from '../src/functions/stackTraceSource';
 import { Node } from '../src/model/APIData';
 import { indexedCases } from './helpers/parityGolden';
 import golden from './data/operationSummariesParity.json';
@@ -31,6 +31,7 @@ interface GraphCase {
 interface TraceCase {
     trace: string | null;
     call_site: { file: string; line: number; function: string } | null;
+    frame_files: string[];
 }
 
 // The server sends a missing node id as null; the app's own read leaves it undefined.
@@ -69,6 +70,17 @@ describe('operation summaries', () => {
             const frame = getCallSiteFrame(trace);
 
             expect(frame ? { file: frame.file, line: frame.line, function: frame.function } : null).toEqual(expected);
+        },
+    );
+
+    // The server looks a stack-source path up only when it is one of these files
+    // (`report_references_source_path`), so a frame the app links must be one it finds.
+    it.each(indexedCases(golden.traces as TraceCase[]))(
+        'trace %i: every frame file matches the server',
+        (_, { trace, frame_files: expected }) => {
+            const frames = trace === null ? [] : parseStackTraceFrames(trace);
+
+            expect(frames.map(({ file }) => file)).toEqual(expected);
         },
     );
 });

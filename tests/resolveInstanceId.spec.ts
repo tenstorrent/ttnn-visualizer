@@ -18,6 +18,7 @@ vi.mock('socket.io-client', () => ({ io: testContext.io }));
 
 // `utils.is_valid_hosted_instance_id` on the server.
 const HOSTED_INSTANCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const FRESH_INSTANCE_ID_PATTERN = /^[0-9a-f]{48}$/;
 const STORED_ID = 'stored-ID_1';
 const MALFORMED_IDS: [label: string, instanceId: string][] = [
     ['a dot', 'a.b'],
@@ -142,16 +143,39 @@ describe('fresh instance ID', () => {
     });
 
     it.each([
-        ['zero', 0],
-        ['the smallest positive double', Number.MIN_VALUE],
-        ['the largest double below one', 1 - Number.EPSILON / 2],
-    ])('matches the hosted pattern when Math.random returns %s', async (_label, value) => {
-        vi.spyOn(Math, 'random').mockReturnValue(value);
+        [0, '00'.repeat(24)],
+        [255, 'ff'.repeat(24)],
+    ])('is the 24 random bytes in hex when every byte is %i', async (value, expected) => {
+        vi.spyOn(crypto, 'getRandomValues').mockImplementation((array) => {
+            if (array instanceof Uint8Array) {
+                array.fill(value);
+            }
+            return array;
+        });
         const client = await loadPage({});
 
-        const instanceId = client.getOrCreateInstanceId();
+        expect(client.getOrCreateInstanceId()).toBe(expected);
+        await expectUsedEverywhere(client, expected);
+    });
 
-        expect(instanceId).toMatch(HOSTED_INSTANCE_ID_PATTERN);
-        await expectUsedEverywhere(client, instanceId);
+    it('does not come from Math.random', async () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        const first = (await loadPage({})).getOrCreateInstanceId();
+        sessionStorage.clear();
+        const second = (await loadPage({})).getOrCreateInstanceId();
+
+        expect(first).toMatch(FRESH_INSTANCE_ID_PATTERN);
+        expect(second).toMatch(FRESH_INSTANCE_ID_PATTERN);
+        expect(second).not.toBe(first);
+    });
+
+    // jsdom has `crypto.randomUUID`, but a page served over plain HTTP does not.
+    it('is made where crypto.randomUUID is unavailable', async () => {
+        vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+            throw new TypeError('crypto.randomUUID is not a function');
+        });
+        const client = await loadPage({});
+
+        expect(client.getOrCreateInstanceId()).toMatch(FRESH_INSTANCE_ID_PATTERN);
     });
 });

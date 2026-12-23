@@ -4,6 +4,7 @@
 
 """Performance reports built off the worker's loop, once per key. #2333"""
 
+import contextlib
 import dataclasses
 import logging
 import os
@@ -33,11 +34,13 @@ from ttnn_visualizer.exceptions import (
     InvalidSignpostRange,
     PerformanceReportBuildFailed,
     PerformanceSourceChanged,
+    PerfReportExit,
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.instances import update_instance
 from ttnn_visualizer.models import Instance, InstanceTable
+from ttnn_visualizer.tests.fixture_settings import CACHE_BYTES
 from ttnn_visualizer.tests.smoke_capture import (
     host_time_reversed_rows,
     signpost,
@@ -77,7 +80,7 @@ def _no_flight_left(monkeypatch):
 
 
 @pytest.fixture
-def in_child(monkeypatch):
+def in_child(monkeypatch, needs_real_cache_room):
     """Every CSV builds in a child process, however small."""
     monkeypatch.setattr(perf_report_builder, "MAX_INLINE_REPORT_CSV_BYTES", 0)
 
@@ -158,6 +161,28 @@ class TestBuiltInAChild:
         assert orjson.loads(response.data) == orjson.loads(inline)
         assert len(_entries(_cache_directory(app))) == 1
 
+    @pytest.mark.parametrize("accept_encoding", ["zstd", "gzip"])
+    def test_with_the_cache_off_the_child_stores_nothing(
+        self, app, client, tmp_path, in_child, monkeypatch, accept_encoding
+    ):
+        """The cap reaches the child as `--cache-max-bytes`: with any other, a child
+        would store the report it was told not to. #2647"""
+        monkeypatch.setitem(app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", 0)
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+        instance_id = _mounted(app, tmp_path / "smoke")
+
+        response = client.get(
+            REPORT_ENDPOINT,
+            query_string={"instanceId": instance_id},
+            headers={"Accept-Encoding": accept_encoding},
+        )
+
+        assert response.status_code == 200
+        assert response.headers["Content-Encoding"] == accept_encoding
+        cache_directory = _cache_directory(app)
+        assert _entries(cache_directory) == []
+        assert not list(cache_directory.glob(f"*{perf_report_cache.GZIP_SUFFIX}"))
+
     def test_an_invalid_signpost_range_is_a_bad_request(
         self, app, client, tmp_path, in_child
     ):
@@ -190,6 +215,7 @@ class TestBuiltInAChild:
                 directory,
                 perf_report_cache.entry_key(source, options),
                 lambda: build_report_json(source, options),
+                max_bytes=CACHE_BYTES,
             )
 
         assert _entries(directory) == []
@@ -588,12 +614,25 @@ def _assert_no_build_left(directory):
 
 
 class TestChildMain:
-    def _main(self, tmp_path, options=LINKED_VIEW_OPTIONS, source=None):
+    def _main(
+        self,
+        tmp_path,
+        options=LINKED_VIEW_OPTIONS,
+        source=None,
+        cache_max_bytes=CACHE_BYTES,
+    ):
+        """Run a child's `main`; a `cache_max_bytes` of None passes no cap, as a
+        parent started before an in-place upgrade would."""
         source = source or _source(tmp_path)
         directory = tmp_path / "cache"
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         key = perf_report_cache.entry_key(source, options)
+        cap = (
+            []
+            if cache_max_bytes is None
+            else ["--cache-max-bytes", str(cache_max_bytes)]
+        )
         status = perf_report_builder.main(
             [
                 "--source",
@@ -602,6 +641,7 @@ class TestChildMain:
                 orjson.dumps(dataclasses.asdict(options)).decode(),
                 "--cache-directory",
                 str(directory),
+                *cap,
                 "--key",
                 key,
                 "--workspace",
@@ -626,6 +666,23 @@ class TestChildMain:
 
         assert status == 0
         assert len(_entries(directory)) == 1
+        assert zstd.uncompress((workspace / "report.json.zst").read_bytes()) == (
+            b'{"report":[]}'
+        )
+
+    @pytest.mark.parametrize("cache_max_bytes", [0, None])
+    def test_a_child_with_the_cache_off_or_no_cap_stores_nothing(
+        self, tmp_path, built, cache_max_bytes
+    ):
+        """It still names the key, which the response's tag is. #2647"""
+        built(True)
+        status, directory, workspace = self._main(
+            tmp_path, cache_max_bytes=cache_max_bytes
+        )
+
+        assert status == 0
+        assert _entries(directory) == []
+        assert _result(workspace)["key"] is not None
         assert zstd.uncompress((workspace / "report.json.zst").read_bytes()) == (
             b'{"report":[]}'
         )
@@ -725,7 +782,7 @@ class TestChildMain:
         options = OpsPerformanceReportQueries._report_options(start_signpost="x0")
         shared = perf_report_cache.entry_key(source, _ignored(options))
         stored = perf_report_cache.write_entry(
-            tmp_path / "cache", shared, b'{"report":[]}'
+            tmp_path / "cache", shared, b'{"report":[]}', max_bytes=CACHE_BYTES
         )
         monkeypatch.setattr(
             "ttnn_visualizer.csv_queries.build_report_json", _never_built
@@ -744,7 +801,7 @@ class TestChildMain:
         source = _source(tmp_path)
         key = perf_report_cache.entry_key(source, LINKED_VIEW_OPTIONS)
         stored = perf_report_cache.write_entry(
-            tmp_path / "cache", key, b'{"report":[]}'
+            tmp_path / "cache", key, b'{"report":[]}', max_bytes=CACHE_BYTES
         )
         monkeypatch.setattr(
             "ttnn_visualizer.csv_queries.build_report_json", _never_built
@@ -819,7 +876,9 @@ class TestChildMain:
         assert zstd.uncompress(report.frame) == b'{"report":[]}'
 
 
-def test_an_abandoned_workspace_is_removed_and_a_live_one_kept(tmp_path):
+def test_an_abandoned_workspace_is_removed_and_a_live_one_kept(
+    tmp_path, needs_real_cache_room
+):
     directory = tmp_path / "cache"
     workspaces = directory / perf_report_builder.WORKSPACE_DIRECTORY_NAME
     abandoned = workspaces / "perf-report-build-abandoned"
@@ -874,6 +933,7 @@ def test_a_workspace_is_made_elsewhere_on_a_nearly_full_disk(tmp_path, monkeypat
     needed = (
         perf_report_builder.WORKSPACE_FREE_BYTES_PER_CSV_BYTE * csv_bytes
         + perf_report_builder.WORKSPACE_FREE_MARGIN_BYTES
+        + perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE
     )
     free = {"bytes": needed - 1}
     monkeypatch.setattr(
@@ -1181,7 +1241,12 @@ class TestOneBuildPerKey:
 
         def _request():
             return perf_report_builder.report_frame(
-                source, LINKED_VIEW_OPTIONS, directory, "key", build
+                source,
+                LINKED_VIEW_OPTIONS,
+                directory,
+                "key",
+                build,
+                max_bytes=CACHE_BYTES,
             )
 
         first, first_results = _in_thread(_request)
@@ -1210,7 +1275,12 @@ class TestOneBuildPerKey:
 
         def _request():
             return perf_report_builder.report_frame(
-                source, LINKED_VIEW_OPTIONS, tmp_path / "cache", "key", build
+                source,
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                build,
+                max_bytes=CACHE_BYTES,
             )
 
         first, first_results = _in_thread(_request)
@@ -1232,6 +1302,7 @@ class TestOneBuildPerKey:
             tmp_path / "cache",
             "key",
             lambda: (b"{}", True),
+            max_bytes=CACHE_BYTES,
         )
 
     @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
@@ -1254,10 +1325,13 @@ class TestOneBuildPerKey:
                 directory,
                 "key",
                 lambda: calls.append("built") or (b"{}", True),
+                max_bytes=CACHE_BYTES,
             )
         )
         time.sleep(SETTLE_SECONDS)
-        perf_report_cache.write_entry(directory, "key", b'{"built":"elsewhere"}')
+        perf_report_cache.write_entry(
+            directory, "key", b'{"built":"elsewhere"}', max_bytes=CACHE_BYTES
+        )
         fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
         waiter.join(BACKGROUND_DEADLINE_SECONDS)
@@ -1289,6 +1363,7 @@ class TestOneBuildPerKey:
                     directory,
                     "key",
                     lambda: calls.append("built") or (b"{}", True),
+                    max_bytes=CACHE_BYTES,
                 )
         finally:
             os.close(descriptor)
@@ -1302,12 +1377,22 @@ class TestOneBuildPerKey:
         source = _source(tmp_path)
         directory = tmp_path / "cache"
         perf_report_builder.report_frame(
-            source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
+            source,
+            LINKED_VIEW_OPTIONS,
+            directory,
+            "key",
+            lambda: (b"{}", False),
+            max_bytes=CACHE_BYTES,
         )
         inode = perf_report_builder.build_lock_path(directory, "key").stat().st_ino
 
         perf_report_builder.report_frame(
-            source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"{}", False)
+            source,
+            LINKED_VIEW_OPTIONS,
+            directory,
+            "key",
+            lambda: (b"{}", False),
+            max_bytes=CACHE_BYTES,
         )
 
         assert (
@@ -1325,6 +1410,7 @@ class TestOneBuildPerKey:
                 directory,
                 f"key-{index}",
                 lambda: (b"{}", False),
+                max_bytes=CACHE_BYTES,
             )
 
         locks = list(directory.glob("build-*.lock"))
@@ -1338,10 +1424,13 @@ class TestOneBuildPerKey:
         perf_report_builder._build_slots.cache_clear()
         built = []
 
-        def _build_in_child(source, options, directory, key):
+        def _build_in_child(source, options, directory, key, max_bytes):
             built.append(key)
             return perf_report_cache.ReportFrame(
-                perf_report_cache.write_entry(directory, key, b"{}"), key
+                perf_report_cache.write_entry(
+                    directory, key, b"{}", max_bytes=CACHE_BYTES
+                ),
+                key,
             )
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
@@ -1353,7 +1442,12 @@ class TestOneBuildPerKey:
         try:
             queued, results = _in_thread(
                 lambda: perf_report_builder.report_frame(
-                    source, LINKED_VIEW_OPTIONS, directory, "key", lambda: (b"", True)
+                    source,
+                    LINKED_VIEW_OPTIONS,
+                    directory,
+                    "key",
+                    lambda: (b"", True),
+                    max_bytes=CACHE_BYTES,
                 )
             )
             time.sleep(SETTLE_SECONDS)
@@ -1381,7 +1475,7 @@ class TestPrebuild:
     def started(self, monkeypatch):
         calls = []
 
-        def _start_prebuild(source, options, directory, key, build_inline):
+        def _start_prebuild(source, options, directory, key, build_inline, max_bytes):
             calls.append((source, options, directory))
             return True
 
@@ -1394,19 +1488,37 @@ class TestPrebuild:
         write_ops_perf(tmp_path / "smoke", smoke_rows())
 
         with app.test_request_context():
-            _, status = update_instance(
+            update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path / "smoke")
             )
             update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path / "smoke")
             )
 
-        assert status == 200
         assert len(started) == 1
         source, options, directory = started[0]
         assert source.path.endswith("ops_perf_results.csv")
         assert options == LINKED_VIEW_OPTIONS
         assert directory == _cache_directory(app)
+
+    def test_opening_a_report_prebuilds_with_the_app_s_cache_cap(
+        self, app, tmp_path, monkeypatch
+    ):
+        caps = []
+        monkeypatch.setitem(app.config, "PERFORMANCE_REPORT_CACHE_MAX_BYTES", 12345)
+        monkeypatch.setattr(
+            OpsPerformanceReportQueries,
+            "prebuild_linked_view",
+            lambda path, directory, max_bytes: caps.append(max_bytes),
+        )
+        write_ops_perf(tmp_path / "smoke", smoke_rows())
+
+        with app.test_request_context():
+            update_instance(
+                instance_id="pytest-prebuild", performance_path=str(tmp_path / "smoke")
+            )
+
+        assert caps == [12345]
 
     def test_a_failed_prebuild_still_opens_the_report(
         self, app, tmp_path, monkeypatch, caplog
@@ -1417,11 +1529,10 @@ class TestPrebuild:
         monkeypatch.setattr(OpsPerformanceReportQueries, "prebuild_linked_view", _fail)
 
         with app.test_request_context():
-            _, status = update_instance(
+            update_instance(
                 instance_id="pytest-prebuild", performance_path=str(tmp_path)
             )
 
-        assert status == 200
         assert "Could not start prebuilding" in caplog.text
 
     def test_a_small_csv_is_not_prebuilt(self, tmp_path):
@@ -1431,6 +1542,7 @@ class TestPrebuild:
             tmp_path / "cache",
             "key",
             lambda: pytest.fail("built a small CSV ahead of time"),
+            max_bytes=CACHE_BYTES,
         )
 
     def test_a_prebuild_returns_before_its_build_ends(
@@ -1445,6 +1557,7 @@ class TestPrebuild:
             directory,
             "key",
             lambda: (b"", True),
+            max_bytes=CACHE_BYTES,
         )
 
         assert started
@@ -1458,8 +1571,10 @@ class TestPrebuild:
     def test_a_large_csv_is_stored_in_the_background(
         self, tmp_path, in_child, monkeypatch
     ):
-        def _build_in_child(source, options, directory, key):
-            frame = perf_report_cache.write_entry(directory, key, b'{"prebuilt":true}')
+        def _build_in_child(source, options, directory, key, max_bytes):
+            frame = perf_report_cache.write_entry(
+                directory, key, b'{"prebuilt":true}', max_bytes=CACHE_BYTES
+            )
             return perf_report_cache.ReportFrame(frame, key)
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
@@ -1471,12 +1586,170 @@ class TestPrebuild:
             directory,
             "key",
             lambda: (b"", True),
+            max_bytes=CACHE_BYTES,
         )
 
         deadline = time.monotonic() + BACKGROUND_DEADLINE_SECONDS
         while perf_report_cache.read_entry(directory, "key") is None:
             assert time.monotonic() < deadline
             time.sleep(0.01)
+
+
+class TestCacheOff:
+    """With `PERFORMANCE_REPORT_CACHE_MAX_BYTES` of 0, nothing waits on an entry that
+    never comes. #2647"""
+
+    def test_no_prebuild_starts(self, tmp_path, in_child, monkeypatch):
+        monkeypatch.setattr(
+            perf_report_builder,
+            "report_frame",
+            lambda *args, **kwargs: pytest.fail("prebuilt a report nothing keeps"),
+        )
+
+        assert not perf_report_builder.start_prebuild(
+            _source(tmp_path),
+            LINKED_VIEW_OPTIONS,
+            tmp_path / "cache",
+            "key",
+            lambda: (b"", True),
+            max_bytes=0,
+        )
+
+    @pytest.mark.parametrize("child", [True, False])
+    def test_a_build_takes_no_cross_worker_lock(
+        self, tmp_path, monkeypatch, child, request
+    ):
+        if child:
+            request.getfixturevalue("in_child")
+        monkeypatch.setattr(
+            perf_report_builder,
+            "_cross_worker_lock",
+            lambda directory, key: pytest.fail("waited on another worker's build"),
+        )
+        monkeypatch.setattr(
+            perf_report_builder,
+            "_build_in_child",
+            lambda source, options, directory, key, max_bytes: (
+                perf_report_cache.ReportFrame(
+                    perf_report_cache.compress_report(b'{"child":true}'), key
+                )
+            ),
+        )
+
+        report = perf_report_builder.report_frame(
+            _source(tmp_path),
+            LINKED_VIEW_OPTIONS,
+            tmp_path / "cache",
+            "key",
+            lambda: (b'{"inline":true}', True),
+            max_bytes=0,
+        )
+
+        assert zstd.uncompress(report.frame) == (
+            b'{"child":true}' if child else b'{"inline":true}'
+        )
+        assert report.key == "key"
+        assert _entries(tmp_path / "cache") == []
+
+    def test_a_failed_child_build_records_no_failure(
+        self, tmp_path, in_child, monkeypatch
+    ):
+        def _failing(source, options, directory, key, max_bytes):
+            raise PerformanceReportBuildFailed("exited with 1")
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _failing)
+
+        with pytest.raises(PerformanceReportBuildFailed):
+            perf_report_builder._build_once_across_workers(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                lambda: (b"", True),
+                max_bytes=0,
+            )
+
+        assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PerformanceReportBuildFailed("exited with 1"),
+            DataFormatError("The performance report could not be read"),
+            InvalidSignpostRange("No signpost named 'end'"),
+        ],
+    )
+    def test_a_request_after_a_failed_build_builds_again(
+        self, tmp_path, in_child, monkeypatch, error
+    ):
+        """A passing failure, or a CSV fixed in place, is recovered from on the
+        next request, as with the cache on."""
+        outcomes = [error, None]
+        calls = []
+
+        def _build_in_child(source, options, directory, key, max_bytes):
+            calls.append(max_bytes)
+            failure = outcomes.pop(0)
+            if failure is not None:
+                raise failure
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.write_entry(directory, key, b"{}", max_bytes=0),
+                key,
+            )
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        def _request():
+            return perf_report_builder.report_frame(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                lambda: (b"", True),
+                max_bytes=0,
+            )
+
+        with pytest.raises(type(error)):
+            _request()
+        report = _request()
+
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert calls == [0, 0]
+        assert _entries(tmp_path / "cache") == []
+
+    def test_requests_in_one_worker_still_share_a_build(
+        self, tmp_path, in_child, monkeypatch
+    ):
+        release = threading.Event()
+        calls = []
+
+        def _build_in_child(source, options, directory, key, max_bytes):
+            calls.append(max_bytes)
+            release.wait(BACKGROUND_DEADLINE_SECONDS)
+            return perf_report_cache.ReportFrame(
+                perf_report_cache.compress_report(b"{}"), key
+            )
+
+        monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
+
+        def _request():
+            return perf_report_builder.report_frame(
+                _source(tmp_path),
+                LINKED_VIEW_OPTIONS,
+                tmp_path / "cache",
+                "key",
+                lambda: (b"", True),
+                max_bytes=0,
+            )
+
+        threads = [_in_thread(_request) for _ in range(2)]
+        time.sleep(SETTLE_SECONDS)
+        release.set()
+        for thread, _ in threads:
+            thread.join(BACKGROUND_DEADLINE_SECONDS)
+
+        assert calls == [0]
+        assert all(results["report"].key == "key" for _, results in threads)
 
 
 def _keys_by_stripe(directory, count):
@@ -1524,12 +1797,13 @@ def child_builds(monkeypatch):
     events = []
     releases = {}
 
-    def _build_in_child(source, options, directory, key):
+    def _build_in_child(source, options, directory, key, max_bytes):
         events.append(("start", key))
         releases.setdefault(key, threading.Event()).wait(BACKGROUND_DEADLINE_SECONDS)
         events.append(("end", key))
         return perf_report_cache.ReportFrame(
-            perf_report_cache.write_entry(directory, key, b"{}"), key
+            perf_report_cache.write_entry(directory, key, b"{}", max_bytes=max_bytes),
+            key,
         )
 
     monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
@@ -1540,10 +1814,15 @@ def child_builds(monkeypatch):
     return events, _release
 
 
-def _request(source, directory, key):
+def _request(source, directory, key, max_bytes=CACHE_BYTES):
     return _in_thread(
         lambda: perf_report_builder.report_frame(
-            source, LINKED_VIEW_OPTIONS, directory, key, lambda: (b"", True)
+            source,
+            LINKED_VIEW_OPTIONS,
+            directory,
+            key,
+            lambda: (b"", True),
+            max_bytes=max_bytes,
         )
     )
 
@@ -1574,6 +1853,34 @@ class TestBuildSlots:
             ("end", second),
         ]
 
+    def test_with_the_cache_off_a_second_report_still_waits_for_the_slot(
+        self, tmp_path, one_slot, child_builds
+    ):
+        """No cross-worker lock with the cache off, but still one child at a time."""
+        events, release = child_builds
+        directory = tmp_path / "cache"
+        source = _source(tmp_path)
+
+        first_thread, first = _request(source, directory, "first", max_bytes=0)
+        time.sleep(SETTLE_SECONDS)
+        second_thread, second = _request(source, directory, "second", max_bytes=0)
+        time.sleep(SETTLE_SECONDS)
+
+        assert events == [("start", "first")]
+        release("first")
+        release("second")
+        first_thread.join(BACKGROUND_DEADLINE_SECONDS)
+        second_thread.join(BACKGROUND_DEADLINE_SECONDS)
+        assert events == [
+            ("start", "first"),
+            ("end", "first"),
+            ("start", "second"),
+            ("end", "second"),
+        ]
+        assert zstd.uncompress(first["report"].frame) == b"{}"
+        assert zstd.uncompress(second["report"].frame) == b"{}"
+        assert not list(directory.glob(f"*{perf_report_cache.ENTRY_SUFFIX}"))
+
     def test_the_inline_threshold_sends_large_csvs_to_a_child(
         self, tmp_path, monkeypatch
     ):
@@ -1581,7 +1888,8 @@ class TestBuildSlots:
         monkeypatch.setattr(
             perf_report_builder,
             "_build_in_child",
-            lambda source, options, directory, key: built.append("child") or b"",
+            lambda source, options, directory, key, max_bytes: built.append("child")
+            or perf_report_cache.ReportFrame(b"", key),
         )
         source = _source(tmp_path)
 
@@ -1592,6 +1900,7 @@ class TestBuildSlots:
                 tmp_path / "cache",
                 f"key-{size}",
                 lambda: built.append("inline") or (b"{}", False),
+                max_bytes=CACHE_BYTES,
             )
 
         # A 1 MiB CSV stalls the loop for a fraction of a second; 4 MiB, ~0.9 s.
@@ -1693,6 +2002,7 @@ class TestSharedLockFile:
                     directory,
                     waiting,
                     lambda: (b"{}", True),
+                    max_bytes=CACHE_BYTES,
                 )
         finally:
             os.close(descriptor)
@@ -1717,6 +2027,7 @@ class TestSharedLockFile:
                     directory,
                     "key",
                     lambda: (b"{}", True),
+                    max_bytes=CACHE_BYTES,
                 )
         finally:
             os.close(descriptor)
@@ -1775,6 +2086,7 @@ class TestSharedLockFile:
             tmp_path / "cache",
             "key",
             lambda: (b"{}", False),
+            max_bytes=CACHE_BYTES,
         )
 
         assert zstd.uncompress(report.frame) == b"{}"
@@ -1786,7 +2098,7 @@ class TestSharedFailure:
     def failing_builds(self, monkeypatch, in_child):
         calls = []
 
-        def _build_in_child(source, options, directory, key):
+        def _build_in_child(source, options, directory, key, max_bytes):
             calls.append(key)
             time.sleep(2 * SETTLE_SECONDS)
             raise PerformanceReportBuildFailed("exited with 1")
@@ -1803,6 +2115,7 @@ class TestSharedFailure:
             tmp_path / "cache",
             key,
             lambda: (b"", True),
+            max_bytes=CACHE_BYTES,
         )
 
     @staticmethod
@@ -1810,7 +2123,7 @@ class TestSharedFailure:
         """Builds by key: the `failing` key's fails after a while, others build."""
         calls = []
 
-        def _build_in_child(source, options, directory, key):
+        def _build_in_child(source, options, directory, key, max_bytes):
             calls.append(key)
             if key != failing:
                 return perf_report_cache.ReportFrame(zstd.compress(b"{}"), key)
@@ -1886,7 +2199,7 @@ class TestSharedFailure:
         """An unreadable CSV or a bad range is read once, not once per worker. #2651"""
         calls = []
 
-        def _build_in_child(source, options, directory, key):
+        def _build_in_child(source, options, directory, key, max_bytes):
             calls.append(key)
             time.sleep(2 * SETTLE_SECONDS)
             raise error
@@ -1921,13 +2234,16 @@ class TestSharedFailure:
         outcomes = [error, None]
         calls = []
 
-        def _build_in_child(source, options, directory, key):
+        def _build_in_child(source, options, directory, key, max_bytes):
             calls.append(key)
             failure = outcomes.pop(0)
             if failure is not None:
                 raise failure
             return perf_report_cache.ReportFrame(
-                perf_report_cache.write_entry(directory, key, b"{}"), key
+                perf_report_cache.write_entry(
+                    directory, key, b"{}", max_bytes=CACHE_BYTES
+                ),
+                key,
             )
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _build_in_child)
@@ -2024,6 +2340,7 @@ class TestSharedFailure:
                 tmp_path / "cache",
                 "key",
                 _unreadable,
+                max_bytes=CACHE_BYTES,
             )
 
         assert perf_report_cache.read_failure(tmp_path / "cache", "key") is None
@@ -2042,14 +2359,14 @@ class TestSharedFailure:
         assert perf_report_cache.read_failure(directory, "key") is None
 
     def test_a_prebuild_that_gives_way_records_no_failure(self, tmp_path, monkeypatch):
-        def _yielded(source, options, directory, key):
+        def _yielded(source, options, directory, key, max_bytes):
             raise perf_report_builder._PrebuildYielded("a request needed it")
 
         monkeypatch.setattr(perf_report_builder, "_build_in_child", _yielded)
         directory = tmp_path / "cache"
         with pytest.raises(perf_report_builder._PrebuildYielded):
             perf_report_builder._build_sharing_failure(
-                _source(tmp_path), LINKED_VIEW_OPTIONS, directory, "key"
+                _source(tmp_path), LINKED_VIEW_OPTIONS, directory, "key", CACHE_BYTES
             )
 
         assert perf_report_cache.read_failure(directory, "key") is None
@@ -2076,6 +2393,527 @@ def _date_failure(directory, key, failed_ns):
     path = directory / f"{key}{perf_report_cache.FAILURE_SUFFIX}"
     record = orjson.loads(path.read_bytes())
     path.write_bytes(orjson.dumps({**record, "failed_ns": failed_ns}))
+
+
+def _builds(*outcomes):
+    """A build per call, each the next of `outcomes`: a report's JSON and whether it
+    is healthy, or an error it raises. Returns the build and the outcomes it reached."""
+    reached = []
+
+    def _build():
+        outcome = outcomes[len(reached)]
+        reached.append(outcome)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return _build, reached
+
+
+def _not_built():
+    raise AssertionError("a request built a report it had no need to")
+
+
+class _Clock:
+    """The `time` module as `perf_report_builder` reads it, its monotonic clock still
+    until a test moves it on. From zero, so whole seconds add up exactly: from a real
+    reading such as 255.66, 59 s then 1 s can come to a hair under 60."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+DEGRADED_BUILD = (b'{"report":[]}', False)
+HEALTHY_BUILD = (b"{}", True)
+
+
+def _failed_build():
+    """A new one each time: an instance raised again gains a traceback each time."""
+    return PerformanceReportBuildFailed("exited with 1")
+
+
+def _degraded_build():
+    return DEGRADED_BUILD
+
+
+class TestKeptOutcomes:
+    """A key whose request builds fail or degrade twice in a row is answered as the
+    second did, without building, for `KEPT_OUTCOME_SECONDS`: a request repeated in a
+    loop otherwise built the report again each time. #2524"""
+
+    @staticmethod
+    def _request(tmp_path, build, key="key", background=False):
+        return perf_report_builder.report_frame(
+            _source(tmp_path),
+            LINKED_VIEW_OPTIONS,
+            tmp_path / "cache",
+            key,
+            build,
+            background=background,
+            max_bytes=CACHE_BYTES,
+        )
+
+    @pytest.fixture(autouse=True)
+    def clock(self, monkeypatch):
+        """Outcomes age only as a test says, however long a runner takes between
+        two lines."""
+        clock = _Clock()
+        monkeypatch.setattr(perf_report_builder, "time", clock)
+        return clock
+
+    def _requests(self, tmp_path, build, count, key="key"):
+        """What `count` requests in turn got: each report, or each error."""
+        answers = []
+        for _ in range(count):
+            try:
+                answers.append(self._request(tmp_path, build, key=key))
+            except Exception as error:
+                answers.append(error)
+        return answers
+
+    @pytest.mark.parametrize(
+        "first", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
+    def test_one_failure_of_the_moment_is_built_again_at_once(self, tmp_path, first):
+        """As before: a full disk or a killed child, gone by the next build."""
+        build, reached = _builds(first(), HEALTHY_BUILD)
+
+        *_, report = self._requests(tmp_path, build, 2)
+
+        assert report.key == "key"
+        assert len(reached) == 2
+
+    @pytest.mark.parametrize(
+        "error, answered_as",
+        [
+            (_failed_build(), PerformanceReportBuildFailed),
+            (DataFormatError("the performance CSV could not be read"), DataFormatError),
+            (InvalidSignpostRange("no signpost named 'x'"), InvalidSignpostRange),
+            # A subclass is answered as the route answers it: a 422 with its message.
+            (PerfReportExit(1, "ops_perf_results.csv"), DataFormatError),
+        ],
+    )
+    def test_a_second_failure_in_a_row_is_answered_without_building(
+        self, tmp_path, error, answered_as
+    ):
+        build, reached = _builds(error, error)
+
+        answers = self._requests(tmp_path, build, 4)
+
+        assert answers[:2] == [error, error]
+        for again in answers[2:]:
+            assert type(again) is answered_as
+            assert str(again) == str(error)
+        # Made afresh: one instance raised again gains a traceback each time.
+        assert len({id(answer) for answer in answers}) == 3
+        assert len(reached) == 2
+
+    def test_a_second_degraded_report_in_a_row_is_served_without_building(
+        self, tmp_path
+    ):
+        build, reached = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+
+        answers = self._requests(tmp_path, build, 4)
+
+        assert {answer.key for answer in answers} == {None}
+        assert {zstd.uncompress(answer.frame) for answer in answers} == {
+            DEGRADED_BUILD[0]
+        }
+        assert answers[3] is answers[2] is answers[1]
+        assert len(reached) == 2
+        assert _entries(tmp_path / "cache") == []
+
+    def test_a_failure_then_a_degraded_report_is_two_in_a_row(self, tmp_path):
+        failed = _failed_build()
+        build, reached = _builds(failed, DEGRADED_BUILD)
+
+        answers = self._requests(tmp_path, build, 3)
+
+        assert answers[0] is failed
+        assert answers[2] is answers[1]
+        assert len(reached) == 2
+
+    @pytest.mark.parametrize(
+        "second", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
+    def test_once_its_time_has_passed_the_report_is_built_again(
+        self, tmp_path, clock, second
+    ):
+        build, reached = _builds(_failed_build(), second(), HEALTHY_BUILD)
+        self._requests(tmp_path, build, 2)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS - 1)
+        self._requests(tmp_path, build, 1)
+        assert len(reached) == 2
+
+        clock.advance(1)
+        (report,) = self._requests(tmp_path, build, 1)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
+    def test_failures_further_apart_than_its_time_are_not_in_a_row(
+        self, tmp_path, clock
+    ):
+        build, reached = _builds(_failed_build(), _failed_build(), HEALTHY_BUILD)
+        self._requests(tmp_path, build, 1)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
+
+        *_, report = self._requests(tmp_path, build, 2)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
+    def test_a_failure_in_a_build_started_in_time_is_in_a_row_however_long_it_ran(
+        self, tmp_path, clock
+    ):
+        """A hung build fails minutes after it starts, and is the costliest to
+        repeat."""
+        calls = []
+
+        def _hung():
+            calls.append(len(calls))
+            if len(calls) == 2:
+                # It runs past the first failure's time, while another request drops
+                # whatever is past its time, before failing too.
+                clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS + 1)
+                perf_report_builder._kept_outcome("another key")
+            raise PerformanceReportBuildFailed("took longer than 300 s")
+
+        answers = self._requests(tmp_path, _hung, 3)
+
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert len(calls) == 2
+
+    def test_an_outcome_is_looked_up_only_within_its_time(self, clock):
+        failure = perf_report_builder._failure_kind(_failed_build())
+        perf_report_builder._keep_outcome("key", False, failure=failure)
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS - 1)
+        assert perf_report_builder._kept_outcome("key") is not None
+
+        clock.advance(1)
+
+        assert perf_report_builder._kept_outcome("key") is None
+
+    def test_a_healthy_build_between_two_failures_leaves_them_apart(self, tmp_path):
+        """Each of them a failure of the moment, as far as the next build can tell."""
+        directory = tmp_path / "cache"
+        build, reached = _builds(
+            _failed_build(), HEALTHY_BUILD, _failed_build(), HEALTHY_BUILD
+        )
+        self._requests(tmp_path, build, 2)
+        perf_report_cache.discard_entry(directory, "key")
+
+        *_, report = self._requests(tmp_path, build, 2)
+
+        assert report.key == "key"
+        assert len(reached) == 4
+
+    def test_a_request_takes_what_a_build_ended_since_it_looked_kept(
+        self, tmp_path, monkeypatch
+    ):
+        """One that found no entry while the second failure's build ran, and leads a
+        build only after that one ended, answers with what it kept."""
+        build, reached = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 1)
+        join_flight = perf_report_builder._join_flight
+
+        def _join_once_the_second_failure_is_kept(key, background):
+            monkeypatch.setattr(perf_report_builder, "_join_flight", join_flight)
+            # The second failure's request: it builds, ends and keeps its outcome.
+            self._requests(tmp_path, build, 1)
+            return join_flight(key, background)
+
+        monkeypatch.setattr(
+            perf_report_builder, "_join_flight", _join_once_the_second_failure_is_kept
+        )
+        (answer,) = self._requests(tmp_path, build, 1)
+
+        assert isinstance(answer, PerformanceReportBuildFailed)
+        assert len(reached) == 2
+
+    def test_an_outcome_past_its_time_when_looked_up_is_not_answered(
+        self, tmp_path, clock, monkeypatch
+    ):
+        """However long the request took to look: following a prebuild that then gave
+        way can take minutes."""
+        build, reached = _builds(_failed_build(), _failed_build(), HEALTHY_BUILD)
+        self._requests(tmp_path, build, 2)
+        join_flight = perf_report_builder._join_flight
+
+        def _join_a_minute_later(key, background):
+            clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
+            return join_flight(key, background)
+
+        monkeypatch.setattr(perf_report_builder, "_join_flight", _join_a_minute_later)
+        (report,) = self._requests(tmp_path, build, 1)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
+    def test_a_report_stored_since_is_served_over_a_kept_failure(self, tmp_path):
+        """Another worker may have built it once the failure passed."""
+        build, reached = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2)
+        perf_report_cache.write_entry(
+            tmp_path / "cache", "key", b"{}", max_bytes=CACHE_BYTES
+        )
+
+        (report,) = self._requests(tmp_path, build, 1)
+
+        assert report.key == "key"
+        assert zstd.uncompress(report.frame) == b"{}"
+        assert len(reached) == 2
+
+    @pytest.mark.skipif(fcntl is None, reason="no cross-worker lock without fcntl")
+    def test_another_workers_failure_waited_on_counts_as_this_requests_build(
+        self, tmp_path, monkeypatch
+    ):
+        """The record a failed child build leaves for the workers waiting on it is the
+        key's build failing, whichever worker ran it: dated as this worker's own, so
+        its next failure here is the second in a row."""
+        directory = tmp_path / "cache"
+        directory.mkdir()
+        build, reached = _builds(_failed_build())
+        waits = threading.Event()
+        wait_for_lock = perf_report_builder._wait_for_lock
+
+        def _waiting_for_lock(*args):
+            waits.set()
+            return wait_for_lock(*args)
+
+        monkeypatch.setattr(perf_report_builder, "_wait_for_lock", _waiting_for_lock)
+        # Another worker's build of the key holds its lock file.
+        descriptor = _hold_lock(directory, "key")
+        try:
+            waiting, waiting_results = _in_thread(
+                lambda: self._request(tmp_path, build)
+            )
+            # Dated after the wait begins, as only such a record is shared with it.
+            assert waits.wait(BACKGROUND_DEADLINE_SECONDS)
+            # Its child fails, recording why, and another build takes the lock file.
+            perf_report_cache.write_failure(
+                directory, "key", "build_failed", "exited with 1"
+            )
+            _write_holder(descriptor, "another key")
+            waiting.join(BACKGROUND_DEADLINE_SECONDS)
+        finally:
+            os.close(descriptor)
+        dated = perf_report_builder._kept_outcomes["key"]
+
+        answers = self._requests(tmp_path, build, 2)
+
+        assert isinstance(waiting_results["error"], PerformanceReportBuildFailed)
+        assert dated.failure is None and dated.report is None
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert len(reached) == 1
+
+    @pytest.mark.parametrize(
+        "first", [_failed_build, _degraded_build], ids=["failed", "degraded"]
+    )
+    def test_a_prebuild_nobody_waited_on_is_none_of_a_row(self, tmp_path, first):
+        """Its failure is only logged: the request that wants the report builds it and
+        reports its own error."""
+        build, reached = _builds(first(), _failed_build(), HEALTHY_BUILD)
+        with contextlib.suppress(PerformanceReportBuildFailed):
+            self._request(tmp_path, build, background=True)
+        assert "key" not in perf_report_builder._kept_outcomes
+
+        *_, report = self._requests(tmp_path, build, 2)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
+    def test_a_failing_prebuild_between_two_request_failures_dates_nothing(
+        self, tmp_path, clock
+    ):
+        """The requests' failures are still two in a row, dated from the first."""
+        build, reached = _builds(_failed_build(), _failed_build(), _failed_build())
+        self._requests(tmp_path, build, 1)
+        dated = perf_report_builder._kept_outcomes["key"]
+        clock.advance(1)
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._request(tmp_path, build, background=True)
+        assert perf_report_builder._kept_outcomes["key"] is dated
+
+        answers = self._requests(tmp_path, build, 2)
+
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert perf_report_builder._kept_outcomes["key"].failure is not None
+        assert len(reached) == 3
+
+    def test_a_prebuild_after_two_failures_takes_the_kept_one_without_building(
+        self, tmp_path
+    ):
+        """Nor does it date the failure again, so its time runs from the request's."""
+        build, reached = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2)
+        kept = perf_report_builder._kept_outcomes["key"]
+
+        with pytest.raises(PerformanceReportBuildFailed):
+            self._request(tmp_path, _not_built, background=True)
+
+        assert perf_report_builder._kept_outcomes["key"] is kept
+        assert len(reached) == 2
+
+    def test_a_prebuild_a_request_waited_on_counts_as_its_build(self, tmp_path):
+        release = threading.Event()
+        calls = []
+
+        def _fail():
+            raise PerformanceReportBuildFailed("exited with 1")
+
+        build = _blocking_build(release, calls, outcome=_fail)
+        prebuild, _ = _in_thread(
+            lambda: self._request(tmp_path, build, background=True)
+        )
+        _until(lambda: calls)
+        waiting, waiting_results = _in_thread(lambda: self._request(tmp_path, build))
+        flight = perf_report_builder._flights_by_key["key"]
+        _until(lambda: not flight.background)
+        release.set()
+        prebuild.join(BACKGROUND_DEADLINE_SECONDS)
+        waiting.join(BACKGROUND_DEADLINE_SECONDS)
+
+        answers = self._requests(tmp_path, build, 2)
+
+        assert isinstance(waiting_results["error"], PerformanceReportBuildFailed)
+        assert all(
+            isinstance(answer, PerformanceReportBuildFailed) for answer in answers
+        )
+        assert len(calls) == 2
+
+    def test_an_error_of_no_shared_kind_is_never_kept(self, tmp_path):
+        """One the route has no answer for, such as a file gone mid-build."""
+        gone = FileNotFoundError("gone")
+        build, reached = _builds(gone, gone, HEALTHY_BUILD)
+
+        *_, report = self._requests(tmp_path, build, 3)
+
+        assert report.key == "key"
+        assert len(reached) == 3
+
+    def test_the_oldest_outcome_goes_first_past_the_count_kept(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(perf_report_builder, "MAX_KEPT_OUTCOMES", 2)
+        for key in ("a", "b", "c"):
+            build, _ = _builds(_failed_build(), _failed_build())
+            self._requests(tmp_path, build, 2, key=key)
+
+        assert list(perf_report_builder._kept_outcomes) == ["b", "c"]
+
+    def test_requests_cycling_through_more_keys_than_are_kept_each_build(
+        self, tmp_path
+    ):
+        """The bound's limit, as its comment says: each key's first failure is pushed
+        out before its second, so none is two in a row."""
+        keys = [
+            f"key-{index}" for index in range(perf_report_builder.MAX_KEPT_OUTCOMES + 1)
+        ]
+        builds = {key: _builds(_failed_build(), _failed_build()) for key in keys}
+
+        for _ in range(2):
+            for key in keys:
+                self._requests(tmp_path, builds[key][0], 1, key=key)
+
+        assert {len(reached) for _, reached in builds.values()} == {2}
+        assert all(
+            kept.failure is None for kept in perf_report_builder._kept_outcomes.values()
+        )
+
+    def test_degraded_reports_are_kept_up_to_their_bytes(self, tmp_path, monkeypatch):
+        frame_bytes = len(perf_report_cache.compress_report(DEGRADED_BUILD[0]))
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", 2 * frame_bytes
+        )
+        for key in ("a", "b", "c"):
+            build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+            self._requests(tmp_path, build, 2, key=key)
+
+        assert list(perf_report_builder._kept_outcomes) == ["b", "c"]
+
+    def test_a_kept_failure_outlasts_degraded_reports_past_the_bytes(
+        self, tmp_path, monkeypatch
+    ):
+        """It holds no bytes, so pushing it out would free none."""
+        frame_bytes = len(perf_report_cache.compress_report(DEGRADED_BUILD[0]))
+        monkeypatch.setattr(
+            perf_report_builder, "MAX_KEPT_DEGRADED_BYTES", 2 * frame_bytes
+        )
+        build, _ = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2, key="failed")
+        for key in ("a", "b", "c"):
+            build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+            self._requests(tmp_path, build, 2, key=key)
+
+        assert list(perf_report_builder._kept_outcomes) == ["failed", "b", "c"]
+        assert perf_report_builder._kept_outcomes["failed"].failure is not None
+
+    def test_a_degraded_report_past_the_bytes_kept_is_served_but_not_kept(
+        self, tmp_path, monkeypatch
+    ):
+        """Nor does it push out what is kept for other keys, degraded reports that fit
+        included."""
+        large = (orjson.dumps({"report": [str(index) for index in range(4000)]}), False)
+        monkeypatch.setattr(
+            perf_report_builder,
+            "MAX_KEPT_DEGRADED_BYTES",
+            len(perf_report_cache.compress_report(large[0])) - 1,
+        )
+        build, _ = _builds(_failed_build(), _failed_build())
+        self._requests(tmp_path, build, 2, key="failed")
+        build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+        self._requests(tmp_path, build, 2, key="degraded")
+        build, reached = _builds(large, large, large)
+
+        answers = self._requests(tmp_path, build, 3)
+
+        assert {zstd.uncompress(answer.frame) for answer in answers} == {large[0]}
+        assert len(reached) == 3
+        assert perf_report_builder._kept_outcomes["failed"].failure is not None
+        assert perf_report_builder._kept_outcomes["degraded"].report is not None
+
+    @pytest.mark.parametrize("stored", [False, True], ids=["built", "stored"])
+    def test_outcomes_past_their_time_go_at_a_request_for_any_key(
+        self, tmp_path, clock, stored
+    ):
+        """Not held until their own key is asked for again, which may be never, even
+        by a worker serving only reports already stored."""
+        build, _ = _builds(DEGRADED_BUILD, DEGRADED_BUILD)
+        self._requests(tmp_path, build, 2, key="old")
+        clock.advance(perf_report_builder.KEPT_OUTCOME_SECONDS)
+        if stored:
+            perf_report_cache.write_entry(
+                tmp_path / "cache", "new", b"{}", max_bytes=CACHE_BYTES
+            )
+
+        self._requests(
+            tmp_path, _not_built if stored else lambda: HEALTHY_BUILD, 1, "new"
+        )
+
+        assert "old" not in perf_report_builder._kept_outcomes
+
+    def test_the_bounds_are_a_minute_and_64_outcomes_or_64_mib(self):
+        """What a worker holds for reports it couldn't store, and how long a failure is
+        answered for once it has come twice."""
+        assert perf_report_builder.KEPT_OUTCOME_SECONDS == 60
+        assert perf_report_builder.MAX_KEPT_OUTCOMES == 64
+        assert perf_report_builder.MAX_KEPT_DEGRADED_BYTES == 64 * 1024 * 1024
 
 
 def _write_ok_result(workspace, key):
@@ -2123,7 +2961,12 @@ def _until_cancelled(workspace):
 class TestPrebuildsGiveWay:
     def _prebuild(self, source, directory, key):
         return perf_report_builder.start_prebuild(
-            source, LINKED_VIEW_OPTIONS, directory, key, lambda: (b"", True)
+            source,
+            LINKED_VIEW_OPTIONS,
+            directory,
+            key,
+            lambda: (b"", True),
+            max_bytes=CACHE_BYTES,
         )
 
     def test_a_request_stops_a_prebuild_holding_the_slot(
@@ -2138,7 +2981,12 @@ class TestPrebuildsGiveWay:
             assert self._prebuild(source, directory, prebuilt)
             _until(lambda: runs == [prebuilt])
             report = perf_report_builder.report_frame(
-                source, LINKED_VIEW_OPTIONS, directory, requested, lambda: (b"", True)
+                source,
+                LINKED_VIEW_OPTIONS,
+                directory,
+                requested,
+                lambda: (b"", True),
+                max_bytes=CACHE_BYTES,
             )
             _until(lambda: "Not prebuilding" in caplog.text)
 
@@ -2175,6 +3023,7 @@ class TestPrebuildsGiveWay:
                 tmp_path / "cache",
                 "key",
                 lambda: (b"", True),
+                max_bytes=CACHE_BYTES,
             )
 
     def test_cancel_prebuilds_stops_a_running_prebuild(
@@ -2292,7 +3141,12 @@ class TestPrebuildsGiveWay:
         _until(lambda: runs == [prebuilt])
         started = time.monotonic()
         report = perf_report_builder.report_frame(
-            small, LINKED_VIEW_OPTIONS, directory, requested, lambda: (b"{}", True)
+            small,
+            LINKED_VIEW_OPTIONS,
+            directory,
+            requested,
+            lambda: (b"{}", True),
+            max_bytes=CACHE_BYTES,
         )
 
         assert time.monotonic() - started < BACKGROUND_DEADLINE_SECONDS / 3
@@ -2335,6 +3189,8 @@ def test_a_child_exits_once_its_parent_cancels_it(tmp_path):
             orjson.dumps(dataclasses.asdict(LINKED_VIEW_OPTIONS)).decode(),
             "--cache-directory",
             str(tmp_path / "cache"),
+            "--cache-max-bytes",
+            str(CACHE_BYTES),
             "--key",
             perf_report_cache.entry_key(source, LINKED_VIEW_OPTIONS),
             "--workspace",
@@ -2406,6 +3262,7 @@ def request(source):
         root / "cache",
         entry_key(source, LINKED_VIEW_OPTIONS),
         lambda: build_report_json(source, LINKED_VIEW_OPTIONS),
+        max_bytes=1 << 30,
     )
 
 
@@ -2442,7 +3299,9 @@ print(json.dumps({
 MAX_LOOP_STALL_SECONDS = 0.25
 
 
-def test_the_gevent_loop_keeps_running_while_children_build(tmp_path):
+def test_the_gevent_loop_keeps_running_while_children_build(
+    tmp_path, needs_real_cache_room
+):
     completed = subprocess.run(
         [sys.executable, "-c", _UNDER_GEVENT, str(tmp_path)],
         capture_output=True,

@@ -5,11 +5,9 @@
 """tt-metal's hardware counter columns in the ops perf CSV, found by header shape; it
 writes only the columns that hold data, so an absent one was not captured. #2371"""
 
-import csv
 import math
 import re
 from array import array
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import (
@@ -17,7 +15,6 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
-    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -28,9 +25,8 @@ from typing import (
 )
 
 from ttnn_visualizer.cells import whole_number
-from ttnn_visualizer.csv_rows import pandas_rows
+from ttnn_visualizer.csv_rows import pandas_rows, readable_csv
 from ttnn_visualizer.device_architecture import DeviceArchitecture
-from ttnn_visualizer.exceptions import DataFormatError
 
 CAPTURE_FLAG = "--profiler-capture-perf-counters"
 MULTIPASS_FLAG = "--perf-counter-multipass"
@@ -961,17 +957,6 @@ def operation_counters(
     }
 
 
-@contextmanager
-def readable_csv() -> Iterator[None]:
-    """A CSV the reader refuses, as the `DataFormatError` every read of one raises."""
-    try:
-        yield
-    except (csv.Error, UnicodeDecodeError) as error:
-        raise DataFormatError(
-            f"the performance CSV could not be read: {error}"
-        ) from error
-
-
 def read_row(
     source: TextIO, position: int
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
@@ -1102,7 +1087,6 @@ __all__ = [
     "performance_model",
     "read_row",
     "read_table",
-    "readable_csv",
     "report_columns",
     "requirement",
 ]

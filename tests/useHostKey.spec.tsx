@@ -24,7 +24,7 @@ vi.mock('../src/libs/axiosInstance', () => ({
     default: { post: postMock },
 }));
 
-const TARGET = { host: 'aus-wh-05', port: 45985 };
+const TARGET = { host: 'gpu-host-05', port: 45985 };
 const FINGERPRINT = 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU';
 
 afterEach(() => {
@@ -38,7 +38,7 @@ beforeEach(() => {
 
 describe('useHostKey', () => {
     it('posts the target to the host-key endpoint', async () => {
-        postMock.mockResolvedValue({ data: { host: 'aus-wh-05', port: 45985, offers: [] } });
+        postMock.mockResolvedValue({ data: { host: 'gpu-host-05', port: 45985, offers: [] } });
 
         const { result } = renderHook(() => useHostKey());
         await result.current.fetchHostKeyOffer(TARGET);
@@ -49,7 +49,7 @@ describe('useHostKey', () => {
     it('drops an offer entry missing the fields the user compares', async () => {
         postMock.mockResolvedValue({
             data: {
-                host: 'aus-wh-05',
+                host: 'gpu-host-05',
                 port: 45985,
                 offers: [
                     { keyType: 'ssh-ed25519', fingerprint: FINGERPRINT, line: 'a' },
@@ -68,7 +68,7 @@ describe('useHostKey', () => {
     });
 
     it('tolerates a response with no offers key at all', async () => {
-        postMock.mockResolvedValue({ data: { host: 'aus-wh-05', port: 45985 } });
+        postMock.mockResolvedValue({ data: { host: 'gpu-host-05', port: 45985 } });
 
         const { result } = renderHook(() => useHostKey());
         const offer = await result.current.fetchHostKeyOffer(TARGET);

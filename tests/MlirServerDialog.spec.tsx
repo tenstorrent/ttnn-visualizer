@@ -24,7 +24,12 @@ import { HostKeyIssue } from '../src/definitions/HostKey';
 import { TEST_IDS } from '../src/definitions/TestIds';
 import getButtonWithText from './helpers/getButtonWithText';
 import { QueryProvider } from './helpers/queryClientProvider';
-import { SshConfigHostsQueryResult, noSshConfigResult, sshConfigHostsResult } from './helpers/sshConfigFixtures';
+import {
+    SshConfigHostsQueryResult,
+    byteOrderMarkSshConfigResult,
+    noSshConfigResult,
+    sshConfigHostsResult,
+} from './helpers/sshConfigFixtures';
 import { ExistingTarget, describeSshConfigPrefillContract } from './helpers/sshConfigPrefillContract';
 
 // Declared inside the hoisted factory: it runs before module-scope consts initialise.
@@ -96,6 +101,21 @@ describe('MlirServerDialog defaults', () => {
         expect(screen.getByLabelText(SSH_PORT_LABEL)).toHaveValue('2222');
         expect(screen.getByLabelText(SSH_USERNAME_LABEL)).toHaveValue('bob');
     });
+
+    it('shows the byte-order mark warning and the form at once, with no host choice to wait on', () => {
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult());
+
+        render(
+            <MlirServerDialog
+                open
+                onClose={vi.fn()}
+                onAddServer={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK)).toBeInTheDocument();
+        expect(screen.getByLabelText(SSH_HOST_LABEL)).toBeInTheDocument();
+    });
 });
 
 const MLIR_SERVER_REACHABLE = 'MLIR server reachable';
@@ -113,7 +133,7 @@ const fillName = (name = 'my model explorer') =>
 
 /** What the test needs to reach a server at all, so Run test is offered. */
 const fillTestableTarget = () =>
-    fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'aus-wh-05' } });
+    fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'gpu-host-05' } });
 
 const renderMlirServerDialog = ({ open = true, existing }: { open?: boolean; existing?: ExistingTarget } = {}) =>
     render(
@@ -198,7 +218,7 @@ describe('MlirServerDialog server name validation', () => {
     const SAVED: MlirServerConnection = {
         name: 'Explorer',
         username: 'tt',
-        host: 'aus-wh-05',
+        host: 'gpu-host-05',
         sshPort: 22,
         port: 8080,
     };
@@ -303,11 +323,11 @@ describe('MlirServerDialog host key failures', () => {
             message: 'SSH host key is not in known_hosts',
             hostKey: {
                 issue: HostKeyIssue.UNKNOWN,
-                host: 'aus-wh-05',
+                host: 'gpu-host-05',
                 port: 22,
-                entryName: 'aus-wh-05',
-                removalCommand: 'ssh-keygen -R aus-wh-05',
-                terminalCommand: 'ssh user@aus-wh-05',
+                entryName: 'gpu-host-05',
+                removalCommand: 'ssh-keygen -R gpu-host-05',
+                terminalCommand: 'ssh user@gpu-host-05',
             },
         },
     ];
@@ -323,7 +343,7 @@ describe('MlirServerDialog host key failures', () => {
         testMlirServerConnectionMock.mockResolvedValue(hostKeyFailure());
         fetchHostKeyOfferMock.mockResolvedValue({
             issue: HostKeyIssue.UNKNOWN,
-            host: 'aus-wh-05',
+            host: 'gpu-host-05',
             port: 22,
             offers: [{ keyType: 'ssh-ed25519', fingerprint: FINGERPRINT, line: 'line' }],
         });
@@ -348,7 +368,7 @@ describe('MlirServerDialog host key failures', () => {
         testMlirServerConnectionMock.mockResolvedValue(hostKeyFailure());
         fetchHostKeyOfferMock.mockResolvedValue({
             issue: HostKeyIssue.UNKNOWN,
-            host: 'aus-wh-05',
+            host: 'gpu-host-05',
             port: 22,
             offers: [{ keyType: 'ssh-ed25519', fingerprint: FINGERPRINT, line: 'line' }],
         });
