@@ -26,7 +26,10 @@
 # `pnpm cycode:auth` here.
 #
 # The upstream wrapper lives on internal GitLab and is pinned here by tag and
-# SHA-256, then cached under ~/.cache/tt-cycode-precommit/<version>/.
+# SHA-256, then cached under ~/.cache/tt-cycode-precommit/<version>/, or under
+# $XDG_CACHE_HOME if set. A cache that other users can write to is never used:
+# the wrapper is downloaded on every run instead, and one found there isn't an
+# opt-in.
 # Emergency bypass for one commit: CYCODE_SKIP_PRECOMMIT=1 git commit ...
 #
 # Docker mode runs the Cycode CLI image with this repo and ~/.cycode mounted, so
@@ -43,9 +46,11 @@ VERSION="v1.0.1"
 SHA256="ee6b72bb67a623fe6fdfae0a6a8df5c45f5f9d9ef4344baf4ebd98a233fe22f2"
 DOCKER_IMAGE="cycodehq/cycode_cli:v3.28.3@sha256:80b890d4db4d1c6dfef6430dd1cf4dc2ac260406beade70e2c157d0eb6383e6c"
 
-CACHE_ROOT="${XDG_CACHE_HOME:-${HOME:-}/.cache}/tt-cycode-precommit"
+CACHE_BASE="${XDG_CACHE_HOME:-${HOME:-}/.cache}"
+CACHE_ROOT="${CACHE_BASE}/tt-cycode-precommit"
 CACHE_DIR="${CACHE_ROOT}/${VERSION}"
 SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
+CACHE_REFUSED=""
 
 # Reads the one variable rather than sourcing the file: .env is not shell, and
 # sourcing would run whatever it contains on every commit. Accepts what dotenv
@@ -106,13 +111,54 @@ if [ $# -eq 0 ]; then
     HOOK_MODE=1
 fi
 
+# Succeeds when no other user can change the cache: each folder from / down is
+# root's or yours and closed to other users' writes, though a sticky one above
+# the cache, such as /tmp, may be shared. The cache's own folders must be yours,
+# and neither symlinks nor sticky. The cache paths are reset to the physical path
+# checked, so a symlink above can't move them later. On failure CACHE_REFUSED
+# names the folder at fault, or is empty if the cache's parent doesn't exist.
+cache_is_private() {
+    local base dir found
+    local -a dirs=()
+    CACHE_REFUSED=""
+    base="$(cd -P -- "${CACHE_BASE}" 2>/dev/null && pwd -P)" || return 1
+    base="${base%/}"
+    CACHE_ROOT="${base}/tt-cycode-precommit"
+    CACHE_DIR="${CACHE_ROOT}/${VERSION}"
+    SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
+    for dir in "${CACHE_ROOT}" "${CACHE_ROOT}"/*/; do
+        dir="${dir%/}"
+        if [ -L "${dir}" ] || { [ -e "${dir}" ] && { [ ! -O "${dir}" ] || [ -k "${dir}" ]; }; }; then
+            CACHE_REFUSED="${dir}"
+            return 1
+        fi
+        if [ -e "${dir}" ]; then
+            dirs+=("${dir}")
+        fi
+    done
+    dir="${base}"
+    while [ -n "${dir}" ]; do
+        dirs+=("${dir}")
+        dir="${dir%/*}"
+    done
+    dirs+=(/)
+    # find, as test(1) can't see another user's write bit, and stat's flags
+    # differ between macOS and Linux.
+    found="$(find "${dirs[@]}" -maxdepth 0 \( ! -user 0 ! -user "${EUID}" -o \
+        \( -perm -0020 -o -perm -0002 \) ! -perm -1000 \) -print 2>/dev/null)" || found="${base:-/}"
+    CACHE_REFUSED="${found%%$'\n'*}"
+    [ -z "${CACHE_REFUSED}" ]
+}
+
 # An empty version directory doesn't count: only a wrapper that was downloaded
-# and verified shows that someone finished setting up.
+# and verified shows that someone finished setting up. Nor does one in a cache
+# that other users can change, since any of them could have put it there.
 has_cached_wrapper() {
     local candidate
     for candidate in "${CACHE_ROOT}"/*/cycode-precommit.sh; do
         if [ -f "${candidate}" ]; then
-            return 0
+            cache_is_private
+            return
         fi
     done
     return 1
@@ -166,15 +212,45 @@ sha256_of() {
     fi
 }
 
+warn_cache_refused() {
+    printf '[cycode] WARNING: not using the wrapper cache: %s is a symlink or other users can write to it.\n' "${CACHE_REFUSED}" >&2
+    printf '[cycode] The wrapper is downloaded on every run until the cache is somewhere only you can write to.\n' >&2
+}
+
+# The copy is written to a new file with a random name and renamed over the
+# wrapper, so nothing already in the cache folder is written through. mv would
+# move it into a folder at the wrapper's name rather than replace it, so that is
+# refused. New folders are private whatever the umask, and the cache is checked
+# again once they exist, in case another user made one first.
+save_wrapper() {
+    local tmp=""
+    if mkdir -p -m 700 "${CACHE_BASE}" && cache_is_private &&
+        { [ -e "${CACHE_ROOT}" ] || mkdir -m 700 "${CACHE_ROOT}"; } &&
+        { [ -e "${CACHE_DIR}" ] || mkdir -m 700 "${CACHE_DIR}"; } &&
+        cache_is_private && [ ! -d "${SCRIPT_PATH}" ] &&
+        tmp="$(mktemp "${SCRIPT_PATH}.XXXXXX")" &&
+        cp "${RUN_COPY}" "${tmp}" && mv -f "${tmp}" "${SCRIPT_PATH}"; then
+        return 0
+    fi
+    if [ -n "${tmp}" ]; then
+        rm -f "${tmp}"
+    fi
+    return 1
+}
+
 # The wrapper is checked and run from a private directory, never from the cache
-# path: a file checked in place could be swapped before it runs if the cache
-# directory is somewhere other users can write (XDG_CACHE_HOME can point there).
+# path: a file checked in place could be swapped before it runs, and the cache
+# check sees owners and mode bits but not ACLs.
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tt-cycode-precommit.XXXXXX")"
 trap 'rm -rf "${RUN_DIR}"' EXIT
 RUN_COPY="${RUN_DIR}/cycode-precommit.sh"
 
-if [ -f "${SCRIPT_PATH}" ]; then
-    cp "${SCRIPT_PATH}" "${RUN_COPY}"
+if cache_is_private; then
+    if [ -f "${SCRIPT_PATH}" ]; then
+        cp "${SCRIPT_PATH}" "${RUN_COPY}"
+    fi
+elif [ -n "${CACHE_REFUSED}" ]; then
+    warn_cache_refused
 fi
 
 if [ ! -f "${RUN_COPY}" ] || [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; then
@@ -196,9 +272,12 @@ if [ ! -f "${RUN_COPY}" ] || [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; th
     fi
     # Cache only what has been verified, so a failed download leaves nothing
     # behind that looks like a finished setup. Losing the cache isn't fatal.
-    if ! { mkdir -p "${CACHE_DIR}" && chmod 700 "${CACHE_DIR}" &&
-        cp "${RUN_COPY}" "${SCRIPT_PATH}.new" && mv "${SCRIPT_PATH}.new" "${SCRIPT_PATH}"; } 2>/dev/null; then
-        printf '[cycode] WARNING: could not cache the wrapper in %s; it will be downloaded again next time.\n' "${CACHE_DIR}" >&2
+    if [ -z "${CACHE_REFUSED}" ] && ! save_wrapper 2>/dev/null; then
+        if [ -n "${CACHE_REFUSED}" ]; then
+            warn_cache_refused
+        else
+            printf '[cycode] WARNING: could not cache the wrapper in %s; it will be downloaded again next time.\n' "${CACHE_DIR}" >&2
+        fi
     fi
 fi
 chmod 700 "${RUN_COPY}"
