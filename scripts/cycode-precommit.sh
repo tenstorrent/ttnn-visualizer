@@ -181,6 +181,24 @@ has_cached_wrapper() {
     wrapper_in_cache && cache_is_private && wrapper_in_cache
 }
 
+# Only a folder's owner can close it to other users' writes; anyone else needs
+# a cache somewhere else.
+cache_fix_hint() {
+    if [ -L "${CACHE_REFUSED}" ]; then
+        printf '[cycode] To use the cache, replace the symlink %s with a folder.\n' "${CACHE_REFUSED}" >&2
+    elif [ -O "${CACHE_REFUSED}" ]; then
+        printf "[cycode] To use the cache, run: chmod go-w '%s'\n" "${CACHE_REFUSED}" >&2
+    else
+        printf '[cycode] To use a cache, point XDG_CACHE_HOME to a folder only you can write to.\n' >&2
+    fi
+}
+
+warn_cache_refused() {
+    printf '[cycode] WARNING: not using the wrapper cache: %s is a symlink or other users can write to it.\n' "${CACHE_REFUSED}" >&2
+    cache_fix_hint
+    printf '[cycode] Until then, the wrapper is downloaded on every run.\n' >&2
+}
+
 if [ "${HOOK_MODE}" = "1" ]; then
     if [ "${CYCODE_SKIP_PRECOMMIT:-0}" = "1" ]; then
         printf '[cycode] WARNING: CYCODE_SKIP_PRECOMMIT=1 is set; skipping the Cycode scan.\n' >&2
@@ -204,6 +222,7 @@ if [ "${HOOK_MODE}" = "1" ]; then
         # up through the cache alone, and believes their commits are scanned.
         if [ -n "${CACHE_REFUSED}" ]; then
             printf '[cycode] WARNING: this commit was NOT scanned: ignoring the cached wrapper, as %s is a symlink or other users can write to it.\n' "${CACHE_REFUSED}" >&2
+            cache_fix_hint
         fi
         if [ "${HAS_CLI}" = "1" ]; then
             printf '[cycode] Cycode scan skipped: CYCODE_PRECOMMIT_URL is not set (staff: see scripts/cycode-precommit.sh).\n' >&2
@@ -232,11 +251,6 @@ sha256_of() {
     else
         shasum -a 256 "$1" | cut -d' ' -f1
     fi
-}
-
-warn_cache_refused() {
-    printf '[cycode] WARNING: not using the wrapper cache: %s is a symlink or other users can write to it.\n' "${CACHE_REFUSED}" >&2
-    printf '[cycode] The wrapper is downloaded on every run until the cache is somewhere only you can write to.\n' >&2
 }
 
 # The copy is written to a new file with a random name and renamed over the
@@ -288,6 +302,9 @@ if [ ! -f "${RUN_COPY}" ] || [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; th
     esac
     if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 30 \
         "${CYCODE_PRECOMMIT_URL%/}/-/raw/${VERSION}/bin/cycode-precommit.sh" -o "${RUN_COPY}"; then
+        if [ -n "${CACHE_REFUSED}" ]; then
+            die "could not download cycode-precommit ${VERSION} (VPN needed on every run while the cache isn't used)."
+        fi
         die "could not download cycode-precommit ${VERSION} (VPN needed once)."
     fi
     if [ "$(sha256_of "${RUN_COPY}")" != "${SHA256}" ]; then

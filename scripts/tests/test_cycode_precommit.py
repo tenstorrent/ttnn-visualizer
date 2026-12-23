@@ -531,6 +531,7 @@ def test_cache_other_users_can_write_to_is_not_used(harness, folder, mode):
     assert result.returncode == 0, result.stderr
     assert "args=--staged" in result.stdout
     assert f"not using the wrapper cache: {shared} is" in result.stderr
+    assert f"To use the cache, run: chmod go-w '{shared}'" in result.stderr
     assert len(harness.curl_calls()) == 1
     assert _entries(harness.version_dir) == ["cycode-precommit.sh"]
     after = cached.stat()
@@ -563,6 +564,9 @@ def test_symlinked_cache_folder_is_not_used(harness, folder):
     assert result.returncode == 0, result.stderr
     assert "args=--staged" in result.stdout
     assert f"not using the wrapper cache: {link} is" in result.stderr
+    assert (
+        f"To use the cache, replace the symlink {link} with a folder." in result.stderr
+    )
     assert len(harness.curl_calls()) == 1
     assert {path: path.stat().st_ino for path in real.rglob("*")} == before
 
@@ -662,8 +666,26 @@ def test_wrapper_in_a_cache_others_can_write_to_is_not_an_opt_in(harness, folder
         "this commit was NOT scanned: ignoring the cached wrapper, as "
         f"{shared} is a symlink or other users can write to it" in result.stderr
     )
+    assert f"To use the cache, run: chmod go-w '{shared}'" in result.stderr
     assert result.stdout == ""
     assert harness.curl_calls() == []
+
+
+def test_failed_download_with_the_cache_refused_says_the_vpn_is_needed_each_run(
+    harness,
+):
+    # A cached wrapper is why later commits don't need the VPN, and a refused
+    # cache never gets one.
+    harness.install_cycode()
+    harness.seed_cache(FAKE_WRAPPER)
+    harness.cache_root.chmod(0o775)
+
+    result = harness.run()
+
+    assert result.returncode == 1
+    assert "not using the wrapper cache" in result.stderr
+    assert "VPN needed on every run while the cache isn't used" in result.stderr
+    assert "VPN needed once" not in result.stderr
 
 
 @pytest.mark.parametrize(
