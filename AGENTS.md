@@ -183,6 +183,7 @@ Applies on touch to views that draw data-proportional visuals (NPE chip cluster 
 ### Toolchain and package management
 
 - **pnpm** is the only supported frontend package manager (`engines.pnpm >= 11`). Don't `npm install` or `yarn add`.
+- **Husky** runs the pre-commit hook (`.husky/pre-commit`): lint-staged, then `scripts/cycode-precommit.sh`, an opt-in Cycode scan that never blocks contributors who haven't set it up. Don't point `core.hooksPath` elsewhere (that silently disables Husky), and don't call `pnpm exec` from the hook. Setup and rationale: [CONVENTIONS.md → Husky runs the pre-commit hook](./CONVENTIONS.md#husky-runs-the-pre-commit-hook).
 - The Node version is pinned via **`.nvmrc`**. Use `nvm use` from the repo root; `corepack` handles pnpm shimming automatically on Node 16+.
 - **`@blueprintjs/core`, `select` and `table` are pinned to `~` ranges and move together.** `select` and `table` depend on core themselves, so bumping one alone can install a second copy of core. A Blueprint minor bump means re-checking the token overrides and configured maps against the style guide; `tests/blueprintThemeStyles.spec.ts` fails until it is updated.
 
