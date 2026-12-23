@@ -126,7 +126,9 @@ cache_is_private() {
     CACHE_ROOT="${base}/tt-cycode-precommit"
     CACHE_DIR="${CACHE_ROOT}/${VERSION}"
     SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
-    for dir in "${CACHE_ROOT}" "${CACHE_ROOT}"/*/; do
+    # The version in use is named as well as globbed: a folder that can be
+    # searched but not read lists nothing.
+    for dir in "${CACHE_ROOT}" "${CACHE_DIR}" "${CACHE_ROOT}"/*/; do
         dir="${dir%/}"
         if [ -L "${dir}" ] || { [ -e "${dir}" ] && { [ ! -O "${dir}" ] || [ -k "${dir}" ]; }; }; then
             CACHE_REFUSED="${dir}"

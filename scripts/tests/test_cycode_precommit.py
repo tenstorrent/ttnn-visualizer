@@ -557,6 +557,26 @@ def test_symlinked_cache_folder_is_not_used(harness, folder):
     assert {path: path.stat().st_ino for path in real.rglob("*")} == before
 
 
+def test_version_folder_is_checked_when_the_cache_cannot_be_listed(harness):
+    # Searchable but not readable: a glob of the cache folder lists nothing.
+    harness.install_cycode()
+    body = harness.pin_to(FAKE_WRAPPER)
+    outside = harness.root / "outside"
+    outside.mkdir()
+    harness.make_cache_folders().rmdir()
+    harness.version_dir.symlink_to(outside, target_is_directory=True)
+    harness.cache_root.chmod(0o111)
+    try:
+        result = harness.run(FAKE_CURL_MODE="ok", FAKE_CURL_BODY=str(body))
+    finally:
+        harness.cache_root.chmod(0o755)
+
+    assert result.returncode == 0, result.stderr
+    assert "args=--staged" in result.stdout
+    assert f"not using the wrapper cache: {harness.version_dir} is" in result.stderr
+    assert _entries(outside) == []
+
+
 @pytest.mark.parametrize(
     ("parent_mode", "refused"),
     [(0o755, False), (0o775, True)],
