@@ -605,6 +605,30 @@ def test_cache_reached_through_a_symlink_is_checked_where_it_is(
     assert _entries(real) == ([] if refused else ["tt-cycode-precommit"])
 
 
+def test_cache_checked_for_the_opt_in_is_the_one_used(harness):
+    # A symlink in XDG_CACHE_HOME that changes later in the run must not move
+    # the launcher to a cache it didn't check. mktemp is the first command run
+    # after the opt-in check, so a stub changes the symlink there.
+    harness.install_cycode()
+    harness.pin_to(FAKE_WRAPPER)
+    harness.seed_cache(FAKE_WRAPPER)
+    link = harness.root / "link"
+    link.symlink_to(harness.cache, target_is_directory=True)
+    elsewhere = harness.root / "elsewhere"
+    elsewhere.mkdir()
+    _write_executable(
+        harness.bin / "mktemp",
+        f'#!/bin/sh\nln -sfn "{elsewhere}" "{link}"\nexec /usr/bin/mktemp "$@"\n',
+    )
+
+    result = harness.run(CYCODE_PRECOMMIT_URL="", XDG_CACHE_HOME=str(link))
+
+    assert os.readlink(link) == str(elsewhere)
+    assert result.returncode == 0, result.stderr
+    assert "args=--staged" in result.stdout
+    assert harness.curl_calls() == []
+
+
 @pytest.mark.parametrize(
     "folder",
     ["", "tt-cycode-precommit", "tt-cycode-precommit/v0.0.1"],

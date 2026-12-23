@@ -114,15 +114,17 @@ fi
 # Succeeds when no other user can change the cache: each folder from / down is
 # root's or yours and closed to other users' writes, though a sticky one above
 # the cache, such as /tmp, may be shared. The cache's own folders must be yours,
-# and neither symlinks nor sticky. The cache paths are reset to the physical path
-# checked, so a symlink above can't move them later. On failure CACHE_REFUSED
-# names the folder at fault, or is empty if the cache's parent doesn't exist.
+# and neither symlinks nor sticky. The cache paths, CACHE_BASE included, are
+# pinned to the physical path checked, so a symlink above can't move them later
+# in the run. On failure CACHE_REFUSED names the folder at fault, or is empty if
+# the cache's parent doesn't exist.
 cache_is_private() {
     local base dir found
     local -a dirs=()
     CACHE_REFUSED=""
     base="$(cd -P -- "${CACHE_BASE}" 2>/dev/null && pwd -P)" || return 1
     base="${base%/}"
+    CACHE_BASE="${base:-/}"
     CACHE_ROOT="${base}/tt-cycode-precommit"
     CACHE_DIR="${CACHE_ROOT}/${VERSION}"
     SCRIPT_PATH="${CACHE_DIR}/cycode-precommit.sh"
@@ -152,18 +154,24 @@ cache_is_private() {
     [ -z "${CACHE_REFUSED}" ]
 }
 
-# An empty version directory doesn't count: only a wrapper that was downloaded
-# and verified shows that someone finished setting up. Nor does one in a cache
-# that other users can change, since any of them could have put it there.
-has_cached_wrapper() {
+wrapper_in_cache() {
     local candidate
     for candidate in "${CACHE_ROOT}"/*/cycode-precommit.sh; do
         if [ -f "${candidate}" ]; then
-            cache_is_private
-            return
+            return 0
         fi
     done
     return 1
+}
+
+# An empty version directory doesn't count: only a wrapper that was downloaded
+# and verified shows that someone finished setting up. Nor does one in a cache
+# that other users can change, since any of them could have put it there. The
+# first look is a cheap one at the configured path, so commits from people who
+# haven't set up cost nothing; the wrapper must still be there once the path is
+# checked and pinned.
+has_cached_wrapper() {
+    wrapper_in_cache && cache_is_private && wrapper_in_cache
 }
 
 if [ "${HOOK_MODE}" = "1" ]; then
