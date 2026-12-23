@@ -649,32 +649,47 @@ def test_wrapper_in_a_cache_others_can_write_to_is_not_an_opt_in(harness, folder
 
 
 @pytest.mark.parametrize(
-    ("xdg_cache_home_mode", "umask"),
-    [(None, 0o002), (0o1777, 0o022)],
-    ids=["made_under_a_loose_umask", "inside_a_sticky_shared_folder"],
+    ("xdg_cache_home", "existing_mode", "umask"),
+    [
+        pytest.param("cache", None, 0o002, id="made_under_a_loose_umask"),
+        pytest.param(
+            "new/cache", None, 0o002, id="made_with_its_parent_under_a_loose_umask"
+        ),
+        pytest.param("cache", 0o1777, 0o022, id="inside_a_sticky_shared_folder"),
+    ],
 )
-def test_private_cache_is_used_as_before(harness, xdg_cache_home_mode, umask):
+def test_private_cache_is_used_as_before(harness, xdg_cache_home, existing_mode, umask):
     # A shared folder such as /tmp can hold the cache when it is sticky, since
     # only an entry's owner can rename it there.
     harness.install_cycode()
     body = harness.pin_to(FAKE_WRAPPER)
-    if xdg_cache_home_mode is not None:
-        harness.cache.mkdir()
-        harness.cache.chmod(xdg_cache_home_mode)
+    cache = harness.root / xdg_cache_home
+    if existing_mode is not None:
+        cache.mkdir()
+        cache.chmod(existing_mode)
+    env = {"XDG_CACHE_HOME": str(cache)}
 
-    first = harness.run(FAKE_CURL_MODE="ok", FAKE_CURL_BODY=str(body), umask=umask)
+    first = harness.run(
+        FAKE_CURL_MODE="ok", FAKE_CURL_BODY=str(body), umask=umask, **env
+    )
     # With no repository URL, the cached wrapper is both the opt-in and the
     # only copy there is.
-    second = harness.run(CYCODE_PRECOMMIT_URL="", umask=umask)
+    second = harness.run(CYCODE_PRECOMMIT_URL="", umask=umask, **env)
 
     for result in (first, second):
         assert result.returncode == 0, result.stderr
         assert result.stderr == ""
         assert "args=--staged" in result.stdout
     assert len(harness.curl_calls()) == 1
-    assert _entries(harness.version_dir) == ["cycode-precommit.sh"]
-    for made in (harness.cache_root, harness.version_dir):
-        assert stat.S_IMODE(made.stat().st_mode) == 0o700
+    version_dir = cache / "tt-cycode-precommit" / VERSION
+    assert _entries(version_dir) == ["cycode-precommit.sh"]
+    # Every folder the launcher made is private, whatever the umask.
+    made = [version_dir, *version_dir.parents]
+    made = made[: made.index(harness.root)]
+    if existing_mode is not None:
+        made.remove(cache)
+    for folder in made:
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
 
 
 def test_husky_hook_calls_the_executable_launcher():

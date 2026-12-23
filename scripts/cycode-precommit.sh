@@ -230,11 +230,12 @@ warn_cache_refused() {
 # The copy is written to a new file with a random name and renamed over the
 # wrapper, so nothing already in the cache folder is written through. mv would
 # move it into a folder at the wrapper's name rather than replace it, so that is
-# refused. New folders are private whatever the umask, and the cache is checked
-# again once they exist, in case another user made one first.
+# refused. New folders are private whatever the umask (mkdir -m sets only the
+# last one's mode, hence the subshell), and the cache is checked again once they
+# exist, in case another user made one first.
 save_wrapper() {
     local tmp=""
-    if mkdir -p -m 700 "${CACHE_BASE}" && cache_is_private &&
+    if (umask 077 && mkdir -p "${CACHE_BASE}") && cache_is_private &&
         { [ -e "${CACHE_ROOT}" ] || mkdir -m 700 "${CACHE_ROOT}"; } &&
         { [ -e "${CACHE_DIR}" ] || mkdir -m 700 "${CACHE_DIR}"; } &&
         cache_is_private && [ ! -d "${SCRIPT_PATH}" ] &&
