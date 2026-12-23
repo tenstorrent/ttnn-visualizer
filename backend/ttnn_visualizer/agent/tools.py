@@ -13,7 +13,6 @@ import contextlib
 import contextvars
 import io
 import logging
-import os
 import re
 import statistics
 import sys
@@ -614,7 +613,10 @@ def _per_capture(
         except PerformanceSourceChanged:
             # Uncached, as ValueError is not in refusals: cache hits bypass
             # `_require_same_source`, so a refusal must not sit under the pin.
-            raise _capture_changed(handle, _CHANGED_SINCE_FIRST_READ) from None
+            changed = (
+                _CHANGED_WHILE_READ if capture is None else _CHANGED_SINCE_FIRST_READ
+            )
+            raise _capture_changed(handle, changed) from None
         finally:
             _current_capture.reset(token)
 

@@ -1147,6 +1147,39 @@ class TestAgentTools:
         assert "first read" not in text
         assert "load_report again" in text
 
+    def test_a_csv_changing_as_an_unpinned_per_capture_read_runs_is_refused_as_such(
+        self, tmp_path
+    ):
+        """An unpinned `_per_capture` read whose CSV changes mid-read reports
+        'changed while it was read', matching `canonical_report`."""
+        directory = tmp_path / "capture"
+        directory.mkdir()
+        registry = ReportRegistry()
+        handle = load_report(registry, performance_path=str(directory))["handle"]
+        rows = _left_empty(_matmul_rows())
+        has_cb_waits = pipeline_stalls.capture_has_cb_waits
+
+        def rewrite_during_scan(csv_file):
+            found = has_cb_waits(csv_file)
+            write_ops_perf(directory, rows[:5])
+            return found
+
+        with (
+            _around_the_check(after=lambda: write_ops_perf(directory, rows)),
+            mock.patch.object(
+                pipeline_stalls,
+                "capture_has_cb_waits",
+                side_effect=rewrite_during_scan,
+            ),
+        ):
+            with pytest.raises(ValueError) as exc_info:
+                tools.sum_profiled(registry, handle)
+
+        message = str(exc_info.value)
+        assert "changed while it was read" in message
+        assert "first read" not in message
+        assert "load_report again" in message
+
     @pytest.mark.parametrize("pin", PINS)
     def test_the_build_reads_no_log_for_a_csv_the_check_pinned(self, tmp_path, pin):
         """A handle loaded before its CSV was written has no pin to look up: the check

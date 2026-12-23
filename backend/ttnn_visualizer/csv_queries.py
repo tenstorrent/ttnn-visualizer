@@ -2540,7 +2540,8 @@ class OpsPerformanceReportQueries:
         """Whether any op of the CSV at `path` carries a CB wait, which only sum
         profiling writes: read once per file, up to the first such op. A row that can't
         be read before one counts as none; a file that can't be read raises OSError,
-        which is not cached. #2372
+        and one that changes during the scan raises PerformanceSourceChanged; neither
+        is cached. #2372
 
         With `source`, checks the pinned CSV under `_reading_performance_file` and
         refuses a change before or during the read as `PerformanceSourceChanged`
@@ -2556,7 +2557,8 @@ class OpsPerformanceReportQueries:
     @staticmethod
     def sum_profiled_or_false_if_unreadable(path: str) -> bool:
         """`read_sum_profiled` for the counters route, of the CSV it read its row from:
-        a file gone or unreadable since can't fail that row's counters."""
+        a file gone, unreadable, or changed during the scan can't fail that row's
+        counters."""
         try:
             return OpsPerformanceReportQueries.read_sum_profiled(path)
         except (OSError, PerformanceSourceChanged):
