@@ -7,14 +7,17 @@ import { Classes } from '@blueprintjs/core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NPEView from '../src/components/npe/NPEViewComponent';
-import { calculateLinkCongestionColor } from '../src/components/npe/drawingApi';
-import { NPE_SIMULATION, TRACED_BYTES } from '../src/definitions/FigureSources';
-import { ALTERNATE_LINK_COLORS_NOTE, LINK_COLORS_NOTE, TRANSFER_PERCENTAGES_NOTE } from '../src/definitions/NPEData';
 import { CommonInfo, LinkUtilization, NPEData, NoCID } from '../src/model/NPEModel';
 import { TestProviders } from './helpers/TestProviders';
 import { focusTooltipTarget } from './helpers/focusTooltipTarget';
 
 vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
+
+// Spelled out, not imported: the view builds its text from the same constants, so importing them would hide a mix-up.
+const SIMULATION = "tt-npe's simulation";
+const TRACED_BYTES = 'traced bytes';
+const GRID_NOTE = /^Link colors show demand in tt-npe's simulation/;
+const DETAILS_NOTE = /^Percentages are link demand in tt-npe's simulation/;
 
 const COMMON_INFO: CommonInfo = {
     version: '1.0.0',
@@ -31,22 +34,22 @@ const COMMON_INFO: CommonInfo = {
     num_rows: 12,
 };
 
-// The figures tt-npe works out from a trace, as the Run summary shows them, each with the source it has to name.
+// The figures tt-npe works out from a trace, each with words only its own explanation uses and the source it names.
 const FIGURES = [
-    { label: 'NoC Link Demand', value: '12.25%', source: NPE_SIMULATION },
-    { label: 'NoC Link Utilization', value: '10.75%', source: NPE_SIMULATION },
-    { label: 'Max NoC Link Demand', value: '55.50%', source: NPE_SIMULATION },
-    { label: 'Multicast Write Link Utilization', value: '1.25%', source: NPE_SIMULATION },
-    { label: 'DRAM Bandwidth Utilization', value: '41.50%', source: TRACED_BYTES },
+    { label: 'NoC Link Demand', value: '12.25%', meaning: 'transfers asked for', source: SIMULATION },
+    { label: 'NoC Link Utilization', value: '10.75%', meaning: 'links carried', source: SIMULATION },
+    { label: 'Max NoC Link Demand', value: '55.50%', meaning: 'highest average over all links', source: SIMULATION },
+    { label: 'Multicast Write Link Utilization', value: '1.25%', meaning: 'only multicast writes', source: SIMULATION },
+    { label: 'DRAM Bandwidth Utilization', value: '41.50%', meaning: 'DRAM read and write', source: TRACED_BYTES },
 ];
 
 // Words that pass a figure off as a hardware reading, or a raw tt-npe key such as `link_demand`.
 const MISLEADING_WORDS = /measured|observed|[a-z]_[a-z]/i;
 
-// One transfer on each NoC, both through the chip's first core.
+// One transfer on each NoC, both through the chip's first core, with demands at the two ends of the color scale.
 const LINKS: LinkUtilization[] = [
-    [0, 0, 0, NoCID.NOC0_EAST, 50, undefined],
-    [0, 0, 0, NoCID.NOC1_WEST, 75, undefined],
+    [0, 0, 0, NoCID.NOC0_EAST, 0.1, undefined],
+    [0, 0, 0, NoCID.NOC1_WEST, 200, undefined],
 ];
 
 const makeNpeData = (): NPEData =>
@@ -81,25 +84,43 @@ const renderView = () =>
 
 const getRunSummaryLabel = (label: string) => screen.getByText(`${label}:`);
 
+// Only the grid strokes a canvas, once per link each time it paints, so the last strokes are what it shows.
+const recordLinkColors = () => {
+    const strokes: string[] = [];
+
+    vi.spyOn(CanvasRenderingContext2D.prototype, 'stroke').mockImplementation(function recordStroke(
+        this: CanvasRenderingContext2D,
+    ) {
+        strokes.push(String(this.strokeStyle));
+    });
+
+    return () => strokes.slice(-LINKS.length);
+};
+
 const selectFirstCore = () => {
     const grid = document.querySelector('.congestion-canvas') as HTMLCanvasElement;
-    // jsdom lays nothing out, and the grid ignores clicks while it has no size.
+    // jsdom lays nothing out, and a grid with no size finds no link under a click.
     vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1, 1));
     fireEvent.click(grid, { clientX: 0, clientY: 0 });
 };
 
 afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     window.localStorage.clear();
 });
 
 describe('NPEView Run summary', () => {
-    it.each(FIGURES)('shows $label as $value and says where it comes from', ({ label, value, source }) => {
-        renderView();
+    it.each(FIGURES)(
+        'shows $label as $value, and says what it is and where it comes from',
+        ({ label, value, meaning, source }) => {
+            renderView();
 
-        expect(getRunSummaryLabel(label).closest('div')).toHaveTextContent(`${label}: ${value}`);
-        expect(getRunSummaryLabel(label)).toHaveAccessibleDescription(expect.stringContaining(source));
-    });
+            expect(getRunSummaryLabel(label).closest('div')).toHaveTextContent(`${label}: ${value}`);
+            expect(getRunSummaryLabel(label)).toHaveAccessibleDescription(expect.stringContaining(meaning));
+            expect(getRunSummaryLabel(label)).toHaveAccessibleDescription(expect.stringContaining(source));
+        },
+    );
 
     it("never calls a figure measured or DRAM's simulated, or names a raw tt-npe key", () => {
         renderView();
@@ -125,50 +146,32 @@ describe('NPEView Run summary', () => {
 });
 
 describe('NPEView chip grid', () => {
-    it('says its link colors show simulated demand, naming the colors in use', () => {
+    it('says its link colors show simulated demand, naming the low and high colors it draws in both palettes', () => {
+        const getLinkColors = recordLinkColors();
         renderView();
 
-        expect(screen.getByText(LINK_COLORS_NOTE)).toHaveTextContent(NPE_SIMULATION);
-        expect(screen.queryByText(ALTERNATE_LINK_COLORS_NOTE)).not.toBeInTheDocument();
+        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/green \(low\).*red \(high\)/);
+        expect(getLinkColors()).toEqual(['#00ff00', '#ff0000']);
 
         fireEvent.click(screen.getByLabelText('Alternate congestion colors'));
 
-        expect(screen.getByText(ALTERNATE_LINK_COLORS_NOTE)).toHaveTextContent(NPE_SIMULATION);
-        expect(screen.queryByText(LINK_COLORS_NOTE)).not.toBeInTheDocument();
+        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/blue \(low\).*orange \(high\)/);
+        expect(getLinkColors()).toEqual(['#0064ff', '#ffa500']);
     });
 
     it('drops that note in Transfers Scope Mode, where the colors show scope instead', () => {
+        const getLinkColors = recordLinkColors();
         renderView();
 
         fireEvent.click(screen.getByRole('button', { name: 'Transfers Scope Mode' }));
 
-        expect(screen.queryByText(LINK_COLORS_NOTE)).not.toBeInTheDocument();
+        expect(screen.queryByText(GRID_NOTE)).not.toBeInTheDocument();
+        // Both transfers have the same scope, so their links share a color however far apart their demands are.
+        expect(new Set(getLinkColors()).size).toBe(1);
 
         fireEvent.click(screen.getByRole('button', { name: 'Congestion Mode' }));
 
-        expect(screen.getByText(LINK_COLORS_NOTE)).toBeInTheDocument();
-    });
-
-    // The notes spell the colors out, so a change to what the links are drawn in has to reach them.
-    it.each([
-        {
-            note: LINK_COLORS_NOTE,
-            words: /green.*red/,
-            isAlternate: false,
-            drawn: ['rgb(0, 255, 0)', 'rgb(255, 0, 0)'],
-        },
-        {
-            note: ALTERNATE_LINK_COLORS_NOTE,
-            words: /blue.*orange/,
-            isAlternate: true,
-            drawn: ['rgb(0, 100, 255)', 'rgb(255, 165, 0)'],
-        },
-    ])('names the colors its links are drawn in, low to high: $words', ({ note, words, isAlternate, drawn }) => {
-        // The second demand is past the top of the scale, where the color stops changing.
-        const lowAndHigh = [0, 1_000].map((demand) => calculateLinkCongestionColor(demand, 0, isAlternate));
-
-        expect(note).toMatch(words);
-        expect(lowAndHigh).toEqual(drawn);
+        expect(screen.getByText(GRID_NOTE)).toBeInTheDocument();
     });
 });
 
@@ -177,13 +180,12 @@ describe('NPEView active-transfer details', () => {
         renderView();
         const details = within(screen.getByRole('complementary'));
 
-        expect(details.queryByText(TRANSFER_PERCENTAGES_NOTE)).not.toBeInTheDocument();
+        expect(details.queryByText(DETAILS_NOTE)).not.toBeInTheDocument();
 
         selectFirstCore();
 
-        expect(details.getByText(/NOC0_EAST\s*50%/)).toBeInTheDocument();
-        expect(details.getByText(/NOC1_WEST\s*75%/)).toBeInTheDocument();
-        expect(details.getAllByText(TRANSFER_PERCENTAGES_NOTE)).toHaveLength(1);
-        expect(details.getByText(TRANSFER_PERCENTAGES_NOTE)).toHaveTextContent(NPE_SIMULATION);
+        expect(details.getByText(/NOC0_EAST\s*0\.1%/)).toBeInTheDocument();
+        expect(details.getByText(/NOC1_WEST\s*200%/)).toBeInTheDocument();
+        expect(details.getAllByText(DETAILS_NOTE)).toHaveLength(1);
     });
 });
