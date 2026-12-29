@@ -7,7 +7,15 @@ import { useAtomValue } from 'jotai';
 import { Button, ButtonVariant, Icon, Switch, Tag } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
-import { LinkUtilization, NPE_LINK, NoCID, NoCTransfer, NoCType, SelectedNode } from '../../model/NPEModel';
+import {
+    LinkUtilization,
+    NPE_LINK,
+    NoCID,
+    NoCTransfer,
+    NoCType,
+    SelectedNode,
+    UNKNOWN_LINK_DEMAND,
+} from '../../model/NPEModel';
 import { calculateLinkCongestionColor, getRouteColor } from './drawingApi';
 import { formatMemorySize, formatPercentage } from '../../functions/math';
 import 'styles/components/ActiveTransferDetails.scss';
@@ -91,7 +99,7 @@ const ActiveTransferDetails = ({
                                                 ),
                                             }}
                                         />
-                                        {formatPercentage(congestion)}
+                                        {congestion === UNKNOWN_LINK_DEMAND ? 'N/A' : formatPercentage(congestion)}
                                     </h4>
 
                                     {localTransferList.map((transfer) => (

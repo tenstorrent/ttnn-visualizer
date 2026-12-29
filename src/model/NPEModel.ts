@@ -130,12 +130,18 @@ export const FabricEventScopeColors: Record<FABRIC_EVENT_SCOPE_OPTIONS, string> 
     [FABRIC_EVENT_SCOPE_OPTIONS.LOCAL]: 'rgb(204,0,204)',
 };
 
+// The demand of a link whose bandwidth is unknown, and of an idle timestep. Drawn grey,
+// and written as N/A.
+export const UNKNOWN_LINK_DEMAND = -1;
+
 export type LinkUtilization = [
     device_id: number,
     row: number,
     col: number,
     noc_id: NoCID,
-    demand: number, // percentage - it can exceed 100% if there is congestion
+    // Percentage of the link's bandwidth, past 100% if there is congestion. A trace file
+    // has it in bytes per cycle, which `npe_link_demand.py` and `npeLinkDemand.ts` convert.
+    demand: number,
     fabric_event_scope: FABRIC_EVENT_SCOPE_OPTIONS | undefined,
 ];
 export type NoCLink = [device_id: number, row: number, col: number, noc_id: NoCID];
@@ -189,6 +195,8 @@ export interface TimestepData {
         [K in NoCType]: {
             avg_link_demand: number; //  percentage
             avg_link_util: number; // percentage
+            // Percentage, of the NoC's busiest link between routers. Older traces lack it.
+            max_link_demand?: number;
         };
     };
 }

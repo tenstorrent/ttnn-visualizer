@@ -8,6 +8,7 @@ import { ItemRenderer, Select } from '@blueprintjs/select';
 import { NPEData } from '../../model/NPEModel';
 import npeDemoDataSinglechip from '../../assets/data/npe-demo-single.json';
 import npeDemoDataMultichip from '../../assets/data/npe-demo-multi.json';
+import { convertLinkDemand } from '../../functions/npeLinkDemand';
 
 enum NPEDemo {
     SINGLE_CHIP = 'singlechip',
@@ -71,7 +72,8 @@ const NPEDemoSelect = ({ selectedDemo, setSelectedDemo, setDemoData, onDemoSelec
             onItemSelect={(item) => {
                 onDemoSelected();
                 setSelectedDemo(item);
-                setDemoData(item.data);
+                // A copy, so a demo picked again is not converted twice.
+                setDemoData(convertLinkDemand(structuredClone(item.data)));
             }}
         >
             {selectedDemo ? (

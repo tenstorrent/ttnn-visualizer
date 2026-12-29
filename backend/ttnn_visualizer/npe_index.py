@@ -50,6 +50,13 @@ from typing import (
 import orjson
 import zstd
 from ttnn_visualizer.file_source import FileSource
+from ttnn_visualizer.npe_link_demand import (
+    LINK_DEMAND_INDEX,
+    architecture_link_bandwidth,
+    convert_link_demand,
+    link_bandwidth,
+    traced_link_bandwidth,
+)
 from ttnn_visualizer.read_only_sqlite import read_only_connection
 
 try:
@@ -82,7 +89,9 @@ INDEX_SUFFIX = ".npeidx.sqlite"
 #    for the whole trace rather than per window. #2356
 # 7: keyed by the trace's whole identity, not only its mtime, so another trace
 #    copied to the same path with the same mtime is not read from the old index.
-INDEX_VERSION = 7
+# 8: stores link demand in percent of a link's bandwidth, where it was in bytes per
+#    cycle, and carries `link_bandwidth` in meta. #2826
+INDEX_VERSION = 8
 
 _TRANSFER_INSERT_BATCH = 5000
 
@@ -104,13 +113,9 @@ _SUMMARY_COLUMNS = (
     "active_count",
 )
 
-# link_demand rows are [chip_id, y, x, noc_id, demand] — mirrors NPE_LINK.DEMAND
-# in the frontend model. Used to precompute each step's worst-link demand for the
-# timeline heat bar, since the source JSON doesn't carry a per-step scalar.
-_LINK_DEMAND_INDEX = 4
-
-# Optional 6th slot: the client-computed fabric-event scope. Real reports omit it
-# (rows are 5-tuples); see _truncate_link_demand for why a trailing null is dropped.
+# Optional 6th slot of a link_demand row: the client-computed fabric-event scope. Real
+# reports omit it (rows are 5-tuples); see _drop_null_scopes for why a trailing null is
+# dropped.
 _FABRIC_EVENT_SCOPE_INDEX = 5
 
 # The UI never renders more than 3 fractional digits (formatPercentage(..., 3)),
@@ -132,12 +137,9 @@ def _as_int(value: Optional[float]) -> Optional[int]:
     return int(value) if value is not None else None
 
 
-def _truncate_link_demand(link_demand: list) -> list:
-    # Mutates in place — the parsed object is discarded after the build. Only the
-    # trailing demand (index 4) is a float; coords / noc-id are left untouched.
+def _drop_null_scopes(link_demand: list) -> None:
+    # Mutates in place — the parsed object is discarded after the build.
     for entry in link_demand:
-        if len(entry) > _LINK_DEMAND_INDEX and type(entry[_LINK_DEMAND_INDEX]) is float:
-            entry[_LINK_DEMAND_INDEX] = truncate(entry[_LINK_DEMAND_INDEX])
         # Drop an absent fabric scope rather than ship a trailing null: the
         # frontend reads slot 5 as "unset" only when it's `undefined` (a 5-tuple),
         # so a serialized `null` would wrongly count as a present scope and
@@ -148,7 +150,6 @@ def _truncate_link_demand(link_demand: list) -> list:
             and entry[_FABRIC_EVENT_SCOPE_INDEX] is None
         ):
             del entry[_FABRIC_EVENT_SCOPE_INDEX:]
-    return link_demand
 
 
 def _truncate_noc(noc: dict) -> dict:
@@ -825,9 +826,12 @@ def _transfer_id(transfer: dict) -> object:
     return transfer.get("id")
 
 
-def _step_cells(step: dict) -> Tuple[Any, Any, Any]:
-    """A step's start_cycle, end_cycle and link_demand, as `_write_index` reads them."""
-    return step.get("start_cycle"), step.get("end_cycle"), step.get("link_demand", [])
+def _step_cells(step: dict, bandwidth: Optional[float]) -> Tuple[Any, Any, Any]:
+    """A step's start_cycle, end_cycle and link_demand, as `_write_index` reads them: the
+    demand converted, in place, to percent of the trace's `link_bandwidth`."""
+    link_demand = step.get("link_demand", [])
+    convert_link_demand(link_demand, bandwidth)
+    return step.get("start_cycle"), step.get("end_cycle"), link_demand
 
 
 def _write_index(
@@ -859,6 +863,7 @@ def _write_index(
             );
             """)
 
+        bandwidth = link_bandwidth(obj.get("common_info"), timesteps)
         conn.executemany(
             "INSERT INTO meta (key, value) VALUES (?, ?)",
             [
@@ -871,6 +876,8 @@ def _write_index(
                 ("soc_descriptor", orjson.dumps(obj.get("soc_descriptor"))),
                 ("chips", orjson.dumps(obj.get("chips", {}))),
                 ("zones", orjson.dumps(obj.get("zones", []))),
+                # `null` when nothing says it, and no demand is then in percent.
+                ("link_bandwidth", orjson.dumps(bandwidth)),
             ],
         )
 
@@ -912,19 +919,19 @@ def _write_index(
 
         timestep_rows = []
         for t, step in enumerate(timesteps):
-            start_cycle, end_cycle, link_demand = _step_cells(step)
+            start_cycle, end_cycle, link_demand = _step_cells(step, bandwidth)
             active_ids = step.get("active_transfers", [])
-            link_demand = _truncate_link_demand(link_demand)
+            _drop_null_scopes(link_demand)
             noc = _truncate_noc(step.get("noc", {}))
-            max_link_demand = step.get("max_link_demand")
+            max_link_demand = truncate(step.get("max_link_demand"))
             if max_link_demand is None and link_demand:
-                # link_demand is already truncated above, so the worst-link scalar
-                # stays consistent with the per-link values the window serves.
+                # One of the per-link values the window serves, so not truncated
+                # again: that can take a thousandth off a rounded value.
                 max_link_demand = max(
                     (
-                        entry[_LINK_DEMAND_INDEX]
+                        entry[LINK_DEMAND_INDEX]
                         for entry in link_demand
-                        if len(entry) > _LINK_DEMAND_INDEX
+                        if len(entry) > LINK_DEMAND_INDEX
                     ),
                     default=None,
                 )
@@ -935,7 +942,7 @@ def _write_index(
                     _as_int(end_cycle),
                     truncate(step.get("avg_link_demand")),
                     truncate(step.get("avg_link_util")),
-                    truncate(max_link_demand),
+                    max_link_demand,
                     truncate(step.get("mcast_write_link_util")),
                     len(active_ids),
                     orjson.dumps(noc),
@@ -986,10 +993,12 @@ class LinkDemand(NamedTuple):
 
     common_info: dict
     transfer_count: int
-    # (start_cycle, end_cycle, link_demand) per timestep, in order.
+    # What a link carries, in bytes per cycle; None where nothing says, and then no
+    # demand is in percent.
+    link_bandwidth: Optional[float]
+    # (start_cycle, end_cycle, link_demand) per timestep, in order, the demand in
+    # percent of `link_bandwidth`.
     timesteps: Iterable[Tuple[object, object, object]]
-    # Whether float demands are already cut by `truncate`, as the index stores them.
-    truncated: bool
     # Timesteps that are not an object, which an index build cannot store.
     unreadable_timesteps: int = 0
 
@@ -1043,13 +1052,13 @@ def indexed_link_demand(npe_path: Path) -> Iterator[Optional[LinkDemand]]:
         yield LinkDemand(
             _common_info_of(common_info),
             transfers,
+            orjson.loads(meta["link_bandwidth"]),
             (
                 (start, end, orjson.loads(link_demand))
                 for start, end, link_demand in conn.execute(
                     "SELECT start_cycle, end_cycle, link_demand FROM timestep ORDER BY t"
                 )
             ),
-            truncated=True,
         )
     finally:
         conn.close()
@@ -1063,9 +1072,9 @@ def _common_info_of(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _step_row(step: object) -> Tuple[Any, Any, Any]:
+def _step_row(step: object, bandwidth: Optional[float]) -> Tuple[Any, Any, Any]:
     """A timestep as a read of the trace hands it on: empty where it is not an object."""
-    return _step_cells(step) if isinstance(step, dict) else (None, None, [])
+    return _step_cells(step, bandwidth) if isinstance(step, dict) else (None, None, [])
 
 
 def trace_link_demand(trace: object) -> LinkDemand:
@@ -1074,11 +1083,12 @@ def trace_link_demand(trace: object) -> LinkDemand:
     if not isinstance(trace, dict) or not isinstance(trace.get("timestep_data"), list):
         raise ValueError(_NOT_A_TRACE)
     steps = trace["timestep_data"]
+    bandwidth = link_bandwidth(trace.get("common_info"), steps)
     return LinkDemand(
         _common_info_of(trace.get("common_info")),
         _transfer_count(trace.get("noc_transfers")),
-        (_step_row(step) for step in steps),
-        truncated=False,
+        bandwidth,
+        (_step_row(step, bandwidth) for step in steps),
         unreadable_timesteps=sum(1 for step in steps if not isinstance(step, dict)),
     )
 
@@ -1117,11 +1127,10 @@ class StreamedLinkDemand:
     """`trace_link_demand` of a trace's text, read a timestep at a time rather than
     parsed whole, so the read never holds the parsed trace. #2275"""
 
-    truncated = False
-
     def __init__(self, text: str) -> None:
         self._common_info: dict = {}
         self._transfer_count = 0
+        self._link_bandwidth: Optional[float] = None
         self._unreadable_timesteps = 0
         self._read_through = False
         self.timesteps: Iterator[Tuple[Any, Any, Any]] = self._walk(text)
@@ -1133,6 +1142,10 @@ class StreamedLinkDemand:
     @property
     def transfer_count(self) -> int:
         return self._final(self._transfer_count)
+
+    @property
+    def link_bandwidth(self) -> Optional[float]:
+        return self._final(self._link_bandwidth)
 
     @property
     def unreadable_timesteps(self) -> int:
@@ -1159,7 +1172,9 @@ class StreamedLinkDemand:
                 raise ValueError("it names timestep_data twice")
             if text.startswith("[", at):
                 values = _Elements(text, at, 1)
-                steps_read = steps_read or key == "timestep_data"
+                if key == "timestep_data":
+                    steps_read = True
+                    self._link_bandwidth = self._bandwidth_ahead(text, at)
                 yield from self._array(key, values)
                 at = values.end
             else:
@@ -1170,6 +1185,25 @@ class StreamedLinkDemand:
         if not steps_read:
             raise ValueError(_NOT_A_TRACE)
         self._read_through = True
+
+    def _bandwidth_ahead(self, text: str, at: int) -> Optional[float]:
+        """The trace's `link_bandwidth`, read ahead of the timesteps at `at`, whose rows
+        need it. One of the first timesteps with traffic gives it; where none does, the
+        architecture does, and its `common_info` may come after them."""
+        steps = _Elements(text, at, 1)
+        bandwidth = traced_link_bandwidth(steps)
+        if bandwidth is not None:
+            return bandwidth
+        common_info: object = self._common_info
+        at = _after_member(text, steps.end, "}")
+        while not text.startswith("}", at):
+            key, at = _key(text, at)
+            if key == "common_info":
+                common_info, at = _value(text, at, 1)
+            else:
+                at = _past_value(text, at, 1)
+            at = _after_member(text, at, "}")
+        return architecture_link_bandwidth(common_info)
 
     def _array(self, key: str, values: "_Elements") -> Iterator[Tuple[Any, Any, Any]]:
         """A member whose value is an array, its elements read one at a time."""
@@ -1184,7 +1218,7 @@ class StreamedLinkDemand:
                 continue
             if not isinstance(value, dict):
                 self._unreadable_timesteps += 1
-            yield _step_row(value)
+            yield _step_row(value, self._link_bandwidth)
 
     def _take(self, key: str, value: object) -> None:
         """A member whose value is not an array."""

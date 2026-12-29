@@ -48,16 +48,27 @@ MAX_TRACE_JSON_BYTES = 1 << 30
 MAX_INLINE_TRACE_JSON_BYTES = 64 << 20
 # Distinct links summed; the most in a local trace is 4,653.
 MAX_LINKS = 1 << 16
-# Past this `truncate` overflows; no link is asked for 10^305 percent of itself.
-_LARGEST_DEMAND = sys.float_info.max / 1000
 _INT64 = 1 << 63
+# What is worked out from each link's demand in percent, so null for a trace whose links'
+# bandwidth is unknown.
+_PER_LINK_FIGURES = (
+    "worst_link",
+    "worst_link_ties",
+    "congested_timesteps",
+    "congested_percent",
+    "burst_count",
+    "bursts",
+    "link_count",
+    "busiest_links",
+)
 
 # Not stdout, which carries the server's JSON-RPC.
 logger = logging.getLogger(__name__)
 
 NOC_CONGESTION_NOTE = (
     "Figures are tt-npe's simulation of the NoC, in percent of a link's bandwidth, "
-    "per timestep of cycles_per_timestep device cycles. Demand is what transfers "
+    "per timestep of cycles_per_timestep device cycles; the trace file's link_demand "
+    "rows hold the same demand in bytes per cycle. Demand is what transfers "
     "asked of a link and can pass 100%; utilisation is what it carried and stops at "
     "100%, so demand over 100% is congestion. run is the trace's own summary: each "
     "figure is the mean over timesteps of that timestep's average across links, and "
@@ -106,6 +117,9 @@ class _NocRead:
     common_info: Dict[str, object]
     timesteps: int
     transfers: int
+    # In bytes per cycle; None where the trace does not give it, and then no demand is
+    # in percent and every entry counts as unreadable.
+    link_bandwidth: Optional[float]
     first_cycle: Optional[int]
     last_cycle: Optional[int]
     worst: Optional[_Peak]
@@ -181,13 +195,12 @@ def _summed(  # noqa: C901
     rows: Union[npe_index.LinkDemand, npe_index.StreamedLinkDemand],
 ) -> _NocRead:
     """Sum each link's demand and follow bursts over the timesteps, in order, in one
-    pass. Rows are read as the index stores them, so both sources answer alike."""
+    pass."""
     links: Dict[Link, _LinkTotals] = {}
     timeline = _Timeline()
     unreadable = unreadable_timesteps = timesteps = past_link_limit = 0
     first_cycle: Optional[int] = None
     last_cycle: Optional[int] = None
-    truncate = None if rows.truncated else npe_index.truncate
 
     for timestep, (start_cell, end_cell, link_demand) in enumerate(rows.timesteps):
         timesteps += 1
@@ -202,7 +215,6 @@ def _summed(  # noqa: C901
         step_demand = -1.0
         step_link: Optional[_LinkTotals] = None
         ties = 0
-        # Not the timestep's noc.*.max_link_demand, which is 10/3 of its rows' largest.
         for entry in link_demand:
             try:
                 key = (entry[0], entry[1], entry[2], entry[3])
@@ -211,17 +223,8 @@ def _summed(  # noqa: C901
             except (TypeError, IndexError, KeyError):
                 unreadable += 1
                 continue
-            if type(demand) is float:
-                # NaN fails both bounds; truncated first, as the index stores it.
-                if not -_LARGEST_DEMAND < demand < _LARGEST_DEMAND:
-                    unreadable += 1
-                    continue
-                if truncate is not None:
-                    demand = truncate(demand)
-            elif type(demand) is not int:
-                unreadable += 1
-                continue
-            if demand < 0:
+            # A demand in percent is a float; one that could not be is UNKNOWN_DEMAND.
+            if type(demand) is not float or demand < 0:
                 unreadable += 1
                 continue
             # Every row, not only a new key's: 0.0 and False find an int link's totals.
@@ -270,6 +273,7 @@ def _summed(  # noqa: C901
         common_info=rows.common_info,
         timesteps=timesteps,
         transfers=rows.transfer_count,
+        link_bandwidth=rows.link_bandwidth,
         first_cycle=first_cycle,
         last_cycle=last_cycle,
         worst=timeline.worst,
@@ -535,7 +539,13 @@ def _peak(peak: _Peak) -> Dict[str, object]:
 
 def _caveats(read: _NocRead, path: Path, changed: bool) -> List[str]:
     caveats: List[str] = []
-    if read.unreadable_entries:
+    if read.link_bandwidth is None:
+        caveats.append(
+            "The trace does not say what its links carry, and its architecture is not "
+            "one whose links this tool knows, so no link's demand can be given in "
+            "percent: every figure but run, the trace's own summary, is null."
+        )
+    elif read.unreadable_entries:
         caveats.append(
             f"{read.unreadable_entries} link demand entries were not a link's "
             f"coordinates, a name of at most {MAX_LINK_NAME_LENGTH} bytes and a "
@@ -617,6 +627,8 @@ def noc_congestion(
         ],
         "note": NOC_CONGESTION_NOTE,
     }
+    if read.link_bandwidth is None:
+        result.update(dict.fromkeys(_PER_LINK_FIGURES))
     caveats = _caveats(read, path, changed)
     if caveats:
         result["caveat"] = " ".join(caveats)

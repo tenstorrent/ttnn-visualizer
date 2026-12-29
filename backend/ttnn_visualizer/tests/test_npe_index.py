@@ -89,8 +89,9 @@ def _make_npe_object(n_transfers: int = 3, n_timesteps: int = 4) -> dict:
                 "start_cycle": float(t * 10),
                 "end_cycle": float(t * 10 + 9),
                 "active_transfers": active,
-                # Real reports emit 5-tuples [chip, y, x, noc_id, demand]; the
-                # fabric-event scope (slot 5) is computed client-side, not stored.
+                # Real reports emit 5-tuples [chip, y, x, noc_id, demand], the demand
+                # in bytes per cycle; the fabric-event scope (slot 5) is computed
+                # client-side, not stored.
                 "link_demand": (
                     [[0, 0, 0, "NOC0_EAST", 224.80001831054688]] if active else []
                 ),
@@ -269,15 +270,36 @@ def test_summary_reports_no_fabric_events_for_an_empty_trace(tmp_path):
 def test_summary_max_link_demand_values(tmp_path):
     # Values, not just array lengths: idle step 0 has no link_demand and no source
     # scalar → derived None; active steps derive the worst-link scalar from
-    # link_demand (source omits it) and truncate to 3 dp, so the timeline heat-bar
-    # fallback stays consistent with the per-link values the window serves. A broken
+    # link_demand (source omits it) in percent, so the timeline heat-bar fallback
+    # stays consistent with the per-link values the window serves. A broken
     # derivation would silently paint the fallback rows wrong.
-    npe_path = _write_npe(tmp_path, _make_npe_object(n_timesteps=4))
-    summary = read_summary(ensure_index(npe_path))
-    max_demand = summary["timesteps"]["max_link_demand"]
+    db_path = ensure_index(_write_npe(tmp_path, _make_npe_object(n_timesteps=4)))
+    max_demand = read_summary(db_path)["timesteps"]["max_link_demand"]
+    window = read_window(db_path, 1)
 
     assert max_demand[0] is None
-    assert max_demand[1] == pytest.approx(224.8)
+    # 224.8 bytes per cycle of the 30 a Wormhole link carries.
+    assert max_demand[1] == 749.333
+    assert window is not None
+    assert window["timestep"]["link_demand"] == [[0, 0, 0, "NOC0_EAST", 749.333]]
+
+
+def test_the_summarys_worst_link_is_the_one_its_window_serves(tmp_path):
+    """Cutting a value already rounded to three decimals can take a thousandth off it:
+    int(1.001 * 1000) is 1000."""
+    obj = _make_npe_object(n_transfers=1, n_timesteps=200)
+    for t, step in enumerate(obj["timestep_data"]):
+        step["link_demand"] = [[0, 0, 0, "NOC0_EAST", 0.3 + t * 0.0003]]
+    db_path = ensure_index(_write_npe(tmp_path, obj))
+
+    served = [
+        window["timestep"]["link_demand"][0][4]
+        for window in (read_window(db_path, t) for t in range(200))
+        if window is not None
+    ]
+
+    assert served[1] == 1.001
+    assert list(read_summary(db_path)["timesteps"]["max_link_demand"]) == served
 
 
 def test_read_window_resolves_active_transfers(tmp_path):
@@ -328,7 +350,7 @@ def test_read_window_strips_trailing_null_scope(tmp_path):
     assert window is not None
     row = window["timestep"]["link_demand"][0]
     assert len(row) == 5
-    assert row == [0, 0, 0, "NOC0_EAST", 10.0]
+    assert row == [0, 0, 0, "NOC0_EAST", 33.333]
 
 
 def test_read_window_out_of_range_returns_none(tmp_path):
@@ -1862,19 +1884,19 @@ def test_trace_link_demand_reads_a_step_without_link_demand_as_idle():
     assert rows.unreadable_timesteps == 0
 
 
-def test_trace_link_demand_leaves_demands_for_truncate():
+def test_trace_link_demand_gives_demands_in_percent():
     trace = {
         "common_info": {"arch": "blackhole"},
         "noc_transfers": [{"id": 0}, {"id": 0}, {"id": 1}],
-        "timestep_data": [{"link_demand": [[0, 0, 0, "NOC0_EAST", 50.0009]]}],
+        "timestep_data": [{"link_demand": [[0, 0, 0, "NOC0_EAST", 30.45]]}],
     }
 
     rows = trace_link_demand(trace)
 
     assert rows.common_info == {"arch": "blackhole"}
     assert rows.transfer_count == 2
-    assert rows.truncated is False
-    assert list(rows.timesteps) == [(None, None, [[0, 0, 0, "NOC0_EAST", 50.0009]])]
+    assert rows.link_bandwidth == 60.9
+    assert list(rows.timesteps) == [(None, None, [[0, 0, 0, "NOC0_EAST", 50.0]])]
 
 
 @pytest.mark.parametrize("common_info", [None, [], "wormhole_b0"])
@@ -1895,7 +1917,7 @@ def test_indexed_link_demand_is_none_without_a_current_index(tmp_path):
     assert listing(tmp_path) == before
 
 
-def test_indexed_link_demand_gives_the_traces_rows_truncated(tmp_path):
+def test_indexed_link_demand_gives_the_traces_rows_in_percent(tmp_path):
     obj = _make_npe_object(n_transfers=3, n_timesteps=3)
     obj["noc_transfers"].append({"id": 0})
     npe_path = _write_npe(tmp_path, obj)
@@ -1907,12 +1929,12 @@ def test_indexed_link_demand_gives_the_traces_rows_truncated(tmp_path):
 
     assert indexed.common_info == obj["common_info"]
     assert indexed.transfer_count == 3
-    assert indexed.truncated is True
+    assert indexed.link_bandwidth == 30.0
     assert indexed.unreadable_timesteps == 0
     assert rows == [
         (0, 9, []),
-        (10, 19, [[0, 0, 0, "NOC0_EAST", 224.8]]),
-        (20, 29, [[0, 0, 0, "NOC0_EAST", 224.8]]),
+        (10, 19, [[0, 0, 0, "NOC0_EAST", 749.333]]),
+        (20, 29, [[0, 0, 0, "NOC0_EAST", 749.333]]),
     ]
 
 
@@ -1970,13 +1992,21 @@ def _read_through(rows):
         rows.common_info,
         rows.transfer_count,
         rows.unreadable_timesteps,
-        rows.truncated,
+        rows.link_bandwidth,
     )
 
 
 def _streamed(text: str):
     """The streamed read of a trace's JSON, given as the tool gives it: its bytes."""
     return streamed_link_demand(trace_text(text.encode("utf-8", "surrogatepass")))
+
+
+def _telling(demand: float, percent: float) -> dict:
+    """A timestep that gives its busiest link's demand in bytes per cycle and percent."""
+    return {
+        "link_demand": [[0, 0, 0, "NOC0_EAST", demand]],
+        "noc": {"NOC0": {"max_link_demand": percent}},
+    }
 
 
 _STREAMED_TRACES = {
@@ -1991,10 +2021,30 @@ _STREAMED_TRACES = {
         ],
         "zones": [{"name": "z", "nested": [[1, 2], {"a": []}]}],
     },
+    # The rows need the architecture, which only comes after them.
     "steps-first": {
-        "timestep_data": [{"link_demand": []}],
+        "timestep_data": [{"link_demand": [[0, 0, 0, "NOC0_EAST", 15.0]]}],
+        "zones": [],
+        "chips": {},
         "common_info": {"arch": "wormhole_b0"},
         "noc_transfers": [{"id": 3}],
+    },
+    "steps-between-two-architectures": {
+        "common_info": {"arch": "blackhole"},
+        "timestep_data": [{"link_demand": [[0, 0, 0, "NOC0_EAST", 15.0]]}],
+        "zones": [],
+    },
+    "a-later-timestep-tells": {
+        "common_info": {"arch": "wormhole_b0"},
+        "timestep_data": [
+            {"link_demand": [[0, 0, 0, "NOC0_IN", 15.0]], "noc": {"NOC0": {}}},
+            _telling(45.0, 100.0),
+            _telling(45.0, 50.0),
+        ],
+    },
+    "nothing-tells": {
+        "common_info": {"arch": "quasar"},
+        "timestep_data": [{"link_demand": [[0, 0, 0, "NOC0_EAST", 15.0]]}],
     },
     "empty-lists": {"timestep_data": [], "noc_transfers": [], "zones": []},
     "common-info-not-an-object": {"common_info": [1], "timestep_data": []},
@@ -2036,6 +2086,8 @@ def test_a_streamed_read_answers_as_the_whole_parse_does(name, indent):
     text = orjson.dumps(_STREAMED_TRACES[name], option=indent).decode()
     if name == "repeated-members":
         text = _with_repeats(text)
+    if name == "steps-between-two-architectures":
+        text = text.rstrip()[:-1] + ',"common_info":{"arch":"wormhole_b0"}}'
 
     assert _read_through(_streamed(text)) == _read_through(
         trace_link_demand(orjson.loads(text))
@@ -2097,10 +2149,12 @@ def test_a_streamed_read_refuses_timestep_data_named_twice():
 
 def test_a_streamed_read_holds_one_timestep_at_a_time():
     """A timestep is handed on before the next is read, so a bad second one is found
-    only after the first has been."""
-    rows = _streamed('{"timestep_data": [{"start_cycle": 0}, NaN]}')
+    only after the first has been. The first gives the link bandwidth, so the read looks
+    no further ahead for it."""
+    told = orjson.dumps(_telling(15.0, 50.0)).decode()
+    rows = _streamed('{"timestep_data": [' + told + ", NaN]}")
 
-    assert next(rows.timesteps) == (0, None, [])
+    assert next(rows.timesteps) == (None, None, [[0, 0, 0, "NOC0_EAST", 50.0]])
     with pytest.raises(RuntimeError, match="read the timesteps through"):
         rows.unreadable_timesteps
     with pytest.raises(json.JSONDecodeError):
@@ -2130,22 +2184,24 @@ def test_a_traces_text_takes_a_byte_a_character():
     assert sys.getsizeof(trace_text(body)) < len(body) + 200
 
 
-def _many_timesteps(count: int) -> str:
+def _many_timesteps(count: int, max_link_demand: Optional[float]) -> str:
     step = {
         "start_cycle": 0,
         "end_cycle": 9,
         "link_demand": [[0, 0, 0, "NOC0_EAST", 12.5], [0, 0, 1, "NOC1_WEST", 7.25]],
-        "noc": {"NOC0": {"avg_link_demand": 1.5, "max_link_demand": 12.5}},
+        "noc": {"NOC0": {"avg_link_demand": 1.5, "max_link_demand": max_link_demand}},
     }
     return trace_text(
         orjson.dumps({"common_info": {}, "timestep_data": [step] * count})
     )
 
 
-def test_a_streamed_read_holds_a_fraction_of_its_text_at_its_peak():
+@pytest.mark.parametrize("max_link_demand", [41.667, None], ids=["told", "never-told"])
+def test_a_streamed_read_holds_a_fraction_of_its_text_at_its_peak(max_link_demand):
     """Bounded memory is what #2275 asks for: a read that kept the steps it handed on,
-    or built the whole object, would hold several times the text."""
-    text = _many_timesteps(32_000)
+    or built the whole object, would hold several times the text. Nor may it keep those
+    it looks through for the link bandwidth, which are all of them where none tells."""
+    text = _many_timesteps(32_000, max_link_demand)
     assert len(text) > 4_000_000
 
     tracemalloc.start()
@@ -2182,15 +2238,31 @@ def _random_json(chooser, depth):
     }
 
 
+def _random_step(chooser):
+    """A timestep with traffic, which gives its links' bandwidth or leaves it out."""
+    demands = [chooser.choice([0, 15, 0.75, 60.9, 1e307]) for _ in range(2)]
+    step = _telling(demands[0], chooser.choice([None, 0, 1.5, 100, 41.7]))
+    step["link_demand"].append(
+        [0, 1, 0, chooser.choice(["NOC1_WEST", "NOC1_OUT", 7]), demands[1]]
+    )
+    return step
+
+
 def _random_trace_text(chooser):
     """A trace's text with its top-level members in any order, some repeated."""
     names = ["common_info", "noc_transfers", "zones", "chips", "other", "timestep_data"]
+    architectures = ["wormhole_b0", "Blackhole", "quasar", 7]
     members = []
     for name in chooser.sample(names, chooser.randrange(1, len(names) + 1)):
         for _ in range(1 if name == "timestep_data" else chooser.randrange(1, 3)):
             value = [_random_json(chooser, 2) for _ in range(chooser.randrange(5))]
             if chooser.randrange(4) == 0 and name != "timestep_data":
                 value = _random_json(chooser, 2)
+            if name == "timestep_data":
+                value += [_random_step(chooser) for _ in range(chooser.randrange(3))]
+                chooser.shuffle(value)
+            if name == "common_info" and chooser.randrange(2):
+                value = {"arch": chooser.choice(architectures)}
             members.append(f"{json.dumps(name)}:{orjson.dumps(value).decode()}")
     space = chooser.choice(["", " ", "\n  "])
     return "{" + space + ("," + space).join(members) + space + "}"
