@@ -84,13 +84,17 @@ describe('getCircularBufferNote', () => {
         expect(getNote(nodes)).toBe(CAUSE_UNKNOWN);
     });
 
-    it('does not take a destroyed program for a launch in a report with the flag', () => {
-        const nodes = [
-            ...buildScope('HaloDeviceOperation', CACHE_HIT, FREE_ALL),
-            ...buildScope('UnaryDeviceOperation', NO_FLAG, FREE_ALL),
-        ];
+    it.each<[string, Node[], string | null]>([
+        ['was cached', buildScope('HaloDeviceOperation', CACHE_HIT, FREE_ALL), CACHED],
+        [
+            'recorded its circular buffers',
+            buildScope('HaloDeviceOperation', CACHE_MISS, FREE_ALL, CIRCULAR_BUFFER, DRAM_BUFFER),
+            null,
+        ],
+    ])('does not take a destroyed program for a launch when the flagged launch %s', (_state, flagged, note) => {
+        const destroyed = buildScope('UnaryDeviceOperation', NO_FLAG, FREE_ALL);
 
-        expect(getNote(nodes)).toBe(CACHED);
+        expect(getNote([...flagged, ...destroyed])).toBe(note);
     });
 
     describe('in an older report, where no launch has the flag', () => {
@@ -124,6 +128,8 @@ describe('getCircularBufferNote', () => {
 
     it.each<[string, Node[], boolean]>([
         ['ended aborted', buildFailedScope('GenericOpDeviceOperation', FREE_ALL), false],
+        // A launch that fails validation throws before its free-all.
+        ['ended aborted with nothing in it', buildFailedScope('GenericOpDeviceOperation'), false],
         // Older tt-metal versions leave a failed launch's scope open.
         ['never ended and the operation has an error', [openScope('GenericOpDeviceOperation'), FREE_ALL], true],
     ])('says the launch failed when its scope %s', (_ending, nodes, hasRecordedError) => {
@@ -134,9 +140,19 @@ describe('getCircularBufferNote', () => {
         expect(getNote([openScope('GenericOpDeviceOperation'), FREE_ALL])).toBe(CAUSE_UNKNOWN);
     });
 
+    it('gives the cause when two launches share it', () => {
+        const nodes = [
+            ...buildScope('HaloDeviceOperation', CACHE_HIT, FREE_ALL),
+            ...buildScope('Conv2dDeviceOperation', CACHE_HIT, FREE_ALL),
+        ];
+
+        expect(getNote(nodes)).toBe(CACHED);
+    });
+
     it.each<[string, Node[]]>([
         ['built here', buildScope('ReduceDeviceOperation', CACHE_MISS, FREE_ALL, DRAM_BUFFER)],
         ['that failed', buildFailedScope('GenericOpDeviceOperation', FREE_ALL)],
+        ['cut off before its free-all', [openScope('GenericOpDeviceOperation')]],
     ])('gives no cause when a cached launch is followed by one %s', (_other, other) => {
         expect(getNote([...buildScope('HaloDeviceOperation', CACHE_HIT, FREE_ALL), ...other])).toBe(CAUSE_UNKNOWN);
     });

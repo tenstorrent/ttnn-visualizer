@@ -134,5 +134,9 @@ describe('OperationDetailsComponent circular buffers switch (#1120)', () => {
         fireEvent.click(getSwitch());
 
         expect(getSwitch()).toBeChecked();
+
+        fireEvent.click(getSwitch());
+
+        expect(getSwitch()).not.toBeChecked();
     });
 });
