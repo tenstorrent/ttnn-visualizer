@@ -24,6 +24,9 @@ export const SOC_DESCRIPTOR_UNUSABLE_TITLE = 'Unusable SoC descriptor in report'
 export const SOC_DESCRIPTOR_GRID_MISMATCH_TITLE = 'SoC descriptor does not match this report';
 export const UNSUPPORTED_ARCHITECTURE_TITLE = 'Unsupported architecture';
 export const NO_ETHERNET_OR_PCIE_TAG = 'No Ethernet or PCIe';
+// Stand in for the timeline scrubber on a trace of one timestep, on each scale
+export const SINGLE_TIMESTEP_LABEL = 'Timestep 0';
+export const SINGLE_TIMESTEP_CYCLE_LABEL = 'Cycle 0';
 export const NO_ETHERNET_OR_PCIE_EXPLANATION =
     'This SoC descriptor lists no Ethernet or PCIe tiles, as on an emulation model.';
 
