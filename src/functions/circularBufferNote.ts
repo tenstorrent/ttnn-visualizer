@@ -91,7 +91,8 @@ const getLaunchAbsence = (
  * Takes the raw graph: `OperationDetails.device_operations` drops an older report's only sign of a cached launch.
  */
 export const getCircularBufferNote = (nodes: Node[] | null | undefined, hasRecordedError: boolean): string | null => {
-    if (!nodes?.length) {
+    // The backend serves whatever JSON the report stored, so the root may not be an array.
+    if (!Array.isArray(nodes) || nodes.length === 0) {
         return CIRCULAR_BUFFER_ABSENCE_REASONS[CircularBufferAbsence.NO_GRAPH];
     }
 
