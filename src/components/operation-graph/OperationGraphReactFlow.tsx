@@ -1634,8 +1634,8 @@ const OperationGraphInner = ({
     const filterIndex = useMemo(() => buildOpGraphFilterIndex(nodeIndex), [nodeIndex]);
 
     const matches = useMemo<OpGraphMatches>(
-        () => (filterMatcher ? findOpGraphMatches(filterIndex, filterMatcher) : EMPTY_MATCHES),
-        [filterIndex, filterMatcher],
+        () => (filterMatcher ? findOpGraphMatches(filterIndex, filterMatcher, appliedFilterQuery) : EMPTY_MATCHES),
+        [filterIndex, filterMatcher, appliedFilterQuery],
     );
 
     // A query that matches nothing leaves the canvas alone rather than dimming

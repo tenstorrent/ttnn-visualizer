@@ -24,24 +24,53 @@ interface OperationFilterText {
 export interface OpGraphFilterEntry {
     nodeId: string;
     operationId: number;
-    /** `null` for an operation. Its digits count repeats, layers or loads, so they are never read as an id. */
+    /** `null` for an operation. Tested as a name: its digits number repeats, layers or loads, not operations. */
     blockLabel: string | null;
     /** The node's own operation, or every one a folded block stands for. */
     operations: OperationFilterText[];
 }
 
-// A letter, so a pattern asking only for some character or word still finds one there.
-const ID_MASK = 'x';
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+const DIGITS = '0123456789';
 
 /**
- * Whether the id that starts `text` is what the pattern matched. Any id at all satisfies
- * `^(?!ttnn\.add)`, so without this it would match the very adds it is meant to leave out.
+ * A letter and a digit to try in an id's place. The query mentions neither, alone or in a range such
+ * as `[x-z]`, so neither can match or be ruled out on its own account. There are none when the query
+ * never asks for a digit, because it is then about names.
  */
-const needsId = (matcher: GraphFilterMatcher, text: string, idLength: number): boolean =>
-    matcher.test(text) && !matcher.test(ID_MASK.repeat(idLength) + text.slice(idLength));
+const standInsFor = (query: string): string[] => {
+    // `{3}` asks for a length, not for a digit.
+    const pattern = query.replace(/\{[\d,]+\}/g, '');
+    if (!/\d|\\d/.test(pattern)) {
+        return [];
+    }
+    // `[a-z]` and `[0-9]` take any letter or digit, so they mention none.
+    const mentions = pattern.toLowerCase().replace(/a-z|0-9/g, '');
+    const ranges = [...mentions.matchAll(/(\w)-(\w)/g)];
+    const isMentioned = (character: string) =>
+        mentions.includes(character) || ranges.some(([, from, to]) => from <= character && character <= to);
 
-const matchesById = (matcher: GraphFilterMatcher, { id, label }: OperationFilterText): boolean =>
-    needsId(matcher, id, id.length) || needsId(matcher, label, id.length);
+    return [LETTERS, DIGITS].flatMap(
+        (characters) => [...characters].find((character) => !isMentioned(character)) ?? [],
+    );
+};
+
+/**
+ * Whether the pattern needs the id that starts `text`: it wants digits there, so a letter won't do,
+ * or those digits, so another won't. Any id at all satisfies `^(?!ttnn\.conv2d)`, so without this it
+ * would match the very operations it is meant to leave out.
+ */
+const needsId = (matcher: GraphFilterMatcher, standIns: string[], text: string, idLength: number): boolean =>
+    matcher.test(text) &&
+    standIns.some((character) => !matcher.test(character.repeat(idLength) + text.slice(idLength)));
+
+/**
+ * An id on its own has no name for the pattern to leave out, so `^15\d(?!.*add)` would find the adds
+ * too. It counts only if the pattern takes it with this name, or stops at the id as `^159$` does.
+ */
+const matchesById = (matcher: GraphFilterMatcher, standIns: string[], { id, label }: OperationFilterText): boolean =>
+    needsId(matcher, standIns, label, id.length) ||
+    (needsId(matcher, standIns, id, id.length) && (matcher.test(label) || !matcher.test(`${id} ${standIns[0]}`)));
 
 /** Built once per delivered graph, so a keystroke walks these texts rather than composing them. */
 export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntry[]): OpGraphFilterEntry[] =>
@@ -68,7 +97,9 @@ export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntr
 export const findOpGraphMatches = (
     filterIndex: readonly OpGraphFilterEntry[],
     matcher: GraphFilterMatcher,
+    query: string,
 ): OpGraphMatches => {
+    const standIns = standInsFor(query);
     const ids = new Set<string>();
     const operationIdsInOrder: number[] = [];
     const buriedCountById = new Map<string, number>();
@@ -79,7 +110,7 @@ export const findOpGraphMatches = (
         let matchCount = 0;
         for (const operation of operations) {
             // A label that matched already speaks for its members' names, but never for their ids.
-            if ((!isLabelMatch && matcher.test(operation.name)) || matchesById(matcher, operation)) {
+            if ((!isLabelMatch && matcher.test(operation.name)) || matchesById(matcher, standIns, operation)) {
                 matchCount += 1;
             }
         }
