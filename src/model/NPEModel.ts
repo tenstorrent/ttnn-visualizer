@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import { NPE_DRAM_BASIS, NPE_SIMULATION_BASIS } from '../definitions/FigureSources';
 import { ClusterCoordinates } from './ClusterModel';
 
 export interface CommonInfo {
@@ -51,30 +52,27 @@ export const NPE_KPI_METADATA = {
     dram_bw_util: {
         units: '%',
         label: 'DRAM Bandwidth Utilization',
-        description: '% of DRAM RW bandwidth used over entire operation runtime (100% is maximum)',
+        description: `DRAM read and write bandwidth over the traced time, as a percentage of DRAM's peak. ${NPE_DRAM_BASIS}`,
     },
     link_demand: {
         units: '%',
         label: 'NoC Link Demand',
-        description:
-            'Average demand for NoC links over entire runtime. Multiple packets requesting results in demand exceeding 100% for a given link. Demand be compared with link utilization to understand how localized congestion is.',
+        description: `Bandwidth the transfers asked for, as a percentage of what the NoC links can carry, averaged over all links and timesteps. A single link can pass 100%, so if this is higher than NoC Link Utilization, some links were congested. ${NPE_SIMULATION_BASIS}`,
     },
     link_util: {
         units: '%',
         label: 'NoC Link Utilization',
-        description:
-            'Average utilization of NoC links over entire runtime. Link utilization saturates at 100% for every NoC link, no matter how much demand there is. Useful for understanding NoC toggle rate and overall efficiency of communication.',
+        description: `Bandwidth the NoC links carried, as a percentage of what they can carry, averaged over all links and timesteps. A single link stops at 100%, however much is asked of it. ${NPE_SIMULATION_BASIS}`,
     },
     max_link_demand: {
         units: '%',
         label: 'Max NoC Link Demand',
-        description: 'Maximum observed link demand over all timesteps. See link_demand for more details.',
+        description: `NoC Link Demand in the busiest timestep: the highest average over all links, not one link's peak. ${NPE_SIMULATION_BASIS}`,
     },
     mcast_write_link_util: {
         units: '%',
         label: 'Multicast Write Link Utilization',
-        description:
-            'Average utilization of NoC links for multicast write operations over entire runtime. Represents the portion of link bandwidth used specifically for multicast writes.',
+        description: `NoC Link Utilization counting only multicast writes. ${NPE_SIMULATION_BASIS}`,
     },
     num_cols: {
         decimals: 0,

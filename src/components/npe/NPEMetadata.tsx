@@ -31,7 +31,12 @@ const NPEMetadata = ({ info, numTransfers }: NPEMetadataProps) => {
             return null;
         }
         const { label, description } = KPI;
-        return <Tooltip content={description}>{label ? `${label}: ` : key}</Tooltip>;
+        return (
+            <Tooltip content={description}>
+                {/* Screen readers don't read the tooltip, so they get the same text as a description. */}
+                <span aria-description={description}>{label ? `${label}: ` : key}</span>
+            </Tooltip>
+        );
     };
 
     return (

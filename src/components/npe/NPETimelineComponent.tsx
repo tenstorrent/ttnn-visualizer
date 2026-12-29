@@ -19,6 +19,7 @@ import { altCongestionColorsAtom } from '../../store/app';
 import getWorstLinkDemand from '../../functions/getWorstLinkDemand';
 import reduceToColumns from '../../functions/reduceToColumns';
 import { formatPercentage } from '../../functions/math';
+import { TIMELINE_FIGURES_NOTE } from '../../definitions/NPEData';
 
 interface Rect {
     x: number;
@@ -341,7 +342,8 @@ const NPETimelineComponent = ({
                                             className='color-square'
                                             style={{ backgroundColor: swatch(worstValue) }}
                                         />{' '}
-                                        Max Demand: {worstValue > -1 ? `${formatPercentage(worstValue, 3)}` : 'N/A'}
+                                        Max Demand (busiest link):{' '}
+                                        {worstValue > -1 ? `${formatPercentage(worstValue, 3)}` : 'N/A'}
                                     </div>
                                     <div>
                                         <span
@@ -366,6 +368,7 @@ const NPETimelineComponent = ({
                                         {` Multicast Utilization:`}{' '}
                                         {mcastValue !== undefined ? `${formatPercentage(mcastValue, 3)}` : 'N/A'}
                                     </div>
+                                    <div className='npe-source-note'>{TIMELINE_FIGURES_NOTE}</div>
                                 </>
                             )}
                             {hoveredZone &&
