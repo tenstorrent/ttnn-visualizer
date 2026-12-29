@@ -453,7 +453,7 @@ const nodeById = (nodes: OpGraphFlowNode[], id: string) => {
 };
 
 const typeFilter = (query: string) => {
-    fireEvent.change(screen.getByPlaceholderText('Filter ops (substring)'), { target: { value: query } });
+    fireEvent.change(screen.getByPlaceholderText('ID or name (substring)'), { target: { value: query } });
     act(() => {
         vi.advanceTimersByTime(FILTER_DEBOUNCE_MS);
     });
@@ -2446,7 +2446,7 @@ describe('OperationGraphReactFlow device operation expansion', () => {
             renderGraph(OPERATIONS);
 
             pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
-            const filter = screen.getByPlaceholderText('Filter ops (substring)');
+            const filter = screen.getByPlaceholderText('ID or name (substring)');
             filter.focus();
             deliverRequested();
             nextFrame();

@@ -30,6 +30,8 @@ interface GraphOpFilterProps {
     // Matches hidden inside collapsed namespaces or folded repeat blocks.
     hiddenMatchCount?: number;
     isDisabled?: boolean;
+    // What the box says it matches; the mode is appended.
+    placeholderLabel?: string;
 }
 
 // Input, counter and prev/next only; the dim/highlight lives in the view that
@@ -48,6 +50,7 @@ const GraphOpFilterInner = forwardRef<GraphOpFilterHandle, GraphOpFilterProps>(
             onNext,
             hiddenMatchCount = 0,
             isDisabled = false,
+            placeholderLabel = 'Filter ops',
         },
         ref,
     ) => {
@@ -104,7 +107,7 @@ const GraphOpFilterInner = forwardRef<GraphOpFilterHandle, GraphOpFilterProps>(
                 <InputGroup
                     inputRef={inputRef}
                     leftIcon={IconNames.SEARCH}
-                    placeholder={isRegexMode ? 'Filter ops (regex)' : 'Filter ops (substring)'}
+                    placeholder={`${placeholderLabel} (${isRegexMode ? 'regex' : 'substring'})`}
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     onKeyDown={handleKeyDown}
