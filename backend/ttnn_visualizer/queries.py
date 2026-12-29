@@ -492,6 +492,21 @@ class DatabaseQueries:
             query, params, batch_rows=_SMALL_ROW_BATCH
         )
 
+    def query_buffer_device_count(
+        self, buffer_type: int, rank: Optional[int] = None
+    ) -> int:
+        """How many devices the rows ``iter_buffer_sizes`` reads name.
+
+        Can be fewer than ``devices`` lists: on a mesh, a buffer names the mesh and
+        none of its chips. #2225
+        """
+        ((count,),) = self._query_table(
+            "buffers",
+            self.merge_rank_filter("buffers", {"buffer_type": buffer_type}, rank),
+            columns=["COUNT(DISTINCT device_id)"],
+        )
+        return int(count)
+
     def has_table(self, table_name: str) -> bool:
         """True if the report holds ``table_name``, which older captures may not."""
         return self._check_table_exists(table_name)
@@ -1316,6 +1331,23 @@ class DatabaseQueries:
         rows = self._query_table("devices", filters, select_clause=select_clause)
         for row in rows:
             yield Device(*row)
+
+    def ran_on_one_chip(self, rank: Optional[int] = None) -> bool:
+        """True if ``operation_executions`` has rows and they all name one chip.
+
+        ``devices`` cannot tell: tt-metal numbers a mesh and its chips in one id space,
+        so a one-chip run can list two. False when the table is missing or empty, as
+        in older captures. #2225
+        """
+        if "physical_device_id" not in self._get_table_columns("operation_executions"):
+            return False
+        chips = self._query_table(
+            "operation_executions",
+            self.merge_rank_filter("operation_executions", None, rank),
+            "LIMIT 2",
+            columns=["DISTINCT physical_device_id"],
+        )
+        return len(chips) == 1 and chips[0][0] is not None
 
     def query_tensor_storage(
         self, filters: Optional[Dict[str, Any]] = None

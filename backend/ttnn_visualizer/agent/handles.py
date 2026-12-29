@@ -49,6 +49,7 @@ from ttnn_visualizer.csv_rows import (
 )
 from ttnn_visualizer.models import Instance
 from ttnn_visualizer.perf_report_cache import tt_perf_report_version
+from ttnn_visualizer.queries import DatabaseQueries
 from ttnn_visualizer.read_only_sqlite import (
     SQLITE_SIDE_FILE_SUFFIXES,
     read_only_connection,
@@ -669,17 +670,22 @@ def _distinct_devices(connection: sqlite3.Connection) -> Optional[int]:
     columns = {row[1] for row in connection.execute("PRAGMA table_info(devices)")}
     if "device_id" not in columns:
         return None
-    key = "device_id, rank" if "rank" in columns else "device_id"
-    (count,) = connection.execute(
-        f"SELECT COUNT(*) FROM (SELECT DISTINCT {key} FROM devices)"
-    ).fetchone()
-    return int(count)
+    rank_column = "rank" if "rank" in columns else "NULL"
+    listed_by_rank = connection.execute(
+        "SELECT rank, COUNT(*) FROM "
+        f"(SELECT DISTINCT device_id, {rank_column} AS rank FROM devices) GROUP BY rank"
+    ).fetchall()
+    queries = DatabaseQueries(connection=connection)
+    return sum(
+        1 if queries.ran_on_one_chip(rank) else count for rank, count in listed_by_rank
+    )
 
 
 def _profiler_device_count(profiler_path: Optional[str]) -> Optional[int]:
     """Devices in the memory report database, each rank's counted, or None without them.
 
-    Distinct, since some captures write a device's row more than once.
+    Distinct, since some captures write a device's row more than once. A rank that ran
+    on one chip counts one, since `devices` can list its mesh as well.
     """
     return _read_profiler_db(profiler_path, _distinct_devices, None)
 
