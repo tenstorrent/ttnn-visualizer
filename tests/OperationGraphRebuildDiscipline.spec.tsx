@@ -825,6 +825,15 @@ describe('OperationGraphReactFlow filter dimming', () => {
         expect(nodes.every((node) => node.style?.opacity === undefined)).toBe(true);
     });
 
+    it('finds a node by the id it shows', () => {
+        renderGraph();
+
+        typeFilter('3');
+
+        const matched = lastFlowRender().nodes.filter((node) => hasClass(node, 'op-graph-node-match'));
+        expect(matched.map((node) => node.id)).toEqual(['3']);
+    });
+
     it('flags the container so the stylesheet can dim the non-matches', () => {
         const { container } = renderGraph();
         expect(container.querySelector('.op-graph-filtering')).toBeNull();
@@ -3855,6 +3864,28 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         expect(screen.getByText('2 matches (+2 inside)')).toBeInTheDocument();
         expect(screen.getAllByTitle('1 filter match inside')).toHaveLength(2);
         expect(screen.getAllByText('+1')).toHaveLength(2);
+    });
+
+    it('counts an id inside a folded block, on the block that holds it', () => {
+        renderFolded();
+        typeFilter('5');
+
+        expect(screen.getByText('1 matches (+1 inside)')).toBeInTheDocument();
+        const holder = within(renderedNode(SECOND_BLOCK_ID) as HTMLElement);
+        expect(holder.getByTitle('1 filter match inside')).toHaveTextContent('+1');
+    });
+
+    it('brings the folded block that holds a matched id into view', () => {
+        renderFolded();
+        typeFilter('5');
+        // Off the right of the pane, so only a pan to this block puts it on the margin.
+        absolutePositionById.set(SECOND_BLOCK_ID, { x: 4000, y: 600 });
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Next match'));
+
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        expect(storeNodeRightEdge(4000)).toBeCloseTo(PANE.width - REVEAL_MARGIN_PX);
     });
 
     it('opens the block panel instead of the first member when a collapsed block is selected', () => {
