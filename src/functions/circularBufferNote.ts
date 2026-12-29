@@ -5,6 +5,7 @@
 import { CIRCULAR_BUFFER_ABSENCE_REASONS, CircularBufferAbsence } from '../definitions/CircularBufferAbsence';
 import { ScopeOutcome } from '../definitions/ScopeOutcome';
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
+import { StringBufferType } from '../model/BufferType';
 import { getDeviceOperationName } from './linkableDeviceOperations';
 import { getScopeOutcomes } from './scopeOutcomes';
 
@@ -13,6 +14,7 @@ interface CapturedScope {
     outcome: ScopeOutcome | undefined;
     hasCircularBuffers: boolean;
     hasFreeAll: boolean;
+    isBuiltHere: boolean;
 }
 
 const getCapturedScopes = (nodes: Node[], hasRecordedError: boolean): CapturedScope[] => {
@@ -31,6 +33,7 @@ const getCapturedScopes = (nodes: Node[], hasRecordedError: boolean): CapturedSc
                 outcome: outcomeByStartIndex.get(index),
                 hasCircularBuffers: false,
                 hasFreeAll: false,
+                isBuiltHere: false,
             };
 
             scopes.push(scope);
@@ -39,6 +42,13 @@ const getCapturedScopes = (nodes: Node[], hasRecordedError: boolean): CapturedSc
             innermost.hasCircularBuffers = true;
         } else if (innermost && node.node_type === NodeType.circular_buffer_deallocate_all) {
             innermost.hasFreeAll = true;
+        } else if (
+            innermost?.hasFreeAll &&
+            node.node_type === NodeType.buffer_allocate &&
+            node.params?.type === StringBufferType.DRAM
+        ) {
+            // A new program's launch writes its kernels to DRAM; a cached program's are already there.
+            innermost.isBuiltHere = true;
         }
     });
 
@@ -47,7 +57,7 @@ const getCapturedScopes = (nodes: Node[], hasRecordedError: boolean): CapturedSc
 
 /** Why a scope without circular buffers has none; `null` when it launched nothing. */
 const getLaunchAbsence = (
-    { node, outcome, hasFreeAll }: CapturedScope,
+    { node, outcome, hasFreeAll, isBuiltHere }: CapturedScope,
     hasCacheFlag: boolean,
 ): CircularBufferAbsence | null => {
     const isCacheHit = node.params?.program_cache_hit;
@@ -69,12 +79,16 @@ const getLaunchAbsence = (
     }
 
     // Where the flag is written, a free-all without it is a program being destroyed, not a launch.
-    return hasFreeAll && !hasCacheFlag ? CircularBufferAbsence.LIKELY_CACHED : null;
+    if (!hasFreeAll || hasCacheFlag) {
+        return null;
+    }
+
+    return isBuiltHere ? CircularBufferAbsence.NOT_RECORDED : CircularBufferAbsence.LIKELY_CACHED;
 };
 
 /**
  * Why an operation has no circular buffers to show, or that some are missing; `null` when nothing is. #1120
- * Takes the graph as captured: `OperationDetails.device_operations` drops an older report's only sign of a launch.
+ * Takes the raw graph: `OperationDetails.device_operations` drops an older report's only sign of a cached launch.
  */
 export const getCircularBufferNote = (nodes: Node[] | null | undefined, hasRecordedError: boolean): string | null => {
     if (!nodes?.length) {
