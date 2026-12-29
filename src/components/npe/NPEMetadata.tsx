@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Tooltip } from '@blueprintjs/core';
+import { PopoverPosition, Tooltip } from '@blueprintjs/core';
 import { CommonInfo, NPE_KPI, NPE_KPI_METADATA } from '../../model/NPEModel';
 import Collapsible from '../Collapsible';
 
@@ -32,7 +32,10 @@ const NPEMetadata = ({ info, numTransfers }: NPEMetadataProps) => {
         }
         const { label, description } = KPI;
         return (
-            <Tooltip content={description}>
+            <Tooltip
+                content={<div className='npe-kpi-tooltip'>{description}</div>}
+                placement={PopoverPosition.LEFT}
+            >
                 {/* Screen readers don't read the tooltip, so they get the same text as a description. */}
                 <span aria-description={description}>{label ? `${label}: ` : key}</span>
             </Tooltip>
