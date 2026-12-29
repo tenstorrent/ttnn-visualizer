@@ -46,7 +46,9 @@ describe('findOpGraphMatches', () => {
         ['an exact id', REGEX, '^159$', [159]],
         ['an exact name', REGEX, '^ttnn\\.add$', [12, 1590]],
         ['any id with part of a name', REGEX, '^\\d+ [a-z]+\\.conv', [59]],
-        ['a two-digit id, or a name from A to F', REGEX, '^\\d{2}$|^[A-F]', [12, 59]],
+        ['any id with a name without digits', REGEX, '^\\d+ [a-z]+\\.[a-z]+$', [12, 159, 1590]],
+        ['any id with a name from T to Z', REGEX, '^\\d+ [t-z]', [12, 59, 159, 1590]],
+        ['a two-digit id, or a name from A to F', REGEX, '^\\d{2}$|^[A-C]|^[D-F]', [12, 59]],
     ])('finds %s in %s mode: %s', (_, mode, query, expected) => {
         expect(findIds(mode, query)).toEqual(expected);
     });
@@ -60,7 +62,7 @@ describe('findOpGraphMatches', () => {
         ['^(?!ttnn\\.add)', [59, 159]],
         ['^(?!ttnn\\.conv2d)', [12, 159, 1590]],
         ['^[^a-c2]+$', []],
-        ['^15\\d(?!.*matmul)', [1590]],
+        ['^15\\d+\\b(?!.*matmul)', [1590]],
         ['[^a-z.]', [59]],
         ['[^a-z.]{2}', []],
         ['^(?!.*2d).{3}$', []],
@@ -86,17 +88,18 @@ describe('findOpGraphMatches', () => {
     });
 
     describe('folded blocks', () => {
-        const BLOCK = block('conv2d + add × 12', [
+        const BLOCK = block('conv2d + add + relu × 12', [
             [12, 'ttnn.conv2d'],
             [13, 'ttnn.add'],
+            [14, 'ttnn.relu'],
         ]);
 
-        it('counts an id inside a block under that block, and one on its own node as itself', () => {
-            expect(find(REGEX, '^(13|20)$', [BLOCK, operation(20, 'ttnn.add')])).toEqual({
+        it('counts the ids inside a block under that block, and one on its own node as itself', () => {
+            expect(find(REGEX, '^(13|14|20)$', [BLOCK, operation(20, 'ttnn.add')])).toEqual({
                 ids: new Set(['block:12', '20']),
                 operationIdsInOrder: [12, 20],
-                hiddenMatchCount: 1,
-                buriedCountById: new Map([['block:12', 1]]),
+                hiddenMatchCount: 2,
+                buriedCountById: new Map([['block:12', 2]]),
             });
         });
 

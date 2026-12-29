@@ -812,6 +812,11 @@ describe('OperationGraphReactFlow keyboard selection', () => {
 });
 
 describe('OperationGraphReactFlow filter dimming', () => {
+    const matchedNodeIds = () =>
+        lastFlowRender()
+            .nodes.filter((node) => hasClass(node, 'op-graph-node-match'))
+            .map((node) => node.id);
+
     it('marks the matched set and leaves the rest of the elements untouched', () => {
         renderGraph();
 
@@ -830,8 +835,16 @@ describe('OperationGraphReactFlow filter dimming', () => {
 
         typeFilter('3');
 
-        const matched = lastFlowRender().nodes.filter((node) => hasClass(node, 'op-graph-node-match'));
-        expect(matched.map((node) => node.id)).toEqual(['3']);
+        expect(matchedNodeIds()).toEqual(['3']);
+    });
+
+    it('finds a name from its start, though the node shows its id first', () => {
+        renderGraph();
+
+        typeFilter('^matmul');
+        fireEvent.click(screen.getByLabelText('Switch to regex mode'));
+
+        expect(matchedNodeIds()).toEqual(['1', '3']);
     });
 
     it('flags the container so the stylesheet can dim the non-matches', () => {
