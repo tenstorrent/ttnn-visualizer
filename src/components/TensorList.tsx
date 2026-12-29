@@ -15,6 +15,7 @@ import { MAX_NUM_CONSUMERS } from '../definitions/ProducersConsumers';
 import ROUTES from '../definitions/Routes';
 import { ScrollLocations } from '../definitions/VirtualLists';
 import { SortingOptions } from '../definitions/SortingOptions';
+import getResponseError from '../functions/getResponseError';
 import isValidNumber from '../functions/isValidNumber';
 import { formatMemorySize } from '../functions/math';
 import { toReadableShape, toReadableType } from '../functions/formatting';
@@ -549,7 +550,7 @@ const TensorList = () => {
                         ) : (
                             <>
                                 {isTensorsLoading || isOperationsLoading ? <LoadingSpinner /> : <p>No results</p>}
-                                {error && <div>An error occurred: {error.message}</div>}
+                                {error && <div>An error occurred: {getResponseError(error)}</div>}
                             </>
                         )}
                     </ul>

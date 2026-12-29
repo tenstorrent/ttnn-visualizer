@@ -5,7 +5,7 @@
 """Reachability check, upload proxy, and MLIR→JSON conversion for an MLIR server.
 
 The MLIR HTTP server (Model Explorer) runs on a remote machine the user has SSH
-access to (e.g. ``aus-wh-05``) and listens on that machine's loopback interface.
+access to (e.g. ``gpu-host-05``) and listens on that machine's loopback interface.
 The connection test SSHes to the host and runs ``curl`` against the endpoint on
 the remote's ``localhost``.
 

@@ -21,10 +21,13 @@ import os
 import signal
 import sys
 from types import FrameType
-from typing import Callable, Dict, List, Optional, TextIO
+from typing import Callable, Dict, Iterator, List, Optional, TextIO, Union
 
 from ttnn_visualizer.agent import (
     app_links,
+)
+from ttnn_visualizer.agent import dram_fallbacks as fallback_rules
+from ttnn_visualizer.agent import (
     failures,
     hw_utilisation,
     linking,
@@ -41,6 +44,10 @@ from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
     MAX_OP_CODE_CHARS,
+    bounded_answer,
+    require_answer_fits,
+    shown_refusal,
+    shown_unexpected_error,
 )
 from ttnn_visualizer.agent.handles import (
     ReportRegistry,
@@ -75,8 +82,8 @@ PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "ttnn-visualizer"
 
 # A frame this long is a client fault or a runaway, not a call: the largest real
-# request is a `tools/call` with ten handles and a few numbers. Read as a cap rather
-# than a buffer, so an unbounded line cannot be accumulated before it is refused.
+# request is a `tools/call` with ten handles and a few numbers. `_frames` reads up to
+# it and no further, so an unbounded line is never accumulated before it is refused.
 MAX_LINE_BYTES = 1_000_000
 
 # What every tool shares, said once: a client puts it in the system prompt, ahead of
@@ -118,6 +125,11 @@ INSTRUCTIONS = (
 _CONFIGURATION_DETAIL = (
     f"every argument, up to {op_configurations.MAX_DETAIL_ARGUMENTS}, at up to "
     f"{op_configurations.DETAIL_VALUE_CHARS:,} characters"
+)
+
+# Brief: top_ops' and operation_detail's descriptions come near a client's cut. #2528
+_TT_PERF_REPORT_ARCHITECTURE = (
+    "tt_perf_report_architecture names the architecture the rows assume."
 )
 
 # Every tool only reads a report and has no effect beyond the handle it may add, so
@@ -329,7 +341,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "without counters ranks no rows and says what fills them. include adds "
                 "field groups to each row for asking why an op is slow; the response's "
                 "detail_note says where they come from and how to read a null among "
-                "them."
+                f"them. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -475,7 +487,8 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "answer from that read. by_risc lists the first "
                 f"{tools.MAX_LISTED_RISCS} RISCs by name, counting the rest in "
                 "by_risc_unlisted_past_cap and those whose names are too long to show "
-                "in by_risc_unlisted_too_long."
+                "in by_risc_unlisted_too_long. arch is the device log's own spelling; "
+                f"{_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -518,7 +531,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "has none and is left out rather than read as 0. A multi-device op's "
                 "counters are the merged row's, the slowest device's but for a "
                 "collective. Reads the whole report, with no signpost range. Refused "
-                "for a capture without counter columns."
+                f"for a capture without counter columns. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -582,7 +595,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "compute kernel has neither. Reads the whole report, with no signpost "
                 "range. Refused for a capture without the instrn counter group, so "
                 "CB waits alone are out of scope; one without --enable-sum-profiling "
-                "answers without CB waits and says so."
+                f"answers without CB waits and says so. {_TT_PERF_REPORT_ARCHITECTURE}"
             ),
             "schema": {
                 "type": "object",
@@ -798,6 +811,7 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
                 "device_time, device_time_share_percent and slowest_perf_id cover "
                 "all of the operation's rows, and are absent when none has a device "
                 "time. include adds top_ops's field groups to each perf_rows entry. "
+                f"{_TT_PERF_REPORT_ARCHITECTURE} "
                 "When the operation recorded an error, error carries it as the errors "
                 "tool does, and dram_fallback says when it likely fell back to DRAM; "
                 "the first call reads every operation's tensors to find those, and "
@@ -1008,10 +1022,14 @@ def _tool_table(registry: ReportRegistry) -> Dict[str, Dict]:
             "title": "Likely DRAM fallbacks",
             "description": (
                 "Operations that likely fell back from L1 to DRAM, in operation "
-                "order. Inferred, since tt-metal records no fallback: either the "
+                "order. Inferred, since tt-metal records no fallback: the "
                 "operation's memory config arguments asked for L1 and its outputs "
                 "landed in DRAM, or it ran just after a same-named operation failed "
-                "to allocate L1. Reads every operation's arguments and tensors."
+                "to allocate L1, or it is an operation whose output follows its "
+                "input by default "
+                f"({', '.join(sorted(fallback_rules.INPUT_MIRRORING_OPERATIONS))}) "
+                "given no memory config, whose L1 input should have kept its outputs "
+                "in L1. Reads every operation's arguments and tensors."
             ),
             "schema": _HANDLE_LIMIT_RANK_SCHEMA,
             "handler": lambda arguments: app_links.with_operation_link_template(
@@ -1272,13 +1290,15 @@ def _wire_safe(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _answer_text(payload: Dict) -> str:
-    """A tool's answer as the text the model reads.
+def _answer_text(payload: Dict, tool: str = "this tool") -> str:
+    """A tool's answer as the text the model reads, every text in it cut to its bound
+    (`bounds.bounded_answer`), or `AnswerTooLargeError` past `MAX_ANSWER_BYTES`.
 
     Compact, since indentation was a fifth to a third of a real answer, and with
     non-ASCII left as written: the frame around it escapes it for the wire anyway.
     A figure that overflowed to infinity or NaN reads as null, not invalid JSON.
     """
+    payload = bounded_answer(payload, tool)
     try:
         text = json.dumps(
             payload,
@@ -1291,7 +1311,10 @@ def _answer_text(payload: Dict) -> str:
         text = json.dumps(
             _finite(payload), separators=(",", ":"), ensure_ascii=False, default=str
         )
-    return _wire_safe(text)
+    text = _wire_safe(text)
+    # Refused, never cut: half an answer's JSON is no answer, and nothing says so.
+    require_answer_fits(tool, len(text.encode("utf-8")))
+    return text
 
 
 def _record_tool_call(name: str, outcome: McpToolOutcome) -> None:
@@ -1330,9 +1353,9 @@ def _tool_failure(request_id: object, message: str) -> Dict:
     not exist" is an answer the model should read and act on, so it comes back
     as content with `isError` set.
     """
+    text = _wire_safe(shown_refusal(message))
     return _result(
-        request_id,
-        {"content": [{"type": "text", "text": _wire_safe(message)}], "isError": True},
+        request_id, {"content": [{"type": "text", "text": text}], "isError": True}
     )
 
 
@@ -1415,28 +1438,58 @@ def handle_message(message: object, table: Dict[str, Dict]) -> Optional[Dict]:
             )
         arguments = raw_arguments or {}
         try:
-            payload = entry["handler"](arguments)
+            # Serialised here, so an answer past the ceiling is a refusal like any other.
+            answer = _answer_text(entry["handler"](arguments), name)
         except (UnknownHandleError, ValueError) as error:
             _record_tool_call(name, McpToolOutcome.REFUSED)
-            return _tool_failure(request_id, str(error))
+            return _tool_failure(request_id, _refusal_text(error))
         except TypeError as error:
             logger.exception("%s failed", name)
             _record_tool_call(name, McpToolOutcome.REFUSED)
-            return _tool_failure(request_id, f"bad arguments for {name}: {error}")
+            return _tool_failure(
+                request_id,
+                f"bad arguments for {name}: {shown_unexpected_error(error)}",
+            )
         except (
             Exception
         ) as error:  # noqa: BLE001 - the model gets the reason, the log gets the trace
             logger.exception("%s failed", name)
             _record_tool_call(name, McpToolOutcome.ERROR)
-            return _tool_failure(request_id, f"{name} failed: {error}")
+            return _tool_failure(
+                request_id, f"{name} failed: {shown_unexpected_error(error)}"
+            )
 
         _record_tool_call(name, McpToolOutcome.OK)
-        return _result(
-            request_id,
-            {"content": [{"type": "text", "text": _answer_text(payload)}]},
-        )
+        return _result(request_id, {"content": [{"type": "text", "text": answer}]})
 
     return _error(request_id, -32601, f"method not found: {method}")
+
+
+# Where this package's own code sits: a ValueError raised from anywhere else is a
+# library's, not a refusal the server wrote.
+_PACKAGE_DIRECTORY = (
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
+)
+
+
+def _refusal_text(error: ValueError) -> str:
+    """A refusal as its tool wrote it, or a library's ValueError cut as an unexpected
+    error is: tt-perf-report and pandas quote the cell they could not read, whole,
+    and a refusal's own bound is sized for the names a tool lists.
+
+    Told apart by where the error was raised. One a builtin raises inside this
+    package's own code, such as `float` of a cell, reads as the package's and keeps
+    the refusal's bound.
+    """
+    raised = error.__traceback__
+    while raised is not None and raised.tb_next is not None:
+        raised = raised.tb_next
+    if raised is None:
+        return str(error)
+    source = os.path.abspath(raised.tb_frame.f_code.co_filename)
+    if source.startswith(_PACKAGE_DIRECTORY):
+        return str(error)
+    return shown_unexpected_error(error)
 
 
 def _write(stdout: TextIO, payload: Dict) -> None:
@@ -1444,27 +1497,90 @@ def _write(stdout: TextIO, payload: Dict) -> None:
     stdout.flush()
 
 
+Frame = Union[str, bytes]
+
+
+def _sent_bytes(line: Frame) -> int:
+    if isinstance(line, bytes):
+        return len(line)
+    return len(line.encode("utf-8", "surrogatepass"))
+
+
+def _ends_a_line(line: Frame) -> bool:
+    return line.endswith(b"\n") if isinstance(line, bytes) else line.endswith("\n")
+
+
+def _frames(stdin: TextIO) -> Iterator[Optional[Frame]]:
+    """Each line of `stdin`, or None in place of one past `MAX_LINE_BYTES`.
+
+    Read from the bytes beneath it where it has them, as `sys.stdin` does: the cap
+    is then the bytes sent, whatever the stream's encoding, and a line that is not
+    UTF-8 is decoded with the rest of the parse, where a failure is a parse error
+    rather than the end of the session. A stream of text alone, as a test gives,
+    is counted in the bytes its text encodes to.
+
+    A line that long is read past a piece at a time and never held: `for line in
+    stdin` would build the whole of it first, however long a client made it.
+    """
+    source = getattr(stdin, "buffer", stdin)
+    while True:
+        line = source.readline(MAX_LINE_BYTES + 1)
+        if not line:
+            return
+        if _ends_a_line(line):
+            yield line if _sent_bytes(line) <= MAX_LINE_BYTES + 1 else None
+            continue
+        if len(line) <= MAX_LINE_BYTES:
+            # The last line, unterminated, counted as the bytes sent like any other.
+            yield line if _sent_bytes(line) <= MAX_LINE_BYTES else None
+            return
+        while True:
+            rest = source.readline(MAX_LINE_BYTES)
+            if not rest or _ends_a_line(rest):
+                break
+        yield None
+
+
 def serve(
     stdin: TextIO, stdout: TextIO, registry: Optional[ReportRegistry] = None
 ) -> None:
     table = _tool_table(registry or ReportRegistry())
-    for line in stdin:
-        line = line.strip()
-        if not line:
+    for line in _frames(stdin):
+        if line is None:
+            _write(
+                stdout,
+                _error(
+                    None,
+                    -32600,
+                    f"invalid request: a frame is at most {MAX_LINE_BYTES:,} bytes",
+                ),
+            )
             continue
         try:
-            message = json.loads(line)
-        except json.JSONDecodeError as error:
-            stdout.write(
-                json.dumps(_error(None, -32700, f"parse error: {error}")) + "\n"
+            text = line.decode("utf-8") if isinstance(line, bytes) else line
+            text = text.strip()
+            if not text:
+                continue
+            message = json.loads(text)
+        except ValueError as error:
+            # JSONDecodeError, a frame that is not UTF-8, and the plain ValueError of
+            # an integer past Python's digit limit: each once ended the session.
+            _write(
+                stdout,
+                _error(None, -32700, f"parse error: {shown_unexpected_error(error)}"),
             )
-            stdout.flush()
+            continue
+        except RecursionError:
+            # A frame of nothing but brackets: refused like any other malformed one,
+            # where it once ended the session.
+            _write(
+                stdout, _error(None, -32700, "parse error: the frame nests too deep")
+            )
             continue
 
         response = handle_message(message, table)
         if response is not None:
-            stdout.write(json.dumps(response) + "\n")
-            stdout.flush()
+            _write(stdout, response)
 
 
 def _start_usage_export() -> Optional[UsageMetricsExporter]:

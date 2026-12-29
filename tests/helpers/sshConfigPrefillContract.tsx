@@ -216,7 +216,7 @@ export const describeSshConfigPrefillContract = (
             // part of the target, so filling it in doesn't itself discard the result.
             chooseAddNewTarget();
             fireEvent.change(screen.getByLabelText(nameLabel), { target: { value: 'my lab box' } });
-            fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'aus-wh-05' } });
+            fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'gpu-host-05' } });
             fireEvent.click(getButtonWithText(runTestsLabel));
             await waitFor(() => expect(getButtonWithText(saveLabel)).toBeEnabled());
             expect(screen.getByText(passingTestMessage)).toBeInTheDocument();
@@ -236,7 +236,7 @@ export const describeSshConfigPrefillContract = (
 
             chooseAddNewTarget();
             fireEvent.change(screen.getByLabelText(nameLabel), { target: { value: 'my lab box' } });
-            fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'aus-wh-05' } });
+            fireEvent.change(screen.getByLabelText(SSH_HOST_LABEL), { target: { value: 'gpu-host-05' } });
             fireEvent.click(getButtonWithText(runTestsLabel));
             await waitFor(() => expect(getButtonWithText(saveLabel)).toBeEnabled());
 

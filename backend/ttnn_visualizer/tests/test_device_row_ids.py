@@ -5,9 +5,10 @@
 """Merged rows name the per-device rows they stand for (#2177).
 
 With devices unmerged, the frontend links every device's row of an operation
-through the merged report's `device_row_ids`, read from tt-perf-report's own
-`merge_device_rows` rather than reproduced. These check what that field claims
-against the unmerged report, and that reading it can never cost the report.
+through the merged report's `device_row_ids`, read from the `Device Row IDs`
+column tt-perf-report writes from its own `merge_device_rows` (#2178) rather than
+reproduced. These check what that field claims against the unmerged report, and
+that reading it can never cost the report.
 """
 
 import logging
@@ -130,7 +131,8 @@ def test_a_device_missing_an_op_pairs_by_op_not_by_position(tmp_path):
 
 def test_a_single_device_capture_carries_no_members(tmp_path, caplog):
     """Every merged row of one device stands only for itself, so none has another
-    device's row to link, and an empty field is not mistaken for a rename."""
+    device's row to link, and a column of blank cells is not mistaken for a missing
+    one."""
     template = smoke_rows()[0]
     write_ops_perf(
         tmp_path,
@@ -148,7 +150,7 @@ def test_a_single_device_capture_carries_no_members(tmp_path, caplog):
 
     assert len(merged) == 3
     assert not any("device_row_ids" in row for row in merged)
-    assert "named none of their members" not in caplog.text
+    assert "wrote no" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -178,8 +180,8 @@ def test_the_agent_does_not_ask_for_it(tmp_path):
 
 
 def test_rows_the_merge_passes_through_carry_no_members(tmp_path, caplog):
-    """Signposts and host ops leave the merge's column blank (NaN), which must be
-    skipped rather than read: one bad cell would drop every row's members."""
+    """Signposts and host ops leave their `Device Row IDs` cell blank, which must
+    read as no members rather than as an unreadable cell."""
     rows = signposted_rows()
     rows.append({**rows[0], "OP TYPE": "python_fallback", "OP CODE": "HostOp"})
     write_ops_perf(tmp_path, rows)
@@ -204,13 +206,33 @@ def test_rows_the_merge_passes_through_carry_no_members(tmp_path, caplog):
     for row in device_rows:
         assert int(row["id"]) in row["device_row_ids"]
     assert "Could not read" not in caplog.text
+    assert "wrote no" not in caplog.text
 
 
-def test_a_failed_read_leaves_the_report_whole(monkeypatch, caplog):
-    def _unreadable(merged):
-        raise KeyError("ORIGINAL_ROW")
+@pytest.mark.parametrize(
+    "cell, members",
+    [("", None), ("7", None), ("3 6", [3, 6]), ("3 6 9", [3, 6, 9])],
+    ids=["blank", "itself-only", "pair", "triple"],
+)
+def test_a_cell_reads_as_its_members(cell, members):
+    assert csv_queries._device_row_ids(cell) == members
 
-    monkeypatch.setattr(csv_queries, "_read_merged_device_rows", _unreadable)
+
+def test_an_unreadable_cell_reads_as_no_members(caplog):
+    """It must not raise: the report's reader drops a whole row on `ValueError`."""
+    with caplog.at_level(logging.WARNING, logger=csv_queries.logger.name):
+        assert csv_queries._device_row_ids("3 x") is None
+
+    (warning,) = [
+        record for record in caplog.records if "Could not read" in record.getMessage()
+    ]
+    assert "3 x" in warning.getMessage()
+
+
+def test_a_csv_without_the_column_is_logged(monkeypatch, caplog):
+    # Only the name the reader looks for is changed: tt-perf-report reads its own
+    # constant when writing, so patching that would rename the column too.
+    monkeypatch.setattr(csv_queries, "_DEVICE_ROW_IDS_HEADER", "Renamed")
     instance = _smoke_instance()
 
     with caplog.at_level(logging.WARNING, logger=csv_queries.logger.name):
@@ -218,132 +240,16 @@ def test_a_failed_read_leaves_the_report_whole(monkeypatch, caplog):
 
     assert len(report) == len(_generate(instance, merge_devices=True))
     assert not any("device_row_ids" in row for row in report)
-    (failure,) = [
-        record for record in caplog.records if "Could not read" in record.getMessage()
-    ]
-    assert failure.exc_info is not None
-    assert "named none of their members" not in caplog.text
+    assert "wrote no Renamed column" in caplog.text
 
 
-def test_an_upstream_rename_is_logged_rather_than_silent(monkeypatch, caplog):
-    # Renaming the constant would rename the column the merge writes too, so a
-    # rename is simulated by a merge that writes no column under the old name.
-    merge_device_rows = perf_report.merge_device_rows
-    monkeypatch.setattr(
-        perf_report,
-        "merge_device_rows",
-        lambda df: merge_device_rows(df).drop(columns=[perf_report.MERGED_ROWS_COLUMN]),
+def test_the_column_it_reads_is_still_upstream():
+    """A rename would leave every report without the field, so pin the name."""
+    assert (
+        csv_queries._DEVICE_ROW_IDS_HEADER
+        == perf_report.DEVICE_ROW_IDS_HEADER
+        == "Device Row IDs"
     )
-
-    with caplog.at_level(logging.WARNING, logger=csv_queries.logger.name):
-        report = _generate(_smoke_instance(), merge_devices=True, device_row_ids=True)
-
-    assert report
-    assert not any("device_row_ids" in row for row in report)
-    assert "named none of their members" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "device_op_device, host_op_device, merge_calls",
-    [
-        # No device id at all: tt-perf-report never calls the merge.
-        ("", None, 0),
-        # Only a host op has one: the merge runs, but has no device op to group.
-        ("", "0", 1),
-        # Ids the merge counts as devices but cannot group by (`get_int`).
-        ("-1", None, 1),
-        ("0.5", None, 1),
-    ],
-    ids=["no-merge", "nothing-to-group", "negative-id", "fractional-id"],
-)
-def test_nothing_to_group_is_not_mistaken_for_a_rename(
-    monkeypatch, tmp_path, caplog, device_op_device, host_op_device, merge_calls
-):
-    """Device ops without a usable device id are passed through ungrouped, so a
-    report without members says nothing about the column's name."""
-    merge_device_rows = perf_report.merge_device_rows
-    calls = []
-
-    def _counting(df):
-        calls.append(df)
-        return merge_device_rows(df)
-
-    monkeypatch.setattr(perf_report, "merge_device_rows", _counting)
-    rows = [{**row, "DEVICE ID": device_op_device} for row in smoke_rows()[:3]]
-    if host_op_device is not None:
-        rows.append(
-            {
-                **rows[0],
-                "OP TYPE": "python_fallback",
-                "OP CODE": "HostOp",
-                "DEVICE ID": host_op_device,
-            }
-        )
-    write_ops_perf(tmp_path, rows)
-    instance = Instance(
-        instance_id="pytest-device-row-ids-no-device", performance_path=str(tmp_path)
-    )
-
-    with caplog.at_level(logging.WARNING, logger=csv_queries.logger.name):
-        report = _generate(instance, merge_devices=True, device_row_ids=True)
-
-    assert len(calls) == merge_calls
-    assert any(row["op_type"] == csv_queries._DEVICE_OP_TYPE for row in report)
-    assert "named none of their members" not in caplog.text
-
-
-def test_the_merge_runs_only_under_the_build_lock(monkeypatch):
-    merge_device_rows = perf_report.merge_device_rows
-    lock_held = []
-
-    def _recording(df):
-        lock_held.append(csv_queries._PERF_REPORT_OUTPUT_LOCK.locked())
-        return merge_device_rows(df)
-
-    monkeypatch.setattr(perf_report, "merge_device_rows", _recording)
-
-    _generate(_smoke_instance(), merge_devices=True, device_row_ids=True)
-
-    assert lock_held == [True]
-
-
-def test_the_merge_is_not_swapped_without_the_build_lock():
-    merge_device_rows = perf_report.merge_device_rows
-
-    with pytest.raises(RuntimeError, match="_PERF_REPORT_OUTPUT_LOCK"):
-        with csv_queries._merged_device_rows_captured(True):
-            pass
-
-    assert perf_report.merge_device_rows is merge_device_rows
-
-
-def test_the_names_it_reads_are_still_upstream():
-    """A rename would leave every report without the field, so pin both names."""
-    assert callable(perf_report.merge_device_rows)
-    assert perf_report.MERGED_ROWS_COLUMN == "MERGED ORIGINAL ROWS"
-
-
-def test_the_merge_is_put_back_after_a_build():
-    merge_device_rows = perf_report.merge_device_rows
-
-    _generate(_smoke_instance(), merge_devices=True, device_row_ids=True)
-
-    assert perf_report.merge_device_rows is merge_device_rows
-
-
-def test_a_worker_abort_still_propagates_and_the_merge_is_put_back(monkeypatch):
-    """gunicorn's timeout handler exits from its own frame mid-build; the wrapper
-    must neither swallow that nor leave itself installed. #2183"""
-
-    def _worker_abort(df):
-        raise SystemExit(1)
-
-    monkeypatch.setattr(perf_report, "merge_device_rows", _worker_abort)
-
-    with pytest.raises(SystemExit):
-        _generate(_smoke_instance(), merge_devices=True, device_row_ids=True)
-
-    assert perf_report.merge_device_rows is _worker_abort
 
 
 @pytest.fixture

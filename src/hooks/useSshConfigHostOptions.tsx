@@ -20,10 +20,13 @@ const useSshConfigHostOptions = (enabled = true) => {
     const isServerMode = !!getServerConfig()?.SERVER_MODE;
     const { data, isError, isPending } = useSshConfigHosts(enabled && !isServerMode);
     const hosts = data?.hosts ?? NO_HOSTS;
+    const isSettled = !isServerMode && !isError && !isPending && data?.configExists === true;
 
     return {
         hosts,
-        isAvailable: !isServerMode && !isError && !isPending && data?.configExists === true && hosts.length > 0,
+        /** Set when OpenSSH refuses the config over a byte-order mark; there are no hosts then. */
+        byteOrderMarkFile: isSettled ? (data?.byteOrderMarkFile ?? null) : null,
+        isAvailable: isSettled && hosts.length > 0,
         // A disabled query stays pending forever, so SERVER_MODE would otherwise read as still loading.
         isResolving: !isServerMode && isPending,
     };

@@ -15,6 +15,7 @@ import getRunAllocations from '../src/functions/getRunAllocations';
 import {
     ALL_BUFFERS_QUERY_KEY,
     BUFFERS_BY_OPERATION_QUERY_KEY,
+    CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
     DEVICES_QUERY_KEY,
     DEVICE_META_QUERY_KEY,
     NPE_TIMELINE_QUERY_KEY,
@@ -47,13 +48,14 @@ const readAndReleaseAll = async (queryClient: QueryClient, reads: [queryKey: Que
 const readAndRelease = (queryClient: QueryClient, queryKey: QueryKey) =>
     readAndReleaseAll(queryClient, [[queryKey, { rows: [] }]]);
 
-// The four queries the allocations derive from, each with a fresh payload, read and released as the tab does.
+// The five queries the allocations derive from, each with a fresh payload, read and released as the tab does.
 const readRun = async (queryClient: QueryClient, path: string, operations: unknown[] = []) =>
     (await readAndReleaseAll(queryClient, [
-        [[OPERATIONS_QUERY_KEY, path], operations],
+        [[OPERATION_RECORDS_QUERY_KEY, path], operations],
         [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1, path], []],
         [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.L1_SMALL, path], []],
         [[BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, path], []],
+        [[CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, path], []],
     ])) as Parameters<typeof getRunAllocations>;
 
 describe('applyReportQueryLifetimes', () => {
@@ -90,6 +92,7 @@ describe('applyReportQueryLifetimes', () => {
                 OPERATION_RECORDS_QUERY_KEY,
                 ALL_BUFFERS_QUERY_KEY,
                 BUFFERS_BY_OPERATION_QUERY_KEY,
+                CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY,
                 TENSORS_QUERY_KEY,
                 NPE_TIMELINE_QUERY_KEY,
             ].sort(),
@@ -159,14 +162,15 @@ describe('the counted allocations', () => {
         const run = await readRun(queryClient, '/reports/r');
         const counted = getRunAllocations(...run);
 
-        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY] });
+        queryClient.removeQueries({ queryKey: [OPERATION_RECORDS_QUERY_KEY] });
 
         expect(getRunAllocations(...run)).not.toBe(counted);
     });
 
     it.each([
-        ['operations', [OPERATIONS_QUERY_KEY, '/reports/r']],
+        ['operation records', [OPERATION_RECORDS_QUERY_KEY, '/reports/r']],
         ['DRAM buffers', [BUFFERS_BY_OPERATION_QUERY_KEY, BufferType.DRAM, '/reports/r']],
+        ['circular buffers', [CIRCULAR_BUFFER_ALLOCATIONS_QUERY_KEY, '/reports/r']],
     ])('are released when the %s query they derive from gets new data', async (_source, queryKey) => {
         vi.useFakeTimers();
         const queryClient = new QueryClient();
@@ -192,7 +196,7 @@ describe('the counted allocations', () => {
         getRunAllocations(...run);
 
         // Checked straight away: a reset query is never evicted, and gcTime evicting its siblings would release it anyway.
-        await queryClient.resetQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/r'], exact: true });
+        await queryClient.resetQueries({ queryKey: [OPERATION_RECORDS_QUERY_KEY, '/reports/r'], exact: true });
 
         expect(getRunAllocations.cachedArgs()).toBeNull();
     });
@@ -207,7 +211,7 @@ describe('the counted allocations', () => {
         const counted = getRunAllocations(...run);
 
         queryClient.setQueryData([TENSORS_QUERY_KEY, '/reports/r'], [{ id: 1 }]);
-        queryClient.setQueryData([OPERATIONS_QUERY_KEY, '/reports/b'], [{ id: 1 }]);
+        queryClient.setQueryData([OPERATION_RECORDS_QUERY_KEY, '/reports/b'], [{ id: 1 }]);
 
         expect(getRunAllocations(...run)).toBe(counted);
     });
@@ -238,7 +242,7 @@ describe('the counted allocations', () => {
         const laterRun = await readRun(queryClient, '/reports/b');
         const counted = getRunAllocations(...laterRun);
 
-        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/a'] });
+        queryClient.removeQueries({ queryKey: [OPERATION_RECORDS_QUERY_KEY, '/reports/a'] });
 
         expect(getRunAllocations(...laterRun)).toBe(counted);
     });
@@ -255,7 +259,7 @@ describe('the counted allocations', () => {
 
         expect(() => getRunAllocations(...brokenRun)).toThrow();
 
-        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY, '/reports/r'] });
+        queryClient.removeQueries({ queryKey: [OPERATION_RECORDS_QUERY_KEY, '/reports/r'] });
 
         expect(getRunAllocations(...run)).not.toBe(counted);
     });
@@ -269,7 +273,7 @@ describe('the counted allocations', () => {
         const counted = getRunAllocations(...run);
 
         stop();
-        queryClient.removeQueries({ queryKey: [OPERATIONS_QUERY_KEY] });
+        queryClient.removeQueries({ queryKey: [OPERATION_RECORDS_QUERY_KEY] });
 
         expect(getRunAllocations(...run)).toBe(counted);
     });

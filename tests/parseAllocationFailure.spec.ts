@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     getAllocationFailureDetail,
     getAllocationFailureDiagnosis,
@@ -61,8 +61,14 @@ info:
 Statically allocated circular buffers in program 166 clash with L1 buffers on core range [(x=0,y=0) - (x=4,y=7)]. L1 buffer allocated at 600256 and static circular buffer region ends at 621824
 ${BACKTRACE}`;
 
-const CIRCULAR_BUFFERS_BEYOND_L1 =
-    'Statically allocated circular buffers on core range [(x=0,y=0) - (x=7,y=7)] grow to 1600000 B which is beyond max L1 size of 1499136 B';
+const BEYOND_L1_HEAD = 'Statically allocated circular buffers on core range ';
+const BEYOND_L1_TAIL = ' grow to 1600000 B which is beyond max L1 size of 1499136 B';
+const CLASH_HEAD = 'Statically allocated circular buffers in program 166 clash with L1 buffers on core range ';
+const CLASH_TAIL = '. L1 buffer allocated at 600256 and static circular buffer region ends at 621824';
+const CORE_RANGE = '[(x=0,y=0) - (x=7,y=7)]';
+
+const CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE = `${BEYOND_L1_HEAD}${CORE_RANGE}${BEYOND_L1_TAIL}`;
+const CIRCULAR_BUFFERS_CLASH_MESSAGE = `${CLASH_HEAD}${CORE_RANGE}${CLASH_TAIL}`;
 
 // The error as the API nests it under its operation, without the operation's id or name.
 const operationError = (message: string, errorType = 'RuntimeError'): Pick<Operation, 'id' | 'name' | 'error'> => ({
@@ -161,7 +167,7 @@ describe('parseAllocationFailure', () => {
     });
 
     it('reads circular buffers that grow beyond L1', () => {
-        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))).toMatchObject({
+        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))).toMatchObject({
             kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
             coreRange: '[(x=0,y=0) - (x=7,y=7)]',
             circularBufferRegionEnd: 1600000,
@@ -177,6 +183,383 @@ describe('parseAllocationFailure', () => {
             ),
         ).toBeNull();
         expect(parseAllocationFailure({ id: 240, name: 'ttnn.conv2d', error: null })).toBeNull();
+    });
+});
+
+// The patterns the core-range search replaced, the reference on messages short enough for their quadratic cost.
+const LAZY_PATTERNS: [AllocationFailureKind, RegExp][] = [
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        /Statically allocated circular buffers on core range (.+?) grow to (\d+) B which is beyond max L1 size of (\d+) B/,
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+        /Statically allocated circular buffers in program \d+ clash with L1 buffers on core range (.+?)\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)/,
+    ],
+];
+
+// Heads, tails and their pieces, with each line terminator JavaScript's `.` stops at
+// and three look-alikes it doesn't stop at.
+const FRAGMENTS = [
+    BEYOND_L1_HEAD,
+    BEYOND_L1_TAIL,
+    CLASH_HEAD,
+    CLASH_TAIL,
+    CORE_RANGE,
+    'Statically allocated circular buffers in program ',
+    ' clash with L1 buffers on core range ',
+    ' grow to ',
+    ' B which is beyond max L1 size of ',
+    ' B',
+    '. L1 buffer allocated at ',
+    ' and static circular buffer region ends at ',
+    '1',
+    '12',
+    ' ',
+    '.',
+    'x',
+    '\n',
+    '\r',
+    '\u2028',
+    '\u2029',
+    '\v',
+    '\f',
+    '\u0085',
+];
+const CRAFTED_MESSAGE_COUNT = 20_000;
+const MAX_FRAGMENTS_PER_MESSAGE = 14;
+const CRAFTED_MESSAGE_SEED = 2195;
+
+// Deliberately unlike the other linear-time harnesses, in tests/parseMemoryConfigDevice.spec.ts and the backend's
+// test_memory_config_parsing.py and allocation_failure_messages.py, this one reads its short message more often.
+
+// Small enough that a parse whose cost grows with the square of the length fails these cases in under a second each.
+// Lowering it loosens the bound: the fixed cost of the short message's extra calls weighs more as messages shrink, as
+// it does on a cheap parse; on the cheapest here it lets a quadratic part reach about 1.8 times the linear, not 4/3.
+const WORST_CASE_MESSAGE_LENGTH = 32 * 2 ** 10;
+// The short message is this many times shorter and is read this many times as often, so both samples parse as much.
+const SHORT_MESSAGE_DIVISOR = 8;
+// Reads of the whole message: few enough that a sample often runs within one time slice on a busy runner. That makes
+// a sample last well under a millisecond: fine for Node's performance.now(), which vitest keeps under jsdom, but too
+// short for a browser's clamped timer.
+const READS_PER_SAMPLE = 5;
+const TIMED_SAMPLES = 25;
+// A sample of the whole takes as long as the short message's in linear time, up to SHORT_MESSAGE_DIVISOR times as long
+// in quadratic (about 5.8 and 2.75 for the self-checks' two quadratic reads), so keep this below both. At 2 it fails a
+// parse once its quadratic part outgrows about 4/3 of its linear part; milder growth passes.
+const MAX_SAMPLE_RATIO = 2;
+
+type KindAndGroups = [AllocationFailureKind, ...(string | number)[]];
+
+const CLASH_KIND_AND_GROUPS: KindAndGroups = [AllocationFailureKind.CIRCULAR_BUFFERS_CLASH, CORE_RANGE, 600256, 621824];
+
+const getLazyPatternsMatch = (message: string): KindAndGroups | null => {
+    for (const [kind, pattern] of LAZY_PATTERNS) {
+        const match = message.match(pattern);
+
+        if (match) {
+            const [, coreRange, ...figures] = match;
+
+            return [kind, coreRange, ...figures.map(Number)];
+        }
+    }
+
+    return null;
+};
+
+// The parse's kind and the values the lazy patterns' groups held, in the groups' order.
+const getKindAndGroups = (message: string): KindAndGroups | null => {
+    const failure = parseAllocationFailure(operationError(message));
+
+    if (failure?.kind === AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1) {
+        return [failure.kind, failure.coreRange, failure.circularBufferRegionEnd, failure.maxL1Bytes];
+    }
+
+    if (failure?.kind === AllocationFailureKind.CIRCULAR_BUFFERS_CLASH) {
+        return [failure.kind, failure.coreRange, failure.l1BufferAddress, failure.circularBufferRegionEnd];
+    }
+
+    return failure && [failure.kind];
+};
+
+// Park and Miller's minimal standard generator, so every run reads the same messages.
+const getCraftedMessages = (count: number): string[] => {
+    let state = CRAFTED_MESSAGE_SEED;
+    const getRandomIndex = (length: number): number => {
+        state = (state * 48271) % (2 ** 31 - 1);
+
+        return Math.floor((state / 2 ** 31) * length);
+    };
+
+    return Array.from({ length: count }, () =>
+        Array.from(
+            { length: getRandomIndex(MAX_FRAGMENTS_PER_MESSAGE + 1) },
+            () => FRAGMENTS[getRandomIndex(FRAGMENTS.length)],
+        ).join(''),
+    );
+};
+
+const getRepeated = (unit: string, length: number, prefix = ''): string =>
+    prefix + unit.repeat(Math.floor(length / unit.length));
+
+type TimedRead = (error: ReturnType<typeof operationError>) => unknown;
+
+const getSampleMs = (read: TimedRead, error: ReturnType<typeof operationError>, reads: number): number => {
+    const start = performance.now();
+
+    for (let index = 0; index < reads; index++) {
+        read(error);
+    }
+
+    return performance.now() - start;
+};
+
+// Holds a read to linear time by how it grows from a short message to the whole one, whatever the runner's speed.
+const expectLinearTime = (getMessage: (length: number) => string, read: TimedRead = parseAllocationFailure): void => {
+    const short = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR));
+    const whole = operationError(getMessage(WORST_CASE_MESSAGE_LENGTH));
+    let shortMs = Infinity;
+    let wholeMs = Infinity;
+
+    // In turns, so load that comes or goes slows both alike, and the fastest of each, as load only slows one down. As
+    // both samples parse as many characters, load is as likely to delay either.
+    for (let sample = 0; sample < TIMED_SAMPLES; sample++) {
+        shortMs = Math.min(shortMs, getSampleMs(read, short, SHORT_MESSAGE_DIVISOR * READS_PER_SAMPLE));
+        wholeMs = Math.min(wholeMs, getSampleMs(read, whole, READS_PER_SAMPLE));
+    }
+
+    expect(wholeMs, `the short message's sample in ${shortMs} ms, the whole's in ${wholeMs} ms`).toBeLessThan(
+        MAX_SAMPLE_RATIO * shortMs,
+    );
+};
+
+// Keeps the bound able to tell a linear read from a quadratic one should its constants be retuned. Neither read is the
+// parse, so when these fail, the bound is at fault.
+describe('expectLinearTime', () => {
+    // The searches add up what they find here, or V8 drops them as unused.
+    const searches = { found: 0 };
+
+    // Searches for the character from every 16th position on: in a message of nothing else each search ends at once,
+    // and in one without it each runs to the end, so the cost then grows with the square of the length.
+    const getReadSearchingFor =
+        (character: string): TimedRead =>
+        ({ error }) => {
+            const message = error?.error_message ?? '';
+
+            for (let start = 0; start < message.length; start += 16) {
+                searches.found += message.indexOf(character, start);
+            }
+        };
+
+    it('passes a read whose cost grows with the length', () => {
+        expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('x'));
+    });
+
+    it('fails a read whose cost grows with the square of the length', () => {
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), getReadSearchingFor('\0'))).toThrow(
+            "the short message's sample in",
+        );
+    });
+
+    // The pair starts with the message's only character, so V8 tests it at every position in turn and a search's fixed
+    // cost is lost in its scan, unlike a single character's. The first search starts at the second position, or V8 may
+    // merge it with the loop's from the first.
+    it('fails a read whose quadratic part is nearly three times its linear part', () => {
+        const stride = WORST_CASE_MESSAGE_LENGTH / SHORT_MESSAGE_DIVISOR;
+        const read: TimedRead = ({ error }) => {
+            const message = error?.error_message ?? '';
+
+            searches.found += message.indexOf('xy', 1);
+
+            for (let start = 0; start < message.length; start += stride) {
+                searches.found += message.indexOf('xy', start);
+            }
+        };
+
+        expect(() => expectLinearTime((length) => 'x'.repeat(length), read)).toThrow("the short message's sample in");
+    });
+});
+
+// The parity golden holds only messages tt-metal writes; these reach what the core-range search does on others.
+describe('parseAllocationFailure on crafted circular-buffer messages', () => {
+    it('reads a crafted message as the lazy patterns did', () => {
+        const kinds = new Set<AllocationFailureKind | null>();
+
+        getCraftedMessages(CRAFTED_MESSAGE_COUNT).forEach((message) => {
+            const expected = getLazyPatternsMatch(message);
+
+            expect(getKindAndGroups(message), JSON.stringify(message)).toEqual(expected);
+            kinds.add(expected?.[0] ?? null);
+        });
+
+        expect(kinds).toEqual(
+            new Set([
+                AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+                AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+                null,
+            ]),
+        );
+    });
+
+    describe.each([
+        ['beyond-L1', BEYOND_L1_HEAD, BEYOND_L1_TAIL],
+        ['clash', CLASH_HEAD, CLASH_TAIL],
+    ])('a %s core range', (_kind, head, tail) => {
+        it.each([
+            ['takes in a later head on its line', `${head}a ${head}b${tail}`, `a ${head}b`],
+            ["stops at a line feed, leaving the next line's head to start its own", `${head}a\n${head}b${tail}`, 'b'],
+            ['ends at the first tail', `${head}a${tail}${tail}`, 'a'],
+            ['is never empty, so takes in a tail straight after the head', `${head}${tail}${tail}`, tail],
+        ])('%s', (_case, message, coreRange) => {
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+            expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange });
+        });
+
+        // Python's `.` reads these as ordinary characters, so the agent's copy runs on past them.
+        it.each([
+            ['a carriage return', '\r'],
+            ['a line separator', '\u2028'],
+            ['a paragraph separator', '\u2029'],
+        ])('stops at %s, as at a line feed', (_name, terminator) => {
+            const message = `${head}a${terminator}${head}b${tail}`;
+
+            expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+            expect(parseAllocationFailure(operationError(message))).toMatchObject({ coreRange: 'b' });
+        });
+    });
+
+    it.each([
+        ['on the line of', ' '],
+        ['on a line after', '\n'],
+    ])('finds a clash %s a beyond-L1 head that has no tail', (_place, separator) => {
+        const message = `${BEYOND_L1_HEAD}${CORE_RANGE}${separator}${CIRCULAR_BUFFERS_CLASH_MESSAGE}`;
+
+        expect(getKindAndGroups(message)).toEqual(getLazyPatternsMatch(message));
+        expect(getKindAndGroups(message)).toEqual(CLASH_KIND_AND_GROUPS);
+    });
+
+    it.each([
+        ['beyond-L1 heads', '', BEYOND_L1_HEAD],
+        ['clash heads', '', CLASH_HEAD],
+        ['beyond-L1 near misses', '', `${BEYOND_L1_HEAD}x grow to 1 B which is beyond max L1 `],
+        ['clash near misses', '', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `],
+        ['lines that each hold a head', '', `${BEYOND_L1_HEAD}x\n`],
+        ['digits after an out-of-memory prefix', 'Out of Memory: Not enough space to allocate ', '1'],
+    ])('finds nothing in a long message of repeated %s, in linear time', (_unit, prefix, unit) => {
+        expect(parseAllocationFailure(operationError(getRepeated(unit, WORST_CASE_MESSAGE_LENGTH, prefix)))).toBeNull();
+        expectLinearTime((length) => getRepeated(unit, length, prefix));
+    });
+
+    it.each([
+        ['on the line after a long run of near misses', `${CLASH_HEAD}x. L1 buffer allocated at 1 and static `, '\n'],
+        ['after a long run of lines that each hold a beyond-L1 head', `${BEYOND_L1_HEAD}x\n`, ''],
+    ])('finds a clash %s, in linear time', (_place, unit, separator) => {
+        const getMessage = (length: number): string =>
+            `${getRepeated(unit, length)}${separator}${CIRCULAR_BUFFERS_CLASH_MESSAGE}`;
+
+        expect(getKindAndGroups(getMessage(WORST_CASE_MESSAGE_LENGTH))).toEqual(CLASH_KIND_AND_GROUPS);
+        expectLinearTime(getMessage);
+    });
+
+    // The head and line-terminator patterns are global and shared, so no parse may leave a `lastIndex` for the next.
+    it('reads a clash alike on every parse, after a beyond-L1 failure too', () => {
+        const clash = operationError(CIRCULAR_BUFFERS_CLASH);
+        const first = parseAllocationFailure(clash);
+
+        expect(first).toMatchObject({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+            coreRange: '[(x=0,y=0) - (x=4,y=7)]',
+        });
+        expect(parseAllocationFailure(clash)).toEqual(first);
+        expect(parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))).toMatchObject({
+            kind: AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        });
+        expect(parseAllocationFailure(clash)).toEqual(first);
+    });
+});
+
+// A message of each kind as tt-metal writes it, each figure a `{}` field.
+const FIGURE_TEMPLATES: [AllocationFailureKind, string][] = [
+    [
+        AllocationFailureKind.BANK_OUT_OF_MEMORY,
+        'Out of Memory: Not enough space to allocate {} B L1 buffer across {} banks, where each bank needs to store {} B, but bank size is {} B (allocated: {} B, free: {} B, largest free block: {} B)',
+    ],
+    [
+        AllocationFailureKind.BANK_OUT_OF_MEMORY_WITH_DEPENDENCIES,
+        'Out of Memory: Not enough space after considering dependencies to allocate {} B L1 across {} banks ({} B per bank), bank size is {} B (allocated: {} B, free: {} B, largest free block: {} B). After subtracting 1 dependency range(s) and 0 additional occupied range(s), {} B remained placeable across 2 window(s), largest {} B',
+    ],
+    [
+        AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT,
+        'Out of Memory: Cannot allocate at an address below {}. Allocation at {}',
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1,
+        `${BEYOND_L1_HEAD}${CORE_RANGE} grow to {} B which is beyond max L1 size of {} B`,
+    ],
+    [
+        AllocationFailureKind.CIRCULAR_BUFFERS_CLASH,
+        `${CLASH_HEAD}${CORE_RANGE}. L1 buffer allocated at {} and static circular buffer region ends at {}`,
+    ],
+];
+
+const FIGURE_CASES = FIGURE_TEMPLATES.flatMap(([kind, template]) =>
+    Array.from({ length: template.split('{}').length - 1 }, (_, index) => ({ kind, template, field: index + 1 })),
+);
+
+// The largest unsigned 64-bit integer, which the parse reads.
+const LARGEST_FIGURE = '18446744073709551615';
+
+// The template with the figure in its 1-based field and a 1 in every other.
+const getMessageWithFigure = (template: string, field: number, figure: string): string => {
+    let index = 0;
+
+    return template.replace(/\{\}/g, () => {
+        index++;
+
+        return index === field ? figure : '1';
+    });
+};
+
+// As the agent's copy reads them, where `int` refuses the longer one; the parity golden holds only real figures.
+describe('parseAllocationFailure on figures', () => {
+    it('has a template for every kind', () => {
+        expect(new Set(FIGURE_TEMPLATES.map(([kind]) => kind))).toEqual(new Set(Object.values(AllocationFailureKind)));
+    });
+
+    it.each(FIGURE_CASES)(
+        'reads the largest 64-bit figure as figure $field of a $kind',
+        ({ kind, template, field }) => {
+            const failure = parseAllocationFailure(
+                operationError(getMessageWithFigure(template, field, LARGEST_FIGURE)),
+            );
+
+            expect(failure?.kind).toBe(kind);
+            expect(Object.values(failure ?? {})).toContain(Number(LARGEST_FIGURE));
+        },
+    );
+
+    it.each(FIGURE_CASES)('reads a $kind whose figure $field is past 64 bits as no failure', ({ template, field }) => {
+        ['18446744073709551616', '9'.repeat(40_000)].forEach((figure) => {
+            expect(parseAllocationFailure(operationError(getMessageWithFigure(template, field, figure)))).toBeNull();
+        });
+    });
+
+    // A conversion costs more than the run's length, so a crafted message would read in more than linear time.
+    it('never converts a run of digits longer than the largest figure', () => {
+        const toBigInt = vi.spyOn(window, 'BigInt');
+
+        try {
+            FIGURE_CASES.forEach(({ template, field }) => {
+                parseAllocationFailure(operationError(getMessageWithFigure(template, field, '9'.repeat(40_000))));
+            });
+
+            expect(toBigInt).toHaveBeenCalled();
+            expect(Math.max(...toBigInt.mock.calls.map(([value]) => String(value).length))).toBeLessThanOrEqual(
+                LARGEST_FIGURE.length,
+            );
+        } finally {
+            toBigInt.mockRestore();
+        }
     });
 });
 
@@ -234,7 +617,7 @@ describe('getAllocationFailureSummary', () => {
     });
 
     it('gives the circular-buffer growth beyond L1 as sizes that compare', () => {
-        const beyond = parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1))!;
+        const beyond = parseAllocationFailure(operationError(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE))!;
 
         expect(getAllocationFailureSummary(beyond)).toBe(
             'Circular buffers on [(x=0,y=0) - (x=7,y=7)] grow to 1.53 MiB, beyond the L1 size of 1.43 MiB',
@@ -401,7 +784,7 @@ describe('getAllocationFailureDiagnosis', () => {
     });
 
     it('gives how far circular buffers run past L1', () => {
-        expect(diagnose(CIRCULAR_BUFFERS_BEYOND_L1)).toEqual({
+        expect(diagnose(CIRCULAR_BUFFERS_BEYOND_L1_MESSAGE)).toEqual({
             reason: AllocationFailureReason.BEYOND_END_OF_L1,
             detail: 'The circular buffers run 99 KiB past the end of L1.',
         });

@@ -88,7 +88,7 @@ export const PERF_HEURISTIC_FLAG_DEFINITIONS: Record<PerfHeuristicFlag, PerfHeur
         label: 'Likely DRAM fallback',
         shortLabel: 'DRAM fallback?',
         description:
-            "L1 was requested or had just failed to allocate, but this op's output is in DRAM. tt-metal does not record fallbacks, so treat this as a lead to check, not a fact.",
+            "L1 was requested, implied by the op's default, or had just failed to allocate, but this op's output is in DRAM. tt-metal does not record fallbacks, so treat this as a lead to check, not a fact.",
         intent: PerfHeuristicFlagIntent.WARNING,
         source: PerfHeuristicFlagSource.MEMORY_REPORT_INFERRED,
     },

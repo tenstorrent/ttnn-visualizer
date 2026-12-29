@@ -10,7 +10,10 @@
  * surfaces cannot disagree about a CB's device count — the first three were separate
  * implementations agreeing only on the sentinel below.
  *
- * Mirrored in `backend/ttnn_visualizer/agent/circular_buffers.py`. #2185
+ * Mirrored in `backend/ttnn_visualizer/agent/circular_buffers.py`. #2185 The histogram
+ * now counts through that port's `circular_buffer_allocations`, served by
+ * `GET /api/circular-buffer-allocations`; `getCircularBufferAllocations` stays as the
+ * reference its parity golden is checked against. #2460
  */
 
 // Keeps a graph with no device dimension accumulating into one bucket. #1844

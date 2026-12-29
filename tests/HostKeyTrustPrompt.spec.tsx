@@ -44,26 +44,26 @@ const ECDSA_FINGERPRINT = 'SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM';
 // different `ssh-keygen -R` lines on screen at once.
 const UNKNOWN_HOST_KEY: HostKeyStatus = {
     issue: HostKeyIssue.UNKNOWN,
-    host: 'aus-wh-05',
+    host: 'gpu-host-05',
     port: 45985,
-    entryName: '[aus-wh-05]:45985',
-    removalCommand: "ssh-keygen -R '[aus-wh-05]:45985'",
-    terminalCommand: 'ssh -p 45985 user@aus-wh-05',
+    entryName: '[gpu-host-05]:45985',
+    removalCommand: "ssh-keygen -R '[gpu-host-05]:45985'",
+    terminalCommand: 'ssh -p 45985 user@gpu-host-05',
 };
 
 const CHANGED_HOST_KEY: HostKeyStatus = {
     issue: HostKeyIssue.CHANGED,
-    host: 'aus-wh-05',
+    host: 'gpu-host-05',
     port: 45985,
-    entryName: '[aus-wh-05]:45985',
-    removalCommand: "ssh-keygen -R '[aus-wh-05]:45985'",
-    terminalCommand: 'ssh -p 45985 user@aus-wh-05',
+    entryName: '[gpu-host-05]:45985',
+    removalCommand: "ssh-keygen -R '[gpu-host-05]:45985'",
+    terminalCommand: 'ssh -p 45985 user@gpu-host-05',
     knownHostsEntry: '/home/u/.ssh/known_hosts:3',
 };
 
 const offerResponse = (overrides: Partial<HostKeyOfferResponse> = {}): HostKeyOfferResponse => ({
     issue: HostKeyIssue.UNKNOWN,
-    host: 'aus-wh-05',
+    host: 'gpu-host-05',
     port: 45985,
     offers: [{ keyType: 'ssh-ed25519', fingerprint: ED25519_FINGERPRINT, line: 'line' }],
     ...overrides,
@@ -220,9 +220,9 @@ describe('HostKeyTrustPrompt for an unknown host key', () => {
     });
 
     it('leaves the entry name out when it only restates the host', async () => {
-        renderTargetLabel({ host: 'aus-wh-05', port: 22, entryName: 'aus-wh-05' });
+        renderTargetLabel({ host: 'gpu-host-05', port: 22, entryName: 'gpu-host-05' });
 
-        await waitFor(() => expect(screen.getByText('aus-wh-05 (port 22)')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('gpu-host-05 (port 22)')).toBeInTheDocument());
     });
 
     it("takes the entry name from the offer when the test's own resolution failed", async () => {
@@ -297,7 +297,7 @@ describe('HostKeyTrustPrompt for an unknown host key', () => {
 
         await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('No host key could be fetched'));
         // The terminal is the only remedy left, so it has to be on screen and copyable.
-        expect(screen.getByText('ssh -p 45985 user@aus-wh-05')).toBeInTheDocument();
+        expect(screen.getByText('ssh -p 45985 user@gpu-host-05')).toBeInTheDocument();
     });
 
     it('falls back to the terminal command when the scan came back empty', async () => {
@@ -307,7 +307,7 @@ describe('HostKeyTrustPrompt for an unknown host key', () => {
             onTrust: vi.fn(),
         });
 
-        await waitFor(() => expect(screen.getByText('ssh -p 45985 user@aus-wh-05')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('ssh -p 45985 user@gpu-host-05')).toBeInTheDocument());
         expect(screen.queryByTestId(TEST_IDS.HOST_KEY_TRUST_BUTTON)).not.toBeInTheDocument();
     });
 
@@ -316,7 +316,7 @@ describe('HostKeyTrustPrompt for an unknown host key', () => {
         // telling the user to review a fingerprint it never showed.
         renderPrompt({ hostKey: UNKNOWN_HOST_KEY });
 
-        expect(screen.getByText('ssh -p 45985 user@aus-wh-05')).toBeInTheDocument();
+        expect(screen.getByText('ssh -p 45985 user@gpu-host-05')).toBeInTheDocument();
     });
 
     it('trusts once when the button is pressed twice', async () => {
@@ -432,7 +432,7 @@ describe('HostKeyTrustPrompt for a revoked host key', () => {
         // `removalCommand` is on the fixture, so this is the branch declining to render it
         // rather than the backend declining to supply it.
         expect(screen.queryByTestId(TEST_IDS.HOST_KEY_COPY_COMMAND)).not.toBeInTheDocument();
-        expect(screen.queryByText("ssh-keygen -R '[aus-wh-05]:45985'")).not.toBeInTheDocument();
+        expect(screen.queryByText("ssh-keygen -R '[gpu-host-05]:45985'")).not.toBeInTheDocument();
     });
 
     it('points at the revocation so the user can see it for themselves', async () => {
@@ -463,7 +463,7 @@ describe('HostKeyTrustPrompt for a changed host key', () => {
         renderPrompt({ hostKey: CHANGED_HOST_KEY, onTrust: vi.fn() });
 
         expect(screen.getByText('/home/u/.ssh/known_hosts:3')).toBeInTheDocument();
-        expect(screen.getByText("ssh-keygen -R '[aus-wh-05]:45985'")).toBeInTheDocument();
+        expect(screen.getByText("ssh-keygen -R '[gpu-host-05]:45985'")).toBeInTheDocument();
     });
 
     it('renders whatever removal command the backend supplied', () => {
@@ -484,7 +484,7 @@ describe('HostKeyTrustPrompt for a changed host key', () => {
 
         fireEvent.click(screen.getByTestId(TEST_IDS.HOST_KEY_COPY_COMMAND));
 
-        await waitFor(() => expect(writeText).toHaveBeenCalledWith("ssh-keygen -R '[aus-wh-05]:45985'"));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("ssh-keygen -R '[gpu-host-05]:45985'"));
         await waitFor(() => expect(screen.getByText(HOST_KEY_COPIED_LABEL)).toBeInTheDocument());
     });
 
@@ -496,7 +496,7 @@ describe('HostKeyTrustPrompt for a changed host key', () => {
         fireEvent.click(screen.getByTestId(TEST_IDS.HOST_KEY_COPY_COMMAND));
 
         // No throw, and the command is still selectable by hand.
-        await waitFor(() => expect(screen.getByText("ssh-keygen -R '[aus-wh-05]:45985'")).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText("ssh-keygen -R '[gpu-host-05]:45985'")).toBeInTheDocument());
         expect(screen.queryByText(HOST_KEY_COPIED_LABEL)).not.toBeInTheDocument();
     });
 });

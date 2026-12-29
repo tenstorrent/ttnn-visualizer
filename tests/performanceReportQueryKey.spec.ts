@@ -174,8 +174,7 @@ describe('getPerformanceComparisonReportQueryKey', () => {
         );
     });
 
-    // Two folders at one location, as an upload and a report opened by path will be once #2119
-    // stores the latter's location.
+    // Two folders at one location: only the folder tells their namesakes apart.
     it('separates cache entries for the same report picked in different folders', () => {
         expect(comparisonKey(COMPARISON_NAME, defaultViewParams)).not.toEqual(
             comparisonKey(COMPARISON_NAME, defaultViewParams, INSTANCE_ID, ReportLocation.LOCAL, '/tmp/runs'),

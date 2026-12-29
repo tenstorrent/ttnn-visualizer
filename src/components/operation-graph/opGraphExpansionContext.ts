@@ -27,3 +27,9 @@ export type OpGraphToggle<Id> = (id: Id, options?: OpGraphToggleOptions) => void
 export const OpGraphExpansionContext = createContext<OpGraphToggle<number>>(() => {});
 
 export const OpGraphBlockExpansionContext = createContext<OpGraphToggle<string>>(() => {});
+
+/**
+ * The operations whose device operations are expanded but still being fetched, so their
+ * expander can say so: nothing else on the node changes until the detail lands. #2460
+ */
+export const OpGraphLoadingOperationsContext = createContext<ReadonlySet<number>>(new Set());

@@ -4,15 +4,18 @@
 
 import json
 import os
-import random
+import secrets
 import string
 from logging import getLogger
 from pathlib import Path
 from typing import Optional
 
-from flask import request
 from ttnn_visualizer.csv_queries import OpsPerformanceReportQueries
-from ttnn_visualizer.exceptions import InvalidProfilerPath, InvalidReportPath
+from ttnn_visualizer.exceptions import (
+    InstanceUpdateFailed,
+    InvalidProfilerPath,
+    InvalidReportPath,
+)
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import (
     InstanceTable,
@@ -20,7 +23,10 @@ from ttnn_visualizer.models import (
     ReportLocation,
     stored_remote_connection,
 )
-from ttnn_visualizer.perf_report_cache import performance_report_cache_directory
+from ttnn_visualizer.perf_report_cache import (
+    performance_report_cache_directory,
+    performance_report_cache_max_bytes,
+)
 from ttnn_visualizer.utils import (
     get_mlir_path,
     get_npe_path,
@@ -30,7 +36,8 @@ from ttnn_visualizer.utils import (
 
 logger = getLogger(__name__)
 
-from flask import current_app, jsonify
+from flask import current_app
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 # Active report dictionary keys
@@ -80,19 +87,30 @@ def _resolve_report_path(
     )
 
 
+def _is_opened_by_path(active_report: dict, location_key: str) -> bool:
+    """Stored with no location, as `create_instance_from_local_paths` leaves a report:
+    nothing says where its name resolves, so its path stays as opened (#2119)."""
+    return active_report.get(location_key) is None
+
+
 def _update_active_report(
     active_report: dict,
     report_name: str | None,
     report_location,
     name_key: str,
     location_key: str,
-) -> None:
+) -> str | None:
+    """Store a name only with its location: a name with none reads as opened by path.
+    Returns the name stored, "" for one cleared, or None when nothing is stored."""
     if report_name == "":
         active_report.pop(name_key, None)
         active_report.pop(location_key, None)
     elif report_name is not None and report_location is not None:
         active_report[name_key] = report_name
         active_report[location_key] = report_location
+    else:
+        return None
+    return report_name
 
 
 def _gather_active_reports(
@@ -142,8 +160,9 @@ def update_existing_instance(
 ):
     active_report = instance_data.active_report or {}
 
+    # Each name narrows to what is stored, so no path follows a name that isn't.
     # Profiler
-    _update_active_report(
+    profiler_name = _update_active_report(
         active_report,
         profiler_name,
         profiler_location,
@@ -151,7 +170,7 @@ def update_existing_instance(
         KEY_PROFILER_LOCATION,
     )
     # Performance
-    _update_active_report(
+    performance_name = _update_active_report(
         active_report,
         performance_name,
         performance_location,
@@ -159,11 +178,11 @@ def update_existing_instance(
         KEY_PERFORMANCE_LOCATION,
     )
     # NPE
-    _update_active_report(
+    npe_name = _update_active_report(
         active_report, npe_name, npe_location, KEY_NPE_NAME, KEY_NPE_LOCATION
     )
     # MLIR
-    _update_active_report(
+    mlir_name = _update_active_report(
         active_report, mlir_name, mlir_location, KEY_MLIR_NAME, KEY_MLIR_LOCATION
     )
 
@@ -201,10 +220,14 @@ def update_existing_instance(
     ):
         if explicit is not _sentinel:
             return explicit
-        if name is None and (keep_if_unnamed or current_app.config["SERVER_MODE"]):
-            # Hosted, a report the update leaves out keeps the path it has: the stored
-            # name it would be rebuilt from may never have been checked against the
-            # session, and the path is what the session was given.
+        if name is None and (
+            keep_if_unnamed
+            or current_app.config["SERVER_MODE"]
+            or _is_opened_by_path(active_report, location_key)
+        ):
+            # A report the update leaves out keeps its path when the caller asks, when
+            # hosted (its stored name may never have been checked against the session),
+            # or when opened by path (no location says where its name resolves, #2119).
             return current
         return _resolve_report_path(
             name,
@@ -395,7 +418,12 @@ def update_instance(
     performance_path=_sentinel,
     npe_path=_sentinel,
     mlir_path=_sentinel,
-):
+) -> None:
+    """Store a new report selection for *instance_id*, creating the instance if new.
+
+    Raises `InstanceUpdateFailed` when the database refuses the change, after rolling
+    the session back, so a caller can't answer as if the report were attached.
+    """
     try:
         instance_data = get_or_create_instance(instance_id)
         previous_performance_path = (
@@ -449,21 +477,31 @@ def update_instance(
             and instance_data.performance_path != previous_performance_path
         ):
             _prebuild_performance_report(instance_data.performance_path)
-        return jsonify({"message": "Tab instance updated successfully"}), 200
 
     except SQLAlchemyError as e:
         handle_sqlalchemy_error(e)
-        return jsonify({"error": "Failed to update tab instance"}), 500
+        raise InstanceUpdateFailed() from e
 
 
 def _prebuild_performance_report(performance_path: str) -> None:
+    prebuild_performance_report(
+        performance_path,
+        performance_report_cache_directory(current_app.config),
+        performance_report_cache_max_bytes(current_app.config),
+    )
+
+
+def prebuild_performance_report(
+    performance_path: str, cache_directory: Path, max_bytes: int
+) -> None:
     """Start building the newly opened report's first view, so it is ready sooner.
 
-    Never fails the activation: a report that can't be built fails its own request.
+    Never fails opening the report: a report that can't be built fails its own
+    request.
     """
     try:
         OpsPerformanceReportQueries.prebuild_linked_view(
-            performance_path, performance_report_cache_directory(current_app.config)
+            performance_path, cache_directory, max_bytes
         )
     except Exception:
         logger.exception("Could not start prebuilding %s", performance_path)
@@ -551,25 +589,6 @@ def get_or_create_instance(
         return None
 
 
-def get_instance():
-    """
-    Middleware to retrieve or create a tab instance based on the instance_id.
-    """
-    instance_id = request.args.get("instanceId", None)
-
-    current_app.logger.info(f"get_instance: Received instance_id: {instance_id}")
-    if not instance_id:
-        current_app.logger.error("get_instance: No instance_id found")
-        return jsonify({"error": "instanceId is required"}), 400
-
-    active_report = get_or_create_instance(instance_id)
-    current_app.logger.info(
-        f"get_instance: active report retrieved: {active_report.active_report}"
-    )
-
-    return jsonify({"active_report": active_report.active_report}), 200
-
-
 def get_instances(instance_ids):
     instances = []
 
@@ -581,16 +600,38 @@ def get_instances(instance_ids):
     return instances
 
 
-def init_instances(app):
+def any_instance_reads(path_column: str, upload: Path) -> bool:
+    """Whether any instance's `path_column` names `upload` or a path inside it.
+
+    For deciding that nothing reads an upload any more, so it errs towards True: also
+    the answer when the instances can't be read.
     """
-    Initializes instance middleware and hooks it into Flask.
-    """
-    app.before_request(get_instance)
-    app.logger.info("Instances middleware initialized.")
+    column = getattr(InstanceTable, path_column)
+    try:
+        stored_as = {str(upload), str(upload.resolve())}
+        reads = [
+            condition
+            for path in stored_as
+            for condition in (
+                column == path,
+                column.startswith(f"{path}{os.sep}", autoescape=True),
+            )
+        ]
+        return (
+            db.session.query(InstanceTable.id).filter(or_(*reads)).first() is not None
+        )
+    except (SQLAlchemyError, OSError, ValueError):
+        # ValueError: a path no filesystem could hold, such as one with a NUL in it.
+        logger.warning(
+            "Could not tell whether an instance reads an upload", exc_info=True
+        )
+        db.session.rollback()
+        return True
 
 
 def create_random_instance_id():
-    return "".join(random.choices(string.ascii_lowercase + string.digits, k=45))
+    alphabet = string.ascii_lowercase + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(45))
 
 
 def _report_name(path: Optional[Path]) -> str:
@@ -602,7 +643,13 @@ def _report_name(path: Optional[Path]) -> str:
     return path.name if path else ""
 
 
-def create_instance_from_local_paths(profiler_path, performance_path):
+def create_instance_from_local_paths(profiler_path, performance_path, prebuild=True):
+    """A new instance on report directories; with `prebuild`, starts building a large
+    performance report's first view.
+
+    The launcher passes `prebuild=False` and starts it itself once past its port
+    check: a build started here would outlive a launch refused there (#2649).
+    """
     _profiler_path = Path(profiler_path) if profiler_path else None
     _performance_path = Path(performance_path) if performance_path else None
 
@@ -617,6 +664,7 @@ def create_instance_from_local_paths(profiler_path, performance_path):
     performance_name = _report_name(_performance_path)
     instance_data = InstanceTable(
         instance_id=create_random_instance_id(),
+        # No locations, so these paths stay when another report is picked or uploaded.
         active_report={
             KEY_PROFILER_NAME: profiler_name,
             KEY_PERFORMANCE_NAME: performance_name,
@@ -631,4 +679,6 @@ def create_instance_from_local_paths(profiler_path, performance_path):
     )
     db.session.add(instance_data)
     db.session.commit()
+    if prebuild and instance_data.performance_path:
+        _prebuild_performance_report(instance_data.performance_path)
     return instance_data

@@ -560,6 +560,65 @@ class TestSerializers(unittest.TestCase):
         self.assertEqual(result["stack_trace"], "trace text")
         self.assertEqual(result["stack_trace_source_file_id"], 7)
 
+    def _detail_graph(self, operation, device_operations):
+        result = serialize_operation(
+            [], [], operation, [], [], None, [], [], [], [], [], device_operations
+        )
+        return orjson.loads(orjson.dumps(result["device_operations"]))
+
+    def test_serialize_operation_keeps_the_last_of_repeated_graph_rows_as_the_list_does(
+        self,
+    ):
+        operation = Operation(1, "op1", 0.5)
+        device_operations = [
+            DeviceOperation(1, '[{"id": 1}]'),
+            DeviceOperation(1, '[{"id": 2}]'),
+        ]
+        listed = serialize_operations(
+            [], [], [operation], [], [], [], [], [], device_operations, []
+        )
+
+        self.assertEqual(self._detail_graph(operation, device_operations), [{"id": 2}])
+        self.assertEqual(
+            orjson.loads(orjson.dumps(listed[0]["device_operations"])), [{"id": 2}]
+        )
+
+    def test_serialize_operation_falls_back_to_rank_0_as_the_list_does(self):
+        device_operations = [
+            DeviceOperation(1, '[{"id": 1}]', rank=1),
+            DeviceOperation(1, '[{"id": 2}]', rank=0),
+            DeviceOperation(1, '[{"id": 3}]', rank=1),
+            DeviceOperation(1, '[{"id": 4}]', rank=2),
+        ]
+
+        self.assertEqual(
+            self._detail_graph(Operation(1, "op1", 0.5, rank=1), device_operations),
+            [{"id": 3}],
+        )
+        self.assertEqual(
+            self._detail_graph(Operation(1, "op1", 0.5, rank=5), device_operations),
+            [{"id": 2}],
+        )
+        listed = serialize_operations(
+            [],
+            [],
+            [Operation(1, "op1", 0.5, rank=5)],
+            [],
+            [],
+            [],
+            [],
+            [],
+            device_operations,
+            [],
+        )
+        self.assertEqual(
+            orjson.loads(orjson.dumps(listed[0]["device_operations"])), [{"id": 2}]
+        )
+        self.assertEqual(
+            self._detail_graph(Operation(1, "op1", 0.5, rank=5), device_operations[:1]),
+            [],
+        )
+
     def test_serialize_operations_sends_null_for_an_operation_without_a_trace(self):
         result = serialize_operations(
             [], [], [Operation(1, "op1", 0.5)], [], [], [], [], [], [], []

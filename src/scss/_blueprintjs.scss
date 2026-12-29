@@ -206,6 +206,35 @@ $dark-input-focus-ring: (
     0 0 0 1px blueprint.$pt-dark-focus-indicator-color
 );
 
+// Checkbox tick and minus in black rather than Blueprint's white, which is drawn for its blue and is only 2.3:1 on
+// our teal checked background, under the 3:1 an icon needs. Black is 7:1. Forced-colours mode keeps Blueprint's
+// own marks, as it repaints the background in a system colour.
+@media (forced-colors: none) {
+    .bp6-control.bp6-checkbox {
+        input:checked ~ .bp6-control-indicator::before {
+            background-image: svg-icon(
+                '16px/small-tick.svg',
+                (
+                    path: (
+                        fill: $tt-black,
+                    ),
+                )
+            );
+        }
+
+        input:indeterminate ~ .bp6-control-indicator::before {
+            background-image: svg-icon(
+                '16px/small-minus.svg',
+                (
+                    path: (
+                        fill: $tt-black,
+                    ),
+                )
+            );
+        }
+    }
+}
+
 // Blueprint raises an intent-coloured button or input inside a group to z-index 10-16 so
 // its border paints over the neighbour it shares an edge with. Those values only ever need
 // to beat siblings in the same group, but Blueprint sets them without a stacking context,
@@ -303,20 +332,21 @@ $dark-input-focus-ring: (
         color: $tt-white;
     }
 
-    // Button loading spinners in teal, as the progress bar is. Blueprint draws the default one in a grey mixed from
-    // the default token and solid intent ones in the muted typography grey.
-    .bp6-button:not([class*='bp6-intent-']),
-    .bp6-button[class*='bp6-intent-'] {
-        .bp6-button-spinner .bp6-spinner-head {
-            stroke: blueprint.$dark-progress-head-color;
-        }
+    // Loading spinners in teal, as the progress bar is, whatever the intent of the spinner or of the button it loads
+    // in: they show progress, not the action's intent. Blueprint draws a default button's in a grey mixed from the
+    // default token, a solid intent button's in the muted typography grey, and the rest in the intent colour. The
+    // selectors match the specificity of the Blueprint rules they replace.
+    .bp6-spinner[class*='bp6-intent-'] .bp6-spinner-head,
+    .bp6-button:not([class*='bp6-intent-']) .bp6-button-spinner .bp6-spinner-head,
+    .bp6-button[class*='bp6-intent-'] .bp6-button-spinner .bp6-spinner-head,
+    .bp6-button-group .bp6-button[class*='bp6-intent-'] .bp6-button-spinner .bp6-spinner-head {
+        stroke: blueprint.$dark-progress-head-color;
     }
 
-    // Intent inputs, their icons, form helper text, and the loading spinners of minimal and outlined intent buttons.
-    // Blueprint lightens or darkens the intent token for these by fixed amounts tuned to its own palette, which turns
-    // our yellow almost white and leaves the purple shade dim or, on the teal spinner track, invisible. So they take
-    // the palette colours that intent tags, buttons and icons use. Disabled intent inputs keep Blueprint's more
-    // specific rule.
+    // Intent inputs, their icons and form helper text. Blueprint lightens or darkens the intent token for these by
+    // fixed amounts tuned to its own palette, which turns our yellow almost white and leaves the purple shade dim. So
+    // they take the palette colours that intent tags, buttons and icons use. Disabled intent inputs keep Blueprint's
+    // more specific rule.
     @each $intent, $color in $pt-intent-text-colors {
         .bp6-input.bp6-intent-#{$intent},
         .bp6-input-group.bp6-intent-#{$intent} .bp6-input {
@@ -341,15 +371,6 @@ $dark-input-focus-ring: (
         .bp6-input-group.bp6-intent-#{$intent} > .bp6-icon,
         .bp6-form-group.bp6-intent-#{$intent} .bp6-form-helper-text {
             color: $color;
-        }
-
-        .bp6-button.bp6-minimal.bp6-intent-#{$intent},
-        .bp6-button.bp6-outlined.bp6-intent-#{$intent},
-        .bp6-button-group.bp6-minimal .bp6-button.bp6-intent-#{$intent},
-        .bp6-button-group.bp6-outlined .bp6-button.bp6-intent-#{$intent} {
-            .bp6-button-spinner .bp6-spinner-head {
-                stroke: $color;
-            }
         }
     }
 }

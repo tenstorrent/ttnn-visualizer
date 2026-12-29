@@ -9,7 +9,7 @@ A port of `src/functions/parseAllocationFailure.ts`; mirror a change there.
 
 import re
 from enum import Enum
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from ttnn_visualizer.models import L1_BUFFER_TYPES, BufferType
 
@@ -63,15 +63,59 @@ _BELOW_INTERLEAVED_ADDRESS_LIMIT = re.compile(
     r"Out of Memory: Cannot allocate at an address below (\d+)\. Allocation at (\d+)",
     re.ASCII,
 )
-_CIRCULAR_BUFFERS_BEYOND_L1 = re.compile(
-    r"Statically allocated circular buffers on core range (.+?) grow to (\d+) B which "
-    r"is beyond max L1 size of (\d+) B"
+# `_search_core_range` runs `head(.+?)tail`, linear only while each head and tail starts
+# with literal text, can't match a newline and has no `.*`, `.+` or nested quantifier.
+_CIRCULAR_BUFFERS_BEYOND_L1 = (
+    re.compile(r"Statically allocated circular buffers on core range "),
+    re.compile(r" grow to (\d+) B which is beyond max L1 size of (\d+) B"),
 )
-_CIRCULAR_BUFFERS_CLASH = re.compile(
-    r"Statically allocated circular buffers in program \d+ clash with L1 buffers on "
-    r"core range (.+?)\. L1 buffer allocated at (\d+) and static circular buffer "
-    r"region ends at (\d+)"
+_CIRCULAR_BUFFERS_CLASH = (
+    re.compile(
+        r"Statically allocated circular buffers in program \d+ clash with L1 buffers on "
+        r"core range "
+    ),
+    re.compile(
+        r"\. L1 buffer allocated at (\d+) and static circular buffer region ends at (\d+)"
+    ),
 )
+# tt-metal writes each figure from an unsigned 64-bit integer, and orjson no larger
+# one. Its length is checked first, as `int` refuses a run past 4,300 digits.
+MAX_FIGURE = (1 << 64) - 1
+_MAX_FIGURE_DIGITS = len(str(MAX_FIGURE))
+
+
+def _search_core_range(
+    message: str, head: re.Pattern[str], tail: re.Pattern[str]
+) -> Optional[Tuple[str, ...]]:
+    """The groups `re.search` finds for `head(.+?)tail`, in linear time: as `.` stops
+    at a newline, a line's later heads can match only if its first one does.
+
+    Mirrored as `getCoreRangeMatch` in `src/functions/parseAllocationFailure.ts`.
+    """
+    next_line = 0
+    for found in head.finditer(message):
+        if found.start() >= next_line:
+            line_end = message.find("\n", found.end())
+            if line_end < 0:
+                line_end = len(message)
+            # `.+?` takes at least one character.
+            match = tail.search(message, found.end() + 1, line_end)
+            if match is not None:
+                return (message[found.end() : match.start()], *match.groups())
+            next_line = line_end + 1
+    return None
+
+
+def _are_figures(*values: Optional[str]) -> bool:
+    """Whether each digit run a pattern captured is a figure tt-metal can write; a
+    message with any other is malformed.
+
+    Mirrored as `areFigures` in `src/functions/parseAllocationFailure.ts`.
+    """
+    return all(
+        value is None or (len(value) <= _MAX_FIGURE_DIGITS and int(value) <= MAX_FIGURE)
+        for value in values
+    )
 
 
 def _count(value: Optional[str]) -> Optional[int]:
@@ -99,6 +143,9 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
         if match is None:
             continue
         groups = match.groups()
+        # Every group but the buffer type is a figure.
+        if not _are_figures(groups[0], *groups[2:]):
+            return None
         size, buffer_type, num_banks, per_bank, bank_size = groups[:5]
         allocated, free, largest_free = groups[5:8]
         placeable, largest_placeable = groups[8:] if len(groups) > 8 else (None, None)
@@ -122,15 +169,19 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
     match = _BELOW_INTERLEAVED_ADDRESS_LIMIT.search(message)
     if match is not None:
         address_limit, allocated_address = match.groups()
+        if not _are_figures(address_limit, allocated_address):
+            return None
         return {
             "kind": AllocationFailureKind.BELOW_INTERLEAVED_ADDRESS_LIMIT.value,
             "address_limit": int(address_limit),
             "allocated_address": int(allocated_address),
         }
 
-    match = _CIRCULAR_BUFFERS_BEYOND_L1.search(message)
-    if match is not None:
-        core_range, region_end, max_l1 = match.groups()
+    parts = _search_core_range(message, *_CIRCULAR_BUFFERS_BEYOND_L1)
+    if parts is not None:
+        core_range, region_end, max_l1 = parts
+        if not _are_figures(region_end, max_l1):
+            return None
         return {
             "kind": AllocationFailureKind.CIRCULAR_BUFFERS_BEYOND_L1.value,
             "core_range": core_range,
@@ -138,9 +189,11 @@ def parse_allocation_failure(message: object) -> Optional[Dict[str, object]]:
             "max_l1_bytes": int(max_l1),
         }
 
-    match = _CIRCULAR_BUFFERS_CLASH.search(message)
-    if match is not None:
-        core_range, l1_address, region_end = match.groups()
+    parts = _search_core_range(message, *_CIRCULAR_BUFFERS_CLASH)
+    if parts is not None:
+        core_range, l1_address, region_end = parts
+        if not _are_figures(l1_address, region_end):
+            return None
         return {
             "kind": AllocationFailureKind.CIRCULAR_BUFFERS_CLASH.value,
             "core_range": core_range,
@@ -248,6 +301,7 @@ def is_l1_buffer_type(name: Optional[str]) -> bool:
 
 __all__ = [
     "BANK_KINDS",
+    "MAX_FIGURE",
     "AllocationFailureKind",
     "AllocationFailureReason",
     "diagnose",

@@ -45,6 +45,7 @@ from ttnn_visualizer.agent.bounds import (
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
     bounded,
+    named_numbers,
     normalised_choice,
     require_choice,
 )
@@ -53,7 +54,6 @@ from ttnn_visualizer.agent.handles import (
     PROFILER_DB_FILE,
     CacheVariant,
     ReportRegistry,
-    read_only_connection,
 )
 from ttnn_visualizer.models import (
     Buffer,
@@ -65,6 +65,7 @@ from ttnn_visualizer.models import (
     tensor_buffer_type,
 )
 from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 from ttnn_visualizer.utils import parse_memory_config
 
 # Every allocation figure derived from `buffers` is in these units, and the
@@ -75,6 +76,9 @@ from ttnn_visualizer.utils import parse_memory_config
 # capture the largest L1 footprint sums to 487,424 against an `l1_bank_size` of
 # 1,370,848 across 64 banks, and an agent comparing those two numbers directly
 # would understate usage by the bank count.
+# A sentence about a report's ranks names at most this many. A refusal names them so
+# the caller can pick one, and a multi-host run holds tens, not hundreds.
+MAX_NAMED_RANKS = 32
 BUFFER_SIZE_UNIT = "bytes_per_bank"
 
 # `tensors.size` is a whole-tensor byte count -- but only where the column
@@ -101,7 +105,7 @@ def profiler_db(instance: Instance) -> Iterator[DatabaseQueries]:
     """Open the report's database read-only, by path rather than by field.
 
     `LocalQueryRunner` treats `Instance.profiler_path` as the SQLite *file*
-    (`queries.py:104`), while a handle holds the *directory* the caller named --
+    (`LocalQueryRunner.__init__`), while a handle holds the *directory* the caller named --
     the two layers mean different things by the same field. `DatabaseQueries`
     accepts a connection, so this opens one and each layer keeps its own meaning.
 
@@ -195,7 +199,7 @@ def rank_scope(queries: DatabaseQueries, rank: Optional[int]) -> RankScope:
     if requested is not None and scope.rank is not None and scope.rank not in ranks:
         raise ValueError(
             f"this report has no rank {scope.rank}; it holds "
-            f"{', '.join(str(entry) for entry in ranks)}"
+            f"{named_numbers(ranks, MAX_NAMED_RANKS)}"
         )
     return scope
 
@@ -256,7 +260,7 @@ def unattributable_reason(
     return (
         f"this report carries `rank` on `operations` but not on "
         f"{', '.join(f'`{table}`' for table in unfiltered)}, so its rows span "
-        f"ranks {', '.join(str(entry) for entry in scope.ranks)} and cannot be "
+        f"ranks {named_numbers(scope.ranks, MAX_NAMED_RANKS)} and cannot be "
         f"attributed to rank {scope.rank}"
     )
 
@@ -1589,7 +1593,7 @@ def _caveats(scope: RankScope, devices: Optional[Set[int]] = None) -> Dict[str, 
     return caveat_field(
         scope,
         f"These buffers span {len(devices)} devices "
-        f"({', '.join(str(device) for device in sorted(devices))}), and the "
+        f"({named_numbers(devices)}), and the "
         "totals add them together. A per-device figure needs the devices "
         "separated first.",
     )

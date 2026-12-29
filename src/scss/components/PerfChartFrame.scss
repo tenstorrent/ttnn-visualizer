@@ -12,3 +12,11 @@
 .perf-chart-source {
     @include perf-chart-caption.perf-chart-caption-typography;
 }
+
+.perf-chart-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}

@@ -10,12 +10,16 @@ what the app shows for the same report.
 """
 
 import math
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from functools import partial
+from http import HTTPStatus
 from types import MappingProxyType
 from typing import (
+    Callable,
     Dict,
+    Hashable,
     Iterable,
     List,
     NamedTuple,
@@ -24,6 +28,7 @@ from typing import (
     Tuple,
     TypedDict,
     Union,
+    cast,
 )
 
 from ttnn_visualizer.agent import allocation_failures, circular_buffers
@@ -32,6 +37,7 @@ from ttnn_visualizer.agent import l1_peak as peak_replay
 from ttnn_visualizer.agent import late_deallocations as late
 from ttnn_visualizer.agent.bounds import (
     IDS_PER_READ,
+    MAX_CORE_RANGE_ANSWER_CHARS,
     MAX_DETAILED_LIMIT,
     MAX_LIMIT,
     MAX_OPERATION_NAME_CHARS,
@@ -60,6 +66,7 @@ from ttnn_visualizer.agent.operations import (
 )
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.agent.tool_names import McpToolName
+from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.models import (
     L1_BUFFER_TYPES,
     BufferType,
@@ -80,9 +87,9 @@ from ttnn_visualizer.serializers import (
 
 # A message carries tt-metal's header and backtrace; the part a diagnosis reads is first.
 MAX_ERROR_TEXT_CHARS = 1000
-# The failure patterns are unanchored and lazy, so a crafted message costs the square of
-# its length; the longest real one across 141 local captures is 14,248 characters.
-MAX_PARSED_MESSAGE_CHARS = 32_768
+# The allocation-failures route sends a core range whole up to here: the one bound
+# `bounds` declares, so the cut every answer passes through never cuts it lower.
+MAX_LISTED_CORE_RANGE_CHARS = MAX_CORE_RANGE_ANSWER_CHARS
 # A crash leaves one or two launches open; a graph left with every scope open names all.
 MAX_FAILED_DEVICE_OPERATIONS = 20
 # The peak's largest residents; the rest are counted.
@@ -157,8 +164,13 @@ DRAM_FALLBACKS_NOTE = (
     "L1, yet every output it allocated itself is in DRAM. retry_after_failure: an "
     "operation of the same name ran within "
     f"{fallback_rules.RETRY_WINDOW_OPERATIONS} operations of one that failed to "
-    "allocate L1, with its outputs in DRAM. An output that may be a view of a DRAM "
-    "input is not counted."
+    "allocate L1, with its outputs in DRAM. implicit_request: an operation whose "
+    "output follows its input by default (only "
+    f"{', '.join(sorted(fallback_rules.INPUT_MIRRORING_OPERATIONS))}) was given no "
+    "memory config "
+    "and an L1 input, yet its outputs are in DRAM; a sharded input captured with "
+    "tt-metal from 2026-06-27 to 2026-07-10 defaulted to DRAM and may be a false "
+    "positive. An output that may be a view of a DRAM input is not counted."
 )
 L1_PEAK_NOTE = (
     "Replays each operation's captured graph against the post-op buffers snapshot, so "
@@ -222,7 +234,7 @@ def _graphs(
 ) -> Dict[Tuple[int, int], str]:
     """Raw captured graphs, as `serialize_operations` keys them; a later row wins.
 
-    Refused past `MAX_CAPTURED_GRAPH_CHARS`, measured with the filters the read uses.
+    Refused past `MAX_CAPTURED_GRAPH_BYTES`, measured with the filters the read uses.
     """
     filters = (
         scoped(queries, "captured_graph", scope)
@@ -239,8 +251,9 @@ def _graphs(
 def _graph_for(
     graphs: Dict[Tuple[int, int], str], operation: Operation
 ) -> List[object]:
-    """For `errors` and `l1_peak`, which read an unreadable graph as empty, where the
-    app would throw; `operation_detail` withholds what it would take from one."""
+    """For the readers that take an unreadable graph as empty (`errors`, `l1_peak` and
+    `report_allocation_failures`), where the app would throw; `operation_detail`
+    withholds what it would take from one."""
     raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
     if not raw:
         return []
@@ -250,23 +263,44 @@ def _graph_for(
         return []
 
 
-def _allocation_failure(message: Optional[str]) -> Optional[Dict[str, object]]:
-    """`parse_allocation_failure` on the part of a message a real failure fits in."""
-    return allocation_failures.parse_allocation_failure(
-        message[:MAX_PARSED_MESSAGE_CHARS] if isinstance(message, str) else message
-    )
+class UnreadableCapturedGraphError(ValueError):
+    """An operation's captured graph is not a JSON list of nodes, so what it allocated
+    cannot be counted. Raised for the app's routes, which must not show a figure
+    missing it, as the app threw on such a graph; the tools read one as empty."""
 
 
-def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
-    failure = _allocation_failure(message)
-    if failure is None:
-        return {}
+def _readable_graph_for(
+    graphs: Dict[Tuple[int, int], str], operation: Operation
+) -> List[object]:
+    """`_graph_for`, refusing an unreadable graph rather than reading it as empty."""
+    raw = rank_or_zero(graphs, operation.operation_id, operation.rank)
+    if not raw:
+        return []
+    try:
+        return parse_graph(raw)
+    except UnreadableGraphError as error:
+        raise UnreadableCapturedGraphError(
+            f"operation {operation.operation_id}'s captured graph is unreadable "
+            f"({error}), so what it allocated cannot be counted"
+        ) from None
+
+
+def _shown_failure(failure: Dict[str, object], limit: int) -> Dict[str, object]:
+    """`failure` with its core range cut at `limit` like a message, as a crafted one can
+    be as long as its message."""
     shown = dict(failure)
     core_range = failure.get("core_range")
     if isinstance(core_range, str):
-        shown.update(cut_text("core_range", core_range, MAX_ERROR_TEXT_CHARS))
+        shown.update(cut_text("core_range", core_range, limit))
+    return shown
+
+
+def _allocation_fields(message: Optional[str]) -> Dict[str, object]:
+    failure = allocation_failures.parse_allocation_failure(message)
+    if failure is None:
+        return {}
     return {
-        "allocation_failure": shown,
+        "allocation_failure": _shown_failure(failure, MAX_ERROR_TEXT_CHARS),
         "diagnosis": allocation_failures.diagnose(failure),
     }
 
@@ -459,7 +493,9 @@ def _attached_failures(
     failures: List[Tuple[Operation, Dict]] = []
     for operation in operations:
         error = attached.get(error_key(operation))
-        failure = _allocation_failure(error.error_message if error else None)
+        failure = allocation_failures.parse_allocation_failure(
+            error.error_message if error else None
+        )
         if failure is not None:
             failures.append((operation, failure))
     return failures
@@ -474,6 +510,12 @@ def _failure_by_operation_id(
     }
 
 
+def listed_failure(failure: Dict[str, object]) -> Dict[str, object]:
+    """`failure` as `report_allocation_failures` lists it; the parity golden builds its
+    listed failures through it too, so a change here changes the golden."""
+    return _shown_failure(failure, MAX_LISTED_CORE_RANGE_CHARS)
+
+
 def report_allocation_failures(
     queries: DatabaseQueries, scope: RankScope
 ) -> List[Dict[str, object]]:
@@ -483,8 +525,8 @@ def report_allocation_failures(
     Uncapped, unlike `errors`: `GET /api/allocation-failures` serves it to the app,
     whose `getAllocationFailureDetail` it restates. Only failed operations' graphs are
     read, behind the `ensure_graph_readable` guard; an unreadable one names no failed
-    device operation, as `errors` reads it. A message is parsed only as far as
-    `MAX_PARSED_MESSAGE_CHARS`, where the app parses it whole.
+    device operation, as `errors` reads it. A core range is cut only past
+    `MAX_LISTED_CORE_RANGE_CHARS`, where `errors` cuts one past `MAX_ERROR_TEXT_CHARS`.
     """
     failures = _attached_failures(queries, scope, _operations(queries, scope))
     if not failures:
@@ -504,7 +546,7 @@ def report_allocation_failures(
             {
                 "operation_id": operation.operation_id,
                 "operation_name": operation.name,
-                "failure": failure,
+                "failure": listed_failure(failure),
                 "failed_device_operations": failed_device_operation_names(
                     _graph_for(graphs, operation)
                 ),
@@ -512,6 +554,66 @@ def report_allocation_failures(
             for operation, failure in batch
         )
         del graphs
+    return entries
+
+
+class _UnreadableGraph(NamedTuple):
+    """Why a graph could not be read, kept in place of the error: its traceback would
+    hold the graph's text and nodes until the whole read ends."""
+
+    reason: str
+
+
+def _graph_circular_buffers(raw: Optional[str]) -> object:
+    """One streamed graph reduced to its counted buffers, or why it cannot be."""
+    # SQL NULL, an empty string and JSON `null` are no graph: the app read `null`
+    # through `nodes?.forEach` and counted nothing.
+    if not raw or raw.strip() == "null":
+        return []
+    try:
+        return circular_buffers.circular_buffer_allocations(parse_graph(raw))
+    except UnreadableGraphError as error:
+        return _UnreadableGraph(str(error))
+    except RecursionError:
+        # A value nested past the interpreter's stack, as `core_range_set` can be.
+        return _UnreadableGraph("nested too deeply to read")
+
+
+def report_circular_buffer_allocations(
+    queries: DatabaseQueries, scope: RankScope
+) -> List[Dict[str, object]]:
+    """Every circular buffer the allocation-size histogram counts, in operation id
+    order, as `getCircularBufferAllocations` reads them from `/api/operations`. #2460
+
+    `GET /api/circular-buffer-allocations` serves it to the app. The graphs are
+    streamed in one read and each reduced to its buffers as it arrives, so one is held
+    at a time; a later row for the same operation and rank wins, as in `_graphs`. An
+    unreadable graph raises `UnreadableCapturedGraphError` when an operation reads it,
+    as the app threw on one, rather than counting none.
+    """
+    filters = scoped(queries, "captured_graph", scope)
+    ensure_graph_readable(queries, filters, "circular buffer allocations")
+    reduced: Dict[Tuple[int, int], object] = {
+        (graph.operation_id, graph.rank): _graph_circular_buffers(graph.captured_graph)
+        for graph in queries.iter_device_operations(filters)
+    }
+
+    entries: List[Dict[str, object]] = []
+    for operation in _operations(queries, scope):
+        allocations = rank_or_zero(reduced, operation.operation_id, operation.rank)
+        if isinstance(allocations, _UnreadableGraph):
+            raise UnreadableCapturedGraphError(
+                f"operation {operation.operation_id}'s captured graph is unreadable "
+                f"({allocations.reason}), so what it allocated cannot be counted"
+            )
+        entries.extend(
+            {
+                "operation_id": operation.operation_id,
+                "address": _whole(address),
+                "size": _whole(size),
+            }
+            for address, size in cast(List[Tuple[float, float]], allocations or [])
+        )
     return entries
 
 
@@ -580,20 +682,25 @@ def dram_fallbacks(
     return response
 
 
+# The integers orjson writes; a whole float past them stays a float, which it writes.
+_SERIALISABLE_INTS = range(-(1 << 63), 1 << 64)
+
+
 def _whole(value: object) -> object:
-    """A float byte count or address as an int when it is one, and None when not finite."""
+    """A float byte count or address as an int when it is one orjson can write, and
+    None when not finite."""
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value.is_integer():
+        if value.is_integer() and int(value) in _SERIALISABLE_INTS:
             return int(value)
     return value
 
 
-def _decomposition(
-    entry: peak_replay.Decomposition, contributors: bool
-) -> Dict[str, object]:
-    shown: Dict[str, object] = {
+def l1_peak_totals(entry: peak_replay.Decomposition) -> Dict[str, object]:
+    """One operation's figures, without its residents: the tool's and `GET /api/l1-peak`'s
+    shape (#2460). A non-finite figure is None."""
+    return {
         "operation_id": entry.operation_id,
         "total_bytes": _whole(entry.total_bytes),
         "circular_buffer_bytes": _whole(entry.circular_buffer_bytes),
@@ -603,37 +710,67 @@ def _decomposition(
         "precision": entry.precision.value,
         "reconciled_away_count": entry.reconciled_away_count,
     }
+
+
+def l1_peak_resident(resident: peak_replay.Resident) -> Dict[str, object]:
+    """One resident, in the tool's and `GET /api/l1-peak`'s shape (#2460)."""
+    return {
+        "address": _whole(resident.address),
+        "bytes": _whole(resident.bytes),
+        "kind": resident.kind.value,
+        "last_used_by_operation_id": resident.last_used_by_operation_id,
+    }
+
+
+def _decomposition(
+    entry: peak_replay.Decomposition, contributors: bool
+) -> Dict[str, object]:
+    shown = l1_peak_totals(entry)
     if contributors:
         shown["contributors"] = [
-            {
-                "address": _whole(resident.address),
-                "bytes": _whole(resident.bytes),
-                "kind": resident.kind.value,
-                "last_used_by_operation_id": resident.last_used_by_operation_id,
-            }
+            l1_peak_resident(resident)
             for resident in entry.contributors[:MAX_PEAK_CONTRIBUTORS]
         ]
         shown["contributor_count"] = len(entry.contributors)
     return shown
 
 
+# The Peak composition tab's "Tightest operations" table. #2460
+L1_PEAK_TOP_OPERATION_COUNT = 10
+
+
 def _top_operations(
-    by_operation_id: Dict[int, peak_replay.Decomposition],
+    entries: Iterable[peak_replay.Decomposition],
     names: Dict[int, str],
     count: int,
+    *,
+    for_app: bool = False,
 ) -> List[Dict[str, object]]:
-    """Largest first, one entry per distinct composition: repeated layers are identical."""
-    return [
-        {
-            **_decomposition(entry, contributors=False),
+    """Largest first, one entry per distinct composition: repeated layers are identical.
+
+    The tool's rows cap `also_at` and count it. `GET /api/l1-peak`'s (`for_app`) send it
+    whole, as the app's were, with each operation's largest resident in place of the
+    count (#2460)."""
+    rows: List[Dict[str, object]] = []
+    for entry, also_at in peak_replay.top_compositions(entries, count):
+        row: Dict[str, object] = {
+            **l1_peak_totals(entry),
             "operation_name": names.get(entry.operation_id),
-            "also_at": also_at[:MAX_REPEAT_OPERATION_IDS],
-            "also_at_count": len(also_at),
         }
-        for entry, also_at in peak_replay.top_compositions(
-            by_operation_id.values(), count
-        )
-    ]
+        if for_app:
+            row["also_at"] = also_at
+            row["largest_contributor"] = (
+                l1_peak_resident(entry.contributors[0]) if entry.contributors else None
+            )
+        else:
+            row["also_at"] = also_at[:MAX_REPEAT_OPERATION_IDS]
+            row["also_at_count"] = len(also_at)
+        rows.append(row)
+    return rows
+
+
+class NoDevicesError(ValueError):
+    """A report without a devices row: no bank count or L1 size to replay against."""
 
 
 @dataclass
@@ -647,11 +784,32 @@ class L1PeakReport:
     bank_count: int
 
 
-def report_l1_peak(queries: DatabaseQueries, scope: RankScope) -> L1PeakReport:
-    """The replay, the address lifetimes it read, and the device it was judged against."""
+def report_l1_peak(
+    queries: DatabaseQueries,
+    scope: RankScope,
+    keep_largest_contributor_of_top: int = 0,
+    refuse_unreadable_graphs: bool = False,
+    bound_replay_work: bool = False,
+) -> L1PeakReport:
+    """The replay, the address lifetimes it read, and the device it was judged against.
+
+    `keep_largest_contributor_of_top` is `build_l1_peak`'s: each operation that could be
+    listed among that many top operations keeps its largest resident, for
+    `GET /api/l1-peak`. The tool's cached replay leaves it off.
+
+    `refuse_unreadable_graphs` raises `UnreadableCapturedGraphError` for a graph that is
+    not a JSON list, for `GET /api/l1-peak`, where the tool reads one as empty and says
+    nothing of it: a figure without that operation's allocations must not reach the
+    tab as a measurement.
+
+    `bound_replay_work` is `build_l1_peak`'s `bound_work`, for `GET /api/l1-peak`,
+    which replays inside the request: it raises `ReplayTooCostlyError` rather than let
+    ties within rounding, between fractional sizes or whole sizes past 2^53, make the
+    replay superlinear, or keep replaying its graphs past about 10 s. The route
+    keeps its answer, so a report is replayed once (`cached_l1_peak_answer`)."""
     devices = scoped_devices(queries, scope)
     if not devices:
-        raise ValueError(
+        raise NoDevicesError(
             "this report has no devices row, so there is no bank count or L1 size to "
             "replay its captured graph against"
         )
@@ -690,13 +848,22 @@ def report_l1_peak(queries: DatabaseQueries, scope: RankScope) -> L1PeakReport:
             snapshot.setdefault(buffer.operation_id, []).append(buffer)
     result = peak_replay.build_l1_peak(
         [
-            (operation.operation_id, partial(_graph_for, graphs, operation))
+            (
+                operation.operation_id,
+                partial(
+                    (_readable_graph_for if refuse_unreadable_graphs else _graph_for),
+                    graphs,
+                    operation,
+                ),
+            )
             for operation in report.operations
         ],
         snapshot,
         lifetimes.last_use_by_address,
         bank_count=device.l1_num_banks,
         capacity_bytes=device.worker_l1_size,
+        keep_largest_contributor_of_top=keep_largest_contributor_of_top,
+        bound_work=bound_replay_work,
     )
     return L1PeakReport(
         result=result,
@@ -706,6 +873,96 @@ def report_l1_peak(queries: DatabaseQueries, scope: RankScope) -> L1PeakReport:
         device_count=len(devices),
         bank_count=device.l1_num_banks,
     )
+
+
+def l1_peak_response(report: L1PeakReport) -> Dict[str, object]:
+    """What the Peak composition tab draws, in the tool's field names, as the other
+    #2460 routes send the agent's: every operation's totals for the chart, and the top
+    operations' with the largest resident of each. A non-finite figure is null."""
+    result = report.result
+    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
+    return {
+        "operations": [l1_peak_totals(entry) for entry in entries],
+        "top": _top_operations(
+            entries, report.names, L1_PEAK_TOP_OPERATION_COUNT, for_app=True
+        ),
+        "peak": None if result.peak is None else l1_peak_totals(result.peak),
+        "capacity_bytes": result.capacity_bytes,
+        "exceeds_capacity": result.exceeds_capacity,
+        "reconciled_away_count": result.reconciled_away_count,
+        "unattributable_stale_address_count": (
+            report.lifetimes.unattributable_stale_address_count
+        ),
+        "device_count": report.device_count,
+    }
+
+
+class L1PeakAnswer(NamedTuple):
+    """`GET /api/l1-peak`'s body, or the reason it refused, as kept between requests.
+
+    `keep` is False for an answer that depends on more than the report, such as a
+    refusal at the replay's deadline: the next request replays again. `status` is the
+    refusal's, a 422 unless the hosted app found the graphs past what it reads."""
+
+    body: Optional[bytes]
+    refusal: Optional[str]
+    keep: bool = True
+    status: HTTPStatus = HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+# `GET /api/l1-peak` replays every captured graph inside the request, so its answer is
+# kept per database file (its `FileSource`: path, mtime, ctime, inode and size) and
+# rank: a reload, another tab or another user of the same report pays for the replay
+# once. A refusal is kept too, since reaching it can cost as much as an answer, unless
+# it depends on how busy the machine was. Bounded by entries and bytes. #2460
+_L1_PEAK_ANSWER_CACHE_SIZE = 8
+_L1_PEAK_ANSWER_CACHE_BYTES = 64 * 1024 * 1024
+_l1_peak_answers: "OrderedDict[Hashable, L1PeakAnswer]" = OrderedDict()
+_l1_peak_answers_lock = threading.Lock()
+
+
+def _answer_size(answer: L1PeakAnswer) -> int:
+    return len(answer.body or b"") + len(answer.refusal or "")
+
+
+def _still_source(source: FileSource) -> bool:
+    try:
+        return FileSource.at(source.path) == source
+    except OSError:
+        return False
+
+
+def cached_l1_peak_answer(
+    source: FileSource, rank: Optional[int], build: Callable[[], L1PeakAnswer]
+) -> L1PeakAnswer:
+    """`build`'s answer for the database file `source` names, built once per file
+    source and rank: a file rewritten or replaced, even keeping its size and mtime, is
+    built again. Take `source` before opening the file, since SQLite keeps reading the
+    file it opened: an answer is kept only if the file still is `source` once built.
+    Two requests that miss together both build: the cache never holds a request
+    waiting on another's replay."""
+    key = (source, rank)
+    with _l1_peak_answers_lock:
+        cached = _l1_peak_answers.get(key)
+        if cached is not None:
+            _l1_peak_answers.move_to_end(key)
+            return cached
+    answer = build()
+    if (
+        not answer.keep
+        or _answer_size(answer) > _L1_PEAK_ANSWER_CACHE_BYTES
+        or not _still_source(source)
+    ):
+        return answer
+    with _l1_peak_answers_lock:
+        _l1_peak_answers[key] = answer
+        _l1_peak_answers.move_to_end(key)
+        while len(_l1_peak_answers) > _L1_PEAK_ANSWER_CACHE_SIZE or (
+            sum(map(_answer_size, _l1_peak_answers.values()))
+            > _L1_PEAK_ANSWER_CACHE_BYTES
+        ):
+            _l1_peak_answers.popitem(last=False)
+    return answer
 
 
 def l1_peak(
@@ -783,7 +1040,7 @@ def l1_peak(
             "operation_name": report.names.get(result.peak.operation_id),
         }
         response["top_operations"] = _top_operations(
-            result.by_operation_id, report.names, count
+            result.by_operation_id.values(), report.names, count
         )
     response.update(caveat_field(scope, *caveats))
     return response
@@ -1264,25 +1521,31 @@ __all__ = [
     "MAX_CALL_SITE_TEXT_CHARS",
     "MAX_ERROR_TEXT_CHARS",
     "MAX_FAILED_DEVICE_OPERATIONS",
+    "MAX_LISTED_CORE_RANGE_CHARS",
     "MAX_LISTED_HOLDS",
     "MAX_LISTED_LAST_USES",
     "MAX_LISTED_PRODUCERS",
-    "MAX_PARSED_MESSAGE_CHARS",
     "MAX_PEAK_CONTRIBUTORS",
     "MAX_REPEAT_OPERATION_IDS",
     "STACK_TRACE_IDS_PER_READ",
     "STACK_TRACE_SCAN_IDS",
+    "L1_PEAK_TOP_OPERATION_COUNT",
     "DramFallbackReport",
+    "L1PeakAnswer",
     "L1PeakReport",
     "LateDeallocationReport",
+    "cached_l1_peak_answer",
     "call_site_entry",
     "dram_fallbacks",
     "errors",
     "l1_peak",
+    "l1_peak_response",
     "late_deallocations",
+    "listed_failure",
     "operation_failure_fields",
     "read_call_sites",
     "report_allocation_failures",
+    "report_circular_buffer_allocations",
     "report_dram_fallbacks",
     "report_l1_peak",
     "report_late_deallocations",

@@ -16,7 +16,7 @@ import { buildAllocationSizeHistogram } from '../../functions/allocationSizes';
 import { formatOperationIdLabel, formatPowerOfTwoBytesRange, formatShareOfTotal } from '../../functions/formatting';
 import getResponseError from '../../functions/getResponseError';
 import { formatMemorySize, formatSize } from '../../functions/math';
-import { useOperationsList } from '../../hooks/useAPI';
+import { useOperationRecords } from '../../hooks/useAPI';
 import { useAllocationSizes } from '../../hooks/useAllocationSizes';
 import { activeProfilerReportAtom, showHexAtom } from '../../store/app';
 import 'styles/components/AllocationSizes.scss';
@@ -27,7 +27,7 @@ function AllocationSizes() {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
     const { allocations, isLoading, error } = useAllocationSizes();
     const [showHex, setShowHex] = useAtom(showHexAtom);
-    const { data: operations } = useOperationsList();
+    const { data: operations } = useOperationRecords();
     const reportPath = activeProfilerReport?.path ?? null;
     const [requestedExponent, setRequestedExponent] = useState<number | null>(null);
     const [filteredReportPath, setFilteredReportPath] = useState<string | null>(reportPath);

@@ -305,6 +305,12 @@ $critical-path-edge-width: 3;
             color: $tt-white;
         }
 
+        // Its detail is being fetched: the chip is all that changes until it lands. #2460
+        &--loading {
+            cursor: progress;
+            opacity: 0.6;
+        }
+
         // Extra 1px: the glyph's ink sits low in the em-box, so rotating it
         // around the box centre leaves the up-pointing triangle high.
         &[aria-expanded='true'] .op-graph-node-expander-icon {

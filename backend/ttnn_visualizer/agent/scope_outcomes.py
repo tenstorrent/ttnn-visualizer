@@ -27,6 +27,17 @@ def is_device_operation(name: str) -> bool:
     )
 
 
+def is_extended_device_operation(name: str) -> bool:
+    """`isExtendedDeviceOperation` in `src/functions/filterOperations.ts`, kept identical:
+    `is_device_operation` that also admits `Tensor::` frames and the empty name, which
+    the operation graph draws as device operations. #2460"""
+    return (
+        "(torch)" not in name
+        and ("::" not in name or "Tensor::" in name)
+        and "ttnn." not in name
+    )
+
+
 def node_name(node: Dict) -> Optional[str]:
     """A lifecycle node's `params.name`, or `None` when it has no string name."""
     params = node.get("params")
@@ -197,6 +208,7 @@ __all__ = [
     "device_operation_names",
     "failed_device_operation_names",
     "is_device_operation",
+    "is_extended_device_operation",
     "node_name",
     "scope_closes",
     "scope_pairing",

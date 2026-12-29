@@ -315,7 +315,7 @@ class TestSummary:
 
         with patch.object(
             tools.DeviceLogProfilerQueries,
-            "read_device_meta",
+            "read_device_meta_in",
             side_effect=PermissionError("unreadable"),
         ):
             answer = hw_utilisation.hw_utilisation(registry, handle)

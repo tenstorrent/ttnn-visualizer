@@ -1623,7 +1623,7 @@ class TestLinkBounds:
     def test_a_captured_graph_past_the_bound_is_not_read(self, linked):
         registry, handle, _ = linked()
 
-        with patch.object(bounds, "MAX_CAPTURED_GRAPH_CHARS", 10):
+        with patch.object(bounds, "MAX_CAPTURED_GRAPH_BYTES", 10):
             link = linking.operation_link(registry, handle)
 
         assert link.status is LinkStatus.UNAVAILABLE
@@ -1645,7 +1645,7 @@ class TestLinkBounds:
             connection.close()
         registry, handle, _ = linked(profiler_path=path)
 
-        with patch.object(bounds, "MAX_CAPTURED_GRAPH_CHARS", rank_zero_size):
+        with patch.object(bounds, "MAX_CAPTURED_GRAPH_BYTES", rank_zero_size):
             link = linking.operation_link(registry, handle)
 
         assert link.status is LinkStatus.LINKED
@@ -1653,7 +1653,7 @@ class TestLinkBounds:
 
     def test_the_bound_is_far_past_any_real_capture(self):
         """Pinned as a literal: lowering it is a policy change, not a refactor."""
-        assert bounds.MAX_CAPTURED_GRAPH_CHARS == 1 << 30
+        assert bounds.MAX_CAPTURED_GRAPH_BYTES == 1 << 30
 
     @pytest.mark.parametrize("directory", [tempfile.gettempdir(), "/tmp"])
     def test_a_reason_does_not_carry_the_temp_directory(

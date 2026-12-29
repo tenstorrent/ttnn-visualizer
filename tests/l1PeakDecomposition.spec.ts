@@ -78,13 +78,14 @@ const paramsFor = (operations: { id: number; device_operations: Node[] }[]) => (
     operations,
     snapshotByOperationId: new Map<number, readonly Buffer[]>(),
     lastUseByAddress: new Map<number, number>(),
+    bankCount: null,
 });
 
 const build = (
     operations: { id: number; device_operations: Node[] }[],
     snapshot: Record<number, Buffer[]> = {},
     lastUse: Record<number, number> = {},
-    bankCount?: number,
+    bankCount: number | null = null,
 ) =>
     buildL1PeakDecomposition({
         operations,
@@ -101,6 +102,17 @@ describe('buildL1PeakDecomposition', () => {
 
         expect(result.peak?.totalBytes).toBe(1000);
         expect(result.peak?.operationId).toBe(1);
+    });
+
+    it('passes over a captured graph entry that is not a node, as the backend replay does', () => {
+        const nodes = [allocate(1000, 400), allocate(2000, 600), free(2000), free(1000)];
+        const junk = [null, 7, 'node', [1]] as unknown as Node[];
+
+        const result = build([
+            { id: 1, device_operations: [...junk, ...nodes.slice(0, 2), ...junk, ...nodes.slice(2)] },
+        ]);
+
+        expect(result).toEqual(build([{ id: 1, device_operations: nodes }]));
     });
 
     it('adds circular buffers to tensor occupancy', () => {
@@ -486,6 +498,7 @@ describe('buildL1PeakDecomposition', () => {
 
         expect(build(operations, {}, {}, 120).peak?.totalBytes).toBe(100);
         expect(build(operations).peak?.totalBytes).toBe(187.5);
+        expect(build(operations, {}, {}, null).peak?.totalBytes).toBe(187.5);
     });
 
     it('flags a peak that exceeds the device L1, and stays quiet when it does not', () => {

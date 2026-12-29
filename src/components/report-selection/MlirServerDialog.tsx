@@ -228,7 +228,7 @@ const MlirServerDialog = ({
                         >
                             <InputGroup
                                 id='mlir-server-host'
-                                placeholder='aus-wh-05'
+                                placeholder='gpu-host-05'
                                 intent={isLocalhostSshHost(connection.host) ? Intent.DANGER : Intent.NONE}
                                 value={connection.host}
                                 onChange={(e) => {
@@ -238,8 +238,8 @@ const MlirServerDialog = ({
                             />
                             {isLocalhostSshHost(connection.host) && (
                                 <p className='bp6-text-muted'>
-                                    Use the remote hostname (e.g. aus-wh-05), not localhost. The app SSHes to this host,
-                                    then probes the MLIR server on that machine&apos;s loopback.
+                                    Use the remote hostname (e.g. gpu-host-05), not localhost. The app SSHes to this
+                                    host, then probes the MLIR server on that machine&apos;s loopback.
                                 </p>
                             )}
                         </FormGroup>

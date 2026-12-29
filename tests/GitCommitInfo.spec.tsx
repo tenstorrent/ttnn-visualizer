@@ -23,7 +23,32 @@ describe('GitCommitInfo', () => {
         expect(link).toHaveAttribute('href', `https://github.com/foo/bar/commit/${MOCK_FULL_GIT_SHA}`);
         expect(link).toHaveTextContent(MOCK_SHORT_GIT_SHA);
         expect(link).toHaveAttribute('target', '_blank');
-        expect(link).toHaveAttribute('rel', 'noreferrer');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    });
+
+    it('names the host the commit link opens', () => {
+        render(
+            <GitCommitInfo
+                gitUrl='https://git.example.com/foo/bar.git'
+                gitSha={MOCK_FULL_GIT_SHA}
+            />,
+        );
+
+        const link = screen.getByRole('link');
+        expect(link).toHaveTextContent(`${MOCK_SHORT_GIT_SHA} on git.example.com`);
+        expect(link).toHaveAttribute('title', `https://git.example.com/foo/bar/commit/${MOCK_FULL_GIT_SHA}`);
+    });
+
+    it('renders plain text when the remote carries credentials that read as its host', () => {
+        render(
+            <GitCommitInfo
+                gitUrl='https://github.com@evil.example/foo/bar.git'
+                gitSha={MOCK_FULL_GIT_SHA}
+            />,
+        );
+
+        expect(screen.queryByRole('link')).not.toBeInTheDocument();
+        expect(screen.getByText(MOCK_SHORT_GIT_SHA)).toBeInTheDocument();
     });
 
     it('renders plain text when gitUrl is null', () => {

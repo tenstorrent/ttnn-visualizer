@@ -2,10 +2,12 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { FormGroup, HTMLSelect } from '@blueprintjs/core';
+import { Callout, FormGroup, HTMLSelect, Intent } from '@blueprintjs/core';
 import classNames from 'classnames';
 import { useMemo } from 'react';
 import {
+    SSH_CONFIG_BYTE_ORDER_MARK_NOTICE,
+    SSH_CONFIG_BYTE_ORDER_MARK_TITLE,
     SSH_CONFIG_HOST_CUSTOM,
     SSH_CONFIG_HOST_GROUP_LABEL,
     SSH_CONFIG_HOST_INPUT_ID,
@@ -15,6 +17,7 @@ import {
     SSH_CONFIG_HOST_UNSELECTED,
     SSH_CONFIG_HOST_UNSELECTED_LABEL,
 } from '../../definitions/SshConfigHostPicker';
+import { TEST_IDS } from '../../definitions/TestIds';
 import { SshConfigHost } from '../../model/SshConfigHost';
 import { getSshConfigHostLabel } from '../../functions/formatting';
 import useSshConfigHostOptions from '../../hooks/useSshConfigHostOptions';
@@ -38,7 +41,7 @@ const SshConfigHostPicker = ({
     onSelectCustom,
     onSelectHost,
 }: SshConfigHostPickerProps) => {
-    const { hosts, isAvailable } = useSshConfigHostOptions(enabled);
+    const { hosts, isAvailable, byteOrderMarkFile } = useSshConfigHostOptions(enabled);
 
     // A generated SSH config can run to thousands of stanzas, and every keystroke in
     // the surrounding dialog re-renders this component.
@@ -55,6 +58,23 @@ const SshConfigHostPicker = ({
             )),
         [hosts],
     );
+
+    // OpenSSH refuses the whole config, so the hosts the rest of it names can't connect
+    // either: say why in place of the picker rather than hiding it without a word (#2719).
+    if (byteOrderMarkFile) {
+        return (
+            <Callout
+                className='ssh-config-byte-order-mark'
+                data-testid={TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK}
+                intent={Intent.WARNING}
+                title={SSH_CONFIG_BYTE_ORDER_MARK_TITLE}
+            >
+                <p>{SSH_CONFIG_BYTE_ORDER_MARK_NOTICE}</p>
+
+                <code>{byteOrderMarkFile}</code>
+            </Callout>
+        );
+    }
 
     // Hide when ~/.ssh/config is missing, empty of concrete hosts, still loading, or errored.
     if (!isAvailable) {

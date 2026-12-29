@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { TypedPerfTableRow } from '../model/PerfTable';
+import { finiteOrZero } from './math';
 
 export interface OpCodeRowGroup {
     count: number;
@@ -19,14 +20,14 @@ export interface PerfRowsByOpCode {
 /**
  * Groups rows by raw op code in one pass, for the charts that plot a value per op code. Filtering
  * the rows once per op code instead costs op codes × rows, about 0.9 s at 80k rows × 108 op codes
- * (#2331). A missing device time counts as zero.
+ * (#2331). A missing or non-finite device time counts as zero.
  */
 export function groupPerfRowsByOpCode(rows: readonly TypedPerfTableRow[]): PerfRowsByOpCode {
     const byOpCode = new Map<string, OpCodeRowGroup>();
     let totalDeviceTime = 0;
 
     for (const row of rows) {
-        const deviceTime = row.device_time ?? 0;
+        const deviceTime = finiteOrZero(row.device_time);
         const { raw_op_code: rawOpCode } = row;
         totalDeviceTime += deviceTime;
 

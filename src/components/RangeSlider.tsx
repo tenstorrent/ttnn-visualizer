@@ -2,11 +2,11 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { Button, InputGroup, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
+import { Button, InputGroup, Intent, NumberRange, RangeSlider, Size, Tooltip } from '@blueprintjs/core';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { IconNames } from '@blueprintjs/icons';
 import { useLocation } from 'react-router';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import {
     activePerformanceReportAtom,
     activePerformanceReportFolderNameAtom,
@@ -37,12 +37,24 @@ import createToastNotification from '../functions/createToastNotification';
 import { ToastType } from '../definitions/ToastType';
 import getResponseError from '../functions/getResponseError';
 import { isRefusedSignpostRange } from '../functions/getErrorStatus';
-import { indexOpPerfLinks, mapOperationRangeToPerf, mapPerfRangeToOperation } from '../functions/perfRangeSelection';
+import {
+    clampToRange,
+    indexOpPerfLinks,
+    mapOperationRangeToPerf,
+    mapPerfRangeToOperation,
+} from '../functions/perfRangeSelection';
 import { PERFORMANCE_LOAD_FAILED } from '../definitions/Performance';
 import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
 
 const RANGE_STEP = 25;
+const WHOLE_NUMBER = /^-?\d+$/;
+
+// Each value indexes the handle's end of a NumberRange
+enum RangeHandle {
+    MIN = 0,
+    MAX = 1,
+}
 
 function Range() {
     const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
@@ -65,11 +77,6 @@ function Range() {
     const opIdsMap = useOpToPerfIdFiltered();
     const operationRange = useOperationListRange();
     const perfRange = usePerformanceRange();
-
-    const opMin = operationRange?.[0];
-    const opMax = operationRange?.[1];
-    const perfMin = perfRange?.[0];
-    const perfMax = perfRange?.[1];
 
     // Lookups for the linked-range mapping, which runs on every committed drag step
     const opPerfLinkIndex = useMemo(() => (isInSync ? indexOpPerfLinks(opIdsMap) : null), [isInSync, opIdsMap]);
@@ -132,6 +139,8 @@ function Range() {
     const isOperationDetails = location.pathname.includes(`${ROUTES.OPERATIONS}/`);
     const isPerformanceRoute = location.pathname === ROUTES.PERFORMANCE;
     const shouldDisableOpRange = isOperationDetails || isPerformanceRoute;
+    // Ranges are not applied to comparisons, so Performance.tsx holds the range at the full track while one is shown
+    const shouldDisablePerfRange = !isPerformanceRoute || !!comparisonReportList;
 
     const resetSliders = () => {
         performanceSlider.cancel();
@@ -158,15 +167,24 @@ function Range() {
         }
     };
 
-    // Typed values apply at once, so they commit urgently rather than through the slider's transition
-    const typePerformanceRange = (value: NumberRange) => {
-        performanceSlider.cancel();
-        commitPerformanceRange(value);
+    // A typed value applies on blur or Enter, so it commits urgently rather than through the slider's transition
+    const handlePerformanceValueCommit = (text: string, handle: RangeHandle) => {
+        const typedRange = selectedPerformanceRange && getTypedRange(text, handle, selectedPerformanceRange, perfRange);
+
+        if (typedRange) {
+            performanceSlider.cancel();
+            commitPerformanceRange(typedRange);
+        }
     };
 
-    const typeOperationRange = (value: NumberRange) => {
-        operationSlider.cancel();
-        commitOperationRange(value);
+    const handleOperationValueCommit = (text: string, handle: RangeHandle) => {
+        const typedRange =
+            selectedOperationRange && getTypedRange(text, handle, selectedOperationRange, operationRange);
+
+        if (typedRange) {
+            operationSlider.cancel();
+            commitOperationRange(typedRange);
+        }
     };
 
     useEffect(() => {
@@ -221,31 +239,27 @@ function Range() {
                 <div className='slider'>
                     <div className='inputs'>
                         <div className='group'>
-                            <InputGroup
-                                value={shownPerformanceRange![0].toString()}
-                                onValueChange={(value) =>
-                                    typePerformanceRange([parseInt(value, 10) || perfMin!, selectedPerformanceRange[1]])
-                                }
-                                fill={false}
-                                disabled={!isPerformanceRoute}
-                                size={Size.SMALL}
-                                aria-label='Performance min value'
+                            <RangeValueInput
+                                value={shownPerformanceRange![0]}
+                                track={perfRange}
+                                handle={RangeHandle.MIN}
+                                onCommit={handlePerformanceValueCommit}
+                                disabled={shouldDisablePerfRange}
+                                label='Performance min value'
                             />
-                            <InputGroup
-                                value={shownPerformanceRange![1].toString()}
-                                onValueChange={(value) =>
-                                    typePerformanceRange([selectedPerformanceRange[0], parseInt(value, 10) || perfMax!])
-                                }
-                                fill={false}
-                                disabled={!isPerformanceRoute}
-                                size={Size.SMALL}
-                                aria-label='Performance max value'
+                            <RangeValueInput
+                                value={shownPerformanceRange![1]}
+                                track={perfRange}
+                                handle={RangeHandle.MAX}
+                                onCommit={handlePerformanceValueCommit}
+                                disabled={shouldDisablePerfRange}
+                                label='Performance max value'
                             />
                         </div>
                     </div>
 
                     {/* The panel mounts collapsed, so each slider remounts once it can measure its track */}
-                    {perfMin && perfMax && selectedPerformanceRange && (
+                    {perfRange && selectedPerformanceRange && (
                         <RemountOnResize
                             className='slider-container'
                             onBlur={performanceSlider.onRelease}
@@ -254,10 +268,10 @@ function Range() {
                                 value={shownPerformanceRange!}
                                 onChange={performanceSlider.onChange}
                                 onRelease={performanceSlider.onRelease}
-                                min={perfMin}
-                                max={perfMax}
-                                labelStepSize={getStepSize(perfMax)}
-                                disabled={!isPerformanceRoute || !!comparisonReportList}
+                                min={perfRange[0]}
+                                max={perfRange[1]}
+                                labelStepSize={getStepSize(perfRange[1])}
+                                disabled={shouldDisablePerfRange}
                                 labelRenderer={renderPerformanceLabel}
                                 handleHtmlProps={{
                                     start: { 'aria-label': 'Performance min range handle' },
@@ -274,7 +288,7 @@ function Range() {
                                 <Button
                                     icon={IconNames.RESET}
                                     onClick={() => resetPerformanceSlider(perfRange)}
-                                    disabled={!isPerformanceRoute}
+                                    disabled={shouldDisablePerfRange}
                                     size={Size.SMALL}
                                     aria-label='Reset performance range'
                                 />
@@ -288,40 +302,27 @@ function Range() {
                 {selectedOperationRange && (
                     <div className='inputs'>
                         <div className='group'>
-                            <InputGroup
-                                value={shownOperationRange![0].toString()}
-                                onValueChange={(value) =>
-                                    typeOperationRange([
-                                        // `operationRange` can be null while a selection from the
-                                        // previous report is still in the atom, so fall back to the
-                                        // current handle rather than writing `undefined` into it.
-                                        parseInt(value, 10) || opMin || selectedOperationRange[0],
-                                        selectedOperationRange[1],
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownOperationRange![0]}
+                                track={operationRange}
+                                handle={RangeHandle.MIN}
+                                onCommit={handleOperationValueCommit}
                                 disabled={shouldDisableOpRange}
-                                size={Size.SMALL}
-                                aria-label='Operation min value'
+                                label='Operation min value'
                             />
-                            <InputGroup
-                                value={shownOperationRange![1].toString()}
-                                onValueChange={(value) =>
-                                    typeOperationRange([
-                                        selectedOperationRange[0],
-                                        parseInt(value, 10) || opMax || selectedOperationRange[1],
-                                    ])
-                                }
-                                fill={false}
+                            <RangeValueInput
+                                value={shownOperationRange![1]}
+                                track={operationRange}
+                                handle={RangeHandle.MAX}
+                                onCommit={handleOperationValueCommit}
                                 disabled={shouldDisableOpRange}
-                                size={Size.SMALL}
-                                aria-label='Operation max value'
+                                label='Operation max value'
                             />
                         </div>
                     </div>
                 )}
 
-                {opMin && opMax && selectedOperationRange && (
+                {operationRange && selectedOperationRange && (
                     <RemountOnResize
                         className='slider-container'
                         onBlur={operationSlider.onRelease}
@@ -330,9 +331,9 @@ function Range() {
                             value={shownOperationRange!}
                             onChange={operationSlider.onChange}
                             onRelease={operationSlider.onRelease}
-                            min={opMin}
-                            max={opMax}
-                            labelStepSize={getStepSize(opMax)}
+                            min={operationRange[0]}
+                            max={operationRange[1]}
+                            labelStepSize={getStepSize(operationRange[1])}
                             disabled={shouldDisableOpRange}
                             labelRenderer={renderOperationLabel}
                             handleHtmlProps={{
@@ -362,11 +363,155 @@ function Range() {
     );
 }
 
-// The linked track's views re-derive on a new range object, so an unchanged mapping keeps the old one
+const isSameRange = (a: NumberRange, b: NumberRange): boolean => a[0] === b[0] && a[1] === b[1];
+
+// A track's views re-derive on a new range object, so an unchanged range keeps the old one
 const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
-    current[0] === next[0] && current[1] === next[1] ? current : next;
+    isSameRange(current, next) ? current : next;
 
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
+
+// A cleared value stands for the handle's end of the track, so it has none while there is no track, as when the
+// view report reloads or a selection outlives its report. Text that is not a whole number has none either.
+const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | null): number | null => {
+    const typed = text.trim();
+
+    if (typed === '') {
+        return track?.[handle] ?? null;
+    }
+
+    return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
+};
+
+// The selection with a typed handle kept inside the track, or null to leave the selection as it is. Unlike a dragged
+// handle, a typed one that passes the other handle pushes it along, so a window can be typed in either order.
+const getTypedRange = (
+    text: string,
+    handle: RangeHandle,
+    selected: NumberRange,
+    track: NumberRange | null,
+): NumberRange | null => {
+    const value = getTypedValue(text, handle, track);
+
+    if (value === null) {
+        return null;
+    }
+
+    const [min, max] = selected;
+    const clamped = clampToRange(value, track?.[RangeHandle.MIN] ?? -Infinity, track?.[RangeHandle.MAX] ?? Infinity);
+    const typedRange: NumberRange =
+        handle === RangeHandle.MIN ? [clamped, Math.max(max, clamped)] : [Math.min(min, clamped), clamped];
+
+    return isSameRange(typedRange, selected) ? null : typedRange;
+};
+
+interface DraftText {
+    text: string;
+    // The track it was typed against: once that reloads, the input drops the draft and shows the new selection
+    track: NumberRange | null;
+}
+
+// Says why a value committed with Enter is not what was typed, or null when it is. A cleared value standing for
+// its end of the track is what was typed.
+const getCommitNote = (text: string, typedValue: number | null, committedValue: number): string | null => {
+    if (typedValue === committedValue) {
+        return null;
+    }
+
+    if (typedValue !== null) {
+        return `Clamped to ${committedValue}`;
+    }
+
+    return text.trim() === '' ? `Kept at ${committedValue}` : `Not a whole number, kept ${committedValue}`;
+};
+
+interface RangeValueInputProps {
+    value: number;
+    track: NumberRange | null;
+    // Which end of the selection the input sets, and so which end of the track a cleared value stands for
+    handle: RangeHandle;
+    onCommit: (text: string, handle: RangeHandle) => void;
+    disabled: boolean;
+    label: string;
+}
+
+// Holds what is typed as a draft and commits it on blur or Enter, so a window can be typed in either order
+// and a linked track sees no in-between keystrokes, such as the 1 of a 15. After Enter, while the input keeps
+// focus, a note says why the value shown is not what was typed, until the next keystroke or blur.
+function RangeValueInput({ value, track, handle, onCommit, disabled, label }: RangeValueInputProps) {
+    const [draft, setDraft] = useState<DraftText | null>(null);
+    // The text last committed with Enter, which the note compares with the value that committed
+    const [entered, setEntered] = useState<DraftText | null>(null);
+    const noteId = useId();
+
+    // A draft is dropped, not committed, when its value was never confirmed: an input disabled while it has focus,
+    // as when the route changes, gets no blur event, and a draft typed against a track that has since reloaded must
+    // not apply to the new one, even if the old track object comes back from the cache. A note goes with them.
+    if (draft && (disabled || draft.track !== track)) {
+        setDraft(null);
+    }
+
+    if (entered && (disabled || entered.track !== track)) {
+        setEntered(null);
+    }
+
+    // The commit and this render come from the same Enter, so `value` is what the entered text committed
+    const note = entered && getCommitNote(entered.text, getTypedValue(entered.text, handle, track), value);
+
+    const handleDraftCommit = () => {
+        if (draft) {
+            onCommit(draft.text, handle);
+        }
+
+        setDraft(null);
+    };
+
+    return (
+        <>
+            <Tooltip
+                content={note ?? undefined}
+                isOpen={!!note}
+                placement='top'
+            >
+                <InputGroup
+                    value={draft ? draft.text : value.toString()}
+                    onValueChange={(text) => {
+                        setDraft({ text, track });
+                        setEntered(null);
+                    }}
+                    onBlur={(event) => {
+                        // The input still holds focus when the window loses it, so the draft waits for the real blur
+                        if (document.activeElement !== event.currentTarget) {
+                            handleDraftCommit();
+                            setEntered(null);
+                        }
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter' && draft) {
+                            setEntered(draft);
+                            handleDraftCommit();
+                        }
+                    }}
+                    className='range-value-input'
+                    fill={false}
+                    disabled={disabled}
+                    intent={note ? Intent.WARNING : Intent.NONE}
+                    size={Size.SMALL}
+                    aria-label={label}
+                    aria-describedby={noteId}
+                />
+            </Tooltip>
+            {/* Mounted throughout, so a note appearing after Enter is announced; the tooltip is the visual copy */}
+            <span
+                id={noteId}
+                className='range-value-note'
+                role='status'
+            >
+                {note}
+            </span>
+        </>
+    );
+}
 
 const getOperationLabel = (
     selectedId: number,

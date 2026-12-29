@@ -12,5 +12,4 @@ cp -r /public /app/backend/ttnn_visualizer/static
 
 echo "Running as user: $(whoami)"
 echo "Keys present in agent: $(ssh-add -L)"
-echo "Current env $(env)"
 exec "$@"

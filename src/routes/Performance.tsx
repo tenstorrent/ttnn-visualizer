@@ -212,6 +212,8 @@ export default function Performance() {
 
     // Report finished but range not yet derived (should be rare with the fallback above).
     const isTableLoading = isLoadingPerformance || (!!perfData?.length && rangeForTable === null);
+    // `!perfData` also covers a failed read, which isn't loading but leaves the rows empty.
+    const isAwaitingRows = !perfData || isTableLoading;
 
     // Enriched over the whole report rather than the range, so a slider tick only slices. A
     // program's first call is therefore its first in the report, as `program_cache` decides it.
@@ -494,6 +496,7 @@ export default function Performance() {
                             signposts={data?.signposts}
                             hasL1PressureData={hasL1PressureData}
                             isLoading={isTableLoading}
+                            isAwaitingRows={isAwaitingRows}
                             isComparisonLoading={isLoadingComparison}
                             comparisonPending={comparisonPending}
                             maxCores={maxCores}

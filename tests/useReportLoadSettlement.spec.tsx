@@ -256,6 +256,17 @@ describe('a chosen memory report', () => {
         expect(recordReportLoaded).not.toHaveBeenCalled();
     });
 
+    // Why the server answers a database left part-way through a write with 409 and not
+    // 422: a 422 here is read as a legacy report that still opens.
+    it('does not take a database that needs recovery for a report that loaded', () => {
+        renderRecorder();
+        choose(ReportKind.PROFILER, REPORT_A);
+        settleMemory(REPORT_A.path, failed(HttpStatusCode.Conflict));
+
+        expect(recordReportLoadFailed).toHaveBeenCalledWith(ReportKind.PROFILER, ReportLoadFailureReason.OTHER);
+        expect(recordReportLoaded).not.toHaveBeenCalled();
+    });
+
     // The server already held the next pick when it answered this one's reads (#2375). The
     // other read settles too, so neither case passes on a still-pending metadata read alone.
     it.each([

@@ -23,7 +23,7 @@ from typing import (
 
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.cells import whole_number
-from ttnn_visualizer.csv_rows import pandas_rows
+from ttnn_visualizer.csv_rows import pandas_rows, readable_csv
 from ttnn_visualizer.hardware_counters import (
     CAPTURE_FLAG,
     COMPUTE_KERNEL_SOURCE_COLUMN,
@@ -632,7 +632,7 @@ _CB_ROW_COLUMNS = (COMPUTE_KERNEL_SOURCE_COLUMN, *CB_WAIT_COLUMNS.values())
 def capture_has_cb_waits(source: TextIO) -> bool:
     """Whether any op of a CSV carries a CB wait, which only sum profiling writes; read
     up to the first that does."""
-    with hardware_counters.readable_csv():
+    with readable_csv():
         rows = pandas_rows(source)
         header = next(rows, [])
         indexes = {

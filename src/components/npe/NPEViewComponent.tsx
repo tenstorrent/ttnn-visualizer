@@ -42,6 +42,7 @@ import {
     SelectedNode,
     TimestepData,
 } from '../../model/NPEModel';
+import { getActiveTransfersInTraceOrder, getTransferLookup } from '../../functions/transferLookup';
 import TensixTransferRenderer from './TensixTransferRenderer';
 import ChipCongestionCanvas, { ChipLink } from './ChipCongestionCanvas';
 import { NODE_SIZE, getLines, resetRouteColors } from './drawingApi';
@@ -233,6 +234,10 @@ const NPEView = ({
             );
     }, [expandedZoneMap, selectedZoneAddress, zones]);
 
+    // Per-step lookups go through these, not a scan of every transfer (#2461).
+    const transferLookup = useMemo(() => getTransferLookup(npeData.noc_transfers), [npeData.noc_transfers]);
+    const { transferById } = transferLookup;
+
     const links = useMemo(() => {
         // An out-of-range index would throw here during render, and the nearest
         // boundary is the router's root `errorElement` — it replaces the whole app
@@ -243,7 +248,7 @@ const NPEView = ({
             return undefined;
         }
         timestepData.active_transfers.forEach((id) => {
-            const transfer = npeData.noc_transfers.find((tr) => tr.id === id);
+            const transfer = transferById.get(id);
             // TODO: this functionality should MAYBE move to BE. https://github.com/orgs/tenstorrent/projects/178/views/1?pane=issue&itemId=124188622&issue=tenstorrent%7Cttnn-visualizer%7C745
             if (
                 transfer &&
@@ -275,24 +280,26 @@ const NPEView = ({
         });
 
         return timestepData;
-    }, [npeData.timestep_data, npeData.noc_transfers, selectedTimestep, fabricEventsFilter, visualizationMode]);
+    }, [npeData.timestep_data, transferById, selectedTimestep, fabricEventsFilter, visualizationMode]);
 
     const transfers = useMemo(() => {
-        return npeData.noc_transfers
-            .filter((tr) => links?.active_transfers.includes(tr.id))
-            .filter((tr) => {
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.ALL_EVENTS) {
-                    return true;
-                }
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.FABRIC_EVENTS) {
-                    return tr.fabric_event_type === true;
-                }
-                if (fabricEventsFilter === EVENT_TYPE_FILTER.LOCAL_EVENTS) {
-                    return tr.fabric_event_type !== true;
-                }
+        return getActiveTransfersInTraceOrder(
+            npeData.noc_transfers,
+            transferLookup,
+            links?.active_transfers ?? [],
+        ).filter((tr) => {
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.ALL_EVENTS) {
                 return true;
-            });
-    }, [npeData.noc_transfers, links?.active_transfers, fabricEventsFilter]);
+            }
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.FABRIC_EVENTS) {
+                return tr.fabric_event_type === true;
+            }
+            if (fabricEventsFilter === EVENT_TYPE_FILTER.LOCAL_EVENTS) {
+                return tr.fabric_event_type !== true;
+            }
+            return true;
+        });
+    }, [npeData.noc_transfers, transferLookup, links?.active_transfers, fabricEventsFilter]);
 
     // Pre-bucket per chip so each chip renders only its own entries instead of the
     // render walking all D link_demand rows / A transfers 8 times (once per chip)
@@ -416,6 +423,8 @@ const NPEView = ({
     const { transferListSelectionRendering, groupedTransfersByNoCID } = useSelectedTransferGrouping(
         selectedTransferList,
         selectedNode,
+        height,
+        width,
     );
 
     const startAnimation = (speed: number = PLAYBACK_SPEED) => {
@@ -533,6 +542,7 @@ const NPEView = ({
 
     const showActiveTransfers = useShowActiveTransfers({
         npeData,
+        transferById,
         selectedNode,
         selectedTimestep,
         nocFilter,
@@ -562,7 +572,7 @@ const NPEView = ({
         setIsShowingAllTransfers(true);
         setSelectedNode(null);
         const activeTransfers = (npeData.timestep_data[selectedTimestep]?.active_transfers ?? [])
-            .map((transferId) => npeData.noc_transfers.find((tr) => tr.id === transferId))
+            .map((transferId) => transferById.get(transferId))
             .filter((transfer): transfer is NoCTransfer => transfer !== undefined);
         setSelectedTransferList(activeTransfers as NoCTransfer[]);
     };
@@ -599,7 +609,12 @@ const NPEView = ({
     // invisible src/dst divs per scrub. Skip it unless it can actually be seen. #1803.
     const hasVisibleTransferOrigins = selectedTransferList.length > 0 || highlightedTransfer !== null;
 
-    const switchWidth = canvasWidth - canvasWidth / npeData.timestep_data.length - RIGHT_MARGIN_OFFSET_PX;
+    // Blueprint's slider divides by max - min, so a trace of one timestep gets a label in the scrubber's place.
+    // That label spans the track; the scrubber stops a column short so its handle sits on each column's start.
+    const isSingleTimestep = npeData.timestep_data.length === 1;
+    const switchWidth = isSingleTimestep
+        ? canvasWidth - RIGHT_MARGIN_OFFSET_PX
+        : canvasWidth - canvasWidth / npeData.timestep_data.length - RIGHT_MARGIN_OFFSET_PX;
     const isActiveTransferDetailsOpen = !!(selectedNode && !isTimelinePlaying && selectedTransferList?.length > 0);
 
     return (
@@ -783,27 +798,31 @@ const NPEView = ({
                     </div>
                 </ButtonGroup>
                 <div style={{ position: 'relative', width: `${switchWidth}px` }}>
-                    {/* Its width comes from state, so remount on that to keep the slider's track measurement current */}
-                    <Slider
-                        key={Math.round(switchWidth)}
-                        handleHtmlProps={{ 'aria-label': 'Timeline scrubber' }}
-                        min={0}
-                        max={npeData.timestep_data.length - 1}
-                        stepSize={1}
-                        labelStepSize={
-                            npeData.timestep_data.length > LABEL_STEP_THRESHOLD
-                                ? npeData.timestep_data.length /
-                                  (timestepsScale ? LABEL_STEP_COUNT_TIMESTEPSCALE : LABEL_STEP_COUNT_CYCLESCALE)
-                                : 1
-                        }
-                        labelRenderer={(value: number) =>
-                            timestepsScale
-                                ? value.toFixed(0)
-                                : ((npeData.common_info.cycles_per_timestep ?? 1) * value).toFixed(0)
-                        }
-                        value={selectedTimestep}
-                        onChange={(value: number) => handleScrubberChange(value)}
-                    />
+                    {isSingleTimestep ? (
+                        <div className='single-timestep'>{timestepsScale ? 'Timestep 0' : 'Cycle 0'}</div>
+                    ) : (
+                        // Its width comes from state, so remount on that to keep the slider's track measurement current
+                        <Slider
+                            key={Math.round(switchWidth)}
+                            handleHtmlProps={{ 'aria-label': 'Timeline scrubber' }}
+                            min={0}
+                            max={npeData.timestep_data.length - 1}
+                            stepSize={1}
+                            labelStepSize={
+                                npeData.timestep_data.length > LABEL_STEP_THRESHOLD
+                                    ? npeData.timestep_data.length /
+                                      (timestepsScale ? LABEL_STEP_COUNT_TIMESTEPSCALE : LABEL_STEP_COUNT_CYCLESCALE)
+                                    : 1
+                            }
+                            labelRenderer={(value: number) =>
+                                timestepsScale
+                                    ? value.toFixed(0)
+                                    : ((npeData.common_info.cycles_per_timestep ?? 1) * value).toFixed(0)
+                            }
+                            value={selectedTimestep}
+                            onChange={(value: number) => handleScrubberChange(value)}
+                        />
+                    )}
                     <div
                         className={classNames(Classes.SLIDER_PROGRESS, 'duplicate')}
                         style={{ width: `${canvasWidth - RIGHT_MARGIN_OFFSET_PX}px` }}

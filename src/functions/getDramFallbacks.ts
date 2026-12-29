@@ -5,6 +5,7 @@
 import { AllocationFailureKind } from '../definitions/AllocationFailure';
 import {
     DRAM_FALLBACK_IGNORED_ARGUMENT_PATTERN,
+    DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS,
     DRAM_FALLBACK_RETRY_WINDOW_OPERATIONS,
     DramFallbackSignal,
 } from '../definitions/DramFallback';
@@ -15,6 +16,7 @@ import {
     ArgumentMismatchFallback,
     DramFallback,
     DramFallbackOutputs,
+    ImplicitRequestFallback,
     RetryAfterFailureFallback,
 } from '../model/DramFallback';
 import { getMemoryConfigBufferType, isMemoryConfigValue } from './parseMemoryConfig';
@@ -182,6 +184,25 @@ const getArgumentMismatch = (operation: DramFallbackOperation): ArgumentMismatch
 };
 
 /**
+ * The op's default output follows its input, it was given no output memory config and an L1
+ * input, yet it allocated its outputs in DRAM. Only ops in `DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS`.
+ */
+const getImplicitRequest = (operation: DramFallbackOperation): ImplicitRequestFallback | null => {
+    // The name first: it rules out almost every op without parsing an argument.
+    if (
+        !DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS.has(operation.name) ||
+        !operation.inputs.some((input) => isL1BufferType(input.buffer_type)) ||
+        getRequestedBufferTypes(operation).length > 0
+    ) {
+        return null;
+    }
+
+    const outputs = getDramFallbackOutputs(operation);
+
+    return outputs ? { ...outputs, signal: DramFallbackSignal.IMPLICIT_REQUEST } : null;
+};
+
+/**
  * Retries of ops that failed to allocate L1, keyed by the retry's operation id. Only the first
  * same-named op in the window counts: if it stayed in L1, the retry worked. A later failure
  * overwrites an earlier one, so a retry is credited to the nearest failure before it.
@@ -224,7 +245,8 @@ const getRetriesAfterFailure = (
 /**
  * Likely L1-to-DRAM fallbacks, keyed by operation id. Inferred, not recorded: tt-metal writes
  * nothing when an op falls back. Operations must be in id order, as `/api/operations` serves them.
- * A recorded failure followed by DRAM outranks a bare argument mismatch on the same op.
+ * A recorded failure followed by DRAM outranks the request it overrode. An explicit request and
+ * an implicit one can't both hold: one needs a memory config, the other none.
  * Mirrored as `dram_fallbacks` in `backend/ttnn_visualizer/agent/dram_fallbacks.py`.
  */
 export const getDramFallbacks = (
@@ -235,7 +257,8 @@ export const getDramFallbacks = (
     const dramFallbackByOpId = new Map<number, DramFallback>();
 
     for (const operation of operations) {
-        const fallback = retryByOpId.get(operation.id) ?? getArgumentMismatch(operation);
+        const fallback =
+            retryByOpId.get(operation.id) ?? getArgumentMismatch(operation) ?? getImplicitRequest(operation);
 
         if (fallback) {
             dramFallbackByOpId.set(operation.id, fallback);
@@ -254,6 +277,8 @@ export const getDramFallbackSummary = (fallback: DramFallback): string => {
             return `Requested ${BufferTypeLabel[fallback.requestedBufferType]}; ${outputs}.`;
         case DramFallbackSignal.RETRY_AFTER_FAILURE:
             return `Retries operation ${fallback.failedOperationId} (${fallback.failedOperationName}), which failed to allocate L1; ${outputs}.`;
+        case DramFallbackSignal.IMPLICIT_REQUEST:
+            return `No memory config given, so the output should have followed its L1 input; ${outputs}.`;
         default:
             return assertNever(fallback);
     }

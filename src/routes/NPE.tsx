@@ -10,12 +10,12 @@ import NPEFileLoader from '../components/npe/NPEFileLoader';
 import NPEView from '../components/npe/NPEViewComponent';
 import NpeWindowedView from '../components/npe/NpeWindowedView';
 import { useNPETimelineFile, useNpe } from '../hooks/useAPI';
-import { activeNpeOpTraceAtom } from '../store/app';
+import { activeNpeOpTraceAtom, activePerformanceReportAtom } from '../store/app';
 import { NPEData } from '../model/NPEModel';
 import getServerConfig from '../functions/getServerConfig';
 import NPEProcessingStatus from '../components/NPEProcessingStatus';
 import NPEDemoSelect, { NPEDemoData } from '../components/npe/NPEDemoSelect';
-import { NPEValidationError } from '../definitions/NPEData';
+import { NPEValidationError, NpeTraceOrigin } from '../definitions/NPEData';
 import { getNpeValidationErrorFromFetch } from '../functions/getNpeValidationErrorFromFetch';
 import { validateNpeData } from '../functions/validateNpeData';
 import { ReportSource } from '../definitions/EventLogEvent';
@@ -24,20 +24,25 @@ import useNpeLoadAttempt from '../hooks/useNpeLoadAttempt';
 const NPE = () => {
     const { filepath } = useParams<{ filepath?: string }>();
     const npeFileName = useAtomValue(activeNpeOpTraceAtom);
+    const activePerformanceReport = useAtomValue(activePerformanceReportAtom);
     const isServerMode = !!getServerConfig()?.SERVER_MODE;
-    // #861: for uploaded reports the windowed view replaces the whole-file path,
-    // skipping `useNpe` (its full /api/npe fetch is exactly what fails on large
-    // files) and rendering NPEView from per-timestep windowed fetches instead.
+    // #861: the windowed view replaces the whole-file path, skipping its full fetch
+    // (exactly what fails on large files: past V8's string limit it cannot parse) and
+    // rendering NPEView from per-timestep windowed fetches instead. It reads an
+    // uploaded report, or a performance report's trace named in the URL, which the
+    // performance table links to (#2461); the URL wins, being what the user followed.
     // Enabled in both local dev and local prod, disabled under SERVER_MODE — the
     // same boundary as the @local_only gate on /api/npe/{summary,window}, whose
-    // sidecar build isn't hosted-safe yet (#1802). Hosted keeps the whole-file
+    // index build isn't hosted-safe yet (#1802). Hosted keeps the whole-file
     // path; exit criterion is deciding hosted-safety, then dropping the fork.
-    const isWindowedView = !isServerMode && !filepath && !!npeFileName;
+    const isWindowedView = !isServerMode && (!!filepath || !!npeFileName);
+    const windowedOrigin = filepath ? NpeTraceOrigin.PERFORMANCE_REPORT : NpeTraceOrigin.UPLOAD;
+    const windowedFileName = filepath ?? npeFileName;
     // Only one of these queries is enabled at a time; scope "loading" to the
     // active one so a disabled sibling cannot keep the spinner up after restore.
-    // Windowed uploads skip useNpe entirely (#861).
+    // The windowed view skips both (#861).
     const isNpeQueryEnabled = !filepath && !isWindowedView && npeFileName !== null;
-    const isTimelineQueryEnabled = Boolean(filepath);
+    const isTimelineQueryEnabled = Boolean(filepath) && !isWindowedView;
     const {
         data: loadedData,
         isLoading: isLoadingNpe,
@@ -47,7 +52,7 @@ const NPE = () => {
         data: loadedTimeline,
         isLoading: isLoadingTimeline,
         error: timelineHttpError,
-    } = useNPETimelineFile(filepath);
+    } = useNPETimelineFile(isTimelineQueryEnabled ? filepath : undefined);
     const [demoData, setDemoData] = useState<NPEData | null>(null);
     const [selectedDemo, setSelectedDemo] = useState<NPEDemoData | null>(null);
     const { begin: beginLoadAttempt, controller: loadAttempt } = useNpeLoadAttempt();
@@ -125,11 +130,17 @@ const NPE = () => {
     if (isWindowedView) {
         // key on the report so a report switch fully remounts: resets the
         // selected timestep + auto-jump ref and gives fresh query observers
-        // (no keepPreviousData bleed from the previous report's window).
+        // (no keepPreviousData bleed from the previous report's window). A
+        // performance report's trace is another file in each report.
+        const windowedViewKey =
+            windowedOrigin === NpeTraceOrigin.PERFORMANCE_REPORT
+                ? `${windowedOrigin}:${activePerformanceReport?.path}:${windowedFileName}`
+                : `${windowedOrigin}:${windowedFileName}`;
         mainContent = (
             <NpeWindowedView
-                key={npeFileName}
-                fileName={npeFileName}
+                key={windowedViewKey}
+                fileName={windowedFileName}
+                origin={windowedOrigin}
                 loadAttempt={loadAttempt}
             />
         );

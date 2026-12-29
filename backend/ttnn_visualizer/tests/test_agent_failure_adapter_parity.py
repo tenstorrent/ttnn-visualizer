@@ -17,16 +17,21 @@ import json
 import re
 from http import HTTPStatus
 from pathlib import Path
-from typing import Callable, Dict, List, Sequence, Tuple, TypeVar
+from typing import Dict, List, Sequence, Tuple
 
 import pytest
-from ttnn_visualizer.agent import allocation_failures, dram_fallbacks, failures, l1_peak
+from ttnn_visualizer.agent import (
+    allocation_failures,
+    circular_buffers,
+    dram_fallbacks,
+    failures,
+    l1_peak,
+)
 from ttnn_visualizer.agent.handles import PROFILER_DB_FILE, ReportRegistry
-from ttnn_visualizer.agent.operations import RankScope, profiler_db, rank_scope
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import L1_BUFFER_TYPES, Buffer, BufferType, InstanceTable
-from ttnn_visualizer.queries import DatabaseQueries
+from ttnn_visualizer.tests.memory_report_db import routes_answer
 from ttnn_visualizer.tests.test_agent_failure_parity import (
     _fallback_operation,
     _graph_readers,
@@ -93,12 +98,13 @@ _LIVE_AFTER: Dict[int, List[Tuple[int, int, int]]] = {
             (600, 1000, _L1),
             (400, 1600, _L1),
         ]
-        for operation_id in range(4, 10)
+        for operation_id in range(4, 11)
     },
 }
 
 # 10 is read twice, 16 read but never produced, and 11 read last by a deallocate. 5 fails
-# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM.
+# to allocate L1 and 6 retries it into DRAM; 7 asks for L1 and lands in DRAM. 10 splits
+# L1 tensor 10 into DRAM given no memory config, which it should have mirrored.
 _RUN: Dict[str, Sequence[Tuple]] = {
     "operations": [
         (1, "ttnn.from_torch", 1.0),
@@ -110,6 +116,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, "ttnn.matmul", 1.0),
         (8, "ttnn.reshape", 1.0),
         (9, "ttnn.typecast", 1.0),
+        (10, "ttnn.split", 1.0),
     ],
     "errors": [(5, "ttnn.conv2d", "TT_THROW", _OUT_OF_MEMORY, "", "")],
     "operation_arguments": [
@@ -124,6 +131,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         _tensor_row(15, 9500, _DRAM),
         _tensor_row(16, 600, _L1),
         _tensor_row(17, 9500, _DRAM),
+        _tensor_row(18, 9800, _DRAM),
     ],
     # 15 is a view of 14, so 8 is no fallback. 17 shares 15's address on device 0 but not
     # on device 1, so it is no view, and 9, asking for L1, is one.
@@ -146,6 +154,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 13),
         (8, 0, 14),
         (9, 0, 15),
+        (10, 0, 10),
     ],
     "output_tensors": [
         (1, 0, 10),
@@ -155,6 +164,7 @@ _RUN: Dict[str, Sequence[Tuple]] = {
         (7, 0, 14),
         (8, 0, 15),
         (9, 0, 17),
+        (10, 0, 18),
     ],
     "buffers": [
         (operation_id, 0, address, size, buffer_type, 0)
@@ -283,19 +293,6 @@ def _allocation_failures(operations: List[Dict]) -> Dict[int, Dict]:
     return failure_by_operation_id
 
 
-_Read = TypeVar("_Read")
-
-
-def _read_database(
-    report: Tuple[ReportRegistry, str],
-    build: Callable[[DatabaseQueries, RankScope], _Read],
-) -> _Read:
-    """What the tool reads from the database, at the rank the routes default to."""
-    registry, handle = report
-    with profiler_db(registry.get(handle)) as queries:
-        return build(queries, rank_scope(queries, None))
-
-
 def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
     client, report, instance_id
 ):
@@ -312,7 +309,7 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
         capacity_bytes=device["worker_l1_size"],
     )
 
-    read = _read_database(report, failures.report_l1_peak)
+    read = routes_answer(report, failures.report_l1_peak)
 
     assert read.result == result
     assert read.lifetimes == lifetimes
@@ -335,6 +332,57 @@ def test_the_l1_peak_reads_the_database_as_the_app_reads_its_routes(
     )
 
 
+def test_the_l1_peak_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/l1-peak` serves what `useL1PeakDecomposition` and `L1PeakComposition`
+    computed from `/api/operations` before #2460: every operation kept every resident
+    there, and the table read each top operation's first. The figures are built as the
+    agent's tool builds them; the client maps the names to camelCase."""
+    operations = _fetch_operations(client, instance_id)
+    devices = _fetch_devices(client, instance_id)
+    names = {operation["id"]: operation["name"] for operation in operations}
+    lifetimes = l1_peak.resolve_address_lifetimes(_lifetime_tensors(operations), names)
+    result = l1_peak.build_l1_peak(
+        _graph_readers(operations),
+        _snapshot(client, instance_id),
+        lifetimes.last_use_by_address,
+        bank_count=devices[0]["l1_num_banks"],
+        capacity_bytes=devices[0]["worker_l1_size"],
+        keep_contributors=True,
+    )
+    entries = [result.by_operation_id[key] for key in sorted(result.by_operation_id)]
+
+    served = _get(client, instance_id, "/api/l1-peak")
+
+    assert served["operations"] == [failures.l1_peak_totals(entry) for entry in entries]
+    assert served["top"] == [
+        {
+            **failures.l1_peak_totals(entry),
+            "operation_name": names[entry.operation_id],
+            "also_at": also_at,
+            "largest_contributor": (
+                failures.l1_peak_resident(entry.contributors[0])
+                if entry.contributors
+                else None
+            ),
+        }
+        for entry, also_at in l1_peak.top_compositions(entries, 10)
+    ]
+    assert result.peak is not None
+    assert served["peak"] == failures.l1_peak_totals(result.peak)
+    assert served["capacity_bytes"] == result.capacity_bytes
+    assert served["exceeds_capacity"] == result.exceeds_capacity
+    assert served["reconciled_away_count"] == result.reconciled_away_count
+    assert (
+        served["unattributable_stale_address_count"]
+        == lifetimes.unattributable_stale_address_count
+    )
+    assert served["device_count"] == len(devices)
+    # Else the largest-resident selection would agree vacuously.
+    assert sum(row["largest_contributor"] is not None for row in served["top"]) > 1
+
+
 def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
     client, report, instance_id
 ):
@@ -344,7 +392,7 @@ def test_the_fallbacks_read_the_database_as_the_app_reads_its_routes(
         _allocation_failures(operations),
     )
 
-    read = _read_database(report, failures.report_dram_fallbacks)
+    read = routes_answer(report, failures.report_dram_fallbacks)
 
     assert read.by_operation_id == fallbacks
     assert read.names == {
@@ -395,3 +443,25 @@ def test_the_failures_route_answers_as_the_app_did_from_the_full_list(
 
     assert served == expected
     assert served
+
+
+def test_the_circular_buffer_allocations_route_answers_as_the_app_did_from_the_full_list(
+    client, instance_id
+):
+    """`GET /api/circular-buffer-allocations` serves what `getCircularBufferAllocations`
+    counted from each operation's graph in `/api/operations` before #2460, in the
+    list's order. The port is held to that function by its own golden."""
+    operations = _fetch_operations(client, instance_id)
+    expected = [
+        {"operation_id": operation["id"], "address": address, "size": size}
+        for operation in operations
+        for address, size in circular_buffers.circular_buffer_allocations(
+            operation["device_operations"]
+        )
+    ]
+
+    served = _get(client, instance_id, "/api/circular-buffer-allocations")
+
+    assert served == expected
+    # Else the comparison would agree vacuously.
+    assert len(served) > 1

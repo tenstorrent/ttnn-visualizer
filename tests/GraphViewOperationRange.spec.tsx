@@ -9,28 +9,40 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { Provider, createStore } from 'jotai';
 import type { NumberRange } from '@blueprintjs/core';
 
-import type { OperationDescription } from '../src/model/APIData';
+import type { OperationRecord, OperationSummary } from '../src/model/APIData';
 import GraphView from '../src/routes/GraphView';
 import { selectedOperationRangeAtom } from '../src/store/app';
 
 // The range filter is route-level and never reaches the DOM, so the graph is stubbed
 // to record the list the route actually handed it.
-const { mockUseOperationsList, mockUseLinkedPerformanceReport, mockUseMatchedPerfOps, graphProps } = vi.hoisted(() => ({
-    mockUseOperationsList: vi.fn(),
+const {
+    mockUseOperationRecords,
+    mockUseOperationSummaries,
+    mockUseLinkedPerformanceReport,
+    mockUseMatchedPerfOps,
+    graphProps,
+} = vi.hoisted(() => ({
+    mockUseOperationRecords: vi.fn(),
+    mockUseOperationSummaries: vi.fn(),
     mockUseLinkedPerformanceReport: vi.fn(),
     mockUseMatchedPerfOps: vi.fn(),
-    graphProps: [] as { operationList: OperationDescription[]; operationId: number | undefined }[],
+    graphProps: [] as {
+        operationList: OperationRecord[];
+        summaryById: ReadonlyMap<number, OperationSummary>;
+        operationId: number | undefined;
+    }[],
 }));
 
 vi.mock('react-helmet-async', () => ({ Helmet: () => null }));
 vi.mock('../src/hooks/useClearSelectedBuffer', () => ({ default: () => {} }));
 vi.mock('../src/hooks/useAPI', () => ({
-    useOperationsList: () => mockUseOperationsList(),
+    useOperationRecords: () => mockUseOperationRecords(),
+    useOperationSummaries: () => mockUseOperationSummaries(),
     useLinkedPerformanceReport: () => mockUseLinkedPerformanceReport(),
     useGetDeviceOperationListPerf: () => mockUseMatchedPerfOps(),
 }));
 vi.mock('../src/components/operation-graph/OperationGraphReactFlow', () => ({
-    default: (props: { operationList: OperationDescription[]; operationId: number | undefined }) => {
+    default: (props: (typeof graphProps)[number]) => {
         graphProps.push(props);
         return <div data-testid='op-graph' />;
     },
@@ -40,12 +52,25 @@ const operationsFrom = (firstId: number, count: number) =>
     Array.from({ length: count }, (_, index) => ({
         id: firstId + index,
         name: 'ttnn.matmul',
-    })) as unknown as OperationDescription[];
+    })) as unknown as OperationRecord[];
 
-const renderRoute = (operations: OperationDescription[], range: NumberRange | null, path = '/graphtree') => {
+const renderRoute = (
+    operations: OperationRecord[],
+    range: NumberRange | null,
+    path = '/graphtree',
+    summaries: { data: OperationSummary[] | undefined; isLoading: boolean; error?: Error } = {
+        data: [],
+        isLoading: false,
+    },
+    records: { data: OperationRecord[] | undefined; isLoading: boolean; error?: Error } = {
+        data: operations,
+        isLoading: false,
+    },
+) => {
     const store = createStore();
     store.set(selectedOperationRangeAtom, range);
-    mockUseOperationsList.mockReturnValue({ data: operations, isLoading: false });
+    mockUseOperationSummaries.mockReturnValue(summaries);
+    mockUseOperationRecords.mockReturnValue(records);
     mockUseLinkedPerformanceReport.mockReturnValue({ data: undefined });
     mockUseMatchedPerfOps.mockReturnValue([]);
 
@@ -68,9 +93,7 @@ const renderRoute = (operations: OperationDescription[], range: NumberRange | nu
 // The graph is stubbed, so its absence means the route rendered the spinner instead —
 // which is the failure the zero-based case exists to catch. Say so, rather than
 // letting it surface as a property read on undefined.
-const expectGraphRendered = (
-    graph: { operationList: OperationDescription[]; operationId: number | undefined } | undefined,
-) => {
+const expectGraphRendered = (graph: (typeof graphProps)[number] | undefined) => {
     expect(graph).toBeDefined();
     return graph!;
 };
@@ -153,5 +176,80 @@ describe('GraphView named operation', () => {
         const graph = expectGraphRendered(renderRoute(operationsFrom(1, 10), null, '/graphtree'));
 
         expect(graph.operationId).toBeUndefined();
+    });
+});
+
+// The graph's badges and the panel's device operations come from the summaries, so
+// drawing before they land would show every operation as having none. #2460
+describe('GraphView summaries', () => {
+    it('waits for the summaries before drawing the graph', () => {
+        renderRoute(operationsFrom(1, 3), null, '/graphtree', { data: undefined, isLoading: true });
+
+        expect(screen.queryByTestId('op-graph')).toBeNull();
+        expect(screen.getByRole('status', { name: 'Loading graph' })).toBeInTheDocument();
+        expect(screen.queryByText('Unable to load the graph')).toBeNull();
+    });
+
+    it('hands the graph each summary keyed by its operation id', () => {
+        const summaries = [{ id: 1 }, { id: 2 }] as unknown as OperationSummary[];
+
+        const graph = expectGraphRendered(
+            renderRoute(operationsFrom(1, 2), null, '/graphtree', { data: summaries, isLoading: false }),
+        );
+
+        expect([...graph.summaryById.keys()]).toEqual([1, 2]);
+        expect(graph.summaryById.get(2)).toBe(summaries[1]);
+    });
+
+    it('keeps the first summary for a repeated id, as the operation labels do', () => {
+        const summaries = [
+            { id: 1, name: 'first' },
+            { id: 1, name: 'second' },
+        ] as unknown as OperationSummary[];
+
+        const graph = expectGraphRendered(
+            renderRoute(operationsFrom(1, 1), null, '/graphtree', { data: summaries, isLoading: false }),
+        );
+
+        expect(graph.summaryById.get(1)).toBe(summaries[0]);
+    });
+
+    it('says the graph could not load, rather than spinning, when the summaries fail', () => {
+        renderRoute(operationsFrom(1, 3), null, '/graphtree', {
+            data: undefined,
+            isLoading: false,
+            error: new Error('summaries unreadable'),
+        });
+
+        expect(screen.getByText('Unable to load the graph')).toBeInTheDocument();
+        expect(screen.queryByTestId('op-graph')).toBeNull();
+    });
+
+    it('says the graph could not load when the records fail', () => {
+        renderRoute(operationsFrom(1, 3), null, '/graphtree', undefined, {
+            data: undefined,
+            isLoading: false,
+            error: new Error('records unreadable'),
+        });
+
+        expect(screen.getByText('Unable to load the graph')).toBeInTheDocument();
+        expect(screen.queryByTestId('op-graph')).toBeNull();
+    });
+
+    // A background refetch failing after both landed leaves their data in place: the graph
+    // stays drawn rather than giving way to the error.
+    it('keeps drawing the graph when a refetch fails after the data landed', () => {
+        const operations = operationsFrom(1, 3);
+
+        renderRoute(
+            operations,
+            null,
+            '/graphtree',
+            { data: [], isLoading: false, error: new Error('summaries refetch failed') },
+            { data: operations, isLoading: false, error: new Error('records refetch failed') },
+        );
+
+        expect(screen.getByTestId('op-graph')).toBeInTheDocument();
+        expect(screen.queryByText('Unable to load the graph')).toBeNull();
     });
 });

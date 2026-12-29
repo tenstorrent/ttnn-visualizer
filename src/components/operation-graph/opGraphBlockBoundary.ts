@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { NodeRelation } from '../../definitions/NodeRelation';
-import type { OperationDescription, Tensor } from '../../model/APIData';
+import type { OperationRecord, Tensor } from '../../model/APIData';
 
 /**
  * @description Rewrite a tensor's endpoints to only those outside the block, so a
@@ -45,7 +45,7 @@ export const withExternalEndpoints = (
  * internal to the block.
  */
 export const getBlockBoundaryTensors = (
-    members: OperationDescription[],
+    members: readonly Pick<OperationRecord, 'inputs' | 'outputs'>[],
     memberIds: ReadonlySet<number>,
     direction: NodeRelation,
 ): Tensor[] => {

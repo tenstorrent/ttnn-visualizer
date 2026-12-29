@@ -67,6 +67,70 @@ with a larger timeout value than the default. For example:
 python -m tracy -r -v -m pytest --timeout 900 /path/to/demo.py
 ```
 
+(local-mode-host-refused)=
+## "Local mode answers only to this machine's own names"
+
+Without `--server`, the visualizer answers a request only when its address names the
+machine itself: `localhost`, an IP address such as `127.0.0.1` or `[::1]`, or the address
+passed to `--host`. Under any other hostname every request gets a 403 with this message,
+the page itself included. This stops a web page that points its own domain name at your
+machine from reading your reports and SSH configuration.
+
+You will see it when you open a local install through:
+
+- an alias in `/etc/hosts`, an mDNS name such as `mybox.local`, or a `*.localhost` name;
+- a proxy or forwarder that rewrites or duplicates the `Host` header, since only a plain
+  name or address with an optional port is accepted;
+- a tunnel or forwarder that gives it a public hostname, such as ngrok or cloudflared.
+
+Either open it as `http://localhost:8000` (or by IP address) instead, or add the origin
+your browser uses to `ALLOWED_ORIGINS` and restart, for example:
+
+```shell
+ALLOWED_ORIGINS=http://localhost:8000,http://visualizer.internal:8000 ttnn-visualizer
+```
+
+List the origin exactly as the browser's address bar shows it: scheme, lowercase name and
+port. The page and its reads accept a listed hostname on any port, but uploads, opening a
+report and the live connection compare the whole origin, so an entry with another port or
+another case leaves the app half-working. Listing a name
+tells the visualizer to trust whatever that name resolves to, so list only a name your own
+machine decides, such as an alias in `/etc/hosts`. Avoid names other machines can answer
+for: anyone on the same network can claim an mDNS name like `mybox.local`, and a page
+served under it could then read your local install. See
+`ALLOWED_ORIGINS` in [running from source](running-from-source.md) for what listing an origin
+allows. To serve other machines, use `--server` instead.
+
+(report-left-mid-write)=
+## A report was left part-way through a write
+
+The visualizer opens a report's database read-only, so it cannot finish a write that
+the run producing the report left unfinished. When a `-journal` file sits beside the
+database, a memory report answers "The memory report's database cannot be read as it
+is" and an upload of the folder is refused.
+
+- If the run is still going, wait for it to finish, then copy, sync or upload the
+  report again.
+- If the run was interrupted, run it again.
+
+A report from an interrupted run can also be made readable where it is, up to its last
+completed write.
+
+**Only for a report from your own run, on the machine that ran it.** The command below
+opens the database read-write, and SQLite then acts on whatever journal sits beside
+it, which can delete other files. Never run it on a report someone sent you, a folder
+synced from a shared host, or one you cannot account for.
+
+In the report's folder on that machine:
+
+```shell
+python3 -c "import sqlite3; sqlite3.connect('file:db.sqlite?mode=rw', uri=True).execute('PRAGMA integrity_check')"
+```
+
+If the database beside the journal has another name, put that name in place of
+`db.sqlite`: the command stops with "unable to open database file" when it does not
+find the file. Then copy, sync or upload the report again.
+
 (cluster-descriptor-missing)=
 ## Missing cluster descriptor 
 

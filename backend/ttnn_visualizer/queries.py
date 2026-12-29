@@ -15,6 +15,7 @@ from typing import (
     Generator,
     Iterator,
     List,
+    NamedTuple,
     Optional,
     Tuple,
     Type,
@@ -26,6 +27,7 @@ from typing import (
 from ttnn_visualizer.exceptions import (
     DatabaseFileNotFoundException,
     ProfilerReportNotLoadedException,
+    ReportDatabaseNeedsRecovery,
 )
 from ttnn_visualizer.models import (
     Buffer,
@@ -47,8 +49,33 @@ from ttnn_visualizer.models import (
     TensorComparisonRecord,
     TensorLifetime,
 )
+from ttnn_visualizer.read_only_sqlite import read_only_connection
 
 logger = logging.getLogger(__name__)
+
+
+def _captured_graph_bytes(sqlite_version: Tuple[int, int, int]) -> str:
+    """A captured graph's bytes, in SQL. `octet_length` takes them from the row without
+    loading the graph, but SQLite has it only from 3.43; before that the graph is
+    loaded to be cast."""
+    if sqlite_version >= (3, 43, 0):
+        return "octet_length(captured_graph)"
+    return "LENGTH(CAST(captured_graph AS BLOB))"
+
+
+_CAPTURED_GRAPH_BYTES = _captured_graph_bytes(sqlite3.sqlite_version_info)
+# Every read and measure of `captured_graph` scans the table itself, so a measure
+# counts exactly the rows the read behind it returns.
+_CAPTURED_GRAPH_TABLE = "captured_graph NOT INDEXED"
+
+
+class GraphExtent(NamedTuple):
+    """What a read of `captured_graph` would hold: its graphs' bytes, the bytes of the
+    largest one, and its rows, each of which a read holds whatever its graph."""
+
+    total: int
+    largest: int
+    rows: int
 
 
 def _python_scalar_to_sql_literal(value: Any) -> str:
@@ -100,8 +127,21 @@ def _sql_literal_for_missing_field(field: dataclasses.Field[Any]) -> str:
     return _fallback_sql_literal_for_annotation(field.type)
 
 
+# What SQLite says when a read-only connection would have to write: here, to roll
+# back a journal left beside the database. The text is fixed, and the error code
+# that would say the same is not on the exception before Python 3.11.
+_READ_ONLY_REFUSAL = "attempt to write a readonly database"
+
+
+# How many rows of a few numbers each a streamed read fetches at once.
+_SMALL_ROW_BATCH = 1000
+
+
 class LocalQueryRunner:
     def __init__(self, instance: Optional[Instance] = None, connection=None):
+        # Only a database this runner opened itself is known to be a report opened
+        # read-only; a caller's own connection keeps its own errors.
+        self._opened_report_read_only = connection is None
 
         if connection:
             self.connection = connection
@@ -114,9 +154,19 @@ class LocalQueryRunner:
                 # callers, and the server's layout is none of theirs (ITSEC-595).
                 logger.warning("Memory report database not found: %s", db_path)
                 raise DatabaseFileNotFoundException("Memory report database not found.")
-            self.connection = sqlite3.connect(
-                instance.profiler_path, isolation_level=None, timeout=30
-            )
+            try:
+                self.connection = read_only_connection(
+                    Path(db_path), isolation_level=None, timeout=30
+                )
+            except sqlite3.OperationalError:
+                if Path(db_path).exists():
+                    raise
+                # Removed since the check above: a hosted upload's retention can end
+                # between the two. The same 404 as one that was never there.
+                logger.warning("Memory report database not found: %s", db_path)
+                raise DatabaseFileNotFoundException(
+                    "Memory report database not found."
+                ) from None
 
     def execute_query(self, query: str, params: Optional[List] = None) -> List:
         """
@@ -124,25 +174,44 @@ class LocalQueryRunner:
         """
         cursor = self.connection.cursor()
         try:
-            cursor.execute(query, params or [])
+            self._execute(cursor, query, params)
             return cursor.fetchall()
         finally:
             cursor.close()
 
     def iter_query(
-        self, query: str, params: Optional[List] = None
+        self, query: str, params: Optional[List] = None, *, batch_rows: int = 1
     ) -> Iterator[Tuple[Any, ...]]:
         """
         Executes a query locally, yielding rows one at a time rather than
         holding the whole result. The cursor closes once the rows run out or
         the caller stops reading.
+
+        ``batch_rows`` is how many rows are fetched, and so held, at once. A report's
+        cursor times each call into SQLite, which nearly doubles the cost of stepping
+        row by row; a batch is one call. Only for rows known to be small: a captured
+        graph is one row.
         """
         cursor = self.connection.cursor()
         try:
-            cursor.execute(query, params or [])
-            yield from cursor
+            self._execute(cursor, query, params)
+            if batch_rows == 1:
+                yield from cursor
+                return
+            while rows := cursor.fetchmany(batch_rows):
+                yield from rows
         finally:
             cursor.close()
+
+    def _execute(
+        self, cursor: sqlite3.Cursor, query: str, params: Optional[List]
+    ) -> None:
+        try:
+            cursor.execute(query, params or [])
+        except sqlite3.OperationalError as error:
+            if self._opened_report_read_only and _READ_ONLY_REFUSAL in str(error):
+                raise ReportDatabaseNeedsRecovery() from error
+            raise
 
     def close(self):
         if self.connection:
@@ -175,12 +244,15 @@ class DatabaseQueries:
                 )
             self.query_runner = LocalQueryRunner(instance=instance)
 
-        # A report DB is read-only for the lifetime of this context manager, so its
-        # schema cannot change under us. Worth caching because these two run on
-        # nearly every read: `merge_rank_filter` alone probes per table per call,
-        # a dozen-plus times on `/operations` and `/tensors`.
+        # A report DB is read-only for the lifetime of this context manager, so neither
+        # its schema nor its data can change under us. The schema probes are worth
+        # caching because they run on nearly every read: `merge_rank_filter` alone
+        # probes per table per call, a dozen-plus times on `/operations` and
+        # `/tensors`. The graph measure is kept so that a guard and the agent's bound
+        # behind it, asking with the same filters, measure once.
         self._table_exists_cache: Dict[str, bool] = {}
         self._table_columns_cache: Dict[str, List[str]] = {}
+        self._graph_extent_cache: Dict[Tuple[str, Tuple[Any, ...]], GraphExtent] = {}
 
     def _check_table_exists(self, table_name: str) -> bool:
         """
@@ -392,7 +464,9 @@ class DatabaseQueries:
             query += " AND rank = ?"
             params.append(filters["rank"])
         query += " GROUP BY operation_id, device_id, address ORDER BY operation_id"
-        yield from self.query_runner.iter_query(query, params)
+        yield from self.query_runner.iter_query(
+            query, params, batch_rows=_SMALL_ROW_BATCH
+        )
 
     def iter_buffer_sizes(
         self, buffer_type: int, rank: Optional[int] = None
@@ -414,7 +488,9 @@ class DatabaseQueries:
             query += " AND rank = ?"
             params.append(filters["rank"])
         query += " ORDER BY operation_id"
-        yield from self.query_runner.iter_query(query, params)
+        yield from self.query_runner.iter_query(
+            query, params, batch_rows=_SMALL_ROW_BATCH
+        )
 
     def has_table(self, table_name: str) -> bool:
         """True if the report holds ``table_name``, which older captures may not."""
@@ -525,7 +601,9 @@ class DatabaseQueries:
         if not self._check_table_exists("captured_graph"):
             return []
         select_clause = self._dataclass_select_clause("captured_graph", DeviceOperation)
-        rows = self._query_table("captured_graph", filters, select_clause=select_clause)
+        rows = self._query_table(
+            _CAPTURED_GRAPH_TABLE, filters, select_clause=select_clause
+        )
         return [DeviceOperation(*row) for row in rows]
 
     def iter_device_operations(
@@ -537,29 +615,93 @@ class DatabaseQueries:
             return
         select_clause = self._dataclass_select_clause("captured_graph", DeviceOperation)
         for row in self.query_runner.iter_query(
-            *self._table_query("captured_graph", filters, select_clause=select_clause)
+            *self._table_query(
+                _CAPTURED_GRAPH_TABLE, filters, select_clause=select_clause
+            )
         ):
             yield DeviceOperation(*row)
 
-    def query_captured_graph_size(
+    def query_captured_graph_extent(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]] = None
-    ) -> int:
-        """Characters of captured graph the same `filters` would read, without reading any.
+    ) -> GraphExtent:
+        """Bytes of captured graph the same `filters` would read, the most any one of
+        those graphs holds, and the rows that hold them, measured in one pass without
+        reading any.
 
-        `query_device_operations` loads every graph it matches at once, so a caller
-        that must bound memory asks this first -- with the filters it will read with.
-        They are applied in SQL, so a rank filter narrows what is loaded, and a bound
-        summed over ranks the read never holds would refuse a multi-host report whose
-        one rank fits.
+        `query_device_operations` loads every row it matches at once, so a caller that
+        must bound memory asks this first, with the filters it will read with. They
+        are applied in SQL, so a rank filter narrows what is measured. Bytes, since
+        SQLite counts a text's characters only up to its first NUL, where a read takes
+        the whole of it. Rows too, since a read holds each one whatever its graph, and
+        reads a table without the graph column row by row, taking each graph as empty.
+        Kept per query for this connection's life.
         """
         if not self._check_table_exists("captured_graph"):
-            return 0
-        rows = self._query_table(
-            "captured_graph",
+            return GraphExtent(0, 0, 0)
+        graph_bytes = self._captured_graph_bytes_expression()
+        query, params = self._table_query(
+            _CAPTURED_GRAPH_TABLE,
             filters,
-            select_clause="COALESCE(SUM(LENGTH(captured_graph)), 0)",
+            select_clause=(
+                f"COALESCE(SUM({graph_bytes}), 0), "
+                f"COALESCE(MAX({graph_bytes}), 0), COUNT(*)"
+            ),
         )
-        return int(rows[0][0]) if rows else 0
+        key = (query, tuple(params))
+        cached = self._graph_extent_cache.get(key)
+        if cached is not None:
+            return cached
+        [(total, largest, rows)] = self.query_runner.execute_query(query, params)
+        extent = GraphExtent(int(total), int(largest), int(rows))
+        self._graph_extent_cache[key] = extent
+        return extent
+
+    def query_largest_rank_graph_extent(self) -> GraphExtent:
+        """`query_captured_graph_extent` of the rank holding the most captured graph,
+        the largest graph of any rank, and the rows of the rank holding the most: the
+        most one read could hold, since a read holds one rank. Each is its own most, as
+        the rank with the most rows need not hold the most graph. Where reads are not
+        scoped to one rank the table is measured whole: one without `rank`, which every
+        read takes, or a report whose `operations` has none, of which the agent's reads
+        take every rank.
+
+        Each rank is measured in one SQL statement, under the read's deadline, grouped
+        as the read's `rank = ?` filter matches, by the column's own type and collation.
+        Only the rank and each graph's byte count are sorted, never a graph: the inner
+        `LIMIT -1` keeps SQLite from flattening the measure into the grouping. A table
+        holding no graph bytes has only its rows counted, and no graph is read."""
+        whole = self.query_captured_graph_extent()
+        if (
+            "rank" not in self._get_table_columns("captured_graph")
+            or not self.report_has_rank_column()
+        ):
+            return whole
+        if whole.total == 0:
+            [(rows,)] = self.query_runner.execute_query(
+                "SELECT COALESCE(MAX(n), 0) FROM "
+                f"(SELECT COUNT(*) AS n FROM {_CAPTURED_GRAPH_TABLE} GROUP BY rank)"
+            )
+            return GraphExtent(0, whole.largest, int(rows))
+        [(total, rows)] = self.query_runner.execute_query(
+            "SELECT COALESCE(MAX(t), 0), COALESCE(MAX(n), 0) FROM "
+            "(SELECT COALESCE(SUM(b), 0) AS t, COUNT(*) AS n FROM "
+            f"(SELECT rank, {self._captured_graph_bytes_expression()} AS b "
+            f"FROM {_CAPTURED_GRAPH_TABLE} LIMIT -1) GROUP BY rank)"
+        )
+        return GraphExtent(int(total), whole.largest, int(rows))
+
+    def _captured_graph_bytes_expression(self) -> str:
+        """The bytes a read takes of each row's graph, in SQL: NULL where it takes none,
+        so a column it would not evaluate is never evaluated by a measure either."""
+        return _CAPTURED_GRAPH_BYTES if self._reads_captured_graph() else "NULL"
+
+    def _reads_captured_graph(self) -> bool:
+        """Whether a read takes graphs from `captured_graph`'s own column. One that
+        `PRAGMA table_info` does not list, such as a generated column, a read takes as
+        empty (`_dataclass_select_clause`), so a measure must not evaluate it either."""
+        return self._check_table_exists("captured_graph") and (
+            "captured_graph" in self._get_table_columns("captured_graph")
+        )
 
     def _operation_arguments_query(
         self, filters: Optional[Dict[str, Union[Any, List[Any]]]]
@@ -651,6 +793,21 @@ class DatabaseQueries:
             *self._table_query("stack_traces", filters, select_clause=select_clause)
         ):
             yield StackTrace(*row)
+
+    def iter_stack_traces_containing(self, needle: str) -> Iterator[object]:
+        """Every stack trace whose text contains *needle* exactly, streamed.
+
+        ``instr`` rather than ``LIKE``: the needle is a path, read literally and with
+        its case. A report without the table, or without the trace column, has none.
+        """
+        if not needle or not self._stack_traces_hold_traces():
+            return
+        for row in self.query_runner.iter_query(
+            "SELECT stack_trace FROM stack_traces "
+            "WHERE stack_trace IS NOT NULL AND instr(stack_trace, ?) > 0",
+            [needle],
+        ):
+            yield row[0]
 
     def iter_stack_trace_source_refs(self) -> Iterator[Tuple[int, object]]:
         """``(source_file_id, stack_trace)`` of every trace the writer paired with a
@@ -770,16 +927,16 @@ class DatabaseQueries:
         """
         Yield comparison records, optionally narrowed to one rank's tensors.
 
-        The comparison tables have no ``rank`` column, so a rank can only be
+        Older reports' comparison tables have no ``rank`` column, so a rank is
         applied indirectly, through the tensor ids that belong to it. That
         narrowing is expressed as a subquery rather than by reading the ids out
         and binding one parameter each: a report with more tensors than SQLite's
         variable cap (32766) would fail outright, and every report would pay a
         parameter list that grows with its tensor count.
 
-        Caveat this cannot fix here: with ids restarting per rank, a comparison
-        row for ``tensor_id = 1`` is ambiguous between ranks. Disambiguating it
-        needs a ``rank`` column on the comparison tables. #1842
+        Caveat: with ids restarting per rank, a record for ``tensor_id = 1``
+        matches that id on every rank. The tables have carried ``rank`` since
+        tt-metal's report schema 3.3, but this method does not filter on it yet.
         """
         if local:
             table_name = "local_tensor_comparison_records"
@@ -911,6 +1068,18 @@ class DatabaseQueries:
         for row in rows:
             yield BufferChunk(*row)
 
+    def _rank_scoped_join(self, alias: str, table: str, on: str) -> str:
+        """Join condition `on`, also matching `<alias>.rank` to `t.rank` where `table`
+        and `tensors` both have `rank`, since tensor ids restart on every rank.
+
+        The query must read `tensors` as `t`, and the arguments go into the SQL as
+        they are, so pass literals only, never request data. A table without `rank`,
+        such as an early `tensor_lifetime`, joins on `on` alone by design.
+        """
+        if all(self.table_has_rank_column(name) for name in ("tensors", table)):
+            return f"{on} AND {alias}.rank = t.rank"
+        return on
+
     def query_tensors(
         self,
         filters: Optional[Dict[str, Any]] = None,
@@ -924,30 +1093,6 @@ class DatabaseQueries:
 
         device_tensors_exists = self._check_table_exists("device_tensors")
         tensor_lifetime_exists = self._check_table_exists("tensor_lifetime")
-        dt_rank = device_tensors_exists and "rank" in self._get_table_columns(
-            "device_tensors"
-        )
-        it_rank = "rank" in self._get_table_columns("input_tensors")
-        ot_rank = "rank" in self._get_table_columns("output_tensors")
-        buf_rank = "rank" in self._get_table_columns("buffers")
-
-        it_join = "it.tensor_id = t.tensor_id"
-        if it_rank and rank_on_tensors:
-            it_join += " AND it.rank = t.rank"
-        ot_join = "ot.tensor_id = t.tensor_id"
-        if ot_rank and rank_on_tensors:
-            ot_join += " AND ot.rank = t.rank"
-
-        buf_join = (
-            "b.operation_id = COALESCE(it.operation_id, ot.operation_id) "
-            "AND t.address = b.address AND t.device_id = b.device_id"
-        )
-        if buf_rank and rank_on_tensors:
-            buf_join += " AND b.rank = t.rank"
-
-        dt_join = "dt.tensor_id = t.tensor_id"
-        if dt_rank and rank_on_tensors:
-            dt_join += " AND dt.rank = t.rank"
 
         select_core = """
                         t.tensor_id, t.shape, t.dtype, t.layout, t.memory_config,
@@ -1000,45 +1145,44 @@ class DatabaseQueries:
         if rank_on_tensors:
             group_by += ", t.rank"
 
-        if size_on_tensors or not size_from_buffers:
-            join_lines = []
-            if device_tensors_exists:
-                join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
-            if tensor_lifetime_exists:
-                join_lines.append(
-                    "LEFT JOIN tensor_lifetime tl ON tl.tensor_id = t.tensor_id"
-                )
-            join_sql = (
-                "\n                    " + "\n                    ".join(join_lines)
-                if join_lines
-                else ""
+        optional_joins: List[str] = []
+        if device_tensors_exists:
+            dt_join = self._rank_scoped_join(
+                "dt", "device_tensors", "dt.tensor_id = t.tensor_id"
             )
-            query = f"""
-                    SELECT
-                        {select_sql}
-                    FROM tensors t{join_sql}
-                    WHERE 1=1
-                """
+            optional_joins.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
+        if tensor_lifetime_exists:
+            tl_join = self._rank_scoped_join(
+                "tl", "tensor_lifetime", "tl.tensor_id = t.tensor_id"
+            )
+            optional_joins.append(f"LEFT JOIN tensor_lifetime tl ON {tl_join}")
+
+        if size_on_tensors or not size_from_buffers:
+            join_lines = optional_joins
         else:
+            it_join = self._rank_scoped_join(
+                "it", "input_tensors", "it.tensor_id = t.tensor_id"
+            )
+            ot_join = self._rank_scoped_join(
+                "ot", "output_tensors", "ot.tensor_id = t.tensor_id"
+            )
+            buf_join = self._rank_scoped_join(
+                "b",
+                "buffers",
+                "b.operation_id = COALESCE(it.operation_id, ot.operation_id) "
+                "AND t.address = b.address AND t.device_id = b.device_id",
+            )
             join_lines = [
                 f"LEFT JOIN input_tensors it ON {it_join}",
                 f"LEFT JOIN output_tensors ot ON {ot_join}",
                 f"LEFT JOIN buffers b ON {buf_join}",
+                *optional_joins,
             ]
-            if device_tensors_exists:
-                join_lines.append(f"LEFT JOIN device_tensors dt ON {dt_join}")
-            if tensor_lifetime_exists:
-                join_lines.append(
-                    "LEFT JOIN tensor_lifetime tl ON tl.tensor_id = t.tensor_id"
-                )
-            join_sql = "\n                    " + "\n                    ".join(
-                join_lines
-            )
-            query = f"""
+        join_sql = "".join(f"\n                    {line}" for line in join_lines)
+        query = f"""
                     SELECT
                         {select_sql}
-                    FROM tensors t
-                    {join_sql}
+                    FROM tensors t{join_sql}
                     WHERE 1=1
                 """
         params: List[Any] = []
@@ -1226,16 +1370,13 @@ class DatabaseQueries:
     def query_producers_consumers(
         self, rank: Optional[int] = None
     ) -> Generator[ProducersConsumers, None, None]:
-        rank_on_tensors = "rank" in self._get_table_columns("tensors")
-        it_rank = "rank" in self._get_table_columns("input_tensors")
-        ot_rank = "rank" in self._get_table_columns("output_tensors")
-
-        it_join = "it.tensor_id = t.tensor_id"
-        if it_rank and rank_on_tensors:
-            it_join += " AND it.rank = t.rank"
-        ot_join = "ot.tensor_id = t.tensor_id"
-        if ot_rank and rank_on_tensors:
-            ot_join += " AND ot.rank = t.rank"
+        rank_on_tensors = self.table_has_rank_column("tensors")
+        it_join = self._rank_scoped_join(
+            "it", "input_tensors", "it.tensor_id = t.tensor_id"
+        )
+        ot_join = self._rank_scoped_join(
+            "ot", "output_tensors", "ot.tensor_id = t.tensor_id"
+        )
 
         rank_select = ", t.rank" if rank_on_tensors else ""
         group_by = "t.tensor_id" + (", t.rank" if rank_on_tensors else "")

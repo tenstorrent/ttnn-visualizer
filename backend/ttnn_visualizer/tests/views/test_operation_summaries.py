@@ -108,6 +108,8 @@ def test_it_summarises_every_operation_in_id_order(client, make_report):
                 "call_site": None,
                 "stack_trace_source_file_id": None,
                 "device_operation_names": [],
+                # No graph, so nothing for the operation graph to draw.
+                "graph_device_operation_count": 0,
                 "linkable_device_operations": {"starts": [], "ends": []},
                 "has_error": False,
             },
@@ -118,6 +120,7 @@ def test_it_summarises_every_operation_in_id_order(client, make_report):
                 "call_site": {"file": "/m/model.py", "line": 42, "function": "forward"},
                 "stack_trace_source_file_id": 7,
                 "device_operation_names": ["BinaryDeviceOperation"],
+                "graph_device_operation_count": 1,
                 "linkable_device_operations": {
                     "starts": [{"name": "BinaryDeviceOperation", "start_node_id": 1}],
                     "ends": [{"name": "BinaryDeviceOperation", "start_node_id": 1}],
@@ -133,6 +136,7 @@ def test_it_summarises_every_operation_in_id_order(client, make_report):
                 # Listed, so the operations filter finds the failed launch, but not
                 # linkable: it never reached the device.
                 "device_operation_names": ["MatmulDeviceOperation"],
+                "graph_device_operation_count": 1,
                 "linkable_device_operations": {"starts": [], "ends": []},
                 "has_error": True,
             },

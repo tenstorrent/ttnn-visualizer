@@ -9,8 +9,8 @@ import { compile } from 'sass';
 import { createSassOptions } from '../../src/libs/blueprintjs/sassOptions';
 import { ROOT } from './stylesheets';
 
-// The fourth place the `styles/` alias is wired, after `tsconfig.json`,
-// `vite.config.ts` and `vitest.config.ts`.
+// One of the three places the `styles/` alias is wired, with `tsconfig.json`
+// (which ESLint also reads) and `vite.config.ts` (which Vitest inherits).
 const STYLES_ALIAS = 'styles/';
 
 const KEYFRAMES = /^@(?:-[a-z]+-)?keyframes\b/;

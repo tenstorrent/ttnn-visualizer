@@ -14,6 +14,7 @@ change on either side then fails a test instead of drifting.
     pnpm run agent:parity-golden    <- regenerates tests/data/agentFailureParity.json
 """
 
+import dataclasses
 import math
 import random
 from functools import partial
@@ -25,10 +26,15 @@ from ttnn_visualizer.agent import (
     allocation_failures,
     circular_buffers,
     dram_fallbacks,
+    failures,
     l1_peak,
 )
 from ttnn_visualizer.agent.scope_outcomes import failed_device_operation_names
 from ttnn_visualizer.models import Buffer, BufferType
+from ttnn_visualizer.tests.allocation_failure_messages import (
+    CIRCULAR_BUFFER_MESSAGES,
+    core_range_past,
+)
 from ttnn_visualizer.tests.captured_graphs import CORE_RANGE_SET, CapturedGraph
 from ttnn_visualizer.tests.parity_golden import Golden, round_trip
 
@@ -148,6 +154,21 @@ def _allocation_failure_cases() -> List[Dict]:
                 ),
             }
         )
+    return cases
+
+
+def _listed_allocation_failure_cases() -> List[Dict]:
+    """Circular-buffer failures as `GET /api/allocation-failures` lists them, through the
+    route's own `listed_failure`, with a core range past its cut, which a parse alone
+    never gives; tests/failureResponses.spec.ts reads them. #2195"""
+    core_range = core_range_past(failures.MAX_LISTED_CORE_RANGE_CHARS)
+    cases = []
+    for builder in CIRCULAR_BUFFER_MESSAGES:
+        failure = allocation_failures.parse_allocation_failure(
+            builder.build(core_range)
+        )
+        assert failure is not None
+        cases.append({"failure": _camel_keys(failures.listed_failure(failure))})
     return cases
 
 
@@ -329,6 +350,7 @@ def _operation(
     outputs: List[Dict],
     error: Optional[str] = None,
     request: Optional[str] = None,
+    inputs: Optional[List[Dict]] = None,
 ) -> Dict:
     return {
         "id": operation_id,
@@ -338,7 +360,7 @@ def _operation(
             if request is None
             else [{"name": "memory_config", "value": _memory_config(request)}]
         ),
-        "inputs": [],
+        "inputs": inputs or [],
         "outputs": outputs,
         "error": None if error is None else {"error_message": error},
     }
@@ -347,7 +369,9 @@ def _operation(
 def _curated_fallback_runs() -> List[List[Dict]]:
     """Each retry rule once: in the window, at its edge, past it, kept in L1, a CB failure
     with and without an L1 request, an interleaved address-limit failure with and without
-    a DRAM request, and a later failure overwriting an earlier one."""
+    a DRAM request, and a later failure overwriting an earlier one. Then the implicit
+    request: a split with an L1 input and none, an L1 output, an explicit request either
+    way, an op that doesn't mirror its input, and a retry outranking it."""
     oom_l1, oom_dram, cb = _FALLBACK_ERRORS[0], _FALLBACK_ERRORS[1], _FALLBACK_ERRORS[2]
     below_limit = _FALLBACK_ERRORS[4]
     # Unreadable shapes count as NaN, which equals nothing, so this output is no view.
@@ -398,8 +422,37 @@ def _curated_fallback_runs() -> List[List[Dict]]:
             "MemoryConfig(buffer_type=BufferType::L1,\n)",
         )
     ]
+    # Sized apart from the input, so the outputs are no view of it.
+    split_output = {**_dram(20), "shape": "Shape([1, 16])"}
+    # One flagged case per mirroring op, so the app's list must equal this one.
+    implicit_requests = (
+        [
+            [_operation(1, name, [split_output], inputs=[_l1(21)])]
+            for name in sorted(dram_fallbacks.INPUT_MIRRORING_OPERATIONS)
+        ]
+        + [
+            [_operation(1, name, [split_output], request=request, inputs=inputs)]
+            for name, request, inputs in (
+                ("ttnn.split", None, [{**_l1(21), "buffer_type": 3}]),
+                ("ttnn.split", None, [_dram(21)]),
+                ("ttnn.split", None, []),
+                ("ttnn.split", "L1", [_l1(21)]),
+                ("ttnn.split", "DRAM", [_l1(21)]),
+                ("ttnn.concat", None, [_l1(21)]),
+                ("ttnn.conv2d", None, [_l1(21)]),
+            )
+        ]
+        + [
+            [_operation(1, "ttnn.split", [split_output, _l1(22)], inputs=[_l1(21)])],
+            [
+                _operation(1, "ttnn.split", [], _FALLBACK_ERRORS[0], inputs=[_l1(21)]),
+                _operation(2, "ttnn.split", [split_output], inputs=[_l1(21)]),
+            ],
+        ]
+    )
     return [
         [view_like],
+        *implicit_requests,
         *shape_whitespace,
         *unusual_requests,
         [
@@ -518,7 +571,7 @@ def _dram_fallback_cases(rng: random.Random) -> List[Dict]:
             operations.append(
                 {
                     "id": operation_id,
-                    "name": rng.choice(["ttnn.matmul", "ttnn.conv2d"]),
+                    "name": rng.choice(["ttnn.matmul", "ttnn.conv2d", "ttnn.split"]),
                     "arguments": arguments,
                     "inputs": inputs,
                     "outputs": outputs,
@@ -654,16 +707,17 @@ def _snapshot_buffers(snapshot: Dict[int, List[Dict]]) -> Dict[int, List[Buffer]
 def _app_decomposition(entry: l1_peak.Decomposition) -> Dict:
     return {
         "operationId": entry.operation_id,
-        "totalBytes": entry.total_bytes,
-        "circularBufferBytes": entry.circular_buffer_bytes,
-        "intermediateTensorBytes": entry.intermediate_tensor_bytes,
-        "persistentTensorBytes": entry.persistent_tensor_bytes,
-        "staleTensorBytes": entry.stale_tensor_bytes,
+        # A bank count of 0 splits over no banks, so these can be NaN or Infinity.
+        "totalBytes": _json_number(entry.total_bytes),
+        "circularBufferBytes": _json_number(entry.circular_buffer_bytes),
+        "intermediateTensorBytes": _json_number(entry.intermediate_tensor_bytes),
+        "persistentTensorBytes": _json_number(entry.persistent_tensor_bytes),
+        "staleTensorBytes": _json_number(entry.stale_tensor_bytes),
         "precision": entry.precision.value,
         "contributors": [
             {
                 "address": resident.address,
-                "bytes": resident.bytes,
+                "bytes": _json_number(resident.bytes),
                 "kind": resident.kind.value,
                 "lastUsedByOperationId": resident.last_used_by_operation_id,
             }
@@ -719,13 +773,21 @@ def _l1_peak_case(
 
 
 def _l1_peak_cases(rng: random.Random) -> List[Dict]:
-    allocate = {
+    allocate: Dict = {
         "node_type": "buffer_allocate",
         "params": {"address": "100", "type": "L1", "size": "1000", "num_cores": "1"},
     }
     free = {
         "node_type": "buffer_deallocate",
         "params": {"address": "100", "type": "L1"},
+    }
+    # `allocate` with no core count, so a bank count splits it.
+    allocation_by_size = {
+        size: {
+            **allocate,
+            "params": {**allocate["params"], "size": size, "num_cores": "0"},
+        }
+        for size in ("1000", "0")
     }
     # Two operations sharing an id share their intermediates, as `findIntermediates` keys them.
     cases = [
@@ -800,6 +862,61 @@ def _l1_peak_cases(rng: random.Random) -> List[Dict]:
             {},
             {},
             64,
+            None,
+        ),
+        # A recorded 0 stays a size here: see `getRecordedSize` in bufferFootprints.ts.
+        _l1_peak_case(
+            [
+                {
+                    "id": 1,
+                    "device_operations": [
+                        {
+                            "node_type": "buffer_allocate",
+                            "params": {
+                                "address": address,
+                                "type": "L1",
+                                "size": "1000",
+                                "num_cores": num_cores,
+                                "max_size_per_bank": recorded,
+                            },
+                        }
+                        for address, num_cores, recorded in (
+                            ("100", "2", "0"),
+                            ("200", "0", 0),
+                        )
+                    ],
+                }
+            ],
+            {},
+            {},
+            64,
+            None,
+        ),
+        # A bank count of 0 stays a 0 in both ports. 1000 bytes over no banks give Infinity,
+        # past the capacity; 0 bytes give NaN, seen once an operation starts holding them.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
+            {},
+            {},
+            0,
+            1499136,
+        ),
+        _l1_peak_case(
+            [
+                {"id": 1, "device_operations": [allocation_by_size["0"]]},
+                {"id": 2, "device_operations": []},
+            ],
+            {},
+            {},
+            0,
+            None,
+        ),
+        # No bank count falls back to 64 banks in both ports: 1000 bytes give 15.625.
+        _l1_peak_case(
+            [{"id": 1, "device_operations": [allocation_by_size["1000"]]}],
+            {},
+            {},
+            None,
             None,
         ),
     ]
@@ -1226,6 +1343,7 @@ def _generate_golden() -> Dict:
     return {
         "detailPhrases": DETAIL_PHRASES,
         "allocationFailures": _allocation_failure_cases(),
+        "listedAllocationFailures": _listed_allocation_failure_cases(),
         "failedDeviceOperations": _failed_device_operation_cases(rng),
         "dramFallbacks": _dram_fallback_cases(rng),
         "addressLifetimes": _address_lifetime_cases(rng),
@@ -1276,10 +1394,14 @@ def test_the_golden_exercises_every_branch():
         for case in golden["dramFallbacks"]
         for _, fallback in case["fallbacks"]
     }
-    resident_kinds = {
-        contributor["kind"]
+    l1_peak_entries = [
+        entry
         for case in golden["l1Peak"]
         for _, entry in case["result"]["byOperationId"]
+    ]
+    resident_kinds = {
+        contributor["kind"]
+        for entry in l1_peak_entries
         for contributor in entry["contributors"]
     }
 
@@ -1294,16 +1416,21 @@ def test_the_golden_exercises_every_branch():
         for case in golden["allocationFailures"]
         for phrase in case["phrases"] or []
     } == set(DETAIL_PHRASES)
+    assert golden["listedAllocationFailures"]
+    assert all(
+        "coreRangeFullLength" in case["failure"]
+        for case in golden["listedAllocationFailures"]
+    )
     assert any(case["failed"] for case in golden["failedDeviceOperations"])
     assert any(
         case["unattributableStaleAddressCount"] for case in golden["addressLifetimes"]
     )
     assert any(case["result"]["exceedsCapacity"] for case in golden["l1Peak"])
-    assert any(
-        entry["reconciledAwayCount"]
-        for case in golden["l1Peak"]
-        for _, entry in case["result"]["byOperationId"]
-    )
+    assert any(entry["totalBytes"] == "NaN" for entry in l1_peak_entries)
+    # A component's NaN too, or the TS spec's decoding of components goes unchecked.
+    assert any(entry["persistentTensorBytes"] == "NaN" for entry in l1_peak_entries)
+    assert any(entry["totalBytes"] == "Infinity" for entry in l1_peak_entries)
+    assert any(entry["reconciledAwayCount"] for entry in l1_peak_entries)
     assert any(
         also_at for case in golden["topOperations"] for _, also_at in case["top"]
     )
@@ -1407,6 +1534,110 @@ def test_the_tool_s_replay_differs_only_in_the_residents_it_keeps():
         )
 
 
+@pytest.mark.parametrize("count", [1, 3, 10])
+def test_the_route_s_replay_keeps_each_listed_operation_s_largest_resident(count):
+    """`GET /api/l1-peak` keeps the first resident, in the app's order, of every
+    operation it lists among its top `count`, and the peak's whole list, and no figure
+    moves. #2460 An operation that can never be listed has none built."""
+    rng = random.Random(_SEED)
+    for case in _l1_peak_cases(rng):
+        args = (
+            _graph_readers(case["operations"]),
+            _snapshot_buffers(dict(case["snapshot"])),
+            dict(case["lastUseByAddress"]),
+        )
+        kwargs = {
+            "bank_count": case["bankCount"],
+            "capacity_bytes": case["capacityBytes"],
+        }
+        full = l1_peak.build_l1_peak(*args, **kwargs, keep_contributors=True)
+        largest = l1_peak.build_l1_peak(
+            *args, **kwargs, keep_largest_contributor_of_top=count
+        )
+
+        for operation_id, entry in full.by_operation_id.items():
+            kept = largest.by_operation_id[operation_id]
+            if largest.peak is not None and kept is largest.peak:
+                assert kept.contributors == entry.contributors
+            assert round_trip(
+                {**_app_decomposition(kept), "contributors": []}
+            ) == round_trip({**_app_decomposition(entry), "contributors": []})
+        listed = l1_peak.top_compositions(largest.by_operation_id.values(), count)
+        for kept, _also_at in listed:
+            assert kept.contributors[:1] == (
+                full.by_operation_id[kept.operation_id].contributors[:1]
+            )
+
+
+def test_an_operation_that_can_never_be_listed_has_no_residents_built(monkeypatch):
+    """Two compositions rank ahead of the third operation from the start, so with two
+    listed its tightest instant is never rebuilt for its residents. #2460"""
+    rebuilt: List[int] = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilt.append(kwargs["operation_id"])
+        or rebuild(*args, **kwargs),
+    )
+    # Each tightest instant is mid-graph, so only a rebuild gives its residents.
+    graphs = [
+        [_allocate(1, 300), _free(1)],
+        [_allocate(2, 200), _free(2)],
+        [_allocate(3, 100), _free(3)],
+    ]
+
+    result = _replay(graphs, keep_largest_contributor_of_top=2)
+
+    assert 3 not in rebuilt
+    assert result.by_operation_id[3].contributors == []
+    assert result.by_operation_id[3].total_bytes == 100
+    assert result.by_operation_id[2].contributors[0].bytes == 200
+
+
+def test_a_repeated_layer_has_no_residents_built(monkeypatch):
+    """A later operation with an earlier one's composition is only ever listed in the
+    earlier one's `also_at`, however many are listed. #2460"""
+    rebuilt: List[int] = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilt.append(kwargs["operation_id"])
+        or rebuild(*args, **kwargs),
+    )
+    graphs = [
+        [_allocate(1, 300), _free(1)],
+        [_allocate(2, 100), _free(2)],
+        [_allocate(3, 100), _free(3)],
+    ]
+
+    result = _replay(graphs, keep_largest_contributor_of_top=10)
+
+    assert rebuilt == [1, 2]
+    assert result.by_operation_id[3].contributors == []
+    assert [
+        entry.operation_id
+        for entry, _ in l1_peak.top_compositions(result.by_operation_id.values(), 10)
+    ] == [1, 2]
+
+
+def test_the_largest_resident_is_the_first_of_the_largest_without_a_sort():
+    """Equal sizes keep the earlier resident, as the stable sort the peak's go through
+    does, and a NaN falls back to that sort so it orders as the peak's. #2460"""
+    first = l1_peak.Resident(1, 64, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    second = l1_peak.Resident(2, 64, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    smaller = l1_peak.Resident(3, 8, l1_peak.ResidentKind.PERSISTENT_TENSOR, None)
+    unknown = l1_peak.Resident(4, math.nan, l1_peak.ResidentKind.STALE_TENSOR, None)
+
+    assert l1_peak._largest([smaller, first, second]) is first
+    with_nan = [smaller, unknown, first, second]
+    assert (
+        l1_peak._largest(with_nan)
+        is sorted(with_nan, key=lambda resident: -resident.bytes)[0]
+    )
+
+
 def test_a_node_that_is_not_an_object_is_skipped():
     """The app's functions throw on one, so the golden cannot hold it."""
     nodes = [1, "Matmul", None, [], {"node_type": "function_start"}]
@@ -1415,6 +1646,529 @@ def test_a_node_that_is_not_an_object_is_skipped():
 
     assert failed_device_operation_names(nodes) == []
     assert result.peak is None
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [{}, {"keep_largest_contributor_of_top": 10}, {"keep_contributors": True}],
+    ids=["peak-only", "largest", "all"],
+)
+def test_an_operation_is_replayed_in_time_linear_in_its_nodes(monkeypatch, keep):
+    """Each instant is compared on running totals, and the tightest one's residents are
+    built once rather than at every rise: `GET /api/l1-peak` replays in the request.
+    #2460 Summing every resident after each node made an operation that ends with n
+    buffers live cost n^2."""
+    measured = []
+    measure = l1_peak._measure
+    monkeypatch.setattr(
+        l1_peak, "_measure", lambda *args: measured.append(1) or measure(*args)
+    )
+    monkeypatch.setattr(
+        l1_peak, "_total_bytes", lambda *_args: pytest.fail("summed afresh")
+    )
+    nodes = [
+        {
+            "node_type": "buffer_allocate",
+            "params": {"address": index * 64, "type": "L1", "max_size_per_bank": 64},
+        }
+        for index in range(500)
+    ]
+
+    result = l1_peak.build_l1_peak([(1, partial(list, nodes))], {}, {}, **keep)
+
+    assert result.peak is not None
+    assert result.peak.total_bytes == 500 * 64
+    assert len(result.peak.contributors) == 500
+    # Seeded, after the snapshot, and the tightest instant rebuilt.
+    assert len(measured) == 3
+
+
+_KEEP_OPTIONS = pytest.mark.parametrize(
+    "keep",
+    [{}, {"keep_largest_contributor_of_top": 10}, {"keep_contributors": True}],
+    ids=["peak-only", "largest", "all"],
+)
+
+
+def _allocate(address: int, size: object) -> Dict:
+    params = {"address": address, "type": "L1", "max_size_per_bank": size}
+    return {"node_type": "buffer_allocate", "params": params}
+
+
+def _free(address: int) -> Dict:
+    params = {"address": address, "type": "L1"}
+    return {"node_type": "buffer_deallocate", "params": params}
+
+
+def _circular_buffer(address: int, size: object) -> Dict:
+    params = {"address": address, "size": size}
+    return {"node_type": "circular_buffer_allocate", "params": params}
+
+
+def _replay(
+    graphs: List[List], last_use: Optional[Dict[float, int]] = None, **kwargs
+) -> l1_peak.L1PeakResult:
+    return l1_peak.build_l1_peak(
+        [(index + 1, partial(list, nodes)) for index, nodes in enumerate(graphs)],
+        {},
+        last_use or {},
+        **kwargs,
+    )
+
+
+def _fingerprint(result: l1_peak.L1PeakResult) -> str:
+    # `repr` tells -0.0 from 0.0 and keeps every bit of a float.
+    return repr(dataclasses.asdict(result))
+
+
+_HUGE = 1 << 53
+
+
+# Each case breaks if one branch of the running-total comparison does: the figure the
+# app's insertion-order sums give, and what the wrong branch would report instead.
+_RUNNING_TOTAL_CASES = {
+    # A circular buffer reallocated in place is subtracted first: not 150.
+    "cb-replaced-in-place": (
+        [[_circular_buffer(1, 100), _circular_buffer(1, 50)]],
+        100,
+    ),
+    # A later instant that only equals the tightest does not replace it.
+    "equal-instant": ([[_allocate(1, 100), _free(1), _allocate(2, 100)]], 100),
+    # A rise found on an interval is kept: not 100.
+    "fractional-rise": ([[_allocate(1, 100), _allocate(2, 1.5)]], 101.5),
+    # A fractional size is not whole: not "no L1 activity".
+    "fractional-freed": ([[_allocate(1, 0.5), _free(1)]], 0.5),
+    # Past 2^53 the order of additions decides, so the app reads 2^53: not 2^53 + 2.
+    "past-2^53": (
+        [
+            [_allocate(1, _HUGE * 2), _free(1)],
+            [_allocate(10, _HUGE - 1), _allocate(11, 1), _allocate(12, 1)]
+            + [_allocate(13, 1)],
+        ],
+        None,
+    ),
+    # 64 sizes of 2^-53 each round away when the app adds them to 1, but their exact
+    # sum does not: the interval must be wide enough to hold both, so the later
+    # 1 + 2^-52 rises above the app's 1.0. A narrower one reads 1.0 with 65 residents.
+    "rounding-interval-width": (
+        [
+            [_allocate(0, 1.0)]
+            + [_allocate(address, 2.0**-53) for address in range(1, 65)]
+            + [_free(address) for address in range(65)]
+            + [_allocate(100, 1.0 + 2.0**-52), _free(100)]
+        ],
+        1.0 + 2.0**-52,
+    ),
+}
+
+
+@_KEEP_OPTIONS
+@pytest.mark.parametrize(
+    "graphs, peak_bytes", _RUNNING_TOTAL_CASES.values(), ids=_RUNNING_TOTAL_CASES
+)
+def test_each_running_total_branch_gives_the_apps_figure(graphs, peak_bytes, keep):
+    result = _replay(graphs, **keep)
+
+    assert result.peak is not None
+    if peak_bytes is None:
+        assert result.by_operation_id[2].total_bytes == float(_HUGE)
+    else:
+        assert result.peak.total_bytes == peak_bytes
+    if graphs[0][-1] == _allocate(2, 100) and result.peak.contributors:
+        # The first instant to reach the tightest names its resident.
+        assert result.peak.contributors[0].address == 1
+
+
+# Each case breaks if the running totals attribute a resident to the wrong kind. The
+# first operation holds the peak, so the second is not rebuilt: the MCP tool reports
+# its figures by kind from the running totals.
+_RUNNING_KIND_CASES = {
+    # 100 B persistent replaced in place by 50 B intermediate is taken off as
+    # persistent: not persistent 300 B and intermediate -50 B.
+    "tensor-replaced-in-place": (
+        [
+            [_allocate(9, 1000), _free(9)],
+            [_allocate(1, 100), _allocate(1, 50), _allocate(2, 200), _free(1)],
+        ],
+        {},
+        (0.0, 50.0, 200.0, 0.0),
+    ),
+    # A tensor carried in after its last use is stale: not persistent 150 B.
+    "carried-in-stale": (
+        [[_allocate(9, 1000), _free(9), _allocate(1, 100)], [_allocate(2, 50)]],
+        {1: 1},
+        (0.0, 0.0, 50.0, 100.0),
+    ),
+}
+
+
+@_KEEP_OPTIONS
+@pytest.mark.parametrize(
+    "graphs, last_use, figures", _RUNNING_KIND_CASES.values(), ids=_RUNNING_KIND_CASES
+)
+def test_each_running_total_counts_a_resident_as_its_kind(
+    graphs, last_use, figures, keep
+):
+    result = _replay(graphs, last_use, **keep)
+    entry = result.by_operation_id[2]
+
+    assert result.peak is result.by_operation_id[1]
+
+    assert (
+        entry.circular_buffer_bytes,
+        entry.intermediate_tensor_bytes,
+        entry.persistent_tensor_bytes,
+        entry.stale_tensor_bytes,
+    ) == figures
+
+
+def _random_graph(rng: random.Random) -> List:
+    sizes: List[object] = rng.choice(
+        [
+            [32, 64, 1024, 4096],
+            [1.5, 0.5, 163840 / 27, 0.1, 0.2, 0.3, 3.0],
+            [_HUGE, _HUGE - 1, _HUGE + 2, 1 << 60, 1, 2, 3],
+            ["7", None, "nan", math.inf, -math.inf, -32, 0, -0.0, 1e308, 5e-324],
+        ]
+    )
+    nodes: List = [{"node_type": "function_start", "params": {}}]
+    live: List[int] = []
+    for _ in range(rng.randint(0, 30)):
+        roll = rng.random()
+        address = rng.choice([100, 200, 300, 400, 500])
+        size = rng.choice(sizes)
+        if roll < 0.35:
+            nodes.append(_allocate(address, size))
+            live.append(address)
+        elif roll < 0.6 and live:
+            nodes.append(_free(live.pop(rng.randrange(len(live)))))
+        elif roll < 0.9:
+            nodes.append(_circular_buffer(address, size))
+        else:
+            nodes.append({"node_type": "circular_buffer_deallocate_all", "params": {}})
+    return nodes
+
+
+def _random_case(rng: random.Random) -> Tuple[List[List], Dict[float, int]]:
+    graphs = [_random_graph(rng) for _ in range(rng.randint(1, 4))]
+    # Last uses before, at and after each operation, so carried-in tensors are stale.
+    last_use: Dict[float, int] = {
+        address: rng.randint(0, len(graphs) + 1)
+        for address in rng.sample([100, 200, 300, 400, 500], rng.randint(0, 5))
+    }
+    return graphs, last_use
+
+
+@_KEEP_OPTIONS
+def test_the_running_totals_match_summing_every_instant_afresh(monkeypatch, keep):
+    """Summing every resident afresh at each node is what the app does. The reference
+    has no estimate and no running figures, so it sums each instant afresh and
+    rebuilds every operation's tightest one from its nodes. #2460"""
+    cases = [_random_case(rng) for rng in map(random.Random, range(600))]
+    replayed = [_fingerprint(_replay(*case, **keep)) for case in cases]
+
+    monkeypatch.setattr(l1_peak._Totals, "estimate", lambda _self: None)
+    monkeypatch.setattr(l1_peak._Totals, "exact", property(lambda _self: False))
+    monkeypatch.setattr(
+        l1_peak._Totals, "figures", lambda _self: pytest.fail("read running figures")
+    )
+
+    assert [_fingerprint(_replay(*case, **keep)) for case in cases] == replayed
+
+
+def _ties(live: int, cycles: int) -> List:
+    """`live` fractional allocations, then one freed and reallocated `cycles` times:
+    each reallocation ties the tightest instant within rounding."""
+    nodes = [_allocate(address, 163840 / 27) for address in range(live)]
+    for _ in range(cycles):
+        nodes += [_free(0), _allocate(0, 163840 / 27)]
+    return nodes
+
+
+def test_a_bounded_replay_refuses_ties_past_its_work_limit(monkeypatch):
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_FLOOR", 0)
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_RATIO", 1)
+
+    unbounded = _replay([_ties(20, 20)])
+
+    assert unbounded.peak is not None
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="within rounding"):
+        _replay([_ties(20, 20)], bound_work=True)
+
+
+def test_a_bounded_replay_of_fractional_sizes_without_ties_is_not_refused(monkeypatch):
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_FLOOR", 0)
+    monkeypatch.setattr(l1_peak, "_FRESH_WORK_RATIO", 1)
+    monkeypatch.setattr(
+        l1_peak, "_total_bytes", lambda *_args: pytest.fail("summed afresh")
+    )
+
+    result = _replay(
+        [[_allocate(address, 163840 / 27) for address in range(500)]], bound_work=True
+    )
+
+    assert result.peak is not None
+    assert len(result.peak.contributors) == 500
+
+
+# The work limit's thresholds, in units of one resident summed afresh: each test
+# names them as numbers, so changing one fails a test.
+def test_a_bounded_replay_may_sum_five_million_residents_afresh_whatever_its_input():
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    budget.charge(5_000_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        budget.charge(1, 1)
+
+
+def test_a_bounded_replay_may_sum_64_residents_afresh_per_unit_of_input():
+    budget = l1_peak._WorkBudget(bounded=True)
+    budget.replayed(100_000)
+
+    budget.charge(6_400_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        budget.charge(1, 1)
+
+
+def test_a_bounded_replay_sums_no_more_than_forty_million_residents_afresh():
+    """About 4 s: past it a request is refused however long its input. #2460"""
+    budget = l1_peak._WorkBudget(bounded=True)
+    budget.replayed(10**9)
+
+    budget.charge(40_000_000, 1)
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="longer than a request"):
+        budget.charge(1, 1)
+
+
+def test_an_unbounded_replay_is_never_refused():
+    l1_peak._WorkBudget(bounded=False).charge(10**12, 1)
+
+
+class _Clock:
+    """A clock that moves on only when told to, or by `step` seconds a reading."""
+
+    def __init__(self, step: float = 0.0) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(l1_peak, "_clock", clock)
+    return clock
+
+
+def test_a_bounded_replay_may_run_for_ten_seconds(clock):
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    clock.now = 10.0
+    budget.tick(1)
+    clock.now = 10.001
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="more than 10 s"):
+        budget.tick(1)
+
+
+def test_an_unbounded_replay_has_no_deadline(clock):
+    budget = l1_peak._WorkBudget(bounded=False)
+
+    clock.now = 10**9
+    budget.tick(1)
+
+
+_SKIPPED = {"node_type": "function_start", "params": {}}
+
+
+def test_the_deadline_is_checked_within_one_operations_nodes(clock):
+    """One large graph is enough to run past it: each 1,024th node checks. #2460"""
+    clock.step = 1.0
+    # One reading sets the deadline at 11, one is taken before the graph is read, then
+    # one per 1,024 nodes: the tenth of those reads 12.
+    _replay([[_SKIPPED] * (9 * 1_024)], bound_work=True)
+
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="operation 1 would take"):
+        _replay([[_SKIPPED] * (10 * 1_024)], bound_work=True)
+
+
+def test_the_deadline_is_checked_before_each_graph_is_read(clock):
+    clock.step = 1.0
+    reads = []
+
+    def graph(operation_id: int) -> List:
+        reads.append(operation_id)
+        return [_allocate(operation_id, 64)]
+
+    operations = [(index, partial(graph, index)) for index in range(1, 21)]
+    # The deadline is set at 11; the reading before the eleventh graph is 12.
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="operation 11 would take"):
+        l1_peak.build_l1_peak(operations, {}, {}, bound_work=True)
+    assert reads == list(range(1, 11))
+
+
+def test_the_deadline_is_checked_while_repeated_ids_are_read_ahead(clock):
+    """A repeated id makes the replay read every graph first, for its intermediates:
+    that pass is checked too, so it stops before reading all 20. #2460"""
+    clock.step = 1.0
+    reads = []
+
+    def graph(index: int) -> List:
+        reads.append(index)
+        return [_allocate(index, 64)]
+
+    operations = [(index % 5, partial(graph, index)) for index in range(20)]
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="would take longer"):
+        l1_peak.build_l1_peak(operations, {}, {}, bound_work=True)
+    assert reads == list(range(10))
+
+
+class _RecordedBudget(l1_peak._WorkBudget):
+    budgets: List["_RecordedBudget"] = []
+
+    def __init__(self, bounded: bool) -> None:
+        super().__init__(bounded)
+        self.budgets.append(self)
+
+
+@pytest.fixture
+def recorded_budgets(monkeypatch):
+    _RecordedBudget.budgets = []
+    monkeypatch.setattr(l1_peak, "_WorkBudget", _RecordedBudget)
+    return _RecordedBudget.budgets
+
+
+def test_the_work_limit_counts_carried_residents_and_nodes_that_change_occupancy(
+    recorded_budgets,
+):
+    """A node that changes no L1 occupancy costs next to nothing, so it earns no
+    allowance: a report padded with them cannot buy minutes of ties. #2460"""
+    skipped = {"node_type": "function_start", "params": {}}
+
+    _replay(
+        [
+            [_allocate(1, 64), skipped, _allocate(2, 64), skipped],
+            # Two carried in, one freed, and a free of nothing.
+            [skipped] * 50 + [_free(1), _free(9)],
+        ],
+        bound_work=True,
+    )
+
+    assert recorded_budgets[0]._linear == 2 + 2 + 1
+
+
+def test_a_pin_down_is_charged_the_prefix_it_replays_and_the_residents_it_measures(
+    recorded_budgets,
+):
+    """Two fractional residents, then one allocated, freed and reallocated: the
+    reallocation ties the instant found on an interval, which is rebuilt from its
+    operation's first three nodes and then measured with three residents. #2460"""
+    result = _replay(
+        [[_allocate(1, 163840 / 27), _allocate(2, 163840 / 27)] + _pin_down_once(3)],
+        bound_work=True,
+    )
+
+    assert result.peak is not None
+    # Rebuilt through the third event, with three residents, then the tie summed
+    # afresh with three residents.
+    assert recorded_budgets[0]._fresh == 2 * 3 + 5 * 3 + 3
+
+
+def test_a_pin_down_replays_parsed_events_whatever_the_nodes_text(
+    monkeypatch, recorded_budgets
+):
+    """Each node is parsed once, so a size padded to a million characters costs a
+    pin-down no more than a plain one: the work limit then bounds time. #2460"""
+    applied = []
+    apply = l1_peak._apply
+    monkeypatch.setattr(
+        l1_peak, "_apply", lambda *args: applied.append(1) or apply(*args)
+    )
+    plain = _pin_downs(50)
+    padded = [_allocate(0, " " * 1_000_000 + "1.5")] + plain
+
+    _replay([[_allocate(0, 1.5)] + plain], bound_work=True)
+    _replay([padded], bound_work=True)
+
+    assert len(applied) == 2 * len(padded)
+    assert recorded_budgets[0]._fresh == recorded_budgets[1]._fresh
+
+
+def test_a_refusal_names_what_can_tie():
+    """Non-finite totals are compared exactly; fractional sizes and whole sizes past
+    2^53 are what leave instants within rounding of each other. #2460"""
+    budget = l1_peak._WorkBudget(bounded=True)
+
+    with pytest.raises(
+        l1_peak.ReplayTooCostlyError,
+        match=r"fractional sizes, or whole sizes past 2\^53, leave",
+    ):
+        budget.charge(40_000_001, 1)
+
+
+def _pin_down_once(address: int) -> List:
+    return [
+        _allocate(address, 163840 / 27),
+        _free(address),
+        _allocate(address, 163840 / 27),
+    ]
+
+
+def _pin_downs(count: int) -> List:
+    """Two fractional residents, then `count` tensors each allocated, freed and
+    reallocated: every reallocation ties an instant known only by its interval, so
+    the replay pins that instant down by replaying the operation up to it."""
+    nodes = [_allocate(1, 163840 / 27), _allocate(2, 163840 / 27)]
+    for index in range(count):
+        nodes += _pin_down_once(10_000 + index)
+    return nodes
+
+
+def test_a_tie_heavy_replay_under_the_floor_is_served():
+    """500 fractional residents and 500 ties sum 262,500 afresh, past 64 per unit of
+    input but under the floor, in about 0.03 s. #2460"""
+    result = _replay([_ties(500, 500)], bound_work=True)
+
+    assert result.peak is not None
+
+
+def test_a_long_report_the_ratio_keeps_under_the_limit_is_served():
+    """2,000 operations carrying 100 fractional residents, each with 30 ties: about
+    6 million summed afresh, past the floor but within 64 per unit of input. #2460"""
+    graphs = [[_allocate(address, 163840 / 27) for address in range(100)]] + [
+        [node for _ in range(30) for node in (_free(0), _allocate(0, 163840 / 27))]
+        for _ in range(1_999)
+    ]
+
+    result = _replay(graphs, bound_work=True)
+
+    assert result.peak is not None
+
+
+@pytest.mark.parametrize(
+    "padding",
+    [0, 200_000],
+    ids=["alone", "after-operations-that-change-no-L1"],
+)
+def test_an_operation_whose_ties_each_force_a_pin_down_is_refused(monkeypatch, padding):
+    """Unbounded, 2,667 pin-downs replay the operation's prefix each time, for about
+    3 s. Bounded, the replay is refused after about 900, in about 0.3 s, however many
+    nodes that change no L1 came before. #2460"""
+    rebuilds = []
+    rebuild = l1_peak._rebuild
+    monkeypatch.setattr(
+        l1_peak,
+        "_rebuild",
+        lambda *args, **kwargs: rebuilds.append(1) or rebuild(*args, **kwargs),
+    )
+    skipped = {"node_type": "function_start", "params": {}}
+    graphs = [[skipped] * 1_000 for _ in range(padding // 1_000)] + [_pin_downs(2_667)]
+
+    with pytest.raises(l1_peak.ReplayTooCostlyError, match="64 times over"):
+        _replay(graphs, bound_work=True)
+    assert len(rebuilds) < 1_000
 
 
 @pytest.mark.parametrize("nodes", [{"node_type": "function_start"}, "Matmul", None, 7])

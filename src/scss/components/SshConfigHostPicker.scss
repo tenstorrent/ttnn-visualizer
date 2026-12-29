@@ -16,3 +16,12 @@
         color: $tt-grey-5;
     }
 }
+
+// Stands where the picker would, so it keeps a FormGroup's gap from the form below it.
+.ssh-config-byte-order-mark {
+    margin-bottom: calc(var(--bp-surface-spacing) * 4);
+
+    code {
+        word-break: break-all;
+    }
+}

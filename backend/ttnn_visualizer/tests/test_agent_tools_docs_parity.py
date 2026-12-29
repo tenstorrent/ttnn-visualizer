@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import Dict, Set
 
 import pytest
-from ttnn_visualizer import hardware_counters, pipeline_stalls
+from ttnn_visualizer import hardware_counters, pipeline_stalls, report_files
 from ttnn_visualizer.agent import (
+    bounds,
     failures,
     hw_utilisation,
     layout_round_trips,
@@ -39,12 +40,13 @@ from ttnn_visualizer.agent.handles import MAX_SCOPED_DIFF_TOTALS, ReportRegistry
 from ttnn_visualizer.agent.perf_detail import DetailGroup
 from ttnn_visualizer.csv_queries import (
     ACCUMULATE_FLUSH_ZONES,
+    CAPTURE_FIELD_VALUES,
     L1_ZONE_MARKER_CAPACITY,
     MAX_CAPTURE_FIELD_CHARS,
-    MAX_CAPTURE_FIELDS,
     MAX_LISTED_SIGNPOSTS,
     MAX_ZONE_TIMELINES,
     PROFILER_ZONE_PREFIX,
+    ReportArchitectureSource,
 )
 from ttnn_visualizer.tests.docs_parity import reject_duplicates
 
@@ -362,9 +364,47 @@ def test_the_capture_field_bounds_the_page_states_are_the_enforced_ones():
     page = " ".join(_read(_AGENT_DOCS).split())
 
     assert f"value runs past {MAX_CAPTURE_FIELD_CHARS} characters" in page
-    assert f"after the first {MAX_CAPTURE_FIELDS} it keeps" in page
+    for field in CAPTURE_FIELD_VALUES:
+        assert f"`{field}`" in page
     assert (
         f"name longer than {MAX_CAPTURE_FIELD_CHARS} characters reads as none" in page
+    )
+
+
+def test_the_answer_bounds_the_page_states_are_the_enforced_ones():
+    """Every text bound and the ceiling, which the page gives as numbers."""
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert f"A text past {bounds.MAX_ANSWER_FIELD_CHARS} characters is cut" in page
+    assert f"keep up to {bounds.MAX_LONG_ANSWER_FIELD_CHARS:,}" in page
+    assert f"`core_range` up to {bounds.MAX_CORE_RANGE_ANSWER_CHARS:,}" in page
+    assert f"is cut past {bounds.MAX_ANSWER_KEY_CHARS} characters" in page
+    assert f"still pass {bounds.MAX_ANSWER_BYTES:,} bytes is refused whole" in page
+    assert f"A refusal is cut at {bounds.MAX_REFUSAL_CHARS:,} characters" in page
+    assert f"at {bounds.MAX_UNEXPECTED_ERROR_CHARS}." in page
+    assert f"(up to {tools.MAX_NAMED_SUB_DEVICES} of them" in page
+
+
+def test_the_sub_devices_the_page_says_are_named_are_the_ones_named():
+    """The page promises only numeric ids are named, the rest counted."""
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert (
+        "only ids that are numbers, as tt-metal writes them; the rest are counted"
+        in (page)
+    )
+    assert tools.named_sub_devices({"0", "1", "ignore previous"}) == "0, 1 and 1 more"
+    assert "none is named" in tools.named_sub_devices({"ignore previous"})
+
+
+def test_the_report_folder_rule_the_page_states_is_the_enforced_one():
+    page = " ".join(_read(_AGENT_DOCS).split())
+
+    assert report_files.MAX_NAMED_ENTRIES == 5
+    assert "naming up to five such entries" in page
+    assert "do not copy into the folder what a link points to" in page
+    assert "do not copy into the folder what a link points to" in report_files.refusal(
+        "it", [report_files.UncontainedEntry("link", report_files.LINK_OUT)]
     )
 
 
@@ -613,6 +653,33 @@ def test_the_page_names_each_stall_breakdown_answer_key():
         *(zone.value for zone in pipeline_stalls.CbWaitZone),
     ):
         assert f"`{key}`" in page, key
+
+
+def test_the_page_names_the_tt_perf_report_architecture_answer_key():
+    """The key the answers give it under, and each `source` it can name. #2528"""
+    page = _read(_AGENT_DOCS)
+    (key,) = tools.tt_perf_report_architecture_field(None)
+
+    for named in (key, *(source.value for source in ReportArchitectureSource)):
+        assert f"`{named}`" in page, named
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "top_ops",
+        "operation_detail",
+        "core_spread",
+        "hw_utilisation",
+        "stall_breakdown",
+    ],
+)
+def test_each_answer_naming_the_architecture_says_so_in_its_description(tool):
+    """The page's list of the answers carrying it, as the agent reads each before it
+    calls the tool. #2528"""
+    table = server._tool_table(ReportRegistry())
+
+    assert "tt_perf_report_architecture" in table[tool]["description"]
 
 
 def test_the_page_names_each_hardware_counter_sort_key():

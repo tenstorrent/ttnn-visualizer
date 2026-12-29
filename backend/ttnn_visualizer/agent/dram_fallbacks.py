@@ -30,6 +30,7 @@ from ttnn_visualizer.utils import (
 class DramFallbackSignal(str, Enum):
     ARGUMENT_MISMATCH = "argument_mismatch"
     RETRY_AFTER_FAILURE = "retry_after_failure"
+    IMPLICIT_REQUEST = "implicit_request"
 
 
 # A script's retry is usually the next call, but a conversion op can sit between the
@@ -38,6 +39,9 @@ RETRY_WINDOW_OPERATIONS = 3
 
 # An L1 intermediate says nothing about where the output goes.
 _IGNORED_ARGUMENT = re.compile(r"intermediate")
+# Ops whose output, given no memory config, follows the input's. Each entry cites its
+# tt-metal source in `DRAM_FALLBACK_INPUT_MIRRORING_OPERATIONS`; keep the two equal.
+INPUT_MIRRORING_OPERATIONS = frozenset({"ttnn.split"})
 # `\Z`, ASCII digits and JavaScript's whitespace, as JavaScript reads `$`, `\d` and `\s`.
 _SHAPE = re.compile(
     r"^(?:Shape|torch\.Size)\(\[([0-9," + re.escape(JS_WHITESPACE) + r"]*)\]\)\Z"
@@ -175,6 +179,21 @@ def _argument_mismatch(operation: FallbackOperation) -> Optional[Dict[str, objec
     }
 
 
+def _implicit_request(operation: FallbackOperation) -> Optional[Dict[str, object]]:
+    """An input-mirroring op given no memory config and an L1 input, with DRAM outputs."""
+    # The name first: it rules out almost every op without parsing an argument.
+    if (
+        operation.name not in INPUT_MIRRORING_OPERATIONS
+        or not any(source.buffer_type in L1_BUFFER_TYPES for source in operation.inputs)
+        or _requested_buffer_types(operation)
+    ):
+        return None
+    outputs = _fallback_outputs(operation)
+    if outputs is None:
+        return None
+    return {**outputs, "signal": DramFallbackSignal.IMPLICIT_REQUEST.value}
+
+
 def _retries_after_failure(
     operations: Sequence[FallbackOperation], failure_by_operation_id: Dict[int, Dict]
 ) -> Dict[int, Dict[str, object]]:
@@ -206,18 +225,24 @@ def dram_fallbacks(
 ) -> Dict[int, Dict[str, object]]:
     """Likely fallbacks by operation id; operations must be in id order.
 
-    A recorded failure followed by DRAM outranks a bare argument mismatch on the same op.
+    A recorded failure followed by DRAM outranks the request it overrode. An explicit
+    request and an implicit one can't both hold: one needs a memory config, the other none.
     """
     retries = _retries_after_failure(operations, failure_by_operation_id)
     fallbacks: Dict[int, Dict[str, object]] = {}
     for operation in operations:
-        fallback = retries.get(operation.id) or _argument_mismatch(operation)
+        fallback = (
+            retries.get(operation.id)
+            or _argument_mismatch(operation)
+            or _implicit_request(operation)
+        )
         if fallback is not None:
             fallbacks[operation.id] = fallback
     return fallbacks
 
 
 __all__ = [
+    "INPUT_MIRRORING_OPERATIONS",
     "RETRY_WINDOW_OPERATIONS",
     "DramFallbackSignal",
     "FallbackOperation",

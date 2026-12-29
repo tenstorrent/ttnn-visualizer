@@ -12,7 +12,7 @@ import { TypedPerfTableRow } from '../model/PerfTable';
 import { isFlagEnabled } from './getServerConfig';
 import { MIN_TOTAL_PERCENT } from '../definitions/PerfHeuristics';
 import { OperationLabelSource } from './stackTraceSource';
-import { formatMemorySize, formatPercentage, formatSize, toSecondsPretty } from './math';
+import { finiteOrZero, formatMemorySize, formatPercentage, formatSize, toSecondsPretty } from './math';
 import { formatNonZeroShareOfTotal, formatOperationLabel } from './formatting';
 import ROUTES from '../definitions/Routes';
 import HighlightedText from '../components/HighlightedText';
@@ -574,9 +574,6 @@ export const getCoreColour = (
 export const getOpToOpGapColour = (value: number): CellColour => {
     return isHighDispatchGap(value) ? CellColour.Red : DEFAULT_CELL_COLOUR;
 };
-
-// device_time is parseFloat'd, so a missing value arrives as NaN rather than null.
-const finiteOrZero = (value: number | null): number => (value !== null && Number.isFinite(value) ? value : 0);
 
 /**
  * An op-to-op gap as a total counts it. A partitioned capture keeps a negative gap where an op

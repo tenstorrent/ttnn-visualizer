@@ -42,7 +42,11 @@ from ttnn_visualizer.agent.js_values import (
     js_truthy,
 )
 from ttnn_visualizer.agent.perf_detail import is_unmodelled
-from ttnn_visualizer.csv_queries import SIGNPOST_OP_TYPE, DeviceLogMeta
+from ttnn_visualizer.csv_queries import (
+    SIGNPOST_OP_TYPE,
+    DeviceLogMeta,
+    DeviceLogProfilerQueries,
+)
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 
 
@@ -381,7 +385,7 @@ def resolve_max_cores(
     meta: Optional[DeviceLogMeta], cores: Iterable[float]
 ) -> MaxCores:
     """`resolveMaxCores`, and where its count came from, which the view does not say."""
-    named = meta.architecture if meta is not None else None
+    named = DeviceLogProfilerQueries.raw_architecture_of(meta)
     architecture = architecture_of(
         DeviceArchitecture.WORMHOLE.value if named is None else named
     )
@@ -490,7 +494,7 @@ def summary(
     basis: Dict[str, object] = {
         "max_cores": _whole(inputs.max_cores.cores),
         "max_cores_source": inputs.max_cores.source.value,
-        "architecture": inputs.meta.architecture if inputs.meta else None,
+        "architecture": DeviceLogProfilerQueries.raw_architecture_of(inputs.meta),
         "flagged_rows": flagged,
         "note": FLAGS_NOTE,
     }

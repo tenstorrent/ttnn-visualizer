@@ -32,9 +32,12 @@ const isAllocatableSize = (size: number): boolean => Number.isFinite(size) && si
 const isTensorAtAddress = (tensor: Pick<Tensor, 'address' | 'device_addresses'>, address: number): boolean =>
     tensor.address === address || (tensor.device_addresses?.includes(address) ?? false);
 
+/** What `getAllocatedTensorId` reads of an operation, which a record carries as the full list did. */
+export type AllocatingOperation = Pick<Operation, 'name' | 'inputs' | 'outputs'>;
+
 /** The tensor the allocating operation itself places at the address on any device, matching the buffer type. */
 export const getAllocatedTensorId = (
-    operation: Pick<Operation, 'name' | 'inputs' | 'outputs'> | undefined,
+    operation: AllocatingOperation | undefined,
     address: number,
     bufferType: BufferType,
 ): number | null => {
@@ -117,7 +120,23 @@ export const getBufferAllocations = (sources: readonly BufferAllocationSource[])
     return allocations;
 };
 
-/** A mesh records one node per device for a CB; fold them as Operation details does, keeping same-device repeats. #1844 */
+/** A circular buffer lives for the one operation that allocated it. */
+export const toCircularBufferAllocation = (operationId: number, address: number, size: number): Allocation => ({
+    kind: AllocationKind.CIRCULAR_BUFFER,
+    address,
+    size,
+    firstOperationId: operationId,
+    lastOperationId: operationId,
+    tensorId: null,
+});
+
+/**
+ * A mesh records one node per device for a CB; fold them as Operation details does, keeping same-device repeats. #1844
+ *
+ * Mirrored as `circular_buffer_allocations` in `backend/ttnn_visualizer/agent/circular_buffers.py`, which
+ * `GET /api/circular-buffer-allocations` serves. No view calls this since #2460; it stays as the reference the
+ * `circularBufferAllocationsParity` golden holds the port to.
+ */
 export const getCircularBufferAllocations = (
     operations: readonly Pick<Operation, 'id' | 'device_operations'>[],
 ): Allocation[] => {
@@ -153,14 +172,7 @@ export const getCircularBufferAllocations = (
             }
 
             countedSlotKeys.add(slotKey);
-            allocations.push({
-                kind: AllocationKind.CIRCULAR_BUFFER,
-                address,
-                size,
-                firstOperationId: id,
-                lastOperationId: id,
-                tensorId: null,
-            });
+            allocations.push(toCircularBufferAllocation(id, address, size));
         });
     });
 

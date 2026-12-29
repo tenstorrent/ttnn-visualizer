@@ -12,6 +12,13 @@ export const NPE_QUERY_KEY = 'fetch-npe';
 export const NPE_SUMMARY_QUERY_KEY = 'npe-summary';
 export const NPE_WINDOW_QUERY_KEY = 'npe-window';
 
+// Where a trace the windowed view reads lives: the uploaded NPE report, or a trace in
+// the active performance report's `npe_viz` folder, named in the URL (#2461).
+export enum NpeTraceOrigin {
+    UPLOAD = 'upload',
+    PERFORMANCE_REPORT = 'performance_report',
+}
+
 // What the NPE view says about the chip's SoC descriptor (#1776, #1847).
 export const SOC_DESCRIPTOR_UNUSABLE_TITLE = 'Unusable SoC descriptor in report';
 export const SOC_DESCRIPTOR_GRID_MISMATCH_TITLE = 'SoC descriptor does not match this report';

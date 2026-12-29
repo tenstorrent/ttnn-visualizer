@@ -7,7 +7,7 @@ import type { Layout, PlotData } from 'plotly.js';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
+import { firePlotAnnotationClick, firePlotClick, getPlotInstances, resetPlotPropsCapture } from './mocks/plotComponent';
 import PerfChart from '../src/components/performance/PerfChart';
 import {
     PERF_CHART_LABELS,
@@ -395,5 +395,39 @@ describe('PerfChart', () => {
 
         const plotLayout = getPlotInstances()[0]?.layout as Partial<Layout> | undefined;
         expect(plotLayout?.margin).toEqual(baseLayout.margin);
+    });
+
+    it('forwards onAnnotationClick to Plot', () => {
+        const onAnnotationClick = vi.fn();
+
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                chartData={barData}
+                configuration={stableConfiguration}
+                onAnnotationClick={onAnnotationClick}
+            />,
+        );
+
+        firePlotAnnotationClick(1);
+
+        expect(onAnnotationClick).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+    });
+
+    it('renders keyboard controls after the plot and outside the figure', () => {
+        render(
+            <PerfChart
+                chartId={TEST_CHART_ID}
+                chartData={barData}
+                configuration={stableConfiguration}
+                controls={<button type='button'>Keyboard control</button>}
+            />,
+        );
+
+        const control = screen.getByRole('button', { name: 'Keyboard control' });
+        const figure = screen.getByRole('figure', { name: PERF_CHART_LABELS[TEST_CHART_ID] });
+
+        expect(figure).not.toContainElement(control);
+        expect(figure.nextElementSibling).toContainElement(control);
     });
 });

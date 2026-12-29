@@ -18,7 +18,7 @@ import pytest
 from ttnn_visualizer import hardware_counters
 from ttnn_visualizer.agent import perf_detail, perf_flags, row_cells, server, tools
 from ttnn_visualizer.agent.bounds import MAX_DETAILED_LIMIT, MAX_LIMIT, bounded
-from ttnn_visualizer.agent.handles import ReportRegistry, load_report
+from ttnn_visualizer.agent.handles import ReportRegistry, load_report, perf_csv_columns
 from ttnn_visualizer.agent.perf_detail import DetailGroup
 from ttnn_visualizer.csv_queries import (
     PROGRAM_CACHE_HIT_COLUMN,
@@ -29,7 +29,21 @@ from ttnn_visualizer.csv_queries import (
 )
 from ttnn_visualizer.device_architecture import DeviceArchitecture
 from ttnn_visualizer.tests.captured_graphs import CapturedGraph
-from ttnn_visualizer.tests.smoke_capture import smoke_rows, write_ops_perf
+from ttnn_visualizer.tests.hardware_counter_capture import (
+    CP1252_MISREADS,
+    counter_rows,
+    misread_label,
+    stat_column,
+    with_misread_text,
+)
+from ttnn_visualizer.tests.smoke_capture import (
+    BYTE_ORDER_MARK,
+    MARKED_STARTS,
+    signposted_rows,
+    smoke_rows,
+    write_marked_copy,
+    write_ops_perf,
+)
 from ttnn_visualizer.tests.test_agent_linking import _graph, _write_profiler
 from ttnn_visualizer.tests.test_agent_tools import _perf_report
 from ttnn_visualizer.tests.test_device_log_columns import (
@@ -1033,6 +1047,9 @@ _NOT_UTF_8 = (
     f"OP CODE,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
     "Matmul \u00b5s,a,True\n"
 ).encode("latin-1")
+_HEADER_ONLY = (
+    f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n"
+).encode("utf-8")
 
 
 class TestProgramCacheInventory:
@@ -1063,14 +1080,21 @@ class TestProgramCacheInventory:
             pytest.param(b"", "empty", id="empty"),
             pytest.param(b" \n", "empty", id="whitespace-only"),
             pytest.param(b",\n", "empty", id="comma-only"),
-            # The encoding named is the locale's, which `top_ops` reads with too.
-            pytest.param(_NOT_UTF_8, "not ", id="not-utf-8"),
+            # The encoding named is UTF-8, which `top_ops` decodes the CSV as too.
+            pytest.param(_NOT_UTF_8, "not utf-8 text", id="not-utf-8"),
+            pytest.param(_HEADER_ONLY, "no data rows", id="header-only"),
+            # The mark is read past as pandas reads past it, and a bad byte after it is
+            # still named a UTF-8 error: `utf-8-sig` reports its errors as `utf-8`.
+            pytest.param(BYTE_ORDER_MARK, "empty", id="byte-order-mark-only"),
             pytest.param(
-                f"OP CODE,OP TYPE,DEVICE ID,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\n".encode(
-                    "utf-8"
-                ),
+                BYTE_ORDER_MARK + _HEADER_ONLY,
                 "no data rows",
-                id="header-only",
+                id="byte-order-mark-then-header-only",
+            ),
+            pytest.param(
+                BYTE_ORDER_MARK + _NOT_UTF_8,
+                "not utf-8 text",
+                id="byte-order-mark-then-not-utf-8",
             ),
             pytest.param(
                 f"OP CODE,OP TYPE,GLOBAL CALL COUNT,{PROGRAM_HASH_COLUMN},{PROGRAM_CACHE_HIT_COLUMN}\nMatmul,tt_dnn_device,1,a,True\n".encode(
@@ -1085,7 +1109,7 @@ class TestProgramCacheInventory:
                     + ("Matmul,tt_dnn_device,0,a,True\n" * 400)
                 ).encode("utf-8")
                 + b"Matmul \xb5s,tt_dnn_device,0,a,True\n",
-                "not ",
+                "not utf-8 text",
                 id="non-utf-8-past-8k",
             ),
         ],
@@ -1154,6 +1178,125 @@ class TestProgramCacheInventory:
 
         with pytest.raises(UnicodeDecodeError):
             tools.program_cache(registry, handle)
+
+
+class TestByteOrderMark:
+    @staticmethod
+    def _plain_and_marked(tmp_path, start):
+        """A signposted counter capture, and a copy of it starting with `start`, each
+        loaded as the server loads it."""
+        plain = write_ops_perf(tmp_path / "plain", counter_rows(signposted_rows()))
+        marked = write_marked_copy(plain, tmp_path / "marked", start)
+        registry = ReportRegistry()
+        return registry, [
+            tools.with_signposts(
+                registry, load_report(registry, performance_path=str(path.parent))
+            )
+            for path in (plain, marked)
+        ]
+
+    @staticmethod
+    def _table_cells(table):
+        return {
+            column: [
+                table.value(column, position) for position in range(table.row_count)
+            ]
+            for column in table.values
+        }
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_leaves_the_csv_answerable(self, tmp_path, start):
+        """tt-perf-report's pandas read reads past the mark, so the CSV it reports on
+        must not be refused for lacking its first column. #2473"""
+        registry, (plain, marked) = self._plain_and_marked(tmp_path, start)
+
+        assert marked["performance_csv_problem"] is None
+        assert "top_ops" in marked["answerable"]
+        for key in ("answerable", "unanswerable", "signposts", "device_count"):
+            assert marked.get(key) == plain.get(key)
+        columns = perf_csv_columns(registry.get(str(marked["handle"])))
+        assert "OP CODE" in columns
+        assert columns == perf_csv_columns(registry.get(str(plain["handle"])))
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_moves_no_rows_counters(self, tmp_path, start):
+        """Each row's counters stay at the position its report id names. #2473"""
+        registry, loaded = self._plain_and_marked(tmp_path, start)
+
+        plain_table, marked_table = (
+            tools.counter_table(registry, str(answer["handle"])) for answer in loaded
+        )
+
+        assert marked_table.header == plain_table.header
+        assert marked_table.row_count == plain_table.row_count == len(signposted_rows())
+        assert self._table_cells(marked_table) == self._table_cells(plain_table)
+
+    @pytest.mark.parametrize("start", MARKED_STARTS)
+    def test_a_byte_order_mark_moves_no_rows_op_signature(self, tmp_path, start):
+        """Each row's op signature stays at the position its report id names. #2473"""
+        registry, loaded = self._plain_and_marked(tmp_path, start)
+
+        plain_signatures, marked_signatures = (
+            tools._op_signatures(registry, str(answer["handle"])) for answer in loaded
+        )
+
+        assert len(marked_signatures.by_position) == len(signposted_rows())
+        assert marked_signatures == plain_signatures
+
+
+class TestCp1252Locale:
+    """Each read decodes the CSV as UTF-8, not in the locale's encoding, which would
+    garble its text or refuse it. #2473"""
+
+    @staticmethod
+    def _loaded(tmp_path, text):
+        """A signposted counter capture holding `text`, loaded as the server loads it."""
+        write_ops_perf(
+            tmp_path, with_misread_text(counter_rows(signposted_rows()), text)
+        )
+        registry = ReportRegistry()
+        loaded = tools.with_signposts(
+            registry, load_report(registry, performance_path=str(tmp_path))
+        )
+        return registry, loaded, str(loaded["handle"])
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_the_csv_is_answerable(self, tmp_path, text, cp1252_locale):
+        registry, loaded, handle = self._loaded(tmp_path, text)
+
+        assert loaded["performance_csv_problem"] is None
+        assert "top_ops" in loaded["answerable"]
+        assert stat_column(misread_label(text), "Avg") in perf_csv_columns(
+            registry.get(handle)
+        )
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_signposts_are_read(self, tmp_path, text, cp1252_locale):
+        _, loaded, _ = self._loaded(tmp_path, text)
+
+        assert "signposts_problem" not in loaded
+        assert [signpost["name"] for signpost in loaded["signposts"]] == [
+            "PERF_START",
+            "PERF_END",
+        ]
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_op_signatures_are_read(self, tmp_path, text, cp1252_locale):
+        registry, _, handle = self._loaded(tmp_path, text)
+
+        signatures = tools._op_signatures(registry, handle).by_position
+
+        assert len(signatures) == len(signposted_rows())
+        assert all(signature and text in signature for signature in signatures)
+
+    @pytest.mark.parametrize("text", CP1252_MISREADS)
+    def test_its_counter_table_is_read(self, tmp_path, text, cp1252_locale):
+        registry, _, handle = self._loaded(tmp_path, text)
+
+        table = tools.counter_table(registry, handle)
+
+        assert stat_column(misread_label(text), "Avg") in table.values
+        assert table.row_count == len(signposted_rows())
 
 
 class TestTransport:

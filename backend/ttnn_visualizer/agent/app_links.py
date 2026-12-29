@@ -165,8 +165,13 @@ def with_operation_link(
     """`result`, plus an `app_link` to the operation it answers about."""
     if not _reads_the_rank_the_app_shows(result):
         return result
+    operation_id = result.get("operation_id")
+    # The id is the report's own cell, and the link is the server's: one that is not
+    # a number, as a crafted report can hold, would write the rest of the URL.
+    if not isinstance(operation_id, int) or isinstance(operation_id, bool):
+        return result
     handle = str(result["handle"])
-    route = f"/operations/{result['operation_id']}"
+    route = f"/operations/{operation_id}"
     return _with(result, "app_link", _operations_link(registry, handle, route))
 
 

@@ -15,6 +15,13 @@ export type AllocationDetails = {
     deviceId: number;
 };
 
+/** How Operation details draws a buffer node: the bytes on each core, and how many cores. */
+export type BufferFootprint = {
+    /** Per bank, as `max_size_per_bank` counts it. */
+    perCoreSize: number;
+    numCores: number;
+};
+
 /**
  * One circular-buffer allocation summarised at the moment it landed, so the
  * pressure modal can replay "which CBs contributed to this core" without

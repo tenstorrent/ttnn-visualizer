@@ -52,3 +52,13 @@ export const SSH_CONFIG_HOST_PLACEHOLDER_CLASS = 'ssh-config-host-placeholder';
 export const SSH_CONFIG_HOST_SUBLABEL_ID = 'ssh-config-host-picker-sublabel';
 
 export const SSH_CONFIG_HOST_INPUT_ID = 'ssh-config-host-picker';
+
+/** Heading of the warning shown in place of the picker when OpenSSH refuses the config. */
+export const SSH_CONFIG_BYTE_ORDER_MARK_TITLE = 'SSH config starts with a byte-order mark';
+
+/**
+ * Says what the mark costs and how to fix it. It stops short of "every connection fails":
+ * a connection with its own identity file runs `ssh -F /dev/null`, which skips the config.
+ */
+export const SSH_CONFIG_BYTE_ORDER_MARK_NOTICE =
+    'OpenSSH rejects this file, so connections that read your SSH config will fail. Save it as UTF-8 without a byte-order mark.';

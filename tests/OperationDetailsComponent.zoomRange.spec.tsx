@@ -36,7 +36,8 @@ function inputBuffers() {
     ];
 }
 
-vi.mock('../src/hooks/useAPI', () => ({
+vi.mock('../src/hooks/useAPI', async () => ({
+    ...(await import('./helpers/operationDetailsPageMocks')).useAPIMock,
     useGetClusterDescription: () => ({ data: undefined }),
     useOperationRecords: () => ({
         data: [
@@ -44,9 +45,6 @@ vi.mock('../src/hooks/useAPI', () => ({
             buildOperationDescription({ id: OPERATION_ID, name: 'consumer', inputs: inputTensors() }),
         ],
     }),
-    useGetL1StartMarker: () => 0,
-    useGetL1SmallMarker: () => 1_500_000,
-    useTensors: () => ({ data: [] }),
     useOperationDetails: (operationId: number) => ({
         operationDetails: {
             data: buildOperationDetailsData({
@@ -58,15 +56,6 @@ vi.mock('../src/hooks/useAPI', () => ({
             isLoading: false,
             status: 'success',
         },
-    }),
-    usePreviousOperationDetails: (operationId: number) => ({
-        operationDetails: { data: buildOperationDetailsData({ id: operationId - 1 }), isLoading: false },
-    }),
-    useGetTensorDeallocationReportByOperation: () => ({
-        lateDeallocationsByOperation: new Map(),
-        nonDeallocatedTensorList: new Map(),
-        status: 'success',
-        operationRange: null,
     }),
 }));
 

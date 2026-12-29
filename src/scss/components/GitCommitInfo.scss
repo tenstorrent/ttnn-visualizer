@@ -12,6 +12,11 @@
         align-items: center;
     }
 
+    // The link is a flex row, which drops the space written before this.
+    .report-git-info-host {
+        margin-left: 0.25em;
+    }
+
     .report-git-info-icon {
         margin-left: 3px;
         margin-bottom: 1px;

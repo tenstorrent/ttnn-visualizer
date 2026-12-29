@@ -17,6 +17,7 @@ from ttnn_visualizer.agent.js_values import (
     MISSING,
     js_divide,
     js_is_finite,
+    js_map_key,
     js_max,
     js_number,
     js_parse_float,
@@ -299,3 +300,27 @@ class TestJsTruthy:
     @pytest.mark.parametrize("value", ["0", "false", 1, -1.5, True, [], {}])
     def test_truthy_values(self, value):
         assert js_truthy(value)
+
+
+class TestJsMapKey:
+    """How many keys `new Map(values.map((v) => [v, 0])).size` holds, as node gives it."""
+
+    @pytest.mark.parametrize(
+        "values, size",
+        [
+            ([1, 1.0], 1),
+            ([True, 1], 2),
+            ([math.nan, math.nan], 1),
+            ([0, -0.0], 1),
+            ([2**53, 2**53 + 1], 1),
+            ([None, MISSING], 2),
+            (["1", 1], 2),
+            ([[], []], 2),
+            ([10**400, math.inf], 1),
+        ],
+    )
+    def test_keys_as_a_map_holds_them(self, values, size):
+        assert (
+            len({js_map_key(value, index) for index, value in enumerate(values)})
+            == size
+        )

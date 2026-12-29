@@ -10,11 +10,11 @@ import { MemoryRouter } from 'react-router';
 import OpGraphInfoPanel from '../src/components/operation-graph/OpGraphInfoPanel';
 import type { OpGraphBlockSummary } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphBlockKind } from '../src/components/operation-graph/opGraphTypes';
-import type { OperationDescription } from '../src/model/APIData';
+import type { OperationRecord } from '../src/model/APIData';
 
-// No stack trace, so `SourceFileButton` never mounts and the panel stays a pure
+// No call site, so `SourceFileButton` never mounts and the panel stays a pure
 // render — as in OpGraphPanelPerfMetric.spec.tsx.
-const operation = (id: number, name: string): OperationDescription =>
+const operation = (id: number, name: string): OperationRecord =>
     ({
         id,
         name,
@@ -22,10 +22,9 @@ const operation = (id: number, name: string): OperationDescription =>
         inputs: [],
         outputs: [],
         arguments: [],
-        deviceOperationNameList: [],
-        stack_trace: '',
+        call_site: null,
         stack_trace_source_file_id: null,
-    }) as unknown as OperationDescription;
+    }) as unknown as OperationRecord;
 
 const renderPanel = (block?: OpGraphBlockSummary) => {
     const ops = (block?.operationIds ?? [187]).map((id) =>
@@ -36,6 +35,7 @@ const renderPanel = (block?: OpGraphBlockSummary) => {
             <OpGraphInfoPanel
                 operationId={ops[0].id}
                 operationById={new Map(ops.map((op) => [op.id, op]))}
+                summaryById={new Map()}
                 operationNamesById={new Map(ops.map((op) => [op.id, op.name]))}
                 onLocateOperation={vi.fn()}
                 isPerfOverlayActive={false}

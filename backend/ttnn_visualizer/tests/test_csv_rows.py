@@ -5,11 +5,19 @@
 """Reading the performance CSV's rows as tt-perf-report's `pandas.read_csv` counts
 them, pinned against pandas itself. #2388"""
 
+import csv
 import io
 
 import pandas as pd
 import pytest
-from ttnn_visualizer.csv_rows import is_blank_cell, is_blank_line, pandas_rows
+from ttnn_visualizer.csv_rows import (
+    MAX_PERF_CSV_FIELD_CHARS,
+    PERF_CSV_ENCODING,
+    is_blank_cell,
+    is_blank_line,
+    pandas_rows,
+)
+from ttnn_visualizer.tests.smoke_capture import MARKED_STARTS
 
 HEADER = "a,b,c\n"
 BEFORE = "1,p,10\n"
@@ -141,9 +149,41 @@ def test_the_header_is_the_first_line_pandas_does_not_skip():
     assert _rows(text) == _pandas_rows(text) == [["a", "b", "c"], ["1", "p", "10"]]
 
 
+@pytest.mark.parametrize("start", MARKED_STARTS)
+def test_a_byte_order_mark_is_no_part_of_the_header(start):
+    data = start + (HEADER + BEFORE).encode()
+    source = io.TextIOWrapper(io.BytesIO(data), PERF_CSV_ENCODING, newline="")
+    frame = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+
+    assert (
+        list(pandas_rows(source))
+        == [list(frame.columns), *frame.values.tolist()]
+        == [["a", "b", "c"], ["1", "p", "10"]]
+    )
+
+
 def test_a_csv_of_blank_lines_has_no_rows():
     text = "\n \t \n\t"
 
     assert _rows(text) == []
     with pytest.raises(pd.errors.EmptyDataError):
         pd.read_csv(io.StringIO(text))
+
+
+def test_a_cell_is_read_whole_up_to_the_bound_and_refused_past_it():
+    """Past the `csv` module's own default, 128 Ki characters, which pandas reads.
+    #2524"""
+    longest = "x" * MAX_PERF_CSV_FIELD_CHARS
+
+    assert _rows(HEADER + f"1,{longest},10\n") == [
+        ["a", "b", "c"],
+        ["1", longest, "10"],
+    ]
+    with pytest.raises(csv.Error, match="field larger than field limit"):
+        _rows(HEADER + f"1,{longest}x,10\n")
+
+
+def test_every_csv_reader_in_the_process_takes_cells_up_to_2_mi_characters():
+    """The `csv` module's limit is one for the process. A reader holds 6-12 bytes per
+    character of its longest cell, so raising this raises what a read can hold."""
+    assert csv.field_size_limit() == MAX_PERF_CSV_FIELD_CHARS == 2 * 1024 * 1024

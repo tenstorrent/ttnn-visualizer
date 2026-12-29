@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from ttnn_visualizer import event_logging, usage_collection, usage_metrics
+from ttnn_visualizer import event_logging, file_locks, usage_collection, usage_metrics
 from ttnn_visualizer.event_logging import (
     _CONSTRAINED_STRING_DETAIL_PATTERNS,
     _DETAIL_FIELD_ENUMS,
@@ -1847,7 +1847,7 @@ def test_a_push_skips_rather_than_queues_behind_another_processs_push(
 
     # Asserts one non-blocking attempt rather than a wall-clock bound, which a loaded
     # runner could miss.
-    monkeypatch.setattr(usage_collection.time, "sleep", _no_polling)
+    monkeypatch.setattr(file_locks.time, "sleep", _no_polling)
 
     with usage_collection.usage_file_lock(
         usage_metrics.EXPORT_LOCK_NAME, timeout_seconds=5

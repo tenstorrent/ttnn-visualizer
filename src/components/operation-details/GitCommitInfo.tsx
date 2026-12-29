@@ -5,7 +5,7 @@
 import { Icon } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import { ReactNode } from 'react';
-import { buildGitCommitUrl, formatShortSha } from '../../functions/formatting';
+import { buildGitCommitUrl, formatShortSha, getGitRemoteHost } from '../../functions/formatting';
 import 'styles/components/GitCommitInfo.scss';
 
 export interface GitMetadataProps {
@@ -16,6 +16,8 @@ export interface GitMetadataProps {
 function GitCommitInfo({ gitUrl, gitSha }: GitMetadataProps) {
     const shortSha = gitSha ? formatShortSha(gitSha) : null;
     const commitUrl = gitUrl && gitSha ? buildGitCommitUrl(gitUrl, gitSha) : null;
+    // The remote is whatever the report says it is, so the link names where it goes.
+    const commitHost = gitUrl && commitUrl ? getGitRemoteHost(gitUrl) : null;
 
     if (!shortSha) {
         return null;
@@ -29,9 +31,16 @@ function GitCommitInfo({ gitUrl, gitSha }: GitMetadataProps) {
                     className='report-git-info-link'
                     href={commitUrl}
                     target='_blank'
-                    rel='noreferrer'
+                    rel='noopener noreferrer'
+                    title={commitUrl}
                 >
                     {shortSha}
+                    {commitHost ? (
+                        <>
+                            {' '}
+                            <span className='report-git-info-host'>on {commitHost}</span>
+                        </>
+                    ) : null}
                     <Icon
                         icon={IconNames.SHARE}
                         size={10}

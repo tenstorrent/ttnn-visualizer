@@ -16,7 +16,7 @@ import {
     UNSELECTED_BUCKET_OPACITY,
 } from '../src/definitions/AllocationSizes';
 import { TEST_IDS } from '../src/definitions/TestIds';
-import { useOperationsList } from '../src/hooks/useAPI';
+import { useOperationRecords } from '../src/hooks/useAPI';
 import { useAllocationSizes } from '../src/hooks/useAllocationSizes';
 import { Allocation } from '../src/model/AllocationSizes';
 import { ReportFolder } from '../src/definitions/Reports';
@@ -37,7 +37,7 @@ const { plotProps, MOCK_TEST_IDS } = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/hooks/useAllocationSizes', () => ({ useAllocationSizes: vi.fn() }));
-vi.mock('../src/hooks/useAPI', () => ({ useOperationsList: vi.fn() }));
+vi.mock('../src/hooks/useAPI', () => ({ useOperationRecords: vi.fn() }));
 // Plotly needs a real layout engine; one button per column stands in for clicking a bar.
 vi.mock('../src/libs/PlotComponent', () => ({
     default: (props: PlotProps) => {
@@ -98,7 +98,7 @@ const tree = (hasReport = true) => (
 
 const mount = (state: Partial<ReturnType<typeof useAllocationSizes>> = {}, hasReport = true) => {
     mockAllocationSizes(state);
-    vi.mocked(useOperationsList).mockReturnValue({
+    vi.mocked(useOperationRecords).mockReturnValue({
         data: [
             { id: 1, name: 'ttnn.to_device', operationFileIdentifier: '' },
             { id: 2, name: 'ttnn.conv2d<float>', operationFileIdentifier: 'model.py:12' },

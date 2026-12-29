@@ -11,9 +11,9 @@ import OpGraphInfoPanel from '../src/components/operation-graph/OpGraphInfoPanel
 import { NO_PERF_DATA_LABEL } from '../src/definitions/PerfOverlayStatus';
 import { perfColorScale } from '../src/functions/perfOverlay';
 import { formatDuration } from '../src/functions/formatting';
-import type { OperationDescription } from '../src/model/APIData';
+import type { OperationRecord } from '../src/model/APIData';
 
-// No stack trace, so `SourceFileButton` (which probes the backend eagerly)
+// No call site, so `SourceFileButton` (which probes the backend eagerly)
 // never mounts and the panel stays a pure render.
 const OPERATION = {
     id: 5,
@@ -22,10 +22,9 @@ const OPERATION = {
     inputs: [],
     outputs: [],
     arguments: [],
-    deviceOperationNameList: [],
-    stack_trace: '',
+    call_site: null,
     stack_trace_source_file_id: null,
-} as unknown as OperationDescription;
+} as unknown as OperationRecord;
 
 interface RenderOptions {
     isPerfOverlayActive: boolean;
@@ -38,7 +37,8 @@ const renderPanel = ({ isPerfOverlayActive, perfDeviceTimeNs, perfColor }: Rende
         <MemoryRouter>
             <OpGraphInfoPanel
                 operationId={OPERATION.id}
-                operationById={new Map<number, OperationDescription>([[OPERATION.id, OPERATION]])}
+                operationById={new Map<number, OperationRecord>([[OPERATION.id, OPERATION]])}
+                summaryById={new Map()}
                 operationNamesById={new Map<number, string>([[OPERATION.id, OPERATION.name]])}
                 onLocateOperation={vi.fn()}
                 isPerfOverlayActive={isPerfOverlayActive}

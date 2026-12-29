@@ -6,6 +6,7 @@
 Pytest fixtures for API tests.
 """
 
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -13,11 +14,16 @@ from collections import OrderedDict
 from pathlib import Path
 
 import pytest
-from ttnn_visualizer import event_logging, usage_collection
+from ttnn_visualizer import (
+    event_logging,
+    hosted_uploads,
+    perf_report_cache,
+    usage_collection,
+)
 from ttnn_visualizer.app import create_app
 from ttnn_visualizer.csv_queries import (
     OpsPerformanceReportQueries,
-    clear_sum_profiling_cache,
+    clear_csv_read_caches,
 )
 from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
@@ -25,9 +31,14 @@ from ttnn_visualizer.event_logging import (
 )
 from ttnn_visualizer.extensions import db
 from ttnn_visualizer.models import InstanceTable
+from ttnn_visualizer.perf_report_builder import clear_kept_outcomes
 from ttnn_visualizer.perf_report_cache import ReportFrame, compress_report
-from ttnn_visualizer.tests.fixture_settings import base_test_settings
+from ttnn_visualizer.tests.fixture_settings import (
+    ROOMY_UPLOAD_VOLUME,
+    base_test_settings,
+)
 from ttnn_visualizer.tests.report_schemas import SCHEMA_V2
+from ttnn_visualizer.utils import PERFORMANCE_OPS_PERF_PREFIX
 
 
 @pytest.fixture
@@ -54,6 +65,42 @@ def client(app):
 
 
 @pytest.fixture
+def make_page_shell_app(monkeypatch, tmp_path):
+    """Builds a production app, the only kind ``catch_all`` serves the shell from.
+
+    Takes ``base_test_settings`` overrides. The stand-in ``index.html`` holds only the
+    placeholder ``catch_all`` replaces, so anything else in a page came from the config.
+    """
+
+    def _make(**overrides):
+        monkeypatch.setenv("FLASK_ENV", "production")
+        page_app = create_app(
+            settings_override=base_test_settings(str(tmp_path), **overrides)
+        )
+        (tmp_path / "index.html").write_text("<script>/* SERVER_CONFIG */</script>")
+        page_app.static_folder = str(tmp_path)
+        return page_app
+
+    return _make
+
+
+# Matches HASHED_ASSET_PATTERN, so _cache_hashed_assets marks it immutable.
+HASHED_ASSET = "assets/index-Da3np4qB.js"
+
+
+@pytest.fixture
+def write_hashed_asset():
+    """Writes a hashed script into a static folder and returns its path under it."""
+
+    def _write(folder):
+        (folder / "assets").mkdir(exist_ok=True)
+        (folder / HASHED_ASSET).write_text("export {};\n")
+        return HASHED_ASSET
+
+    return _write
+
+
+@pytest.fixture
 def captured_report_kwargs(monkeypatch):
     """What the report route passes on, captured rather than built from fixtures.
 
@@ -65,7 +112,7 @@ def captured_report_kwargs(monkeypatch):
     def _report_entry_key(instance, **kwargs):
         return "captured"
 
-    def _generate_report_frame(instance, cache_directory, **kwargs):
+    def _generate_report_frame(instance, cache_directory, *, max_bytes, **kwargs):
         captured.update(kwargs)
         return ReportFrame(compress_report(b'{"report":[]}'), None)
 
@@ -83,12 +130,114 @@ def captured_report_kwargs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _clear_sum_profiling_cache():
-    """Whether a CSV ran with sum profiling is cached per process, so it would
-    outlive its test."""
-    clear_sum_profiling_cache()
+def csv_read_caches_cleared():
+    """What a CSV holds is cached per process, so it would outlive its test: whether
+    it ran with sum profiling, the signposts a report range is checked against, and
+    what report builds that failed or degraded came to, by keys tests reuse."""
+    clear_csv_read_caches()
+    clear_kept_outcomes()
     yield
-    clear_sum_profiling_cache()
+    clear_csv_read_caches()
+    clear_kept_outcomes()
+
+
+@pytest.fixture
+def cp1252_locale(monkeypatch):
+    """Every text open of a performance CSV that names no encoding decodes it as cp1252,
+    as on a Windows host. Other files keep the host's: tt-perf-report's output, written
+    and read back in the locale, cannot hold its `μs` headers under cp1252. #2473"""
+    builtin_open = open
+    path_open = Path.open
+
+    def encoding_on_cp1252(file, mode, encoding):
+        if (
+            "b" not in mode
+            and encoding in (None, "locale")
+            and isinstance(file, (str, os.PathLike))
+            and Path(file).name.startswith(PERFORMANCE_OPS_PERF_PREFIX)
+        ):
+            return "cp1252"
+        return encoding
+
+    def open_on_cp1252(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        encoding = encoding_on_cp1252(file, mode, encoding)
+        return builtin_open(file, mode, buffering, encoding, *args, **kwargs)
+
+    def path_open_on_cp1252(
+        path, mode="r", buffering=-1, encoding=None, *args, **kwargs
+    ):
+        encoding = encoding_on_cp1252(path, mode, encoding)
+        return path_open(path, mode, buffering, encoding, *args, **kwargs)
+
+    # `open` reads the C locale itself, not `locale.getpreferredencoding`, so a patch of
+    # that would not reach it.
+    monkeypatch.setattr("builtins.open", open_on_cp1252)
+    monkeypatch.setattr("io.open", open_on_cp1252)
+    # 3.10's `Path.open` calls the `io.open` its accessor bound at import.
+    monkeypatch.setattr(Path, "open", path_open_on_cp1252)
+
+
+_measure_upload_volume = hosted_uploads.measure_volume
+
+
+@pytest.fixture(autouse=True)
+def roomy_upload_volume(monkeypatch):
+    """Hosted uploads measure a volume with room to spare, not the runner's disk, so a
+    machine short of blocks or inodes can't turn a suite's uploads into 507s."""
+    monkeypatch.setattr(
+        hosted_uploads, "measure_volume", lambda path: ROOMY_UPLOAD_VOLUME
+    )
+
+
+@pytest.fixture
+def real_upload_volume(roomy_upload_volume, monkeypatch):
+    """`hosted_uploads.measure_volume` as shipped, for the tests of measuring itself."""
+    monkeypatch.setattr(hosted_uploads, "measure_volume", _measure_upload_volume)
+
+
+_measure_cache_volume = perf_report_cache._free_bytes
+
+# Far past the free-space floor and anything a test stores.
+ROOMY_CACHE_VOLUME_FREE_BYTES = 1 << 40
+
+
+@pytest.fixture(autouse=True)
+def roomy_cache_volume(monkeypatch):
+    """Performance report cache writes in this process see a volume with room to
+    spare, not the runner's disk, so a machine short of space still stores entries.
+
+    A patch can't reach a real builder child, which stores against the runner's own
+    free space: tests that run one take `needs_real_cache_room`.
+    """
+    monkeypatch.setattr(
+        perf_report_cache,
+        "_free_bytes",
+        lambda directory: ROOMY_CACHE_VOLUME_FREE_BYTES,
+    )
+
+
+# Room past the floor for what a test's child or subprocess stores.
+_REAL_CACHE_TEST_BYTES = 256 * 1024 * 1024
+
+
+@pytest.fixture
+def needs_real_cache_room(tmp_path):
+    """Skip a test whose child or subprocess stores entries against the runner's own
+    disk, which `roomy_cache_volume` can't reach, when that disk is too full for it
+    to store any: a nearly full disk is no failure of the code under test."""
+    free = shutil.disk_usage(tmp_path).free
+    needed = perf_report_cache.MIN_FREE_BYTES_AFTER_WRITE + _REAL_CACHE_TEST_BYTES
+    if free < needed:
+        pytest.skip(
+            f"{free} bytes free where the cache is; a real child stores nothing "
+            f"under {needed}"
+        )
+
+
+@pytest.fixture
+def real_cache_volume(roomy_cache_volume, monkeypatch):
+    """`perf_report_cache._free_bytes` as shipped, for the tests of measuring itself."""
+    monkeypatch.setattr(perf_report_cache, "_free_bytes", _measure_cache_volume)
 
 
 @pytest.fixture(autouse=True)

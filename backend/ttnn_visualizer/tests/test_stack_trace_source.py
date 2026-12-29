@@ -410,18 +410,18 @@ def test_check_stack_source_remote_tries_each_remapped_root(monkeypatch):
 def test_preferred_remote_user_root_for_raw_path_uses_connection_username():
     from types import SimpleNamespace
 
-    ssh = SimpleNamespace(connection=SimpleNamespace(username="ctr-dblundell"))
+    ssh = SimpleNamespace(connection=SimpleNamespace(username="exampleuser"))
     assert (
         _preferred_remote_user_root_for_raw_path(
-            ssh, "/localdev/bjanjic/tt-metal/ttnn/ttnn/operations/normalization.py"
+            ssh, "/localdev/otheruser/tt-metal/ttnn/ttnn/operations/normalization.py"
         )
-        == "/localdev/ctr-dblundell/tt-metal"
+        == "/localdev/exampleuser/tt-metal"
     )
     assert (
         _preferred_remote_user_root_for_raw_path(
-            ssh, "/proj_sw/bjanjic/tt-metal/ttnn/ops/normalization.py"
+            ssh, "/proj_sw/otheruser/tt-metal/ttnn/ops/normalization.py"
         )
-        == "/proj_sw/ctr-dblundell/tt-metal"
+        == "/proj_sw/exampleuser/tt-metal"
     )
 
 
@@ -478,7 +478,7 @@ def test_remote_roots_for_raw_path_prioritizes_preferred_user_root(monkeypatch):
 
     import ttnn_visualizer.stack_trace_source as sts
 
-    ssh = SimpleNamespace(connection=SimpleNamespace(username="ctr-dblundell"))
+    ssh = SimpleNamespace(connection=SimpleNamespace(username="exampleuser"))
     monkeypatch.setattr(
         sts,
         "_discover_tt_metal_roots_remote",
@@ -486,6 +486,6 @@ def test_remote_roots_for_raw_path_prioritizes_preferred_user_root(monkeypatch):
     )
 
     roots = _remote_roots_for_raw_path(
-        ssh, "/localdev/bjanjic/tt-metal/ttnn/ttnn/operations/normalization.py"
+        ssh, "/localdev/otheruser/tt-metal/ttnn/ttnn/operations/normalization.py"
     )
-    assert roots[0] == "/localdev/ctr-dblundell/tt-metal"
+    assert roots[0] == "/localdev/exampleuser/tt-metal"

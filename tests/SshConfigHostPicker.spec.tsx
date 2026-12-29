@@ -7,6 +7,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SshConfigHostPicker from '../src/components/report-selection/SshConfigHostPicker';
 import {
+    SSH_CONFIG_BYTE_ORDER_MARK_NOTICE,
+    SSH_CONFIG_BYTE_ORDER_MARK_TITLE,
     SSH_CONFIG_HOST_ADD_CONNECTION_LABEL,
     SSH_CONFIG_HOST_ADD_SERVER_LABEL,
     SSH_CONFIG_HOST_CUSTOM,
@@ -16,9 +18,11 @@ import {
     SSH_CONFIG_HOST_UNSELECTED,
     SSH_CONFIG_HOST_UNSELECTED_LABEL,
 } from '../src/definitions/SshConfigHostPicker';
+import { TEST_IDS } from '../src/definitions/TestIds';
 import {
     MOCK_SSH_CONFIG_HOST,
     SshConfigHostsQueryResult,
+    byteOrderMarkSshConfigResult,
     failedSshConfigResult,
     noSshConfigResult,
     pendingSshConfigResult,
@@ -112,6 +116,41 @@ describe('SshConfigHostPicker', () => {
 
         expect(container).toBeEmptyDOMElement();
         expect(useSshConfigHostsMock).toHaveBeenCalledWith(false);
+    });
+
+    it('warns in place of the picker when the config starts with a byte-order mark', () => {
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult('/home/alice/.ssh/config.d/lab'));
+
+        renderPicker(SSH_CONFIG_HOST_UNSELECTED);
+
+        const warning = screen.getByTestId(TEST_IDS.SSH_CONFIG_BYTE_ORDER_MARK);
+        // A heading, so assistive tech announces the warning by its title.
+        expect(screen.getByRole('heading', { name: SSH_CONFIG_BYTE_ORDER_MARK_TITLE })).toBeInTheDocument();
+        // The notice carries the fix, and is worded not to claim every connection fails.
+        expect(warning).toHaveTextContent(SSH_CONFIG_BYTE_ORDER_MARK_NOTICE);
+        // Names the included file to re-save, which need not be ~/.ssh/config itself.
+        expect(warning).toHaveTextContent('/home/alice/.ssh/config.d/lab');
+        expect(screen.queryByLabelText(SSH_CONFIG_HOST_SUBLABEL)).not.toBeInTheDocument();
+    });
+
+    it('shows no byte-order mark warning under SERVER_MODE', () => {
+        getServerConfigMock.mockReturnValue({ SERVER_MODE: true });
+        useSshConfigHostsMock.mockReturnValue(byteOrderMarkSshConfigResult());
+
+        const { container } = renderPicker(SSH_CONFIG_HOST_UNSELECTED);
+
+        expect(container).toBeEmptyDOMElement();
+    });
+
+    it('shows no byte-order mark warning from a failed query', () => {
+        useSshConfigHostsMock.mockReturnValue({
+            ...byteOrderMarkSshConfigResult(),
+            isError: true,
+        });
+
+        const { container } = renderPicker(SSH_CONFIG_HOST_UNSELECTED);
+
+        expect(container).toBeEmptyDOMElement();
     });
 
     it('fetches when mounted enabled', () => {

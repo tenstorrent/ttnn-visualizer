@@ -12,14 +12,18 @@ truthy string ``"false"`` inverts a security setting.
 """
 
 import ast
+import ipaddress
 import logging
 import os
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from gunicorn.config import Config as GunicornConfig
+from gunicorn.sock import close_sockets, create_sockets
 from ttnn_visualizer import app as app_module
 from ttnn_visualizer import event_logging
 from ttnn_visualizer.app import _print_environment, create_app
@@ -28,6 +32,12 @@ from ttnn_visualizer.event_logging import (
     RECORDING_DISABLED_ENV_VAR,
 )
 from ttnn_visualizer.settings import (
+    _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS,
+    _DEFAULT_MAX_NPE_TRACE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_BYTES,
+    _DEFAULT_MIN_HOSTED_FREE_DIVISOR,
+    _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES,
+    _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES,
     _ENV_ALIASES,
     _ENV_NAME_UNREAD,
     _ENV_OVERRIDE_CONSTANTS,
@@ -35,6 +45,8 @@ from ttnn_visualizer.settings import (
     _ENV_OVERRIDE_SKIP,
     _ENV_OVERRIDE_UNCONFIGURED,
     _ENV_PARSERS,
+    _MAX_HOSTED_UPLOAD_RETENTION_HOURS,
+    _MIN_HOSTED_UPLOAD_RETENTION_HOURS,
     _RECOMPUTE_HONOURS,
     _STRICT_BOOLEANS,
     DEFAULT_SECRET_KEY,
@@ -45,9 +57,12 @@ from ttnn_visualizer.settings import (
     TestingConfig,
     _build_allowed_origins,
     _coerce_env_value,
+    _origin_hostname,
     _parse_env_bool,
     _parse_max_content_length,
     build_socketio_origin_check,
+    get_min_hosted_free_bytes,
+    host_names_this_app,
 )
 from ttnn_visualizer.tests.fixture_settings import (
     PINNED_ENV_SETTINGS,
@@ -59,6 +74,7 @@ from ttnn_visualizer.utils import (
     TRUE_VALUES,
     get_app_data_directory,
     get_report_data_directory,
+    is_loopback_host,
     parse_bool,
 )
 
@@ -83,6 +99,30 @@ def test_environment_output_redacts_the_secret_key(capsys):
     output = capsys.readouterr().out
     assert "SECRET_KEY=***REDACTED***" in output
     assert config.SECRET_KEY not in output
+
+
+def test_environment_output_redacts_the_malware_scanner(capsys):
+    """Its command line can carry a credential for a scanning service."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = "scan --api-key a-key-that-must-not-be-printed"
+
+    _print_environment(config)
+
+    output = capsys.readouterr().out
+    assert "MALWARE_SCANNER=***REDACTED***" in output
+    assert "a-key-that-must-not-be-printed" not in output
+
+
+@pytest.mark.parametrize("malware_scanner", [None, "", "   ", "\t\n"])
+def test_environment_output_shows_an_unset_malware_scanner(capsys, malware_scanner):
+    """Nothing to hide, and an operator reading it learns that uploads go unscanned.
+    A blank value configures no scanner either, so it reads the same as an unset one."""
+    config = DefaultConfig()
+    config.MALWARE_SCANNER = malware_scanner
+
+    _print_environment(config)
+
+    assert "MALWARE_SCANNER=None" in capsys.readouterr().out
 
 
 def test_create_app_refuses_the_development_secret_in_server_mode(tmp_path):
@@ -636,6 +676,244 @@ def test_the_session_cap_bounds_the_stored_list(monkeypatch):
     assert len(stored) == cap
 
 
+def test_the_hosted_npe_trace_cap_defaults_to_512_mib():
+    # A literal, not the constant: the default is a policy decision, set by the largest
+    # single string Chromium will parse, and a change to it should fail here.
+    assert _DEFAULT_MAX_NPE_TRACE_BYTES == 536_870_912
+
+
+def test_the_npe_index_cache_cap_defaults_to_4_gib():
+    # A literal, not the constant: the default is a policy decision, room for several
+    # of the largest traces' indexes, and a change to it should fail here.
+    assert _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES == 4_294_967_296
+
+
+# Byte counts parsed by `_parse_byte_count` and `_require_positive_byte_count`: two
+# caps, and the hosted floor, whose None default is derived from the volume's size.
+_BYTE_COUNTS = pytest.mark.parametrize(
+    "name, default",
+    [
+        ("MAX_NPE_TRACE_BYTES", _DEFAULT_MAX_NPE_TRACE_BYTES),
+        ("NPE_INDEX_CACHE_MAX_BYTES", _DEFAULT_NPE_INDEX_CACHE_MAX_BYTES),
+        ("MIN_HOSTED_FREE_BYTES", None),
+    ],
+)
+
+
+@_BYTE_COUNTS
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_env_override_sets_a_byte_count(name, default, env_value, monkeypatch):
+    monkeypatch.setenv(name, env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert getattr(config, name) == 1048576
+
+
+@_BYTE_COUNTS
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
+def test_an_unusable_byte_count_keeps_the_declared_one(
+    name, default, env_value, monkeypatch, caplog
+):
+    # Zero or a negative value would refuse every trace, evict all but the newest index
+    # or remove the hosted floor. An empty one is reported here too, unlike at import.
+    monkeypatch.setenv(name, env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert getattr(config, name) == getattr(DefaultConfig, name)
+    assert name in caplog.text
+
+
+@_BYTE_COUNTS
+@pytest.mark.parametrize("env_value", ["0", "-1", "512MiB", "", "   "])
+def test_importing_settings_substitutes_the_default_byte_count(
+    name, default, env_value
+):
+    result = _import_settings_with(
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
+        **{name: env_value},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(default)
+
+
+@_BYTE_COUNTS
+@pytest.mark.parametrize("env_value", ["1048576", " 1048576 "])
+def test_importing_settings_reads_a_byte_count(name, default, env_value):
+    result = _import_settings_with(
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{name})",
+        **{name: env_value},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == 1048576
+
+
+def test_the_performance_report_cache_cap_defaults_to_1_gib():
+    # A literal, not the constant: the default is a policy decision, room for about 75
+    # of the largest reports, and a change to it should fail here. #2647
+    assert _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES == 1_073_741_824
+
+
+_CACHE_CAP = "PERFORMANCE_REPORT_CACHE_MAX_BYTES"
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [("0", 0), ("2147483648", 2147483648), (str(1 << 50), 1 << 50)],
+)
+def test_env_override_sets_the_performance_report_cache_cap(
+    env_value, expected, monkeypatch
+):
+    # Unlike the other byte counts, 0 is a cap: it turns the cache off.
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == expected
+
+
+@pytest.mark.parametrize(
+    "env_value",
+    # The last is past the float arithmetic every cache write does with the cap.
+    ["-1", "512MiB", "1.5", "", "   ", str((1 << 50) + 1), "9" * 400],
+)
+def test_an_unusable_performance_report_cache_cap_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    monkeypatch.setenv(_CACHE_CAP, env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert config.PERFORMANCE_REPORT_CACHE_MAX_BYTES == (
+        DefaultConfig.PERFORMANCE_REPORT_CACHE_MAX_BYTES
+    )
+    assert _CACHE_CAP in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [
+        ("0", 0),
+        ("2147483648", 2147483648),
+        ("-1", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("512MiB", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+        ("", _DEFAULT_PERFORMANCE_REPORT_CACHE_MAX_BYTES),
+    ],
+)
+def test_importing_settings_reads_the_performance_report_cache_cap(env_value, expected):
+    result = _import_settings_with(
+        f"import ttnn_visualizer.settings as s; print(s.DefaultConfig.{_CACHE_CAP})",
+        **{_CACHE_CAP: env_value},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip()) == expected
+
+
+_GIB = 1024 * 1024 * 1024
+
+
+def test_the_hosted_free_space_floor_is_a_tenth_of_the_volume_and_at_least_5_gib():
+    # Literals, not the constants: how much of the volume uploads must leave free is a
+    # policy decision, and a change to it should fail here.
+    assert _DEFAULT_MIN_HOSTED_FREE_BYTES == 5_368_709_120
+    assert _DEFAULT_MIN_HOSTED_FREE_DIVISOR == 10
+    assert get_min_hosted_free_bytes(None, 100 * _GIB) == 10 * _GIB
+    assert get_min_hosted_free_bytes(None, 20 * _GIB) == 5 * _GIB
+    assert get_min_hosted_free_bytes(None, 0) == 5 * _GIB
+
+
+def test_a_configured_hosted_free_space_floor_replaces_the_derived_one():
+    assert get_min_hosted_free_bytes(4096, 100 * _GIB) == 4096
+    assert get_min_hosted_free_bytes(200 * _GIB, 100 * _GIB) == 200 * _GIB
+
+
+def test_the_hosted_free_space_floor_is_derived_unless_configured():
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.MIN_HOSTED_FREE_BYTES)",
+        absent_env=("MIN_HOSTED_FREE_BYTES",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None"
+
+
+def test_hosted_uploads_are_kept_a_week_and_never_less_than_an_hour():
+    # Literals, not the constants: how long a visitor's upload is kept is a policy
+    # decision, and a change to it should fail here.
+    assert _DEFAULT_HOSTED_UPLOAD_RETENTION_HOURS == 168
+    assert _MIN_HOSTED_UPLOAD_RETENTION_HOURS == 1
+    assert _MAX_HOSTED_UPLOAD_RETENTION_HOURS == 1_000_000
+
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        absent_env=("HOSTED_UPLOAD_RETENTION_HOURS",),
+        ignore_dotenv=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
+
+
+@pytest.mark.parametrize("env_value", ["72", " 72 ", "1", "1000000"])
+def test_env_override_sets_the_hosted_upload_retention(env_value, monkeypatch):
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    config.override_with_env_variables()
+
+    assert config.HOSTED_UPLOAD_RETENTION_HOURS == int(env_value)
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_an_unusable_hosted_upload_retention_keeps_the_declared_one(
+    env_value, monkeypatch, caplog
+):
+    # Zero would remove every upload as it lands; anything unreadable is reported,
+    # never obeyed.
+    monkeypatch.setenv("HOSTED_UPLOAD_RETENTION_HOURS", env_value)
+
+    config = DefaultConfig()
+    with caplog.at_level(logging.WARNING):
+        config.override_with_env_variables()
+
+    assert (
+        config.HOSTED_UPLOAD_RETENTION_HOURS
+        == DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS
+    )
+    assert "HOSTED_UPLOAD_RETENTION_HOURS" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "-1", "7d", "1.5", "", "   ", "1000001", "9" * 400]
+)
+def test_importing_settings_keeps_the_default_retention_for_an_unusable_value(
+    env_value,
+):
+    result = _import_settings_with(
+        "import ttnn_visualizer.settings as s;"
+        " print(s.DefaultConfig.HOSTED_UPLOAD_RETENTION_HOURS)",
+        HOSTED_UPLOAD_RETENTION_HOURS=env_value,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "168"
+
+
 def test_a_port_stays_a_string_so_gunicorn_can_take_it(monkeypatch):
     # Coercion follows the declared type, keeping these strings for gunicorn's argv.
     monkeypatch.setenv("PORT", "9123")
@@ -1131,9 +1409,14 @@ _OVERRIDABLE_SETTINGS = frozenset(
         "GUNICORN_WORKERS",
         "GUNICORN_WORKER_CLASS",
         "HOST",
+        "HOSTED_UPLOAD_RETENTION_HOURS",
         "LAUNCH_BROWSER_ON_START",
         "MALWARE_SCANNER",
         "MAX_CONTENT_LENGTH",
+        "MAX_NPE_TRACE_BYTES",
+        "MIN_HOSTED_FREE_BYTES",
+        "NPE_INDEX_CACHE_MAX_BYTES",
+        "PERFORMANCE_REPORT_CACHE_MAX_BYTES",
         "PORT",
         "SECRET_KEY",
         "SERVER_MODE",
@@ -1479,10 +1762,11 @@ def test_config_cache_wins_over_later_environment_changes(monkeypatch):
     assert isinstance(config, ProductionConfig)
 
 
-def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch):
-    # ``main()`` must not hand-patch ``SERVER_MODE`` / ``HOST``; the override loop is
-    # the single mechanism. Reset the singleton so a prior ``Config()`` cannot poison
-    # the assertion. Prefill env keys the SUT may write so monkeypatch restores them.
+def _cli_config(monkeypatch, *, host, server):
+    """The config ``main()`` builds for ``--host``/``--server`` over a local-mode env.
+
+    A fresh singleton; the env the CLI writes is prefilled so monkeypatch restores it.
+    """
     from argparse import Namespace
 
     from ttnn_visualizer.app import _config_after_cli_env
@@ -1494,8 +1778,13 @@ def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch)
     monkeypatch.setenv("HOST", "localhost")
     monkeypatch.setenv("PORT", "8000")
 
-    args = Namespace(host=None, server=True, port=None)
-    config = _config_after_cli_env(args)
+    return _config_after_cli_env(Namespace(host=host, server=server, port=None))
+
+
+def test_server_cli_flag_enables_server_mode_without_a_manual_patch(monkeypatch):
+    # ``main()`` must not hand-patch ``SERVER_MODE`` / ``HOST``; the override loop is
+    # the single mechanism.
+    config = _cli_config(monkeypatch, host=None, server=True)
 
     assert config.SERVER_MODE is True
     assert config.HOST == "0.0.0.0"
@@ -1506,71 +1795,138 @@ def test_an_explicit_host_does_not_suppress_server_mode(monkeypatch):
     # ``--server`` is documented as enabling server mode, and naming an interface still
     # binds a reachable socket. If ``--host`` won outright, ``--server --host <addr>``
     # would leave every ``@local_only`` endpoint open on it.
-    from argparse import Namespace
-
-    from ttnn_visualizer.app import _config_after_cli_env
-    from ttnn_visualizer.settings import Config
-
-    monkeypatch.setattr(Config, "_instance", None)
-    monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", "localhost")
-    monkeypatch.setenv("PORT", "8000")
-
-    args = Namespace(host="192.0.2.10", server=True, port=None)
-    config = _config_after_cli_env(args)
+    config = _cli_config(monkeypatch, host="192.0.2.10", server=True)
 
     assert config.SERVER_MODE is True
     assert config.HOST == "192.0.2.10"
     assert config.GUNICORN_BIND == "192.0.2.10:8000"
 
 
+# One host per form ``is_loopback_host`` keeps. The zero-led spellings of ``::1`` used to
+# reach gunicorn unbracketed, which it read as host ``0`` (every interface) on port 0 (#2621).
+KEPT_LOOPBACK_HOSTS = [
+    "localhost",
+    "LOCALHOST",
+    "127.0.0.1",
+    "127.0.0.2",
+    "::1",
+    "0:0::1",
+    "0:0:0:0:0:0:0:1",
+    "0000:0000::1",
+    "::1%lo0",
+    "::ffff:127.0.0.1",
+    "::ffff:7f00:1",
+]
+
+# Kept but never really bound: macOS has no 127.0.0.2 by default, and a scope id or
+# IPv4-mapped address depends on the OS, so those stop at the parse step.
+OS_DEPENDENT_HOSTS = {"127.0.0.2", "::1%lo0", "::ffff:127.0.0.1", "::ffff:7f00:1"}
+
+
+def test_every_os_dependent_host_is_a_kept_one():
+    # A misspelt exclusion would exclude nothing, and nothing else would say so.
+    assert OS_DEPENDENT_HOSTS <= set(KEPT_LOOPBACK_HOSTS)
+
+
+def _local_mode_config(monkeypatch, host, port):
+    monkeypatch.setenv("SERVER_MODE", "false")
+    monkeypatch.setenv("HOST", host)
+    monkeypatch.setenv("PORT", port)
+
+    config = DevelopmentConfig()
+    config.override_with_env_variables()
+    return config
+
+
 @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.10", "example.test", ""])
 def test_local_mode_binds_loopback_whatever_host_asks_for(monkeypatch, caplog, host):
     # ITSEC-595: local mode takes filesystem paths from unauthenticated callers, so a
     # reachable interface lets the network read files as this user.
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", host)
-    monkeypatch.setenv("PORT", "8000")
-
-    config = DevelopmentConfig()
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
-        config.override_with_env_variables()
+        config = _local_mode_config(monkeypatch, host, "8000")
 
     assert config.HOST == "localhost"
     assert config.GUNICORN_BIND == "localhost:8000"
     assert "--server" in caplog.text
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "127.0.0.2", "::1"])
+@pytest.mark.parametrize("host", KEPT_LOOPBACK_HOSTS)
 def test_local_mode_keeps_a_loopback_host(monkeypatch, caplog, host):
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", host)
-
-    config = DevelopmentConfig()
     with caplog.at_level(logging.WARNING, logger="ttnn_visualizer.settings"):
-        config.override_with_env_variables()
+        config = _local_mode_config(monkeypatch, host, "8000")
 
     assert config.HOST == host
     assert "--server" not in caplog.text
 
 
+def _gunicorn_bind(bind):
+    """Gunicorn's own settings for ``-b <bind>``, which ``main()`` passes it."""
+    gunicorn_config = GunicornConfig()
+    gunicorn_config.set("bind", [bind])
+    return gunicorn_config
+
+
+def _ipv6_loopback_available():
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("host", KEPT_LOOPBACK_HOSTS)
+def test_gunicorn_binds_loopback_for_every_host_local_mode_keeps(monkeypatch, host):
+    config = _local_mode_config(monkeypatch, host, "8000")
+
+    ((bound_host, bound_port),) = _gunicorn_bind(config.GUNICORN_BIND).address
+
+    assert config.HOST == host
+    assert is_loopback_host(bound_host), config.GUNICORN_BIND
+    assert bound_port == 8000
+
+
+@pytest.mark.parametrize(
+    "host", [host for host in KEPT_LOOPBACK_HOSTS if host not in OS_DEPENDENT_HOSTS]
+)
+def test_gunicorn_listens_on_loopback_for_a_kept_host(monkeypatch, host):
+    if ":" in host and not _ipv6_loopback_available():
+        pytest.skip("this machine has no IPv6 loopback")
+
+    gunicorn_config = _gunicorn_bind(
+        _local_mode_config(monkeypatch, host, "0").GUNICORN_BIND
+    )
+    # Checked before binding, so a regression fails here instead of opening a wide port.
+    ((bound_host, _),) = gunicorn_config.address
+    assert is_loopback_host(bound_host)
+
+    listeners = create_sockets(gunicorn_config, logging.getLogger("gunicorn.error"))
+    try:
+        (listener,) = listeners
+        assert ipaddress.ip_address(listener.getsockname()[0]).is_loopback
+    finally:
+        close_sockets(listeners, unlink=False)
+
+
+def test_the_cli_hands_gunicorn_a_bracketed_ipv6_host(monkeypatch):
+    config = _cli_config(monkeypatch, host="0:0::1", server=False)
+
+    assert config.SERVER_MODE is False
+    assert config.GUNICORN_BIND == "[0:0::1]:8000"
+
+
+def test_server_mode_hands_gunicorn_a_bracketed_ipv6_wildcard(monkeypatch):
+    # Server mode keeps a wide HOST, and gunicorn can't parse ``:::8000`` unbracketed.
+    config = _cli_config(monkeypatch, host="::", server=True)
+
+    assert config.SERVER_MODE is True
+    assert config.GUNICORN_BIND == "[::]:8000"
+
+
 def test_an_explicit_host_without_server_still_binds_loopback(monkeypatch):
     # ``--host`` alone leaves ``SERVER_MODE`` off, so it must not open local mode to
     # the network the way ``--server --host`` legitimately does.
-    from argparse import Namespace
-
-    from ttnn_visualizer.app import _config_after_cli_env
-    from ttnn_visualizer.settings import Config
-
-    monkeypatch.setattr(Config, "_instance", None)
-    monkeypatch.setenv("FLASK_ENV", "production")
-    monkeypatch.setenv("SERVER_MODE", "false")
-    monkeypatch.setenv("HOST", "localhost")
-    monkeypatch.setenv("PORT", "8000")
-
-    args = Namespace(host="0.0.0.0", server=False, port=None)
-    config = _config_after_cli_env(args)
+    config = _cli_config(monkeypatch, host="0.0.0.0", server=False)
 
     assert config.SERVER_MODE is False
     assert config.HOST == "localhost"
@@ -1864,6 +2220,109 @@ def test_socketio_is_wired_with_the_origin_check(app):
     assert callable(origin_check)
     assert origin_check("http://localhost:8000", _wsgi_environ("localhost:8000"))
     assert not origin_check("http://evil.example", _wsgi_environ("localhost:8000"))
+
+
+# The Host a request arrives under, which is all that tells a rebound page's reads from
+# the app's own. The wiring is pinned in `test_local_mode_hosts.py`.
+@pytest.mark.parametrize(
+    "host",
+    [
+        None,
+        "",
+        "localhost",
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "[::1]:8000",
+        "10.0.0.5:8000",
+        "viz.lan",
+        "viz.lan:9999",
+        "bound.lan:8000",
+        # Werkzeug's test client lowercases its host, so only a direct call pins the
+        # case folding.
+        "LOCALHOST:8000",
+        "VIZ.LAN:9999",
+        "Bound.Lan",
+    ],
+)
+def test_a_host_naming_this_app_is_recognised(host):
+    assert host_names_this_app(host, ["https://viz.lan:8443"], bind_host="bound.lan")
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "attacker.example:8000",
+        "localhost.attacker.example",
+        "viz.lan.attacker.example",
+        "notviz.lan",
+        ":8000",
+        "[",
+        # What a server builds from two Host headers, and other forms no browser
+        # writes: each starts as this machine's name and goes on as another's.
+        "localhost:8000,attacker.example",
+        "localhost:8000, attacker.example",
+        "localhost:8000@attacker.example",
+        "attacker.example@localhost",
+        "localhost:evil.example",
+        "localhost:",
+        "localhost:800000",
+        "[::1].attacker.example",
+        "[::1]attacker.example",
+        "[localhost]",
+        "[viz.lan]",
+        # Hex and dots alone pass for the inside of brackets until read as an address.
+        "[abc]",
+        "[cafe]:8000",
+        "[1.2.3.4]",
+        "[:::]",
+        "[::1",
+        "::1",
+        " localhost",
+        "localhost ",
+        "localhost/",
+        "localhost:8000\n",
+        "localhost\t",
+        "viz.lan.",
+    ],
+)
+def test_a_host_naming_anything_else_is_not(host):
+    assert not host_names_this_app(
+        host, ["https://viz.lan:8443", "*", "viz.lan.", "http://cafe", "http://abc"]
+    )
+
+
+@pytest.mark.parametrize(
+    "origin, hostname",
+    [
+        ("https://viz.lan:8443", "viz.lan"),
+        ("HTTP://VIZ.LAN:1", "viz.lan"),
+        ("http://[2001:DB8::1]:9000", "2001:db8::1"),
+        # No origin, so no hostname: a wildcard, a bare name and a broken authority.
+        ("*", ""),
+        ("viz.lan", ""),
+        ("http://[viz.lan", ""),
+        ("", ""),
+    ],
+)
+def test_the_hostname_of_an_allowlist_entry(origin, hostname):
+    assert _origin_hostname(origin) == hostname
+
+
+# The Vite proxy passes the browser's Host on for `/socket.io` (`/api` is a string entry,
+# which Vite expands with `changeOrigin`), so in development the socket reaches the
+# backend under the dev server's name, which only the default allowlist vouches for.
+def test_the_default_allowlist_names_the_dev_server_host():
+    allowlist = _build_allowed_origins(
+        None, "8000", "devbox.lan", "5173", "development"
+    )
+
+    assert host_names_this_app("devbox.lan:5173", allowlist)
+
+
+def test_the_production_allowlist_does_not_name_the_dev_server_host():
+    allowlist = _build_allowed_origins(None, "8000", "devbox.lan", "5173", "production")
+
+    assert not host_names_this_app("devbox.lan:5173", allowlist)
 
 
 # The HTTP half of the same boundary: flask_cors withholds the header rather than

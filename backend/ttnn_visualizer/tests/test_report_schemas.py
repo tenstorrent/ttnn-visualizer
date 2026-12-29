@@ -18,6 +18,7 @@ from ttnn_visualizer.tests.report_schemas import (
     SCHEMA_V2,
     SCHEMA_V2_1,
     SCHEMA_V2_WITH_LIFETIME,
+    SCHEMA_V3_5,
 )
 
 
@@ -34,8 +35,8 @@ def _table_names(conn: sqlite3.Connection) -> Set[str]:
 
 @pytest.mark.parametrize(
     "schema",
-    [SCHEMA_V2, SCHEMA_V2_1, SCHEMA_V2_WITH_LIFETIME],
-    ids=["v2", "v2_1", "v2_with_lifetime"],
+    [SCHEMA_V2, SCHEMA_V2_1, SCHEMA_V2_WITH_LIFETIME, SCHEMA_V3_5],
+    ids=["v2", "v2_1", "v2_with_lifetime", "v3_5"],
 )
 def test_schema_loads_into_sqlite(schema):
     conn = sqlite3.connect(":memory:")
@@ -70,5 +71,15 @@ def test_schema_v2_with_lifetime_adds_tensor_lifetime():
     try:
         conn.executescript(SCHEMA_V2_WITH_LIFETIME)
         assert "tensor_lifetime" in _table_names(conn)
+    finally:
+        conn.close()
+
+
+def test_schema_v3_5_ranks_tensors_and_their_lifetimes():
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(SCHEMA_V3_5)
+        assert "rank" in _table_columns(conn, "tensors")
+        assert "rank" in _table_columns(conn, "tensor_lifetime")
     finally:
         conn.close()

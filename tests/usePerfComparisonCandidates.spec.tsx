@@ -91,7 +91,7 @@ describe('usePerfComparisonCandidates', () => {
         const { result } = renderWithStore(store);
         await waitFor(() => expect(result.current.data).toEqual(CANDIDATES));
 
-        // A report opened by path sits in its own directory, at the same location.
+        // The listing follows the active report, not only its location.
         act(() => store.set(activePerformanceReportAtom, { path: 'other', reportName: 'other' }));
 
         await waitFor(() => expect(candidateRequestCount()).toBe(2));

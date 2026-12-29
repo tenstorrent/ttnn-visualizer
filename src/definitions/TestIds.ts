@@ -41,6 +41,7 @@ export const TEST_IDS = Object.freeze({
     HOST_KEY_TRUST_BUTTON: 'host-key-trust-button',
     HOST_KEY_FINGERPRINT: 'host-key-fingerprint',
     HOST_KEY_COPY_COMMAND: 'host-key-copy-command',
+    SSH_CONFIG_BYTE_ORDER_MARK: 'ssh-config-byte-order-mark',
 
     // Navigation
     ADD_NEW_CONNECTION: 'add-new-connection',
@@ -147,4 +148,8 @@ export const TEST_IDS = Object.freeze({
     // Device operation arguments dialog
     DEVICE_OPERATION_ARGUMENT: 'device-operation-argument',
     DEVICE_OPERATION_ARGUMENT_TABLE: 'device-operation-argument-table',
+
+    // A memory legend row's size, and the peak L1 load above Device operations
+    MEMORY_LEGEND_SIZE: 'memory-legend-size',
+    PEAK_L1_MEMORY_LOAD: 'peak-l1-memory-load',
 });

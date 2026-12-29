@@ -10,6 +10,7 @@ import L1Plots from '../src/components/operation-details/L1Plots';
 import { OperationDetails } from '../src/model/OperationDetails';
 import { type Node, NodeType, type OperationDetailsData } from '../src/model/APIData';
 import { TestProviders } from './helpers/TestProviders';
+import { TEST_IDS } from '../src/definitions/TestIds';
 
 // Coverage either side of this seam existed — the pure collapse and the leaf legend
 // row — but not the seam itself: that `collapseCbDeviceRows` is called at all, that
@@ -51,7 +52,7 @@ const buildDetails = (deviceOperations: Node[]): OperationDetails => {
         l1_sizes: [1_500_000],
         device_operations: deviceOperations,
     } as unknown as OperationDetailsData;
-    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_500_000 });
+    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_500_000, l1BankCount: null });
 };
 
 const MESH_OP = [
@@ -110,7 +111,8 @@ describe('L1 plot CB legend rows', () => {
         // The alignment half: the size cell must stay numeric.
         const view = renderPlots(true);
 
-        const sizeCells = [...view.container.querySelectorAll('.format-numbers.monospace.nowrap')];
+        const sizeCells = [...view.container.querySelectorAll(`[data-testid="${TEST_IDS.MEMORY_LEGEND_SIZE}"]`)];
+        expect(sizeCells.length).toBeGreaterThan(0);
         expect(sizeCells.some((cell) => /devices/.test(cell.textContent ?? ''))).toBe(false);
         expect(cbLegendRows(view.container).length).toBeGreaterThan(0);
     });

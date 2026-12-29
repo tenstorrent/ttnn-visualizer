@@ -9,6 +9,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import List, NoReturn, Optional, Union
 
+from ttnn_visualizer.bounded_subprocess import OutputLimitExceeded, run_bounded
 from ttnn_visualizer.enums import ConnectionTestStates, HostKeyIssue
 from ttnn_visualizer.exceptions import (
     AuthenticationException,
@@ -33,6 +34,20 @@ from ttnn_visualizer.remote_command import (
 
 logger = logging.getLogger(__name__)
 
+# How `ssh` and `scp` output is decoded wherever it is captured as text. It need not be
+# UTF-8: a ProxyCommand's stderr and the remote command's own stderr arrive byte for
+# byte, as do remote names and file contents on stdout. So does a config value such as
+# a `HostKeyAlias` that OpenSSH quotes in its errors, escaped only under the `C` locale,
+# and the server's pre-auth banner under a non-UTF-8 locale such as Latin-1. Text
+# mode would decode strictly, with the locale's encoding, and raise before the failure
+# could be classified: a host-key failure answered 500 instead of offering the key.
+# Replaced rather than escaped, so no lone surrogate reaches a message, log or
+# response from these calls. The sync listing escapes instead, to keep remote names
+# intact; the report search escapes too, to leave out names that are not UTF-8, and
+# replaces its stderr before using it; the SFTP batch decodes with its own encoding.
+SSH_OUTPUT_ENCODING = "utf-8"
+SSH_OUTPUT_ERRORS = "replace"
+
 # User-facing message for SSH auth failures (key-based auth required, no password).
 SSH_AUTH_FAILURE_MESSAGE = (
     "SSH authentication failed. This application requires SSH key-based authentication. "
@@ -40,6 +55,13 @@ SSH_AUTH_FAILURE_MESSAGE = (
     "Password authentication is not supported. "
     "If your key has a passphrase, add it to ssh-agent once (e.g. ssh-add) so you are not prompted."
 )
+
+
+# The most one remote command's output may be before it is cut off. The remote host
+# decides how much it writes, and the output is held in memory until the command ends.
+# Far above what any caller reads (a source file, a listing, an MLIR conversion's
+# graph), so reaching it means the output is not what was asked for.
+MAX_REMOTE_COMMAND_OUTPUT_BYTES = 256 * 1024 * 1024
 
 
 # stderr fragments (lowercase) that classify an SSH/SFTP subprocess failure.
@@ -96,6 +118,22 @@ def classify_ssh_host_key_error(stderr: str) -> Optional[HostKeyIssue]:
     if "host key is known" in lowered and "strict checking" in lowered:
         return HostKeyIssue.UNKNOWN
     return None
+
+
+def is_scp_host_key_failure(stderr: Optional[str]) -> bool:
+    """True when ``scp``'s ssh child, not the remote side, refused the host key.
+
+    ``scp`` exits 1 both when its ssh child fails, rather than ssh's 255, and for a
+    remote error, so its exit code cannot say which. ssh ends a refusal with its own
+    ``Host key verification failed.`` line, and nothing from the remote side arrives
+    before the key is accepted: any ``scp: `` line, which may quote a remote file
+    name, means the key was fine. So neither a remote name nor the login's own output
+    holding one of the phrases reads as a host-key verdict.
+    """
+    lines = [line.strip() for line in (stderr or "").splitlines()]
+    return "Host key verification failed." in lines and not any(
+        line.startswith("scp: ") for line in lines
+    )
 
 
 def is_ssh_host_key_verification_error(stderr: str) -> bool:
@@ -178,7 +216,7 @@ def raise_for_ssh_subprocess_error(
 
 class SSHClient:
     """
-    Centralized SSH client that handles all SSH/SFTP operations with consistent
+    Centralized SSH client that handles SSH and scp operations with consistent
     error handling and logging.
     """
 
@@ -190,7 +228,6 @@ class SSHClient:
             identity,
         )
         self._base_ssh_cmd = self._build_base_ssh_cmd()
-        self._base_sftp_cmd = self._build_base_sftp_cmd()
 
     def _build_base_ssh_cmd(self) -> List[str]:
         """Build the base SSH command with common options. Never prompts for password."""
@@ -204,21 +241,6 @@ class SSHClient:
             cmd.extend(["-o", "IdentitiesOnly=yes", "-i", identity])
         if self.connection.port != 22:
             cmd.extend(["-p", str(self.connection.port)])
-        cmd.append(f"{self.connection.username}@{self.connection.host}")
-        return cmd
-
-    def _build_base_sftp_cmd(self) -> List[str]:
-        """Build the base SFTP command with common options. Never prompts for password."""
-        cmd = ["sftp"]
-        identity = (getattr(self.connection, "identityFile", None) or "").strip()
-        if identity:
-            cmd.extend(["-F", os.devnull])
-        cmd.extend(["-o", "BatchMode=yes", "-o", "PasswordAuthentication=no"])
-        if identity:
-            cmd.extend(["-o", "IdentitiesOnly=yes", "-i", identity])
-        if self.connection.port != 22:
-            cmd.extend(["-P", str(self.connection.port)])
-        cmd.extend(["-b", "-"])  # Read commands from stdin
         cmd.append(f"{self.connection.username}@{self.connection.host}")
         return cmd
 
@@ -260,10 +282,20 @@ class SSHClient:
         logger.debug(f"Executing SSH command on {self.connection.host}: {command}")
 
         try:
-            result = subprocess.run(
-                ssh_cmd, capture_output=True, text=True, check=True, timeout=timeout
+            result = run_bounded(
+                ssh_cmd,
+                timeout=timeout,
+                max_output_bytes=MAX_REMOTE_COMMAND_OUTPUT_BYTES,
             )
             return result.stdout
+        except OutputLimitExceeded:
+            logger.warning(
+                f"SSH command output exceeded the limit for {self.connection.username}@{self.connection.host}: {command}"
+            )
+            raise SSHException(
+                "SSH command wrote more than "
+                f"{MAX_REMOTE_COMMAND_OUTPUT_BYTES // (1024 * 1024)} MiB of output: {command}"
+            )
         except subprocess.CalledProcessError as e:
             if e.returncode == 255:  # SSH protocol errors
                 self._handle_subprocess_error(e)
@@ -403,58 +435,6 @@ class SSHClient:
                 detail=str(e),
             )
 
-    def download_file(
-        self,
-        remote_path: Union[str, Path],
-        local_path: Union[str, Path],
-        timeout: int = 300,
-    ):
-        """
-        Download a file using SFTP.
-
-        :param remote_path: Remote file path
-        :param local_path: Local destination path
-        :param timeout: Timeout in seconds
-        :raises: AuthenticationException, NoValidConnectionsError, SSHException
-        """
-        remote_path = Path(remote_path)
-        local_path = Path(local_path)
-
-        # Ensure local directory exists
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # SFTP commands to execute
-        # Batch script is parsed by sftp, not the shell — quote paths for spaces/special chars.
-        sftp_commands = (
-            f"get {remote_arg(remote_path)} {remote_arg(local_path)}\n" "quit\n"
-        )
-
-        logger.debug(f"Downloading: {remote_path} -> {local_path}")
-
-        try:
-            result = subprocess.run(
-                self._base_sftp_cmd,
-                input=sftp_commands,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=timeout,
-            )
-            logger.debug(f"Downloaded successfully: {remote_path} -> {local_path}")
-        except subprocess.CalledProcessError as e:
-            if e.returncode == 255:  # SSH protocol errors
-                self._handle_subprocess_error(e)
-            else:
-                logger.error(
-                    f"SFTP error for {self.connection.username}@{self.connection.host} downloading {remote_path}: {e.stderr}"
-                )
-                raise SSHException(f"Failed to download {remote_path}")
-        except subprocess.TimeoutExpired:
-            logger.error(
-                f"SFTP timeout for {self.connection.username}@{self.connection.host} downloading file: {remote_path}"
-            )
-            raise SSHException(f"Timeout downloading {remote_path}")
-
     def upload_file(
         self,
         local_path: Union[str, Path],
@@ -488,10 +468,18 @@ class SSHClient:
 
         try:
             subprocess.run(
-                scp_cmd, capture_output=True, text=True, check=True, timeout=timeout
+                scp_cmd,
+                capture_output=True,
+                text=True,
+                encoding=SSH_OUTPUT_ENCODING,
+                errors=SSH_OUTPUT_ERRORS,
+                check=True,
+                timeout=timeout,
             )
         except subprocess.CalledProcessError as e:
-            if e.returncode == 255:
+            # `scp` exits 1, not ssh's 255, when its ssh child fails, so a host-key
+            # failure is recognised from ssh's own line on stderr instead.
+            if e.returncode == 255 or is_scp_host_key_failure(e.stderr):
                 self._handle_subprocess_error(e)
             logger.error(
                 "scp upload failed for %s@%s:%s (rc=%s): %s",

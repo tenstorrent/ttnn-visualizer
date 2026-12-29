@@ -56,6 +56,33 @@ When both the frontend and backend are running you can access the app on [http:/
 
 The application should run out of the box, but should you need to you can adjust certain values in the front end or back end code using a `.env` file. See [.env.sample](https://github.com/tenstorrent/ttnn-visualizer/blob/dev/.env.sample) for some of the key variables available.
 
+### `MALWARE_SCANNER`
+
+A command the backend runs over each memory report, performance report and NPE trace file uploaded from the browser before saving it, for example `MALWARE_SCANNER="clamscan --no-summary"`. It is unset by default. Set it on any deployment that runs with `SERVER_MODE`, since a hosted instance accepts uploads from anyone.
+
+How the command is run:
+
+* The value is split the way a shell would split a command line (Python's `shlex.split`), but it runs **without a shell**. Pipes, redirects, `~`, `$VAR` and `&&` are not interpreted. Wrap anything that needs them in a script and name the script.
+* Each uploaded file is scanned separately, one after another. The path of the copy to scan is appended as the **last argument**.
+* The command inherits the backend's environment and `PATH`. Its output is discarded.
+
+What the exit status means:
+
+* `0` lets the file through.
+* Any other status refuses the whole upload with a 422, and none of its files are saved. The backend does not tell "found something" apart from "failed to scan". ClamAV's `clamscan` exits `1` on a find and `2` on an error, and both refuse the upload.
+* A command that cannot be started (not found, not executable) also refuses the upload, as does a value that isn't a valid command line (an unbalanced quote, say) and a scan that takes longer than **300 seconds** for one file. On a timeout the scanner is killed along with its whole process group. The limit is per file and cannot be configured. Requests wait for every scan to finish, so allow for this in any proxy or load-balancer timeout in front of the app.
+
+The copy the scanner sees:
+
+* It is readable only by the user the backend runs as. A scanner that hands the path to a daemon running as another user cannot open it. With `clamdscan`, use `--fdpass` or `--stream`.
+* It has a generated name and no extension, so a scanner that goes by file name or extension learns nothing from it.
+* It is the file that gets saved: a clean copy is moved into the report folder. The scanner must leave the file where it is, unchanged.
+* Under `SERVER_MODE` it is written to `<REPORT_DATA_DIRECTORY>/local/.upload-spool`, on the volume whose free space uploads reserve (`MIN_HOSTED_FREE_BYTES`). Otherwise it goes to the system's temporary directory.
+
+What is covered: memory report folders, performance report folders and NPE traces uploaded from the browser, in local and server mode alike. Reports synced over SSH, opened from a local path or read from `TT_METAL_HOME` are never scanned, and neither are MLIR files uploaded through `/api/remote/mlir/upload` (local mode only), which go straight to the converter.
+
+When it is unset, empty or only whitespace, uploads are saved unscanned with no warning, under `SERVER_MODE` as well. Neither startup nor `--check-config` requires it. The environment the app prints at startup shows the value as `***REDACTED***` when set and `None` when unset. Even so, do not put a credential on the command line, where the process list shows it: have the scanner read it from its own configuration instead.
+
 ### `ALLOWED_ORIGINS`
 
 Comma-separated list of browser origins allowed to call the API and open a socket, for example `ALLOWED_ORIGINS=https://visualizer.example.com,https://ops.example.com`.
@@ -67,6 +94,9 @@ The app still accepts its own origin without configuration where it can recognis
 Set it when the app is reached under some *other* hostname, including:
 
 * a hosted deployment behind a reverse proxy or TLS termination;
-* a separately hosted front end calling this API.
+* a separately hosted front end calling this API;
+* a local install opened under a hostname of your own, such as an `/etc/hosts` alias or a tunnel's public name.
 
 A hostname the app wasn't launched with is not trusted just because it resolves here, even via `X-Forwarded-Host`: a page on an attacker-controlled domain can point its own name at your loopback interface, and the socket handshake would otherwise accept it as same-origin. Addresses aren't affected, since no name is resolved. Setting `ALLOWED_ORIGINS` to an empty string trusts nothing beyond those self-recognised origins.
+
+In local mode the same rule applies to every request, not only to sockets and writes: one whose `Host` header names neither `localhost`, an IP address, the `--host` address, nor the hostname of an `ALLOWED_ORIGINS` entry is answered with a 403. A wildcard (`*`) entry names no hostname. That check compares only the hostname, so it passes a listed name on any port; writes and the socket handshake still compare the whole origin, exactly, so list each origin as the browser sends it, scheme, lowercase name and port included. A listed hostname is trusted only as far as its name resolution can be: prefer an `/etc/hosts` alias to a name other machines on the network can answer for. See {ref}`troubleshooting <local-mode-host-refused>` if you reach a local install under a hostname of your own.

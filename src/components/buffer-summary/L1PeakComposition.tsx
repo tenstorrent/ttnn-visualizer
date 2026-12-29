@@ -20,34 +20,21 @@ import { showHexAtom } from '../../store/app';
 import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { getPerfChartChrome, getPerfChartHoverLabel } from '../../definitions/PlotConfigurations';
 import { useL1PeakDecomposition } from '../../hooks/useL1PeakDecomposition';
-import { getTopL1PeakOperations } from '../../functions/l1PeakDecomposition';
-import { useDevices, useOperationsList } from '../../hooks/useAPI';
+import getResponseError from '../../functions/getResponseError';
 import ROUTES from '../../definitions/Routes';
 import 'styles/components/L1PeakComposition.scss';
 
-const TOP_OPERATION_COUNT = 10;
-
 function L1PeakComposition() {
-    const { status, data: result, unattributableStaleAddressCount } = useL1PeakDecomposition();
-    const { data: operations } = useOperationsList();
-    const { data: devices } = useDevices();
+    const { status, data: result, error, unattributableStaleAddressCount } = useL1PeakDecomposition();
     // Same address presentation as the memory legends, including the hex preference. #2025
     const showHex = useAtomValue(showHexAtom);
     // Resolved on use, not at import: these read from the stylesheet, which may not have
     // applied when the module first evaluates.
     const { chrome, colours } = useMemo(() => ({ chrome: getPerfChartChrome(), colours: getL1PeakColours() }), []);
 
-    const operationNamesById = useMemo(
-        () => new Map<number, string>((operations ?? []).map((operation) => [operation.id, operation.name])),
-        [operations],
-    );
-
-    const ordered = useMemo(
-        () => [...(result?.byOperationId.values() ?? [])].sort((left, right) => left.operationId - right.operationId),
-        [result],
-    );
-
-    const topOperations = useMemo(() => getTopL1PeakOperations(ordered, TOP_OPERATION_COUNT), [ordered]);
+    // Both in the server's order: operations by id, and the top ten as `getTopL1PeakOperations` ranks them.
+    const ordered = useMemo(() => result?.operations ?? [], [result]);
+    const topOperations = useMemo(() => result?.top ?? [], [result]);
 
     // Every plotted and listed value carries its own precision, and a lower operation can be a
     // ceiling while the peak happens to have one resident.
@@ -75,7 +62,7 @@ function L1PeakComposition() {
         }));
     }, [ordered, colours]);
 
-    const deviceCount = devices?.length ?? 0;
+    const deviceCount = result?.deviceCount ?? 0;
     // Declared above the early returns because the refusal below needs it: summing residents
     // across devices is a third way for the total to clear one device's budget, and a notice
     // only reachable past the refusal would leave the refusal naming the two causes that are
@@ -107,9 +94,13 @@ function L1PeakComposition() {
                 intent={Intent.WARNING}
                 title='Could not build the peak composition'
             >
-                One of the queries this view replays failed, so there is nothing to decompose. This is a fetch failure,
-                not a statement about the report — the buffer endpoint declines payloads it considers too large to
-                render.
+                The server could not replay this report&apos;s captured graphs, so there is nothing to decompose.
+                {error && (
+                    <>
+                        <br />
+                        {getResponseError(error)}
+                    </>
+                )}
             </Callout>
         );
     }
@@ -250,20 +241,18 @@ function L1PeakComposition() {
                     </tr>
                 </thead>
                 <tbody>
-                    {topOperations.map(({ entry, alsoAt }) => {
-                        const largest = entry.contributors[0];
+                    {topOperations.map((entry) => {
+                        const { alsoAt, name, largestContributor: largest } = entry;
 
                         return (
                             <tr key={entry.operationId}>
                                 <td className='l1-peak-operation'>
                                     <Link
                                         to={`${ROUTES.OPERATIONS}/${entry.operationId}`}
-                                        title={operationNamesById.get(entry.operationId) ?? undefined}
+                                        title={name ?? undefined}
                                     >
                                         <span className='l1-peak-operation-id'>{entry.operationId}</span>
-                                        <span className='l1-peak-operation-name'>
-                                            {operationNamesById.get(entry.operationId) ?? ''}
-                                        </span>
+                                        <span className='l1-peak-operation-name'>{name ?? ''}</span>
                                     </Link>
                                     {alsoAt.length > 0 && (
                                         <span

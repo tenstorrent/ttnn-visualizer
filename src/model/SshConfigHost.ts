@@ -14,6 +14,11 @@ export interface SshConfigHost {
 export interface SshConfigHostsResponse {
     configExists: boolean;
     hosts: SshConfigHost[];
+    /**
+     * The first file of the config, the entry file or an included one, that starts with a
+     * UTF-8 byte-order mark. OpenSSH refuses the whole config then, so `hosts` is empty.
+     */
+    byteOrderMarkFile?: string;
 }
 
 /**

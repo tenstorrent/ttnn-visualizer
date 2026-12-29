@@ -2,7 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { useCallback, useMemo } from 'react';
+import { KeyboardEvent, MouseEvent, useCallback, useId, useMemo, useRef } from 'react';
+import { Button, ButtonGroup, ButtonVariant, Size } from '@blueprintjs/core';
 import { useAtomValue } from 'jotai';
 import { Annotations, ClickAnnotationEvent, PlotData } from 'plotly.js';
 import { Marker } from '../../definitions/PerfTable';
@@ -16,12 +17,12 @@ import {
     PERF_DURATION_BUCKET_ANNOTATION_Y_SHIFT,
     PERF_DURATION_BUCKET_AXIS_TITLE_STANDOFF,
     PERF_DURATION_BUCKET_FILTER_HINT,
+    PERF_DURATION_BUCKET_GROUP_LABEL,
     PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE,
-    PERF_DURATION_HISTOGRAM_ARIA_LABEL,
     PERF_DURATION_HISTOGRAM_EMPTY_MESSAGE,
     SAMPLE_OPS_PER_BUCKET,
 } from '../../definitions/PerfDurationHistogram';
-import { OnOpCodeClick, PerfChartId } from '../../definitions/PerformanceCharts';
+import { OnOpCodeClick, PERF_CHART_LABELS, PerfChartId } from '../../definitions/PerformanceCharts';
 import {
     PERF_CHART_TRANSPARENT,
     PerfChartChrome,
@@ -36,9 +37,9 @@ import { usePrefilterPerfTableByDurationBucket } from '../../hooks/usePrefilterP
 import { durationBucketFilterListAtom } from '../../store/app';
 import PerfChart from './PerfChart';
 import PerfChartFrame from './PerfChartFrame';
+import { PerfChartHintItem } from './PerfChartHint';
+import PerfChartOpCodePicker from './PerfChartOpCodePicker';
 import 'styles/components/PerfDurationHistogram.scss';
-
-const CHART_HINTS = [PERF_DURATION_BUCKET_FILTER_HINT];
 
 /** Plotly hovertemplate indexes: [0]=rawOpCode, [1]=bucketTotal, [2]=sampleOpsSummary */
 type DurationHistogramCustomData = [string, number, string];
@@ -88,6 +89,10 @@ function PerfDurationHistogram({
     // between the extremes, so an empty column can sit between populated ones; its control is muted
     // and stops capturing clicks because there is no column here to filter by.
     //
+    // These annotations are the pointer surface only: they take no focus and carry no name, so the
+    // button row below the plot repeats each range as a real toggle for keyboard and assistive
+    // technology.
+    //
     // Emptiness is judged against the plotted rows — the active report — so a decade populated only
     // in a comparison report is inert here while the table's own bucket filter still offers it.
     // That matches the subtitle: the chart is an active-report view onto a cross-report filter.
@@ -134,9 +139,10 @@ function PerfDurationHistogram({
         });
     }, [histogramData.buckets, selectedBucketMinUsList]);
 
-    const handleAnnotationClick = useCallback(
-        (event: Readonly<ClickAnnotationEvent>) => {
-            const entry = histogramData.buckets[event.index];
+    // Shared by the annotations and the button row, so the pointer and keyboard paths cannot drift.
+    const selectBucketAt = useCallback(
+        (index: number, additive: boolean) => {
+            const entry = histogramData.buckets[index];
 
             if (!entry || entry.totalCount === 0) {
                 return;
@@ -145,11 +151,16 @@ function PerfDurationHistogram({
             // The bucket list scopes click-again-to-clear to the controls actually drawn here: the
             // filter is cross-report, so it can hold decades this active-report chart never draws.
             prefilterPerfTableByDurationBucket(entry.bucket.minUs, {
-                additive: Boolean(event.event?.shiftKey),
+                additive,
                 visibleValues: bucketMinUsList,
             });
         },
         [bucketMinUsList, histogramData.buckets, prefilterPerfTableByDurationBucket],
+    );
+
+    const handleAnnotationClick = useCallback(
+        (event: Readonly<ClickAnnotationEvent>) => selectBucketAt(event.index, Boolean(event.event?.shiftKey)),
+        [selectBucketAt],
     );
 
     const colourByOpCode = useMemo(
@@ -268,12 +279,111 @@ function PerfDurationHistogram({
         [bucketAnnotations],
     );
 
+    // "Other" rejects plot clicks, and so do the op codes rolled up into it, so the picker leaves them out too.
+    const pickerOpCodes = useMemo(
+        () => displayedOpCodes.filter((opCode) => opCode !== OTHER_OP_CODE_LABEL),
+        [displayedOpCodes],
+    );
+
+    // Blueprint's Button cancels the native Enter/Space activation and calls element.click() on
+    // keyup instead (useInteractiveAttributes), and that click carries no modifiers. So a shifted
+    // key records which button it was pressed on, and only a keyboard click on that same button
+    // consumes it: being programmatic, that click reports detail 0 where a pointer click reports at
+    // least 1. The Enter or Space keyup (which Blueprint handles after its click) and blur disarm it,
+    // so a shifted key whose click never comes cannot make a later activation additive. Shift's own
+    // keyup leaves it armed, as Shift may be released before the activation key.
+    const shiftKeyButtonIndexRef = useRef<number | null>(null);
+
+    const disarmShiftKey = useCallback(() => {
+        shiftKeyButtonIndexRef.current = null;
+    }, []);
+
+    const handleBucketKeyUp = useCallback((event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            shiftKeyButtonIndexRef.current = null;
+        }
+    }, []);
+
+    const handleBucketKeyDown = useCallback((index: number, event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            shiftKeyButtonIndexRef.current = event.shiftKey ? index : null;
+        }
+    }, []);
+
+    const handleBucketClick = useCallback(
+        (index: number, event: MouseEvent<HTMLElement>) => {
+            const isKeyboardClick = event.detail === 0;
+            const additive = event.shiftKey || (isKeyboardClick && shiftKeyButtonIndexRef.current === index);
+
+            shiftKeyButtonIndexRef.current = null;
+            selectBucketAt(index, additive);
+        },
+        [selectBucketAt],
+    );
+
+    // The bucket group points at the hint, so a screen reader announces the additive keys on entering it
+    const hintId = useId();
+    const chartHints = useMemo<PerfChartHintItem[]>(
+        () => [{ text: PERF_DURATION_BUCKET_FILTER_HINT, id: hintId }],
+        [hintId],
+    );
+
+    const controls = useMemo(
+        () => (
+            <>
+                <ButtonGroup
+                    role='group'
+                    aria-label={PERF_DURATION_BUCKET_GROUP_LABEL}
+                    aria-describedby={hintId}
+                    variant={ButtonVariant.OUTLINED}
+                    size={Size.SMALL}
+                >
+                    {histogramData.buckets.map(({ bucket, totalCount }, index) => {
+                        const isSelected = selectedBucketMinUsList.includes(bucket.minUs);
+
+                        return (
+                            <Button
+                                key={bucket.minUs}
+                                text={bucket.label}
+                                active={isSelected}
+                                aria-pressed={isSelected}
+                                disabled={totalCount === 0}
+                                onClick={(event) => handleBucketClick(index, event)}
+                                onKeyDown={(event) => handleBucketKeyDown(index, event)}
+                                onKeyUp={handleBucketKeyUp}
+                                onBlur={disarmShiftKey}
+                            />
+                        );
+                    })}
+                </ButtonGroup>
+
+                {onOpCodeClick && (
+                    <PerfChartOpCodePicker
+                        opCodes={pickerOpCodes}
+                        onOpCodeClick={onOpCodeClick}
+                        chartName={PERF_CHART_LABELS[PerfChartId.OpDurationHistogram]}
+                    />
+                )}
+            </>
+        ),
+        [
+            disarmShiftKey,
+            handleBucketClick,
+            handleBucketKeyDown,
+            handleBucketKeyUp,
+            hintId,
+            histogramData.buckets,
+            onOpCodeClick,
+            pickerOpCodes,
+            selectedBucketMinUsList,
+        ],
+    );
+
     const subtitle = hasComparisonReports ? PERF_DURATION_HISTOGRAM_ACTIVE_REPORT_SUBTITLE : undefined;
 
     return (
         <div
             className='perf-duration-histogram-chart'
-            aria-label={PERF_DURATION_HISTOGRAM_ARIA_LABEL}
             data-testid={TEST_IDS.PERF_DURATION_HISTOGRAM}
         >
             {histogramData.buckets.length === 0 ? (
@@ -293,7 +403,8 @@ function PerfDurationHistogram({
                         configuration={configuration}
                         onPlotClick={onOpCodeClick ? handlePlotClick : undefined}
                         onAnnotationClick={handleAnnotationClick}
-                        hints={CHART_HINTS}
+                        hints={chartHints}
+                        controls={controls}
                     />
                 </div>
             )}

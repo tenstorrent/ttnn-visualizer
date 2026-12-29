@@ -9,10 +9,11 @@ import { PerfTableRow } from '../model/PerfTable';
  * per-device rows each merged row stands for, so every device's row of a linked
  * operation joins the same op (#2084).
  *
- * The members are `device_row_ids`, which the backend reads from tt-perf-report's
- * own `merge_device_rows` (#2177), so a merged row's own id is the only one of
- * them that can already be linked. A row without the field adds nothing, which
- * leaves its siblings unlinked rather than guessed.
+ * The members are `device_row_ids`, which the backend reads from the `Device Row
+ * IDs` column tt-perf-report writes from its own `merge_device_rows` (#2177, #2178),
+ * so a merged row's own id is the only one of them that can already be linked. A
+ * row without the field adds nothing, which leaves its siblings unlinked rather
+ * than guessed.
  */
 export const getDeviceRowOpIds = (
     mergedRows: PerfTableRow[],

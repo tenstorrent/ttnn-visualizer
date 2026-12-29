@@ -72,7 +72,7 @@ const buildOperationDetails = (deviceOperations: Node[]): OperationDetails => {
         device_operations: deviceOperations,
     } as unknown as OperationDetailsData;
 
-    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_000_000 });
+    return new OperationDetails(data, [], [], { l1start: 0, l1end: 1_000_000, l1BankCount: null });
 };
 
 describe('OperationDetails circular_buffer_allocate flag plumbing (#1652)', () => {

@@ -27,10 +27,11 @@ import { selectedAddressAtom } from '../../store/app';
 import Collapsible, { COLLAPSIBLE_EMPTY_CLASS } from '../Collapsible';
 import { AllocationDetails, CBPressureSnapshot } from '../../model/MemoryAllocations';
 import { processMemoryAllocations } from '../../functions/processMemoryAllocations';
+import { getBufferFootprint } from '../../functions/bufferFootprints';
 import { formatMemorySize, prettyPrintAddress } from '../../functions/math';
 import CircularBufferPressureModal from './CircularBufferPressureModal';
 import DeviceOperationArgument from './DeviceOperationArgument';
-import { L1_DEFAULT_MEMORY_SIZE, L1_NUM_CORES } from '../../definitions/L1MemorySize';
+import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { getBufferColor, getTensorColor } from '../../functions/colorGenerator';
 import MemoryTag from '../MemoryTag';
 import { toReadableLayout, toReadableShape, toReadableType } from '../../functions/formatting';
@@ -48,6 +49,7 @@ import { TypedPerfTableRow } from '../../model/PerfTable';
 import { useDeviceOperationPerf } from '../../hooks/useDeviceOperationPerf';
 import { DeviceOperationPerfSummary, OperationDevicePerfSummary } from './DeviceOperationPerf';
 import DeviceOperationCounters from './DeviceOperationCounters';
+import { TEST_IDS } from '../../definitions/TestIds';
 
 type BufferDetails = {
     bufferOrTensorNode?: BufferNode | TensorNode;
@@ -275,8 +277,8 @@ function useDeviceOperationsFullRenderModel(args: {
     );
     // Takes the tree's closes, so the snapshots and rows close the scopes it draws.
     const { memoryAllocationList, peakMemoryLoad, cbPressureByOpId, cbFanout } = useMemo(
-        () => processMemoryAllocations(deviceOperations, scopeOutcomes),
-        [deviceOperations, scopeOutcomes],
+        () => processMemoryAllocations(deviceOperations, details.l1BufferFootprintByNodeId, scopeOutcomes),
+        [deviceOperations, scopeOutcomes, details.l1BufferFootprintByNodeId],
     );
     // A linear scan per node is quadratic over a graph with one entry per node.
     const memoryDetailsByNodeId = useMemo(
@@ -482,9 +484,10 @@ function useDeviceOperationsFullRenderModel(args: {
 
                 if (nodeType === NodeType.buffer_allocate) {
                     const buffer = node.params;
-                    const defaultNumberCores = buffer.type === StringBufferType.L1 ? L1_NUM_CORES : 1;
-                    const cores = parseInt(buffer.num_cores, 10) || defaultNumberCores;
-                    const bufferSize = parseInt(buffer.size, 10) / cores;
+                    const { perCoreSize: bufferSize, numCores: cores } = getBufferFootprint(
+                        node,
+                        details.l1BufferFootprintByNodeId,
+                    );
 
                     operationContent = (
                         <DeviceOperationNodeComponent
@@ -522,10 +525,10 @@ function useDeviceOperationsFullRenderModel(args: {
                     );
                 } else if (nodeType === NodeType.buffer_deallocate) {
                     const buffer = node.params;
-                    const size = parseInt(buffer.size, 10);
-                    const defaultNumberCores = buffer.type === StringBufferType.L1 ? L1_NUM_CORES : 1;
-                    const cores = parseInt(buffer.num_cores, 10) || defaultNumberCores;
-                    const bufferSize = size / cores;
+                    const { perCoreSize: bufferSize, numCores: cores } = getBufferFootprint(
+                        node,
+                        details.l1BufferFootprintByNodeId,
+                    );
 
                     operationContent = (
                         <DeviceOperationNodeComponent
@@ -721,6 +724,18 @@ const DeviceOperationsFullRender = ({
         };
     }, [deviceOperations, devicePerf.rowByStartNodeId]);
 
+    const peakLoadHeading = (
+        <h3 className='peak-load monospace'>
+            Peak L1 memory load per core:{' '}
+            <span
+                className='format-numbers'
+                data-testid={TEST_IDS.PEAK_L1_MEMORY_LOAD}
+            >
+                {formatMemorySize(peakMemoryLoad, 2)}
+            </span>
+        </h3>
+    );
+
     return (
         <div className='device-operations-full-render-wrap'>
             <DeviceOperationArgumentsComponent
@@ -741,10 +756,7 @@ const DeviceOperationsFullRender = ({
                 rows={perfRows}
                 totalDeviceTimeUs={devicePerf.totalDeviceTimeUs}
             />
-            <h3 className='peak-load monospace'>
-                Peak L1 memory load per core:{' '}
-                <span className='format-numbers'>{formatMemorySize(peakMemoryLoad, 2)}</span>
-            </h3>
+            {peakLoadHeading}
             <div className='device-operations-full-render'>
                 <span className='memory-info monospace'>
                     <span className='format-numbers'>CBs</span>
@@ -753,12 +765,7 @@ const DeviceOperationsFullRender = ({
                 </span>
                 {renderOperations(deviceOperations)}
             </div>
-            {deviceOperations.length > 20 && (
-                <h3 className='peak-load monospace'>
-                    Peak L1 memory load per core:{' '}
-                    <span className='format-numbers'>{formatMemorySize(peakMemoryLoad, 2)}</span>
-                </h3>
-            )}
+            {deviceOperations.length > 20 && peakLoadHeading}
         </div>
     );
 };

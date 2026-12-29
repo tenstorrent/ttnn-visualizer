@@ -27,6 +27,7 @@ from ttnn_visualizer.agent.app_links import (
     with_report_link,
 )
 from ttnn_visualizer.agent.handles import ReportRegistry
+from ttnn_visualizer.tests.report_folders import memory_report, performance_report
 from ttnn_visualizer.tests.test_agent_linking import _write_profiler
 from ttnn_visualizer.tests.test_agent_operations import (
     _RANKED_REPORT_SQL,
@@ -64,13 +65,8 @@ def _no_configured_app_url(monkeypatch):
 def reports(tmp_path):
     """A memory and a performance report the app could open; a space in the name, to
     show the query is encoded while its slashes stay readable."""
-    profiler = tmp_path / "bge m3"
-    profiler.mkdir()
-    (profiler / "db.sqlite").touch()
-    performance = tmp_path / "perf"
-    performance.mkdir()
-    (performance / "profile_log_device.csv").touch()
-    (performance / "ops_perf_results_2026.csv").touch()
+    profiler = memory_report(tmp_path / "bge m3")
+    performance = performance_report(tmp_path / "perf")
     query = (
         f"profiler_path={str(profiler).replace(' ', '%20')}"
         f"&performance_path={performance}"
@@ -202,9 +198,7 @@ class TestReportLink:
         )
 
     def test_an_awkward_path_comes_back_out_of_the_query_unchanged(self, tmp_path):
-        profiler = tmp_path / AWKWARD_NAME
-        profiler.mkdir()
-        (profiler / "db.sqlite").touch()
+        profiler = memory_report(tmp_path / AWKWARD_NAME)
         registry, handle = _registry(str(profiler), None)
 
         query = urlsplit(

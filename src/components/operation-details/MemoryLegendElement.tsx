@@ -205,7 +205,10 @@ export const MemoryLegendElement = ({
             <div className='format-numbers monospace'>
                 {!Number.isNaN(chunk.address) ? prettyPrintAddress(chunk.address, memSize, showHex) : 'N/A'}
             </div>
-            <div className='format-numbers monospace nowrap'>
+            <div
+                className='format-numbers monospace nowrap'
+                data-testid={TEST_IDS.MEMORY_LEGEND_SIZE}
+            >
                 {isLegendMarker && chunk.markerType ? (
                     MarkerTypeLabel[chunk.markerType]
                 ) : (

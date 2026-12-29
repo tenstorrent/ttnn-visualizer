@@ -18,14 +18,19 @@ interface RowAttributes {
     layout: DeviceOperationLayoutTypes | null;
 }
 
-const parseNullableInteger = (value: string | null | undefined): number | null => {
-    if (value == null || value === '') {
-        return null;
-    }
+const parseNullable =
+    (parse: (value: string) => number) =>
+    (value: string | null | undefined): number | null => {
+        if (value == null || value === '') {
+            return null;
+        }
 
-    const parsed = parseInt(value, 10);
-    return Number.isNaN(parsed) ? null : parsed;
-};
+        const parsed = parse(value);
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+
+const parseNullableInteger = parseNullable((value) => parseInt(value, 10));
+const parseNullableFloat = parseNullable(parseFloat);
 
 // Narrows a CSV string to a member of a string enum, so an unrecognised value from a newer
 // tt-perf-report reads as unknown rather than being trusted as a known member.
@@ -95,11 +100,7 @@ export const enrichRowData = (
         const l1Pressure = getLinkedValue(linkedOperationData?.l1PressureByOpId, op);
         // Parse the gap as a float once and reuse it for both the value and the high-dispatch flag.
         // parseInt would truncate (e.g. "6.6" -> 6), wrongly clearing the > 6.5µs flag.
-        const parsedGap = parseFloat(row.op_to_op_gap);
-        const opToOpGap = Number.isNaN(parsedGap) ? null : parsedGap;
-        // parseInt yields NaN (not nullish) for missing values, so collapse it to null explicitly
-        // rather than leaking NaN into a `number | null` field.
-        const parsedDevice = parseInt(row.device, 10);
+        const opToOpGap = parseNullableFloat(row.op_to_op_gap);
 
         return {
             ...row,
@@ -107,8 +108,8 @@ export const enrichRowData = (
             high_dispatch: isHighDispatchGap(opToOpGap),
             id: parseInt(row.id, 10),
             total_percent: parseFloat(row.total_percent),
-            device: Number.isNaN(parsedDevice) ? null : parsedDevice,
-            device_time: parseFloat(row.device_time),
+            device: parseNullableInteger(row.device),
+            device_time: parseNullableFloat(row.device_time),
             op_to_op_gap: opToOpGap,
             cores: parseInt(row.cores, 10),
             available_cores: parseNullableInteger(row.available_cores),

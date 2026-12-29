@@ -238,6 +238,9 @@ export const getMemoryAddress = (address: number | null, showHex: boolean): stri
     return showHex ? toHex(address) : address.toString();
 };
 
+/** A value as a total counts it: 0 for no value, or for NaN or Infinity, which would make the whole total non-finite. */
+export const finiteOrZero = (value: number | null): number => (value !== null && Number.isFinite(value) ? value : 0);
+
 /**
  * @description Sum values that may be absent or non-finite, treating both as
  * nothing rather than propagating NaN. Report fields are optional per row, so a

@@ -10,9 +10,9 @@ import { MemoryRouter } from 'react-router';
 import OpGraphInfoPanel from '../src/components/operation-graph/OpGraphInfoPanel';
 import type { OpGraphBlockSummary } from '../src/components/operation-graph/opGraphTypes';
 import { OpGraphBlockKind } from '../src/components/operation-graph/opGraphTypes';
-import type { OperationDescription } from '../src/model/APIData';
+import type { OperationRecord } from '../src/model/APIData';
 
-const operation = (id: number): OperationDescription =>
+const operation = (id: number): OperationRecord =>
     ({
         id,
         name: 'ttnn.matmul',
@@ -20,10 +20,9 @@ const operation = (id: number): OperationDescription =>
         inputs: [],
         outputs: [],
         arguments: [],
-        deviceOperationNameList: [],
-        stack_trace: '',
+        call_site: null,
         stack_trace_source_file_id: null,
-    }) as unknown as OperationDescription;
+    }) as unknown as OperationRecord;
 
 const block = (durationSeconds: number, memoryDeltaBytes: number): OpGraphBlockSummary => ({
     instanceId: 'block:2',
@@ -44,6 +43,7 @@ const renderBlockPanel = (summary: OpGraphBlockSummary) => {
             <OpGraphInfoPanel
                 operationId={ops[0].id}
                 operationById={new Map(ops.map((op) => [op.id, op]))}
+                summaryById={new Map()}
                 operationNamesById={new Map(ops.map((op) => [op.id, op.name]))}
                 onLocateOperation={vi.fn()}
                 isPerfOverlayActive={false}

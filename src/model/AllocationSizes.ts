@@ -15,6 +15,14 @@ export interface Allocation {
     tensorId: number | null;
 }
 
+/** A circular buffer the histogram counts, as `GET /api/circular-buffer-allocations` sends it. #2460 */
+export interface CircularBufferAllocationResponseEntry {
+    operation_id: number;
+    address: number;
+    /** Per core. */
+    size: number;
+}
+
 /** Sizes in [2^exponent, 2^(exponent + 1)). */
 export interface AllocationSizeBucket {
     exponent: number;

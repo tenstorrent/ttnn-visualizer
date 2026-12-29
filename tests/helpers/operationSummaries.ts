@@ -2,7 +2,9 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+import { countDeviceOperations } from '../../src/components/operation-graph/opGraphDeviceSubgraph';
 import { getDeviceOperationNames, getLinkableDeviceOperations } from '../../src/functions/linkableDeviceOperations';
+import { processInputsOutputs } from '../../src/functions/processMemoryAllocations';
 import { getCallSiteFrame } from '../../src/functions/stackTraceSource';
 import { Node, OperationSummariesResponse, OperationSummary } from '../../src/model/APIData';
 
@@ -38,6 +40,7 @@ export const toOperationSummary = (operation: SummarisableOperation): OperationS
         call_site: callSite && { file: callSite.file, line: callSite.line, function: callSite.function },
         stack_trace_source_file_id: operation.stack_trace_source_file_id ?? null,
         device_operation_names: getDeviceOperationNames(nodes),
+        graph_device_operation_count: countDeviceOperations({ processedConnections: processInputsOutputs(nodes) }),
         linkable_device_operations: { starts: starts.map(toAnswer), ends: ends.map(toAnswer) },
         has_error: !!operation.error,
     };

@@ -16,6 +16,8 @@ import {
     useReactFlow,
     useStoreApi,
 } from '@xyflow/react';
+import { type UseQueryResult, useQueries, useQueryClient } from '@tanstack/react-query';
+import type { AxiosError } from 'axios';
 import classNames from 'classnames';
 import { useAtom, useAtomValue } from 'jotai';
 import {
@@ -35,7 +37,10 @@ import { PerfOverlayStatus } from '../../definitions/PerfOverlayStatus';
 import { toReadableShape } from '../../functions/formatting';
 import { buildGraphFilterMatcher } from '../../functions/graphFilterMatcher';
 import isFocusOnPage from '../../functions/isFocusOnPage';
-import type { OperationDescription } from '../../model/APIData';
+import { createToast } from '../../functions/createToastNotification';
+import { ToastType } from '../../definitions/ToastType';
+import type { OperationDetailsData, OperationRecord, OperationSummary } from '../../model/APIData';
+import { operationDetailQueryOptions } from '../../hooks/useAPI';
 import type { PerfOverlaySource } from '../../functions/perfOverlay';
 import { type ReportScope, isSameReportScope } from '../../definitions/ReportScope';
 import {
@@ -59,11 +64,12 @@ import OpGraphInfoPanel from './OpGraphInfoPanel';
 import { buildHotOpRows, buildHotRankByNodeId, getMarkedHotOpRanks } from './opGraphHotOps';
 import OpGraphNode from './OpGraphNode';
 import OpGraphToolbar from './OpGraphToolbar';
-import { buildDeviceOperationSubgraph, countDeviceOperations } from './opGraphDeviceSubgraph';
+import { buildDeviceOperationSubgraphFromDetail } from './opGraphDeviceSubgraph';
 import {
     OpGraphBlockExpansionContext,
     type OpGraphBlockToggleOptions,
     OpGraphExpansionContext,
+    OpGraphLoadingOperationsContext,
     type OpGraphToggleOptions,
 } from './opGraphExpansionContext';
 import {
@@ -319,6 +325,9 @@ const withoutBlockMembers = (
 };
 const NO_DEVICE_SUBGRAPHS: OpGraphDeviceSubgraph[] = [];
 const EMPTY_NODE_ID_BY_OP = new Map<number, string>();
+// Every expander reads the loading set through context, so an expand or collapse that leaves
+// nothing loading keeps this identity rather than re-rendering each of them. #2460
+const NO_LOADING_OPERATION_IDS: ReadonlySet<number> = new Set();
 const EMPTY_BLOCK_IDS: string[] = [];
 
 const areSameBlockSummaries = (left: OpGraphBlockSummary[], right: OpGraphBlockSummary[]): boolean => {
@@ -378,8 +387,57 @@ const isDetailsPanelOpen = (selectedOperationId: number | null, isBuilding: bool
 // the details are closed. #2088
 const isSideStretchedFor = (selectedOperationId: number | null): boolean => selectedOperationId !== null;
 
+/** Where an expanded operation's detail stands. */
+enum ExpandedDetailState {
+    READY = 'ready',
+    /** Being fetched, including a refetch after an earlier failure. */
+    LOADING = 'loading',
+    FAILED = 'failed',
+}
+
+/** The toast for expanded operations whose device operations could not be read. #2460 */
+const getDetailFailureMessage = (operationIds: readonly number[]): string =>
+    `Could not load the device operations of operation ${operationIds.join(', ')}.`;
+
+/** The operation a viewport anchor was armed on; `NaN` for a device-operation node's id. */
+const getAnchoredOperationId = (anchor: { nodeId: string }): number => Number(anchor.nodeId);
+
+interface ExpandedDetails {
+    /**
+     * The details that have arrived, by operation id. A plain object, not a map or an array:
+     * `useQueries` shares a combined value structurally, which keeps a plain object's identity
+     * while its details are the same, and compares an id's detail only with the same id's, so
+     * an expand still waiting on its detail changes nothing downstream and a collapse walks no
+     * other operation's payload.
+     */
+    detailsById: Record<number, OperationDetailsData>;
+    /** One per query, in query order. */
+    states: ExpandedDetailState[];
+}
+
+const getDetailState = ({ isSuccess, isError, fetchStatus }: UseQueryResult<OperationDetailsData, AxiosError>) => {
+    if (isSuccess) {
+        return ExpandedDetailState.READY;
+    }
+    // A failed query refetches when it is expanded again, reporting its error until then.
+    return isError && fetchStatus === 'idle' ? ExpandedDetailState.FAILED : ExpandedDetailState.LOADING;
+};
+
+/** Module-level, so `useQueries` keeps one combine and reruns it only when a result changes. */
+const combineExpandedDetails = (results: UseQueryResult<OperationDetailsData, AxiosError>[]): ExpandedDetails => {
+    const detailsById: Record<number, OperationDetailsData> = {};
+    for (const { data } of results) {
+        if (data !== undefined) {
+            detailsById[data.id] = data;
+        }
+    }
+    return { detailsById, states: results.map(getDetailState) };
+};
+
 interface OperationGraphReactFlowProps {
-    operationList: OperationDescription[];
+    operationList: OperationRecord[];
+    /** Each operation's summary, for the device operations it names and the graph draws. #2460 */
+    summaryById: ReadonlyMap<number, OperationSummary>;
     operationId?: number;
     perfRows?: PerfOverlaySource[];
     isPerfReportLoaded?: boolean;
@@ -398,6 +456,7 @@ interface StyledNodeCacheEntry {
 
 const OperationGraphInner = ({
     operationList,
+    summaryById,
     operationId,
     perfRows,
     isPerfReportLoaded = false,
@@ -484,6 +543,11 @@ const OperationGraphInner = ({
     // anchor above: which nodes to light up, and to pan into view if the rebuild
     // put them outside it. #1944
     const pendingRevealRef = useRef<{ nodeIds: Set<string>; reportScope: ReportScope } | null>(null);
+    // The anchor and the reveal travel together: whatever drops one drops both.
+    const dropPendingViewportIntent = useCallback(() => {
+        pendingViewportAnchorRef.current = null;
+        pendingRevealRef.current = null;
+    }, []);
     const [revealedNodeIds, setRevealedNodeIds] = useState<Set<string> | null>(null);
     const [revealedOperationId, setRevealedOperationId] = useState<number | null>(null);
     // Framed once per profiler report — the only one the layout depends on — and
@@ -516,7 +580,8 @@ const OperationGraphInner = ({
 
     // Path, not the `ReportFolder` object: a rebuilt-but-equivalent object would
     // otherwise read as a report swap. Matches the report-scoped query keys.
-    const profilerReportPath = useAtomValue(activeProfilerReportAtom)?.path ?? null;
+    const activeProfilerReport = useAtomValue(activeProfilerReportAtom);
+    const profilerReportPath = activeProfilerReport?.path ?? null;
     const performanceReportPath = useAtomValue(activePerformanceReportAtom)?.path ?? null;
 
     const reportScope = useMemo<ReportScope>(
@@ -589,10 +654,11 @@ const OperationGraphInner = ({
                     consumers: tensor.consumers,
                     tensorId: tensor.id,
                 })),
-                // Counted with the same predicate the subgraph is built from rather
-                // than from `deviceOperationNameList`, which the details panel uses
-                // and which screens out the `Tensor::` frames the graph draws.
-                deviceOperationCount: countDeviceOperations(operation),
+                // Counted on the server with the same predicate the subgraph is built
+                // from, rather than from `device_operation_names`, which the details
+                // panel lists and which screens out the `Tensor::` frames the graph
+                // draws. No graph is downloaded until an operation is expanded. #2460
+                deviceOperationCount: summaryById.get(operation.id)?.graph_device_operation_count ?? 0,
                 inputShapes: operation.inputs.map((tensor) => toReadableShape(tensor.shape)),
                 // Parsed here rather than forwarded raw: only this one field is needed
                 // downstream, and the arguments it comes from are 444-678 KiB per report.
@@ -600,11 +666,11 @@ const OperationGraphInner = ({
                 durationSeconds: operation.duration,
                 memoryDeltaBytes: tensorBytes(operation.outputs) - tensorBytes(operation.inputs),
             })),
-        [operationList],
+        [operationList, summaryById],
     );
 
     const operationById = useMemo(() => {
-        const byId = new Map<number, OperationDescription>();
+        const byId = new Map<number, OperationRecord>();
         for (const operation of operationList) {
             byId.set(operation.id, operation);
         }
@@ -725,26 +791,80 @@ const OperationGraphInner = ({
         [ownersOf, isBlockExpanded],
     );
 
+    // An expanded operation's frames come with its detail, fetched when it is first
+    // expanded and shared with Operation Details' cache: the operations the graph
+    // draws carry no captured graph. #2460
+    const queryClient = useQueryClient();
+    // What the detail query reads of the report, rather than the atom's object: a
+    // rebuilt-but-equivalent report would otherwise rebuild every expanded query. #2460
+    const profilerSyncedName = activeProfilerReport?.syncedName;
+    const detailReport = useMemo(
+        () => (profilerReportPath === null ? null : { path: profilerReportPath, syncedName: profilerSyncedName }),
+        [profilerReportPath, profilerSyncedName],
+    );
+    // In query order, so each query's id is read by its index rather than out of its key.
+    const expandedIdList = useMemo(() => [...expandedOperationIds], [expandedOperationIds]);
+    const expandedDetailQueries = useMemo(
+        () => expandedIdList.map((id) => operationDetailQueryOptions(id, detailReport)),
+        [expandedIdList, detailReport],
+    );
+    const { detailsById, states: detailStates } = useQueries({
+        queries: expandedDetailQueries,
+        combine: combineExpandedDetails,
+    });
+    const [loadingOperationIds, failedOperationIds] = useMemo(() => {
+        const loading = new Set<number>();
+        const failed: number[] = [];
+        expandedIdList.forEach((id, index) => {
+            if (detailStates[index] === ExpandedDetailState.LOADING) {
+                loading.add(id);
+            } else if (detailStates[index] === ExpandedDetailState.FAILED) {
+                failed.push(id);
+            }
+        });
+        return [loading.size === 0 ? NO_LOADING_OPERATION_IDS : (loading as ReadonlySet<number>), failed];
+    }, [expandedIdList, detailStates]);
+
+    // A detail that could not be read leaves its operation drawn collapsed, and the anchor it
+    // armed is dropped rather than spent on a later, unrelated rebuild. The operation stays in
+    // the expanded set, so its next click retries the fetch instead of collapsing it.
+    // Each failure is reported once: the list is rebuilt whenever any expanded detail changes.
+    const reportedFailuresRef = useRef<ReadonlySet<number>>(new Set());
+    useEffect(() => {
+        const newlyFailed = failedOperationIds.filter((id) => !reportedFailuresRef.current.has(id));
+        reportedFailuresRef.current = new Set(failedOperationIds);
+        if (newlyFailed.length === 0) {
+            return;
+        }
+        const anchor = pendingViewportAnchorRef.current;
+        if (anchor !== null && newlyFailed.includes(getAnchoredOperationId(anchor))) {
+            dropPendingViewportIntent();
+        }
+        createToast(getDetailFailureMessage(newlyFailed), undefined, ToastType.ERROR);
+    }, [failedOperationIds, dropPendingViewportIntent]);
+
     // Only the expanded operations are assembled: one operation's frame stream
     // runs to thousands of nodes, so deriving all of them up front would pay for
-    // the ones nobody opens.
+    // the ones nobody opens. Built from the details that have arrived rather than
+    // the expanded ids, so an expand still waiting on its detail leaves this array
+    // as it was and no build runs. The order is the builder's to ignore: it keys them by id.
     const deviceSubgraphs = useMemo<OpGraphDeviceSubgraph[]>(() => {
         const assembled: OpGraphDeviceSubgraph[] = [];
-        for (const expandedOperationId of expandedOperationIds) {
-            if (!collapsedMemberIds.has(expandedOperationId)) {
-                let subgraph = deviceSubgraphCache.get(expandedOperationId);
+        for (const detail of Object.values(detailsById)) {
+            // An operation outside the list, as a narrowed range leaves one, draws nothing.
+            if (operationById.has(detail.id) && !collapsedMemberIds.has(detail.id)) {
+                let subgraph = deviceSubgraphCache.get(detail.id);
                 if (subgraph === undefined) {
-                    const operation = operationById.get(expandedOperationId);
-                    subgraph = operation === undefined ? null : buildDeviceOperationSubgraph(operation);
-                    deviceSubgraphCache.set(expandedOperationId, subgraph);
+                    subgraph = buildDeviceOperationSubgraphFromDetail(detail);
+                    deviceSubgraphCache.set(detail.id, subgraph);
                 }
-                if (subgraph !== null) {
+                if (subgraph) {
                     assembled.push(subgraph);
                 }
             }
         }
         return assembled.length === 0 ? NO_DEVICE_SUBGRAPHS : assembled;
-    }, [expandedOperationIds, collapsedMemberIds, operationById, deviceSubgraphCache]);
+    }, [detailsById, collapsedMemberIds, operationById, deviceSubgraphCache]);
 
     // React Flow reports selection by node id; the panel and the toolbar work in
     // operation ids.
@@ -1056,6 +1176,20 @@ const OperationGraphInner = ({
         panIntoView(bounds);
     }, [nodes, getViewport, panIntoView]);
 
+    // Read by the effect below, which must not rerun when an expand's detail lands: the
+    // graph that draws it has not been built yet.
+    const loadingOperationIdsRef = useRef<ReadonlySet<number>>(loadingOperationIds);
+    useEffect(() => {
+        loadingOperationIdsRef.current = loadingOperationIds;
+    }, [loadingOperationIds]);
+    // Read by `toggleOperationExpansion` rather than listed in its dependencies: the array is
+    // rebuilt whenever any expanded detail changes, and the toggle reaches every expander
+    // through context, so depending on it re-rendered all of them on each expand. #2460
+    const failedOperationIdsRef = useRef<readonly number[]>(failedOperationIds);
+    useEffect(() => {
+        failedOperationIdsRef.current = failedOperationIds;
+    }, [failedOperationIds]);
+
     // Read from the committed array rather than `getNode`, which trails `setNodes`
     // by a tick and would translate against the pre-rebuild position.
     useEffect(() => {
@@ -1068,15 +1202,18 @@ const OperationGraphInner = ({
             (anchor !== null && !isSameReportScope(anchor.reportScope, reportScope)) ||
             (reveal !== null && !isSameReportScope(reveal.reportScope, reportScope));
         if (nodes.length === 0 || staleScope) {
-            pendingViewportAnchorRef.current = null;
-            pendingRevealRef.current = null;
+            dropPendingViewportIntent();
             if (staleScope) {
                 setRevealedNodeIds(null);
             }
             return;
         }
-        pendingViewportAnchorRef.current = null;
-        pendingRevealRef.current = null;
+        // An expand still waiting on its detail keeps both for the build that draws it,
+        // rather than spending them on a rebuild something else asked for meanwhile. #2460
+        if (anchor !== null && loadingOperationIdsRef.current.has(getAnchoredOperationId(anchor))) {
+            return;
+        }
+        dropPendingViewportIntent();
 
         let viewport = getViewport();
         // Resolved rather than read off the node: `armViewportAnchor` recorded the
@@ -1135,7 +1272,7 @@ const OperationGraphInner = ({
         }
 
         void setViewport(viewport, { duration: FOCUS_DURATION_MS });
-    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal]);
+    }, [nodes, reportScope, getViewport, setViewport, shiftedToReveal, dropPendingViewportIntent]);
 
     const armViewportAnchor = useCallback(
         (nodeId: string, fallbackNodeId: string, takesFocus: boolean) => {
@@ -1162,6 +1299,17 @@ const OperationGraphInner = ({
             // An op node is its own fallback: unlike a block toggle, the anchor id
             // does not flip to a member.
             armViewportAnchor(nodeId, nodeId, fromKeyboard);
+            // Both directions, and a retry: folding shrinks the node back and is just as easy
+            // to lose track of as expanding.
+            pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
+            // Drawn collapsed after its detail failed, so a click is a retry, not a collapse.
+            if (failedOperationIdsRef.current.includes(targetOperationId)) {
+                void queryClient.refetchQueries({
+                    queryKey: operationDetailQueryOptions(targetOperationId, detailReport).queryKey,
+                    exact: true,
+                });
+                return;
+            }
             setExpandedOperationIds((previous) => {
                 const next = new Set(previous);
                 // A failed delete means it wasn't expanded, so this is the expand.
@@ -1170,11 +1318,8 @@ const OperationGraphInner = ({
                 }
                 return next;
             });
-            // Both directions: folding shrinks the node back and is just as easy to
-            // lose track of as expanding.
-            pendingRevealRef.current = { nodeIds: new Set([nodeId]), reportScope };
         },
-        [armViewportAnchor, reportScope],
+        [armViewportAnchor, reportScope, queryClient, detailReport],
     );
 
     const toggleBlockExpansion = useCallback(
@@ -2070,41 +2215,43 @@ const OperationGraphInner = ({
                 isDisabled={isBuilding}
             />
             <OpGraphExpansionContext.Provider value={toggleOperationExpansion}>
-                <OpGraphBlockExpansionContext.Provider value={toggleBlockExpansion}>
-                    <ReactFlow<OpGraphFlowNode, OpGraphFlowEdge>
-                        nodes={styledNodes}
-                        edges={styledEdges}
-                        nodeTypes={NODE_TYPES}
-                        edgeTypes={EDGE_TYPES}
-                        onNodesChange={handleNodesChange}
-                        onEdgesChange={onEdgesChange}
-                        onNodeClick={handleNodeClick}
-                        onNodeDoubleClick={handleNodeDoubleClick}
-                        onPaneClick={handlePaneClick}
-                        onNodeMouseEnter={isPerfOverlayActive ? handleNodeMouseEnter : undefined}
-                        // Always attached so any exit clears a hover the overlay left
-                        // behind; clearing a null hover bails out of the render.
-                        onNodeMouseLeave={handleNodeMouseLeave}
-                        minZoom={MIN_ZOOM}
-                        maxZoom={MAX_ZOOM}
-                        nodesConnectable={false}
-                        selectNodesOnDrag={false}
-                        // The graph is a read-only view of a report, but React Flow's
-                        // stock delete key still reaches `onNodesChange`, so a selected
-                        // node can be removed until the next relayout puts it back.
-                        deleteKeyCode={null}
-                        proOptions={{ hideAttribution: true }}
-                    >
-                        <Background />
-                        <Controls />
-                        {/* Docked left rather than in React Flow's default corner, which the
+                <OpGraphLoadingOperationsContext.Provider value={loadingOperationIds}>
+                    <OpGraphBlockExpansionContext.Provider value={toggleBlockExpansion}>
+                        <ReactFlow<OpGraphFlowNode, OpGraphFlowEdge>
+                            nodes={styledNodes}
+                            edges={styledEdges}
+                            nodeTypes={NODE_TYPES}
+                            edgeTypes={EDGE_TYPES}
+                            onNodesChange={handleNodesChange}
+                            onEdgesChange={onEdgesChange}
+                            onNodeClick={handleNodeClick}
+                            onNodeDoubleClick={handleNodeDoubleClick}
+                            onPaneClick={handlePaneClick}
+                            onNodeMouseEnter={isPerfOverlayActive ? handleNodeMouseEnter : undefined}
+                            // Always attached so any exit clears a hover the overlay left
+                            // behind; clearing a null hover bails out of the render.
+                            onNodeMouseLeave={handleNodeMouseLeave}
+                            minZoom={MIN_ZOOM}
+                            maxZoom={MAX_ZOOM}
+                            nodesConnectable={false}
+                            selectNodesOnDrag={false}
+                            // The graph is a read-only view of a report, but React Flow's
+                            // stock delete key still reaches `onNodesChange`, so a selected
+                            // node can be removed until the next relayout puts it back.
+                            deleteKeyCode={null}
+                            proOptions={{ hideAttribution: true }}
+                        >
+                            <Background />
+                            <Controls />
+                            {/* Docked left rather than in React Flow's default corner, which the
                         side column covers whenever the details or a long list are open. */}
-                        <MiniMap
-                            pannable
-                            position='bottom-left'
-                        />
-                    </ReactFlow>
-                </OpGraphBlockExpansionContext.Provider>
+                            <MiniMap
+                                pannable
+                                position='bottom-left'
+                            />
+                        </ReactFlow>
+                    </OpGraphBlockExpansionContext.Provider>
+                </OpGraphLoadingOperationsContext.Provider>
             </OpGraphExpansionContext.Provider>
             <div className='op-graph-bottom-band'>
                 {isCriticalPathActive && hasCriticalPath && !isBuilding ? (
@@ -2154,6 +2301,7 @@ const OperationGraphInner = ({
                         <OpGraphInfoPanel
                             operationId={selectedOperationId}
                             operationById={operationById}
+                            summaryById={summaryById}
                             operationNamesById={drawnOperationNamesById}
                             onLocateOperation={centerOperation}
                             isPerfOverlayActive={isPerfOverlayActive}
