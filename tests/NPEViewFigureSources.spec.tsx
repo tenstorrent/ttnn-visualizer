@@ -7,7 +7,7 @@ import { Classes } from '@blueprintjs/core';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NPEView from '../src/components/npe/NPEViewComponent';
-import { CommonInfo, LinkUtilization, NPEData, NoCID } from '../src/model/NPEModel';
+import { CommonInfo, LinkUtilization, NPEData, NoCID, UNKNOWN_LINK_DEMAND } from '../src/model/NPEModel';
 import { TestProviders } from './helpers/TestProviders';
 import { focusTooltipTarget } from './helpers/focusTooltipTarget';
 
@@ -46,10 +46,12 @@ const FIGURES = [
 // Words that pass a figure off as a hardware reading, or a raw tt-npe key such as `link_demand`.
 const MISLEADING_WORDS = /measured|observed|[a-z]_[a-z]/i;
 
-// One transfer on each NoC, both through the chip's first core, with demands at the two ends of the color scale.
+// One transfer on each NoC, both through the chip's first core, with demands at the two ends of the color scale, and
+// one through the next core whose link's demand is unknown.
 const LINKS: LinkUtilization[] = [
     [0, 0, 0, NoCID.NOC0_EAST, 0.1, undefined],
     [0, 0, 0, NoCID.NOC1_WEST, 200, undefined],
+    [0, 0, 1, NoCID.NOC0_EAST, UNKNOWN_LINK_DEMAND, undefined],
 ];
 
 const makeNpeData = (): NPEData =>
@@ -146,17 +148,17 @@ describe('NPEView Run summary', () => {
 });
 
 describe('NPEView chip grid', () => {
-    it('says its link colors show simulated demand, naming the low and high colors it draws in both palettes', () => {
+    it('says its link colors show simulated demand, naming the low, high and unknown colors it draws in both palettes', () => {
         const getLinkColors = recordLinkColors();
         renderView();
 
-        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/green \(low\).*red \(high\)/);
-        expect(getLinkColors()).toEqual(['#00ff00', '#ff0000']);
+        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/green \(low\).*red \(high\).*grey is unknown/);
+        expect(getLinkColors()).toEqual(['#00ff00', '#ff0000', '#646464']);
 
         fireEvent.click(screen.getByLabelText('Alternate congestion colors'));
 
-        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/blue \(low\).*orange \(high\)/);
-        expect(getLinkColors()).toEqual(['#0064ff', '#ffa500']);
+        expect(screen.getByText(GRID_NOTE)).toHaveTextContent(/blue \(low\).*orange \(high\).*grey is unknown/);
+        expect(getLinkColors()).toEqual(['#0064ff', '#ffa500', '#646464']);
     });
 
     it('drops that note in Transfers Scope Mode, where the colors show scope instead', () => {
@@ -166,7 +168,7 @@ describe('NPEView chip grid', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Transfers Scope Mode' }));
 
         expect(screen.queryByText(GRID_NOTE)).not.toBeInTheDocument();
-        // Both transfers have the same scope, so their links share a color however far apart their demands are.
+        // The transfers have the same scope, so their links share a color however far apart their demands are.
         expect(new Set(getLinkColors()).size).toBe(1);
 
         fireEvent.click(screen.getByRole('button', { name: 'Congestion Mode' }));

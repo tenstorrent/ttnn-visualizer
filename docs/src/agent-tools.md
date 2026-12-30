@@ -1167,7 +1167,13 @@ local capture holds is 54 million characters.
 **`noc_congestion` reads tt-npe's simulation of the NoC, not a measurement.** Its figures
 are percentages of a link's bandwidth per timestep of `cycles_per_timestep` device cycles.
 Demand is what transfers asked of a link and can pass 100%; utilisation is what the link
-carried and stops at 100%, so demand over 100% is congestion. `run` is the trace's own
+carried and stops at 100%, so demand over 100% is congestion. A core's own ports (`_IN`,
+`_OUT`) are given in percent of a link's bandwidth too, as in tt-npe, but a port can carry
+less than a link, so it can be full below 100%. The trace file gives a link's
+demand in bytes per cycle, so its figures differ. The tool makes it a percentage by the
+link bandwidth the trace's own percentages imply or, in a trace without them, by the one
+tt-npe gives the architecture: 30 bytes per cycle on Wormhole, 60.9 on Blackhole. With
+neither, a caveat says so and what needs a link's demand is null. `run` is the trace's own
 summary, the figures the visualizer's NPE view shows as its run summary: each is the mean
 over timesteps of that timestep's average across links, per NoC in `by_noc` too. Its
 `highest_timestep_average_demand_percent` is the trace's `max_link_demand`, renamed

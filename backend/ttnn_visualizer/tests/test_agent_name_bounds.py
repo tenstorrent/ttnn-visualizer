@@ -381,7 +381,7 @@ def test_a_link_name_left_out_of_every_row_is_encoded_once(monkeypatch):
         (cycle, cycle + 1, [[0, 1, 1, rejected, 50.0]] * 3) for cycle in range(100)
     ]
 
-    read = noc_congestion._summed(npe_index.LinkDemand({}, 0, steps, True))
+    read = noc_congestion._summed(npe_index.LinkDemand({}, 0, 30.0, steps))
 
     assert read.unreadable_entries == 300
     assert measured == [rejected]
