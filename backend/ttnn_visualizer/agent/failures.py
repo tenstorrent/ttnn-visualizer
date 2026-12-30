@@ -870,7 +870,7 @@ def report_l1_peak(
         lifetimes=lifetimes,
         names=names,
         device_id=device.device_id,
-        device_count=len(devices),
+        device_count=queries.covered_device_count({scope.rank: len(devices)}),
         bank_count=device.l1_num_banks,
     )
 
@@ -1074,7 +1074,8 @@ class LateDeallocationReport:
     call_sites: Dict[int, Optional[Dict[str, object]]]
     # The operations that output each held tensor.
     producers: Dict[int, List[int]]
-    device_count: int
+    # The devices the buffers name, which is what an address is read once across.
+    buffer_device_count: int
 
 
 def report_late_deallocations(
@@ -1117,7 +1118,9 @@ def report_late_deallocations(
             hold.tensor_id: report.producers_by_tensor_id.get(hold.tensor_id, [])
             for hold in holds
         },
-        device_count=len(scoped_devices(queries, scope)),
+        buffer_device_count=queries.query_buffer_device_count(
+            buffer_type.value, scope.rank
+        ),
     )
 
 
@@ -1321,10 +1324,11 @@ def _late_deallocation_caveats(
             f"{report.operation_count}. The app ends its runs at each, so "
             "run_start_count counts the next operation with buffers as a start again."
         )
-    if report.device_count > 1:
+    if report.buffer_device_count > 1:
         caveats.append(
-            f"This report covers {report.device_count} devices. As Buffer Summary "
-            "does, each address is read once across them, at its largest buffer."
+            f"These {buffer_type} buffers span {report.buffer_device_count} devices. "
+            "As Buffer Summary does, each address is read once across them, at its "
+            "largest buffer."
         )
     return caveats
 

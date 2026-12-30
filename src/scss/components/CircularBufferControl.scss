@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+@use '../definitions/colours' as *;
+
+.circular-buffer-control {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+
+    // The switch's own margin, moved here so a note that wraps still spaces the control stack.
+    margin-bottom: 8px;
+
+    > .circular-buffer-switch {
+        flex: none;
+        margin-bottom: 0;
+    }
+}
+
+.circular-buffer-note {
+    color: $tt-grey-5;
+    font-size: 13px;
+}

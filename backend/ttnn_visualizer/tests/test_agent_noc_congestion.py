@@ -5,9 +5,10 @@
 """`noc_congestion`: how congested a tt-npe trace's NoC links were. #2156
 
 Every trace here is synthetic, written in `tmp_path` as tt-npe lays one out: per
-timestep a `link_demand` list of `[device, y, x, link, demand]` rows. The tool reads
-the app's index of a trace when that is current and the trace itself otherwise, so the
-parity tests answer one trace both ways.
+timestep a `link_demand` list of `[device, y, x, link, demand]` rows, the demand in bytes
+per cycle. `_step` takes it in percent, as the tool answers it. The tool reads the app's
+index of a trace when that is current and the trace itself otherwise, so the parity tests
+answer one trace both ways.
 """
 
 import contextlib
@@ -83,6 +84,9 @@ COMMON_INFO = {
     },
 }
 
+# What tt-npe has a link of `COMMON_INFO`'s architecture carry, in bytes per cycle.
+WORMHOLE_LINK = 30.0
+
 ROWS_CAVEAT = (
     "{} link demand entries were not a link's coordinates, a name of at most 32 "
     "bytes and a non-negative number, and were left out."
@@ -90,6 +94,11 @@ ROWS_CAVEAT = (
 TIMESTEPS_CAVEAT = (
     "{} timesteps were not a timestep's object or held no list of link demand, and "
     "count as idle."
+)
+BANDWIDTH_CAVEAT = (
+    "The trace does not say what its links carry, and its architecture is not one whose "
+    "links this tool knows, so no link's demand can be given in percent, and every "
+    "figure worked out from one is null. run, the trace's own summary, still holds."
 )
 CHANGED_CAVEAT = (
     "trace.json has changed or gone since this handle read it, and this is that read; "
@@ -105,9 +114,23 @@ _THREE_GIB_FRAME_HEADER = (
 _SKIPPABLE_FRAME = (0x184D2A50).to_bytes(4, "little") + b"\x04\x00\x00\x00skip"
 
 
+def _written(row: object) -> object:
+    """A row whose demand is in percent of a Wormhole link, as tt-npe writes it."""
+    if not isinstance(row, list) or len(row) < 5 or type(row[4]) not in (int, float):
+        return row
+    return [*row[:4], row[4] * WORMHOLE_LINK / 100, *row[5:]]
+
+
 def _step(t: int, *rows: object) -> dict:
-    """Timestep `t`, ten cycles long."""
-    return {"start_cycle": t * 10, "end_cycle": t * 10 + 9, "link_demand": list(rows)}
+    """Timestep `t`, ten cycles long, each row's demand given in percent."""
+    return {**_bare(t), "link_demand": [_written(row) for row in rows]}
+
+
+def _raw(t: int, *rows: object, **maxima: float) -> dict:
+    """Timestep `t` with its rows as given, in bytes per cycle, and each NoC's maximum in
+    percent, as tt-npe has written since June 2025."""
+    nocs = {noc: {"max_link_demand": percent} for noc, percent in maxima.items()}
+    return {**_bare(t), "link_demand": list(rows), "noc": nocs}
 
 
 def _bare(t: int) -> dict:
@@ -462,24 +485,116 @@ class TestAnswer:
         )
 
 
+class TestLinkBandwidth:
+    """tt-npe writes a link's demand in bytes per cycle. #2826"""
+
+    @pytest.mark.parametrize(
+        "arch, carried", [("wormhole_b0", 30.0), ("blackhole", 60.9)]
+    )
+    def test_a_link_asked_for_exactly_what_it_carries_is_at_100_percent(
+        self, tmp_path, arch, carried
+    ):
+        trace = _trace(
+            _raw(0, [*A, carried], [*B, carried / 2]),
+            _raw(1, [*A, carried * 1.5]),
+            common_info={**COMMON_INFO, "arch": arch},
+        )
+
+        answer = _answered(tmp_path, trace)
+
+        assert answer["worst_link"] == _peak(150.0, A, 1)
+        assert answer["congested_timesteps"] == answer["burst_count"] == 1
+        assert answer["busiest_links"] == [
+            {
+                **_fields(A),
+                "mean_demand_percent": 125.0,
+                "peak_demand_percent": 150.0,
+                "congested_percent": 50.0,
+            },
+            {
+                **_fields(B),
+                "mean_demand_percent": 25.0,
+                "peak_demand_percent": 50.0,
+                "congested_percent": 0.0,
+            },
+        ]
+
+    @pytest.mark.parametrize("arch", ["wormhole_b0", "quasar"])
+    def test_the_traces_own_percentages_say_what_its_links_carry(self, tmp_path, arch):
+        """tt-npe can be given a device model of the user's own."""
+        trace = _trace(
+            _raw(0, NOC0=0.0, NOC1=0.0),
+            _raw(1, [*A, 22.5], [*C, 9.0], NOC0=50.0, NOC1=20.0),
+            _raw(2, [*A, 54.0], NOC0=120.0, NOC1=0.0),
+            common_info={**COMMON_INFO, "arch": arch},
+        )
+
+        answer = _answered(tmp_path, trace)
+
+        assert answer["worst_link"] == _peak(120.0, A, 2)
+        assert answer["congested_timesteps"] == 1
+        assert [row["peak_demand_percent"] for row in answer["busiest_links"]] == [
+            120.0,
+            20.0,
+        ]
+
+    def test_a_trace_already_in_percent_is_not_converted_again(self, tmp_path):
+        trace = _trace(
+            _raw(0, [*A, 150.0], [*C, 40.0], NOC0=150.0, NOC1=40.0),
+            _raw(1, [*A, 90.0], NOC0=90.0, NOC1=0.0),
+        )
+
+        answer = _answered(tmp_path, trace)
+
+        assert answer["worst_link"] == _peak(150.0, A, 0)
+        assert answer["congested_timesteps"] == 1
+
+    def test_a_trace_whose_links_bandwidth_is_unknown_gives_its_summary_alone(
+        self, tmp_path
+    ):
+        steps = _step(0, [*A, 150.0], [*B]), _step(1, [*A, 90.0]), 7
+        info = {**COMMON_INFO, "arch": "quasar"}
+        known = _answered(tmp_path / "known", _trace(*steps))
+
+        answer = _answered(tmp_path, _trace(*steps, common_info=info))
+
+        assert answer["caveat"] == " ".join(
+            [BANDWIDTH_CAVEAT, TIMESTEPS_CAVEAT.format(1)]
+        )
+        assert _without(answer, "caveat") == {
+            **_without(known, "caveat"),
+            "arch": "quasar",
+            "worst_link": None,
+            "worst_link_ties": None,
+            "congested_timesteps": None,
+            "congested_percent": None,
+            "burst_count": None,
+            "bursts": None,
+            "link_count": None,
+            "busiest_links": None,
+        }
+
+
 class TestBursts:
     def test_exactly_100_percent_is_not_congestion(self, tmp_path):
-        answer = _answered(tmp_path, _trace(_step(0, [*A, 100.0]), _step(1, [*A, 100])))
+        answer = _answered(
+            tmp_path, _trace(_step(0, [*A, 100.0]), _step(1, [*A, 100.0]))
+        )
 
         assert answer["congested_timesteps"] == answer["burst_count"] == 0
         assert answer["busiest_links"][0]["congested_percent"] == 0.0
         assert answer["worst_link"]["demand_percent"] == 100.0
         assert answer["worst_link_ties"] == 2
 
-    def test_a_demand_is_cut_to_three_decimals_as_the_index_stores_it(self, tmp_path):
-        trace = _trace(_step(0, [*A, 100.0009]), _step(1, [*B, 150.0009]))
+    def test_a_demand_is_rounded_to_three_decimals(self, tmp_path):
+        trace = _trace(_step(0, [*A, 100.0004]), _step(1, [*B, 150.0006]))
 
         answer = _answered(tmp_path, trace)
 
         assert answer["congested_timesteps"] == 1
-        assert answer["worst_link"]["demand_percent"] == 150.0
+        assert answer["worst_link"]["demand_percent"] == 150.001
         assert [row["peak_demand_percent"] for row in answer["busiest_links"]] == [
-            150.0,
+            150.001,
             100.0,
         ]
 
@@ -582,7 +697,7 @@ class TestMalformedInput:
             pytest.param([*B, True], id="bool-demand"),
             pytest.param([*B, -1.0], id="negative-demand"),
             pytest.param([*B, -5], id="negative-int-demand"),
-            pytest.param([*B, -0.001], id="negative-past-truncation"),
+            pytest.param([*B, -0.001], id="negative-past-rounding"),
             pytest.param([*B, 1.7e308], id="demand-1.7e308"),
             pytest.param([*B, "50.0"], id="string-demand"),
             pytest.param([*B, None], id="null-demand"),
@@ -603,8 +718,8 @@ class TestMalformedInput:
     def test_a_demand_json_cannot_hold_is_counted_and_left_out(
         self, tmp_path, monkeypatch, demand
     ):
-        # orjson refuses NaN and infinities, so the trace's rows are handed over as is,
-        # as a whole parse's `LinkDemand`: this covers `_summed`, not the streamed walk.
+        # orjson refuses NaN and infinities, so the trace is handed over parsed: this
+        # covers the conversion to percent and `_summed`, not the streamed walk.
         trace = _trace(_step(0, _GOOD, [*B, demand]))
         path = _write(tmp_path, _trace(_step(0)))
         monkeypatch.setattr(
@@ -630,7 +745,12 @@ class TestMalformedInput:
         assert answer.get("caveat") == ROWS_CAVEAT.format(1)
 
     def test_whole_number_demands_are_read(self, tmp_path):
-        answer = _answered(tmp_path, _trace(_step(0, [*A, 150]), _step(1, [*A, 0])))
+        trace = _trace(
+            {**_bare(0), "link_demand": [[*A, 45]]},
+            {**_bare(1), "link_demand": [[*A, 0]]},
+        )
+
+        answer = _answered(tmp_path, trace)
 
         assert answer["worst_link"]["demand_percent"] == 150
         assert answer["burst_count"] == 1
@@ -652,10 +772,8 @@ class TestMalformedInput:
         assert answer["busiest_links"][0]["link"] == name
         assert "caveat" not in answer
 
-    def test_a_demand_just_below_zero_reads_as_zero_as_the_index_stores_it(
-        self, tmp_path
-    ):
-        answer = _answered(tmp_path, _trace(_step(0, [*A, -0.0005])))
+    def test_a_demand_that_rounds_to_zero_from_below_reads_as_zero(self, tmp_path):
+        answer = _answered(tmp_path, _trace(_step(0, [*A, -0.0004])))
 
         assert answer["worst_link"]["demand_percent"] == 0.0
         assert answer["busiest_links"][0]["peak_demand_percent"] == 0.0
@@ -769,7 +887,7 @@ def _parity_trace() -> dict:
             {"a": 1},
             [*C, True],
             [0, 0, 0, "N" * 33, 5.0],
-            [0, 0, 2, "NOC0_EAST", -0.0005],
+            [0, 0, 2, "NOC0_EAST", -0.0004],
             [*B, -1.0],
         ),
         {**_step(4), "link_demand": "NOC0_EAST"},
@@ -792,6 +910,33 @@ class TestIndexParity:
         assert from_trace["caveat"] == " ".join(
             [ROWS_CAVEAT.format(6), TIMESTEPS_CAVEAT.format(1)]
         )
+
+    @pytest.mark.parametrize(
+        "arch, told, peak",
+        [
+            ("blackhole", None, 123.426),
+            ("quasar", 45.0, 69.654),
+            ("quasar", None, None),
+        ],
+        ids=["by-architecture", "by-the-traces-own-percentages", "unknown"],
+    )
+    def test_an_index_converts_demand_as_the_trace_does(
+        self, tmp_path, monkeypatch, arch, told, peak
+    ):
+        trace = _parity_trace()
+        trace["common_info"] = {**COMMON_INFO, "arch": arch}
+        if told is not None:
+            # A bandwidth of many decimals: an index that cut it to three, as it cuts its
+            # other figures, would answer differently.
+            trace["timestep_data"].append(_raw(6, [*A, told], NOC0=41.7))
+        path = _write(tmp_path, trace)
+        from_trace = _answer(path)
+        npe_index.ensure_index(str(path))
+        monkeypatch.setattr(npe_index, "trace_text", _never_read)
+
+        assert _answer(path) == from_trace
+        worst = from_trace["worst_link"]
+        assert (worst and worst["demand_percent"]) == peak
 
     def test_a_stale_index_gives_way_to_the_trace(self, tmp_path, monkeypatch):
         path = _write(tmp_path, _parity_trace())
@@ -817,6 +962,7 @@ class TestIndexParity:
             "UPDATE meta SET value = 'abc' WHERE key = 'index_version'",
             "UPDATE meta SET value = 'not json' WHERE key = 'common_info'",
             "DELETE FROM meta WHERE key = 'common_info'",
+            "DELETE FROM meta WHERE key = 'link_bandwidth'",
             "UPDATE timestep SET link_demand = 'not json' WHERE t = 3",
             "DROP TABLE transfer",
         ],
@@ -824,6 +970,7 @@ class TestIndexParity:
             "text-version",
             "common-info-not-json",
             "no-common-info",
+            "no-link-bandwidth",
             "link-demand-not-json",
             "no-transfer-table",
         ],
@@ -1846,6 +1993,7 @@ def _crowded_trace() -> dict:
             {"start_cycle": cycle + t, "end_cycle": cycle + t, "link_demand": rows}
         )
     label = "x" * noc_congestion.MAX_LABEL_LENGTH
+    arch = "wormhole".ljust(noc_congestion.MAX_LABEL_LENGTH, "x")
     figure = 1234567.891234
     nocs = {
         f"{n:032d}": {
@@ -1856,7 +2004,7 @@ def _crowded_trace() -> dict:
         for n in range(noc_congestion.MAX_NOCS)
     }
     info = {
-        "arch": label,
+        "arch": arch,
         "mesh_device": label,
         "congestion_model_name": label,
         "cycles_per_timestep": cycle,

@@ -377,6 +377,9 @@ export interface DeviceOperationParams {
     name: string;
     device_id?: number | string;
     inputs?: number;
+    // Whether the launch reused a cached program. tt-metal writes it on the start once the launch
+    // succeeds, so a failed launch has none, nor does an older capture.
+    program_cache_hit?: boolean;
 }
 
 export interface DeviceOperationEndParams extends DeviceOperationParams {

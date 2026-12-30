@@ -507,6 +507,19 @@ def test_more_than_one_device_is_counted(client, make_report):
     assert _get(client, instance_id).get_json()["device_count"] == 2
 
 
+def test_a_run_on_one_chip_counts_one_device_beside_its_mesh(client, make_report):
+    """The tab warns past one device. #2225"""
+    instance_id = make_report(
+        _REPORT
+        + _device(1)
+        + "INSERT INTO operation_executions VALUES (1, 0), (2, 0);",
+        schema_sql=SCHEMA_V2_1
+        + "CREATE TABLE operation_executions (operation_id int, physical_device_id int);",
+    )
+
+    assert _get(client, instance_id).get_json()["device_count"] == 1
+
+
 @pytest.mark.parametrize("rank", ["abc", "-1"])
 def test_an_invalid_rank_is_refused(client, make_report, rank):
     instance_id = make_report(_REPORT, schema_sql=SCHEMA_V2_1)
