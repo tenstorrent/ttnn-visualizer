@@ -730,6 +730,35 @@ class TestStalls:
         assert stat.call_count == 1
         assert csv_queries._sum_profiled.cache_info().currsize == 0
 
+    def test_a_csv_rewritten_during_the_sum_scan_still_answers_the_row(
+        self, app, client, tmp_path
+    ):
+        """A CSV rewritten while `_sum_profiled` scans it raises
+        `PerformanceSourceChanged`; `sum_profiled_or_false_if_unreadable` counts it as
+        without sum profiling rather than failing the row's counters, and leaves the
+        cache empty."""
+        directory = tmp_path / "rewritten"
+        rows = self._one_op_without_cb_sums()
+        write_ops_perf(directory, rows)
+        instance_id = _mount(app, directory)
+        has_cb_waits = pipeline_stalls.capture_has_cb_waits
+
+        def rewrite_during_scan(csv_file):
+            found = has_cb_waits(csv_file)
+            write_ops_perf(directory, rows[:1])
+            return found
+
+        with patch.object(
+            pipeline_stalls, "capture_has_cb_waits", side_effect=rewrite_during_scan
+        ):
+            response = _get(
+                client, instance_id, INPUT_STARVED_POSITION + REPORT_ROW_ID_OFFSET
+            )
+
+        assert response.status_code == HTTPStatus.OK
+        assert response.get_json()["stalls"]["cb_waits"]["state"] == "not_captured"
+        assert csv_queries._sum_profiled.cache_info().currsize == 0
+
     def test_a_capture_written_after_the_row_was_read_is_not_the_one_scanned(
         self, app, client, tmp_path
     ):

@@ -38,8 +38,10 @@ from typing import (
     Pattern,
     Sequence,
     Set,
+    TextIO,
     Tuple,
     TypedDict,
+    TypeVar,
     Union,
     cast,
     overload,
@@ -2534,20 +2536,32 @@ class OpsPerformanceReportQueries:
             return FileSource.at(file_path)
 
     @staticmethod
-    def read_sum_profiled(path: str) -> bool:
+    def read_sum_profiled(path: str, *, source: Optional[FileSource] = None) -> bool:
         """Whether any op of the CSV at `path` carries a CB wait, which only sum
         profiling writes: read once per file, up to the first such op. A row that can't
         be read before one counts as none; a file that can't be read raises OSError,
-        which is not cached. #2372"""
-        return _sum_profiled(FileSource.at(path))
+        and one that changes during the scan raises PerformanceSourceChanged; neither
+        is cached. #2372
+
+        With `source`, checks the pinned CSV under `_reading_performance_file` and
+        refuses a change before or during the read as `PerformanceSourceChanged`
+        (or `PerformanceReportFilesNotFoundException` if gone).
+        """
+        if source is None:
+            return _sum_profiled(FileSource.at(path))
+        with _reading_performance_file(source.path):
+            if FileSource.at(source.path) != source:
+                raise PerformanceSourceChanged(subject=Path(source.path).name)
+            return _sum_profiled(source)
 
     @staticmethod
     def sum_profiled_or_false_if_unreadable(path: str) -> bool:
         """`read_sum_profiled` for the counters route, of the CSV it read its row from:
-        a file gone or unreadable since can't fail that row's counters."""
+        a file gone, unreadable, or changed during the scan can't fail that row's
+        counters."""
         try:
             return OpsPerformanceReportQueries.read_sum_profiled(path)
-        except OSError:
+        except (OSError, PerformanceSourceChanged):
             return False
 
     @classmethod
@@ -3475,6 +3489,29 @@ def _require_unchanged(source: FileSource, csv_file: IO[str]) -> None:
         raise PerformanceSourceChanged(subject=Path(source.path).name)
 
 
+_T = TypeVar("_T")
+
+
+def read_pinned_performance_csv(source: FileSource, read: Callable[[TextIO], _T]) -> _T:
+    """Open the CSV `source` pins, verify it matches before and after `read`, and
+    return `read`'s result.
+
+    The trailing check runs even when `read` raises (e.g. `DataFormatError` on a
+    torn row), so a rewrite during the read raises `PerformanceSourceChanged`
+    rather than caching a parse failure under the old pin. A file gone before or
+    during the read raises `PerformanceReportFilesNotFoundException`.
+    """
+    with (
+        _reading_performance_file(source.path),
+        open_perf_csv(source.path) as csv_file,
+    ):
+        _require_unchanged(source, csv_file)
+        try:
+            return read(csv_file)
+        finally:
+            _require_unchanged(source, csv_file)
+
+
 def clear_csv_read_caches() -> None:
     """Forget what this process has read of CSVs: whether each ran with sum
     profiling, and the signposts a report range is checked against."""
@@ -3590,9 +3627,13 @@ def _read_signposts_once(source: FileSource, tracing_mode: bool) -> SignpostsRec
 
 @lru_cache(maxsize=MAX_CACHED_SUM_PROFILING_FACTS)
 def _sum_profiled(source: FileSource) -> bool:
-    try:
-        with open_perf_csv(source.path) as csv_file:
-            return pipeline_stalls.capture_has_cb_waits(csv_file)
-    except DataFormatError as error:
-        logger.warning("Read %s as without sum profiling: %s", source.path, error)
-        return False
+    with open_perf_csv(source.path) as csv_file:
+        _require_unchanged(source, csv_file)
+        try:
+            found = pipeline_stalls.capture_has_cb_waits(csv_file)
+        except DataFormatError as error:
+            _require_unchanged(source, csv_file)
+            logger.warning("Read %s as without sum profiling: %s", source.path, error)
+            return False
+        _require_unchanged(source, csv_file)
+        return found
