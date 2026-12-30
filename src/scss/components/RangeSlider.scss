@@ -2,6 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+@use '../mixins/sliderPlaceholder' as sliderPlaceholder;
+
 $alt-axis-offset: 10px;
 $alt-axis-padding: 20px;
 
@@ -42,6 +44,11 @@ $alt-axis-padding: 20px;
         flex-grow: 1;
         align-items: center;
         margin-top: 4px;
+    }
+
+    // Stands in for a slider on a track of one id
+    .single-id {
+        @include sliderPlaceholder.slider-placeholder;
     }
 
     .slider {

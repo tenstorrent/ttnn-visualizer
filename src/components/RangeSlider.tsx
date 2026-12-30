@@ -264,20 +264,26 @@ function Range() {
                             className='slider-container'
                             onBlur={performanceSlider.onRelease}
                         >
-                            <RangeSlider
-                                value={shownPerformanceRange!}
-                                onChange={performanceSlider.onChange}
-                                onRelease={performanceSlider.onRelease}
-                                min={perfRange[0]}
-                                max={perfRange[1]}
-                                labelStepSize={getStepSize(perfRange[1])}
-                                disabled={shouldDisablePerfRange}
-                                labelRenderer={renderPerformanceLabel}
-                                handleHtmlProps={{
-                                    start: { 'aria-label': 'Performance min range handle' },
-                                    end: { 'aria-label': 'Performance max range handle' },
-                                }}
-                            />
+                            {isSingleIdTrack(perfRange) ? (
+                                <div className='single-id'>
+                                    {renderPerformanceLabel(perfRange[0], { isHandleTooltip: true })}
+                                </div>
+                            ) : (
+                                <RangeSlider
+                                    value={shownPerformanceRange!}
+                                    onChange={performanceSlider.onChange}
+                                    onRelease={performanceSlider.onRelease}
+                                    min={perfRange[0]}
+                                    max={perfRange[1]}
+                                    labelStepSize={getStepSize(perfRange[1])}
+                                    disabled={shouldDisablePerfRange}
+                                    labelRenderer={renderPerformanceLabel}
+                                    handleHtmlProps={{
+                                        start: { 'aria-label': 'Performance min range handle' },
+                                        end: { 'aria-label': 'Performance max range handle' },
+                                    }}
+                                />
+                            )}
                             <p>Performance</p>
                         </RemountOnResize>
                     )}
@@ -327,20 +333,26 @@ function Range() {
                         className='slider-container'
                         onBlur={operationSlider.onRelease}
                     >
-                        <RangeSlider
-                            value={shownOperationRange!}
-                            onChange={operationSlider.onChange}
-                            onRelease={operationSlider.onRelease}
-                            min={operationRange[0]}
-                            max={operationRange[1]}
-                            labelStepSize={getStepSize(operationRange[1])}
-                            disabled={shouldDisableOpRange}
-                            labelRenderer={renderOperationLabel}
-                            handleHtmlProps={{
-                                start: { 'aria-label': 'Operation min range handle' },
-                                end: { 'aria-label': 'Operation max range handle' },
-                            }}
-                        />
+                        {isSingleIdTrack(operationRange) ? (
+                            <div className='single-id'>
+                                {renderOperationLabel(operationRange[0], { isHandleTooltip: true })}
+                            </div>
+                        ) : (
+                            <RangeSlider
+                                value={shownOperationRange!}
+                                onChange={operationSlider.onChange}
+                                onRelease={operationSlider.onRelease}
+                                min={operationRange[0]}
+                                max={operationRange[1]}
+                                labelStepSize={getStepSize(operationRange[1])}
+                                disabled={shouldDisableOpRange}
+                                labelRenderer={renderOperationLabel}
+                                handleHtmlProps={{
+                                    start: { 'aria-label': 'Operation min range handle' },
+                                    end: { 'aria-label': 'Operation max range handle' },
+                                }}
+                            />
+                        )}
                         <p>Operations</p>
                     </RemountOnResize>
                 )}
@@ -364,6 +376,9 @@ function Range() {
 }
 
 const isSameRange = (a: NumberRange, b: NumberRange): boolean => a[0] === b[0] && a[1] === b[1];
+
+// Blueprint's slider divides by max - min, so a track of one id gets a label in the slider's place
+const isSingleIdTrack = (track: NumberRange): boolean => track[0] === track[1];
 
 // A track's views re-derive on a new range object, so an unchanged range keeps the old one
 const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
