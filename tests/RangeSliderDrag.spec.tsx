@@ -8,8 +8,10 @@
  * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
  * `onRelease` only on keyup. Other cases type into the min and max inputs, which commit on blur or
  * Enter, including while a track's report reloads, and check that a report comparison disables the
- * performance controls. All read the committed range from a probe outside the slider. A track of one id,
- * which Blueprint's slider cannot place, gets a label in the slider's place.
+ * performance controls. A value entered with Enter that is not what was typed carries a note until the
+ * next keystroke, blur, drag, track reload or disabling route. A track of one id, which Blueprint's slider
+ * cannot place, gets a label in the slider's place. All read the committed range from a probe outside the
+ * slider.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -21,6 +23,7 @@ import { useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Range from '../src/components/RangeSlider';
 import ROUTES from '../src/definitions/Routes';
+import { getClampedNote, getKeptNote, getNotWholeNumberNote } from '../src/definitions/RangeValueNote';
 import {
     comparisonPerformanceReportListAtom,
     selectedOperationRangeAtom,
@@ -1141,15 +1144,40 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(screen.getByText(`${track}: 12-19`)).toBeInTheDocument();
     });
     it.each([
-        ['min', '-5', 'Clamped to 1'],
-        ['max', '99', 'Clamped to 10'],
-    ])('note a %s value entered as %j that the track clamps', async (input, typed, note) => {
+        ['min', '-5', 1],
+        ['max', '99', 10],
+    ])('note a %s value entered as %j that the track clamps', async (input, typed, end) => {
         renderRange(route);
 
         await enterInto(input, typed);
 
         await expectSelection('1-10');
-        await expectNoted(input, note);
+        await expectNoted(input, getClampedNote(end));
+    });
+
+    // The handle starts away from the end it is clamped to, so the commit moves it
+    it.each([
+        ['min', '-5', '5-10', 1],
+        ['max', '99', '1-5', 10],
+    ])('note a %s value entered as %j that the track clamps from inside it', async (input, typed, typedRange, end) => {
+        renderRange(route);
+
+        await enterInto(input, '5');
+        await expectSelection(typedRange);
+        await enterInto(input, typed);
+
+        await expectSelection('1-10');
+        await expectNoted(input, getClampedNote(end));
+    });
+
+    it.each(['min', 'max'])('describe the %s input with an empty status region before any note', async (input) => {
+        renderRange(route);
+
+        const field = await screen.findByLabelText(`${label} ${input} value`);
+        const status = document.getElementById(field.getAttribute('aria-describedby')!);
+
+        expect(status).toHaveAttribute('role', 'status');
+        expect(status).toBeEmptyDOMElement();
     });
 
     it.each([
@@ -1164,7 +1192,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await enterInto(input, typed);
 
         expect(getInput(input)).toHaveValue('5');
-        await expectNoted(input, 'Not a whole number, kept 5');
+        await expectNoted(input, getNotWholeNumberNote(5));
     });
 
     it('note a value cleared while the report reloads: it has no track end to stand for', async () => {
@@ -1177,7 +1205,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await enterInto('min', '');
 
         await expectSelection('5-10');
-        await expectNoted('min', 'Kept at 5');
+        await expectNoted('min', getKeptNote(5));
     });
 
     it.each(['007', ' 7 '])('note nothing for a value entered as %j: it is the committed 7', async (typed) => {
@@ -1228,10 +1256,44 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         await typeInto('min', '3');
 
+        await expectNotNoted('min');
+    });
+
+    // A focused input reads a blur event as the window losing focus while it still holds it
+    it('keep the note while the window loses focus, then clear it when the input does', async () => {
+        renderRange(route);
+
+        const input = await screen.findByLabelText(`${label} min value`);
+
+        input.focus();
+        await enterInto('min', '-5');
+        await expectNoted('min', getClampedNote(1));
+
+        fireEvent.blur(input);
+        await expectNoted('min', getClampedNote(1));
+
+        // The real blur's render is not flushed before blur() returns
+        input.blur();
+        await waitFor(() => expect(getInputGroup('min')).not.toHaveClass(Classes.INTENT_WARNING));
+        await expectNotNoted('min');
+    });
+
+    it('clear the note when a drag moves the value on', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', getClampedNote(1));
+
+        const handle = screen.getByRole('slider', { name: `${label} min range handle` });
+
+        fireEvent.keyDown(handle, { key: 'ArrowRight' });
+        fireEvent.keyUp(handle, { key: 'ArrowRight' });
+
+        await expectSelection('2-10');
         await expectNotNoted('min');
     });
 
@@ -1239,7 +1301,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.blur(getInput('min'));
 
@@ -1250,18 +1312,18 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.keyDown(getInput('min'), { key: 'Enter' });
 
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
     });
 
     it('clear the note when the track reloads', async () => {
         const { reload } = renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         reload(range, [20, 29]);
 
@@ -1273,7 +1335,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
         expect(getInput('min')).toBeDisabled();
