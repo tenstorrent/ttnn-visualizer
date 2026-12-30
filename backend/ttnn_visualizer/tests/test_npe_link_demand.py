@@ -113,6 +113,11 @@ class TestLinkBandwidth:
             _step(_row(EAST, -60.0), NOC0=-200.0),
             {"link_demand": [_row(EAST, 60.0)], "noc": {"NOC0": 200.0}},
             {"link_demand": [_row(EAST, 60.0)], "noc": [200.0]},
+            # As tt-npe wrote its figures until June 2025.
+            {
+                "link_demand": [_row(EAST, 60.0)],
+                "noc": {"NOC0": ["max_link_demand", 200.0]},
+            },
             {"link_demand": EAST, "noc": {"NOC0": {"max_link_demand": 200.0}}},
             {},
             None,
@@ -134,6 +139,7 @@ class TestLinkBandwidth:
             "negative",
             "a-noc-that-is-no-object",
             "nocs-in-a-list",
+            "figures-in-a-list",
             "rows-in-no-list",
             "empty",
             "null",

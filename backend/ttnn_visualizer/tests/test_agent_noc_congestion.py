@@ -128,7 +128,7 @@ def _step(t: int, *rows: object) -> dict:
 
 def _raw(t: int, *rows: object, **maxima: float) -> dict:
     """Timestep `t` with its rows as given, in bytes per cycle, and each NoC's maximum in
-    percent, as tt-npe has written since May 2025."""
+    percent, as tt-npe has written since June 2025."""
     nocs = {noc: {"max_link_demand": percent} for noc, percent in maxima.items()}
     return {**_bare(t), "link_demand": list(rows), "noc": nocs}
 
