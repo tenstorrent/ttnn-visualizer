@@ -12,6 +12,7 @@ import {
     NPE_LINK,
     NoCType,
     TimestepData,
+    UNKNOWN_LINK_DEMAND,
     ZoneDrawingInfo,
     getKernelColor,
 } from '../../model/NPEModel';
@@ -19,6 +20,7 @@ import { altCongestionColorsAtom } from '../../store/app';
 import getWorstLinkDemand from '../../functions/getWorstLinkDemand';
 import reduceToColumns from '../../functions/reduceToColumns';
 import { formatPercentage } from '../../functions/math';
+import { TIMELINE_FIGURES_NOTE } from '../../definitions/NPEData';
 
 interface Rect {
     x: number;
@@ -166,9 +168,11 @@ const NPETimelineComponent = ({
     const heatColumns = useMemo(
         () =>
             columnValues.map((column) =>
-                // A column with no data shares the -1 "no data" ramp entry, which is
-                // also how an N/A multicast value is drawn.
-                column.map((value) => calculateLinkCongestionColor(value ?? -1, 0, altCongestionColors)),
+                // A column with no data is drawn as an unknown demand, as an N/A multicast
+                // value is.
+                column.map((value) =>
+                    calculateLinkCongestionColor(value ?? UNKNOWN_LINK_DEMAND, 0, altCongestionColors),
+                ),
             ),
         [columnValues, altCongestionColors],
     );
@@ -319,7 +323,7 @@ const NPETimelineComponent = ({
                 // Colours for the hovered step only — four calls, versus
                 // colourising every step up front.
                 const swatch = (value: number | undefined) =>
-                    calculateLinkCongestionColor(value ?? -1, 0, altCongestionColors);
+                    calculateLinkCongestionColor(value ?? UNKNOWN_LINK_DEMAND, 0, altCongestionColors);
                 const worstValue = metricValues.worst[hoveredIndex];
                 const utilizationValue = metricValues.utilization[hoveredIndex];
                 const demandValue = metricValues.demand[hoveredIndex];
@@ -341,7 +345,10 @@ const NPETimelineComponent = ({
                                             className='color-square'
                                             style={{ backgroundColor: swatch(worstValue) }}
                                         />{' '}
-                                        Max Demand: {worstValue > -1 ? `${formatPercentage(worstValue, 3)}` : 'N/A'}
+                                        Max Demand (busiest link):{' '}
+                                        {worstValue > UNKNOWN_LINK_DEMAND
+                                            ? `${formatPercentage(worstValue, 3)}`
+                                            : 'N/A'}
                                     </div>
                                     <div>
                                         <span
@@ -366,6 +373,7 @@ const NPETimelineComponent = ({
                                         {` Multicast Utilization:`}{' '}
                                         {mcastValue !== undefined ? `${formatPercentage(mcastValue, 3)}` : 'N/A'}
                                     </div>
+                                    <div className='npe-source-note'>{TIMELINE_FIGURES_NOTE}</div>
                                 </>
                             )}
                             {hoveredZone &&

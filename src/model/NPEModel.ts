@@ -2,6 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
+import { NPE_DRAM_BASIS, NPE_SIMULATION_BASIS } from '../definitions/FigureSources';
 import { ClusterCoordinates } from './ClusterModel';
 
 export interface CommonInfo {
@@ -51,30 +52,27 @@ export const NPE_KPI_METADATA = {
     dram_bw_util: {
         units: '%',
         label: 'DRAM Bandwidth Utilization',
-        description: '% of DRAM RW bandwidth used over entire operation runtime (100% is maximum)',
+        description: `DRAM read and write bandwidth over the traced time, as a percentage of DRAM's peak. ${NPE_DRAM_BASIS}`,
     },
     link_demand: {
         units: '%',
         label: 'NoC Link Demand',
-        description:
-            'Average demand for NoC links over entire runtime. Multiple packets requesting results in demand exceeding 100% for a given link. Demand be compared with link utilization to understand how localized congestion is.',
+        description: `Bandwidth the transfers asked for, as a percentage of what the NoC links can carry, averaged over all links and timesteps. A single link can pass 100%, so if this is higher than NoC Link Utilization, some links were congested. ${NPE_SIMULATION_BASIS}`,
     },
     link_util: {
         units: '%',
         label: 'NoC Link Utilization',
-        description:
-            'Average utilization of NoC links over entire runtime. Link utilization saturates at 100% for every NoC link, no matter how much demand there is. Useful for understanding NoC toggle rate and overall efficiency of communication.',
+        description: `Bandwidth the NoC links carried, as a percentage of what they can carry, averaged over all links and timesteps. A single link stops at 100%, however much is asked of it. ${NPE_SIMULATION_BASIS}`,
     },
     max_link_demand: {
         units: '%',
         label: 'Max NoC Link Demand',
-        description: 'Maximum observed link demand over all timesteps. See link_demand for more details.',
+        description: `NoC Link Demand in the busiest timestep: the highest average over all links, not one link's peak. ${NPE_SIMULATION_BASIS}`,
     },
     mcast_write_link_util: {
         units: '%',
         label: 'Multicast Write Link Utilization',
-        description:
-            'Average utilization of NoC links for multicast write operations over entire runtime. Represents the portion of link bandwidth used specifically for multicast writes.',
+        description: `NoC Link Utilization counting only multicast writes. ${NPE_SIMULATION_BASIS}`,
     },
     num_cols: {
         decimals: 0,
@@ -130,12 +128,18 @@ export const FabricEventScopeColors: Record<FABRIC_EVENT_SCOPE_OPTIONS, string> 
     [FABRIC_EVENT_SCOPE_OPTIONS.LOCAL]: 'rgb(204,0,204)',
 };
 
+// The demand of a link whose bandwidth is unknown, and of an idle timestep. Drawn grey,
+// and written as N/A.
+export const UNKNOWN_LINK_DEMAND = -1;
+
 export type LinkUtilization = [
     device_id: number,
     row: number,
     col: number,
     noc_id: NoCID,
-    demand: number, // percentage - it can exceed 100% if there is congestion
+    // Percentage of the link's bandwidth, past 100% if there is congestion. A trace file
+    // has it in bytes per cycle, which `npe_link_demand.py` and `npeLinkDemand.ts` convert.
+    demand: number,
     fabric_event_scope: FABRIC_EVENT_SCOPE_OPTIONS | undefined,
 ];
 export type NoCLink = [device_id: number, row: number, col: number, noc_id: NoCID];
@@ -179,8 +183,8 @@ export interface TimestepData {
     end_cycle: number;
     active_transfers: NoCTransferId[];
     link_demand: LinkUtilization[];
-    // Present in the raw NPE JSON per step; used as the timeline "worst" row
-    // fallback when `link_demand` is windowed-out (#861).
+    // Percentage, of the step's busiest link. The server works it out, as the timeline
+    // "worst" row fallback when `link_demand` is windowed-out (#861).
     max_link_demand?: number;
     avg_link_demand: number; // percentage
     avg_link_util: number; // percentage
@@ -189,6 +193,8 @@ export interface TimestepData {
         [K in NoCType]: {
             avg_link_demand: number; //  percentage
             avg_link_util: number; // percentage
+            // Percentage, of the NoC's busiest link between routers. Older traces lack it.
+            max_link_demand?: number;
         };
     };
 }

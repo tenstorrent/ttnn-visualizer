@@ -46,6 +46,7 @@ import {
 import { PERFORMANCE_LOAD_FAILED } from '../definitions/Performance';
 import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
+import { getClampedNote, getKeptNote, getNotWholeNumberNote } from '../definitions/RangeValueNote';
 
 const RANGE_STEP = 25;
 const WHOLE_NUMBER = /^-?\d+$/;
@@ -264,20 +265,26 @@ function Range() {
                             className='slider-container'
                             onBlur={performanceSlider.onRelease}
                         >
-                            <RangeSlider
-                                value={shownPerformanceRange!}
-                                onChange={performanceSlider.onChange}
-                                onRelease={performanceSlider.onRelease}
-                                min={perfRange[0]}
-                                max={perfRange[1]}
-                                labelStepSize={getStepSize(perfRange[1])}
-                                disabled={shouldDisablePerfRange}
-                                labelRenderer={renderPerformanceLabel}
-                                handleHtmlProps={{
-                                    start: { 'aria-label': 'Performance min range handle' },
-                                    end: { 'aria-label': 'Performance max range handle' },
-                                }}
-                            />
+                            {isSingleIdTrack(perfRange) ? (
+                                <SingleIdLabel
+                                    label={renderPerformanceLabel(perfRange[0], { isHandleTooltip: true })}
+                                />
+                            ) : (
+                                <RangeSlider
+                                    value={shownPerformanceRange!}
+                                    onChange={performanceSlider.onChange}
+                                    onRelease={performanceSlider.onRelease}
+                                    min={perfRange[0]}
+                                    max={perfRange[1]}
+                                    labelStepSize={getStepSize(perfRange[1])}
+                                    disabled={shouldDisablePerfRange}
+                                    labelRenderer={renderPerformanceLabel}
+                                    handleHtmlProps={{
+                                        start: { 'aria-label': 'Performance min range handle' },
+                                        end: { 'aria-label': 'Performance max range handle' },
+                                    }}
+                                />
+                            )}
                             <p>Performance</p>
                         </RemountOnResize>
                     )}
@@ -327,20 +334,24 @@ function Range() {
                         className='slider-container'
                         onBlur={operationSlider.onRelease}
                     >
-                        <RangeSlider
-                            value={shownOperationRange!}
-                            onChange={operationSlider.onChange}
-                            onRelease={operationSlider.onRelease}
-                            min={operationRange[0]}
-                            max={operationRange[1]}
-                            labelStepSize={getStepSize(operationRange[1])}
-                            disabled={shouldDisableOpRange}
-                            labelRenderer={renderOperationLabel}
-                            handleHtmlProps={{
-                                start: { 'aria-label': 'Operation min range handle' },
-                                end: { 'aria-label': 'Operation max range handle' },
-                            }}
-                        />
+                        {isSingleIdTrack(operationRange) ? (
+                            <SingleIdLabel label={renderOperationLabel(operationRange[0], { isHandleTooltip: true })} />
+                        ) : (
+                            <RangeSlider
+                                value={shownOperationRange!}
+                                onChange={operationSlider.onChange}
+                                onRelease={operationSlider.onRelease}
+                                min={operationRange[0]}
+                                max={operationRange[1]}
+                                labelStepSize={getStepSize(operationRange[1])}
+                                disabled={shouldDisableOpRange}
+                                labelRenderer={renderOperationLabel}
+                                handleHtmlProps={{
+                                    start: { 'aria-label': 'Operation min range handle' },
+                                    end: { 'aria-label': 'Operation max range handle' },
+                                }}
+                            />
+                        )}
                         <p>Operations</p>
                     </RemountOnResize>
                 )}
@@ -365,6 +376,9 @@ function Range() {
 
 const isSameRange = (a: NumberRange, b: NumberRange): boolean => a[0] === b[0] && a[1] === b[1];
 
+// Blueprint's slider divides by max - min, so a track of one id gets a label in the slider's place
+const isSingleIdTrack = (track: NumberRange): boolean => track[0] === track[1];
+
 // A track's views re-derive on a new range object, so an unchanged range keeps the old one
 const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =>
     isSameRange(current, next) ? current : next;
@@ -372,7 +386,8 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
 // A cleared value stands for the handle's end of the track, so it has none while there is no track, as when the
-// view report reloads or a selection outlives its report. Text that is not a whole number has none either.
+// view report reloads or a selection outlives its report. Nor does a number too large to hold exactly, which
+// could commit rounded or as Infinity with no track to clamp it. Text that is not a whole number never has one.
 const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | null): number | null => {
     const typed = text.trim();
 
@@ -380,7 +395,13 @@ const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | n
         return track?.[handle] ?? null;
     }
 
-    return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
+    if (!WHOLE_NUMBER.test(typed)) {
+        return null;
+    }
+
+    const value = Number(typed);
+
+    return track || Number.isSafeInteger(value) ? value : null;
 };
 
 // The selection with a typed handle kept inside the track, or null to leave the selection as it is. Unlike a dragged
@@ -419,11 +440,20 @@ const getCommitNote = (text: string, typedValue: number | null, committedValue: 
     }
 
     if (typedValue !== null) {
-        return `Clamped to ${committedValue}`;
+        return getClampedNote(committedValue);
     }
 
-    return text.trim() === '' ? `Kept at ${committedValue}` : `Not a whole number, kept ${committedValue}`;
+    const typed = text.trim();
+
+    return typed === '' || WHOLE_NUMBER.test(typed)
+        ? getKeptNote(committedValue)
+        : getNotWholeNumberNote(committedValue);
 };
+
+interface EnteredText extends DraftText {
+    // The value the text committed, taken from the first render after Enter
+    committed?: number;
+}
 
 interface RangeValueInputProps {
     value: number;
@@ -437,11 +467,12 @@ interface RangeValueInputProps {
 
 // Holds what is typed as a draft and commits it on blur or Enter, so a window can be typed in either order
 // and a linked track sees no in-between keystrokes, such as the 1 of a 15. After Enter, while the input keeps
-// focus, a note says why the value shown is not what was typed, until the next keystroke or blur.
+// focus, a note says why the value shown is not what was typed. It ends on the next keystroke or blur, when the
+// value moves on, as under a drag, when the track reloads, or when the route disables the input.
 function RangeValueInput({ value, track, handle, onCommit, disabled, label }: RangeValueInputProps) {
     const [draft, setDraft] = useState<DraftText | null>(null);
-    // The text last committed with Enter, which the note compares with the value that committed
-    const [entered, setEntered] = useState<DraftText | null>(null);
+    // The text last committed with Enter, which the note compares with the value it committed
+    const [entered, setEntered] = useState<EnteredText | null>(null);
     const noteId = useId();
 
     // A draft is dropped, not committed, when its value was never confirmed: an input disabled while it has focus,
@@ -451,11 +482,14 @@ function RangeValueInput({ value, track, handle, onCommit, disabled, label }: Ra
         setDraft(null);
     }
 
-    if (entered && (disabled || entered.track !== track)) {
+    // The commit and the first render after it come from the same Enter, so that render's `value` is what the
+    // entered text committed. The note keeps to it: a value that moves on afterwards, as under a drag, ends it.
+    if (entered && (disabled || entered.track !== track || (entered.committed ?? value) !== value)) {
         setEntered(null);
+    } else if (entered && entered.committed === undefined) {
+        setEntered({ ...entered, committed: value });
     }
 
-    // The commit and this render come from the same Enter, so `value` is what the entered text committed
     const note = entered && getCommitNote(entered.text, getTypedValue(entered.text, handle, track), value);
 
     const handleDraftCommit = () => {
@@ -512,6 +546,22 @@ function RangeValueInput({ value, track, handle, onCommit, disabled, label }: Ra
         </>
     );
 }
+
+interface SingleIdLabelProps {
+    label: string;
+}
+
+// A long name is cut short where the footer is narrow, so the title holds all of it
+const SingleIdLabel = ({ label }: SingleIdLabelProps) => (
+    <div className='single-id'>
+        <span
+            className='single-id-text'
+            title={label}
+        >
+            {label}
+        </span>
+    </div>
+);
 
 const getOperationLabel = (
     selectedId: number,

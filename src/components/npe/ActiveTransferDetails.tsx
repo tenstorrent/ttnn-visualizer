@@ -7,9 +7,18 @@ import { useAtomValue } from 'jotai';
 import { Button, ButtonVariant, Icon, Switch, Tag } from '@blueprintjs/core';
 import { IconNames } from '@blueprintjs/icons';
 import classNames from 'classnames';
-import { LinkUtilization, NPE_LINK, NoCID, NoCTransfer, NoCType, SelectedNode } from '../../model/NPEModel';
+import {
+    LinkUtilization,
+    NPE_LINK,
+    NoCID,
+    NoCTransfer,
+    NoCType,
+    SelectedNode,
+    UNKNOWN_LINK_DEMAND,
+} from '../../model/NPEModel';
 import { calculateLinkCongestionColor, getRouteColor } from './drawingApi';
 import { formatMemorySize, formatPercentage } from '../../functions/math';
+import { TRANSFER_PERCENTAGES_NOTE } from '../../definitions/NPEData';
 import 'styles/components/ActiveTransferDetails.scss';
 import { altCongestionColorsAtom } from '../../store/app';
 
@@ -70,8 +79,11 @@ const ActiveTransferDetails = ({
                         />
                     </h4>
                     <div className='wrapper'>
+                        <p className='npe-source-note'>{TRANSFER_PERCENTAGES_NOTE}</p>
                         {Object.entries(groupedTransfersByNoCID).map(([nocId, localTransferList]) => {
                             const nocData = congestionData.find((el) => el[NPE_LINK.NOC_ID] === nocId);
+                            // tt-npe writes no row for a link its simulation asks nothing of, so one without a
+                            // row is at 0% even where its bandwidth is unknown.
                             const congestion = nocData ? nocData[NPE_LINK.DEMAND] : 0;
 
                             return (
@@ -91,7 +103,7 @@ const ActiveTransferDetails = ({
                                                 ),
                                             }}
                                         />
-                                        {formatPercentage(congestion)}
+                                        {congestion === UNKNOWN_LINK_DEMAND ? 'N/A' : formatPercentage(congestion)}
                                     </h4>
 
                                     {localTransferList.map((transfer) => (

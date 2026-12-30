@@ -15,8 +15,10 @@ from typing import (
     Generator,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
     Type,
     Union,
@@ -491,6 +493,21 @@ class DatabaseQueries:
         yield from self.query_runner.iter_query(
             query, params, batch_rows=_SMALL_ROW_BATCH
         )
+
+    def query_buffer_device_count(
+        self, buffer_type: int, rank: Optional[int] = None
+    ) -> int:
+        """How many devices the rows ``iter_buffer_sizes`` reads name.
+
+        Can be fewer than ``devices`` lists: on a mesh, a buffer names the mesh and
+        none of its chips. #2225
+        """
+        ((count,),) = self._query_table(
+            "buffers",
+            self.merge_rank_filter("buffers", {"buffer_type": buffer_type}, rank),
+            columns=["COUNT(DISTINCT device_id)"],
+        )
+        return int(count)
 
     def has_table(self, table_name: str) -> bool:
         """True if the report holds ``table_name``, which older captures may not."""
@@ -1316,6 +1333,59 @@ class DatabaseQueries:
         rows = self._query_table("devices", filters, select_clause=select_clause)
         for row in rows:
             yield Device(*row)
+
+    def covered_device_count(self, listed_by_rank: Mapping[Optional[int], int]) -> int:
+        """How many devices these ranks' memory figures cover, of those ``devices`` lists.
+
+        A rank that used one chip covers one, however many it lists: tt-metal numbers a
+        mesh and its chips in one id space, so a one-chip run can list both. #2225
+        """
+        if all(listed < 2 for listed in listed_by_rank.values()):
+            return sum(listed_by_rank.values())
+        one_chip = self._one_chip_ranks()
+        return sum(
+            1 if rank in one_chip else listed for rank, listed in listed_by_rank.items()
+        )
+
+    def _one_chip_ranks(self) -> Set[Optional[int]]:
+        """The ranks whose executions all name one chip and whose buffers name at most
+        one device, since a second device can hold tensors and run nothing.
+
+        No rank qualifies without executions, which captures before schema 3.5 lack.
+        """
+        chips_by_rank = self._ids_by_rank("operation_executions", "physical_device_id")
+        ranks = {
+            rank
+            for rank, chips in chips_by_rank.items()
+            if len(chips) == 1 and None not in chips
+        }
+        # `buffers` is a report's largest table, so it is read only for these.
+        holders_by_rank = self._ids_by_rank("buffers", "device_id") if ranks else {}
+        # A row without a rank could be any rank's.
+        unranked = holders_by_rank.get(None, set())
+        return {
+            rank
+            for rank in ranks
+            if len(holders_by_rank.get(rank, set()) | unranked) < 2
+        }
+
+    def _ids_by_rank(
+        self, table_name: str, id_column: str
+    ) -> Dict[Optional[int], Set[Optional[int]]]:
+        """The distinct ``id_column`` values of each rank's rows, in one read of the table
+        however many ranks it holds; nothing when it lacks the column.
+
+        Not ``GROUP BY rank``, which sorts every row first: 3.8 s against 1 s over 15M.
+        """
+        ids: Dict[Optional[int], Set[Optional[int]]] = {}
+        if id_column not in self._get_table_columns(table_name):
+            return ids
+        rank_column = "rank" if self.table_has_rank_column(table_name) else "NULL"
+        for rank, value in self._query_table(
+            table_name, columns=[f"DISTINCT {rank_column}", id_column]
+        ):
+            ids.setdefault(rank, set()).add(value)
+        return ids
 
     def query_tensor_storage(
         self, filters: Optional[Dict[str, Any]] = None

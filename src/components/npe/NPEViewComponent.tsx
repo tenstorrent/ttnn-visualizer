@@ -66,8 +66,12 @@ import { TEST_IDS } from '../../definitions/TestIds';
 import { NpeMode } from '../../definitions/EventLogEvent';
 import { recordNpeModeChanged, recordNpePlaybackStarted } from '../../functions/surfaceEvents';
 import {
+    ALTERNATE_LINK_COLORS_NOTE,
+    LINK_COLORS_NOTE,
     NO_ETHERNET_OR_PCIE_EXPLANATION,
     NO_ETHERNET_OR_PCIE_TAG,
+    SINGLE_TIMESTEP_CYCLE_LABEL,
+    SINGLE_TIMESTEP_LABEL,
     SOC_DESCRIPTOR_GRID_MISMATCH_TITLE,
     SOC_DESCRIPTOR_UNUSABLE_TITLE,
     UNSUPPORTED_ARCHITECTURE_TITLE,
@@ -799,7 +803,9 @@ const NPEView = ({
                 </ButtonGroup>
                 <div style={{ position: 'relative', width: `${switchWidth}px` }}>
                     {isSingleTimestep ? (
-                        <div className='single-timestep'>{timestepsScale ? 'Timestep 0' : 'Cycle 0'}</div>
+                        <div className='single-timestep'>
+                            {timestepsScale ? SINGLE_TIMESTEP_LABEL : SINGLE_TIMESTEP_CYCLE_LABEL}
+                        </div>
                     ) : (
                         // Its width comes from state, so remount on that to keep the slider's track measurement current
                         <Slider
@@ -838,6 +844,11 @@ const NPEView = ({
                     nocType={nocFilter}
                     navigationCallback={setSelectedTimestep}
                 />
+                {visualizationMode === VISUALIZATION_MODE.CONGESTION && (
+                    <p className='npe-source-note'>
+                        {altCongestionColors ? ALTERNATE_LINK_COLORS_NOTE : LINK_COLORS_NOTE}
+                    </p>
+                )}
             </div>
             <div className='split-grid'>
                 <div
@@ -1028,6 +1039,7 @@ const NPEView = ({
                 congestionData={
                     links?.link_demand.filter(
                         (route) =>
+                            route[NPE_LINK.CHIP_ID] === selectedNode?.coords[NPE_LINK.CHIP_ID] &&
                             route[NPE_LINK.Y] === selectedNode?.coords[NPE_LINK.Y] &&
                             route[NPE_LINK.X] === selectedNode?.coords[NPE_LINK.X],
                     ) ?? []

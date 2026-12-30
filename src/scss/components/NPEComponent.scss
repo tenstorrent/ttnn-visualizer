@@ -5,6 +5,7 @@
 @use 'sass:color';
 @use '../definitions/colours' as *;
 @use '../definitions/variables' as variables;
+@use '../mixins/sliderPlaceholder' as sliderPlaceholder;
 
 .npe-windowed-loading {
     display: flex;
@@ -62,12 +63,9 @@
         }
     }
 
-    // Stands in for the timeline scrubber on a trace of one timestep, at a slider's height so the layout holds
+    // Stands in for the timeline scrubber on a trace of one timestep
     .single-timestep {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        height: 40px;
+        @include sliderPlaceholder.slider-placeholder;
     }
 
     .bp6-slider-progress {
@@ -408,4 +406,13 @@
         margin: 0;
         margin-bottom: 10px;
     }
+}
+
+.npe-kpi-tooltip {
+    max-width: 360px;
+}
+
+.npe-source-note {
+    margin: 5px 0 0;
+    font-size: 12px;
 }

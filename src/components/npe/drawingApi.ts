@@ -2,7 +2,7 @@
 //
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
-import { FABRIC_EVENT_SCOPE_OPTIONS, FabricEventScopeColors, NoCID } from '../../model/NPEModel';
+import { FABRIC_EVENT_SCOPE_OPTIONS, FabricEventScopeColors, NoCID, UNKNOWN_LINK_DEMAND } from '../../model/NPEModel';
 
 export const NODE_SIZE = 50;
 
@@ -273,8 +273,9 @@ export const getLinkPoints = (nocId: NoCID, color?: string): LinkPoints => {
     }
     return { x2, y2, x1, y1, arrow, rotation, color, nocId } as LinkPoints;
 };
+// The NPE view's color notes name these colors (`LINK_COLORS_NOTE`, `ALTERNATE_LINK_COLORS_NOTE`).
 export const calculateLinkCongestionColor = (value: number, min: number = 0, isHC: boolean = false): string => {
-    if (value === -1) {
+    if (value === UNKNOWN_LINK_DEMAND) {
         return `rgb(100, 100, 100)`;
     }
     const max = 150;

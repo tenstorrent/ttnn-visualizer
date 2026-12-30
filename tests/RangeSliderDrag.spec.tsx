@@ -8,7 +8,10 @@
  * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
  * `onRelease` only on keyup. Other cases type into the min and max inputs, which commit on blur or
  * Enter, including while a track's report reloads, and check that a report comparison disables the
- * performance controls. All read the committed range from a probe outside the slider.
+ * performance controls. A value entered with Enter that is not what was typed carries a note until the
+ * next keystroke, blur, drag, track reload or disabling route. A track of one id, which Blueprint's slider
+ * cannot place, gets a label in the slider's place. All read the committed range from a probe outside the
+ * slider.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -20,6 +23,7 @@ import { useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Range from '../src/components/RangeSlider';
 import ROUTES from '../src/definitions/Routes';
+import { getClampedNote, getKeptNote, getNotWholeNumberNote } from '../src/definitions/RangeValueNote';
 import {
     comparisonPerformanceReportListAtom,
     selectedOperationRangeAtom,
@@ -36,6 +40,7 @@ const { mocks } = vi.hoisted(() => {
         mocks: {
             performanceRange: [1, 10] as [number, number] | null,
             operationRange: null as [number, number] | null,
+            operations: undefined as { id: number; name: string }[] | undefined,
             deviceOperations: [] as unknown[],
             opToPerfIds: [] as { opId: number; perfId: string | undefined }[],
             performanceReport: { report: perfIds.map((id) => ({ id: String(id), raw_op_code: `Op${id}` })) },
@@ -49,7 +54,7 @@ vi.mock('../src/hooks/useAPI', () => ({
     useGetDeviceOperationListPerf: () => mocks.deviceOperations,
     useOpToPerfIdFiltered: () => mocks.opToPerfIds,
     useOperationListRange: () => mocks.operationRange,
-    useOperationSummaries: () => ({ data: undefined }),
+    useOperationSummaries: () => ({ data: mocks.operations }),
     usePerformanceRange: () => mocks.performanceRange,
     usePerformanceReport: () => ({ data: mocks.performanceReport, error: null }),
 }));
@@ -183,10 +188,16 @@ const buildMapping = (opIds: number[]) => opIds.map((opId) => ({ opId, perfId: S
 // Ops 0 to 9 belong to perf ids 1 to 10, as a device-op-level graph capture numbers its ops from 0
 const mappingFromOpZero = Array.from({ length: 10 }, (_, opId) => ({ opId, perfId: String(opId + 1) }));
 
+// Parses as Infinity: past the largest finite number, about 1.8e308
+const TOO_LONG = '9'.repeat(309);
+// Finite, but the first whole number past those a number holds exactly
+const UNSAFE = String(Number.MAX_SAFE_INTEGER + 1);
+
 beforeEach(() => {
     installCapturingResizeObserver();
     mocks.performanceRange = [1, 10];
     mocks.operationRange = null;
+    mocks.operations = undefined;
     mocks.deviceOperations = [];
     mocks.opToPerfIds = [];
 });
@@ -626,6 +637,59 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
     );
 });
 
+// Only the track under test is loaded, so any slider drawn is that track's
+describe.each(TRACKS)('the %s track holding one id', (track, label, route) => {
+    const range = `${track}Range` as const;
+    // Matched with a plain space: Testing Library normalises the label's non-breaking one
+    const namedLabel = { performance: '5 Op5', operation: '5 ttnn.add' }[track];
+
+    beforeEach(() => {
+        mocks.performanceRange = null;
+        mocks.operations = [{ id: 5, name: 'ttnn.add' }];
+    });
+
+    it('shows the id and name in place of the slider, and keeps the inputs', async () => {
+        mocks[range] = [5, 5];
+        renderRange(route);
+
+        // The title holds the whole name where a narrow footer cuts it short
+        expect(await screen.findByText(namedLabel)).toHaveAttribute('title', namedLabel.replace(' ', '\xA0'));
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} min value`)).toHaveValue('5');
+        expect(screen.getByLabelText(`${label} max value`)).toHaveValue('5');
+    });
+
+    it('shows the bare id when it has no name, on a track of id 0', async () => {
+        mocks[range] = [0, 0];
+        renderRange(route);
+
+        expect(await screen.findByText('0')).toBeInTheDocument();
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    });
+
+    it('draws the slider on a track of two ids', async () => {
+        mocks[range] = [0, 1];
+        renderRange(route);
+
+        expect(await screen.findAllByRole('slider')).toHaveLength(2);
+    });
+
+    it('swaps between the label and the slider as the track reloads', async () => {
+        mocks[range] = [5, 5];
+        const { reload } = renderRange(route);
+
+        expect(await screen.findByText(namedLabel)).toBeInTheDocument();
+
+        reload(range, [1, 10]);
+        expect(await screen.findAllByRole('slider')).toHaveLength(2);
+        expect(screen.queryByText(namedLabel)).not.toBeInTheDocument();
+
+        reload(range, [5, 5]);
+        expect(await screen.findByText(namedLabel)).toBeInTheDocument();
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    });
+});
+
 // An input holds what is typed as a draft and commits it on blur or Enter
 describe.each(TRACKS)('the %s inputs', (track, label, route) => {
     const range = `${track}Range` as const;
@@ -721,6 +785,62 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         await expectSelection('1-10');
     });
+
+    it.each([
+        ['min', 'high to be finite', TOO_LONG, '5-10'],
+        ['min', 'low to be finite', `-${TOO_LONG}`, '5-10'],
+        ['max', 'high to be finite', TOO_LONG, '1-5'],
+        ['max', 'low to be finite', `-${TOO_LONG}`, '1-5'],
+        ['min', 'high to be exact', UNSAFE, '5-10'],
+        ['min', 'low to be exact', `-${UNSAFE}`, '5-10'],
+        ['max', 'high to be exact', UNSAFE, '1-5'],
+        ['max', 'low to be exact', `-${UNSAFE}`, '1-5'],
+    ])(
+        'keep the %s value when one too %s is entered while the report reloads',
+        async (input, _limit, typed, typedRange) => {
+            const { reload } = renderRange(route);
+
+            await enterInto(input, '5');
+            await expectSelection(typedRange);
+
+            reload(range);
+            await enterInto(input, typed);
+
+            await expectNoted(input, getKeptNote(5));
+            expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+            expect(getInput(input)).toHaveValue('5');
+        },
+    );
+
+    it('commit the largest exact value entered while the report reloads', async () => {
+        const { reload } = renderRange(route);
+
+        await expectSelection('1-10');
+        reload(range);
+        await enterInto('max', String(Number.MAX_SAFE_INTEGER));
+
+        await expectSelection(`1-${Number.MAX_SAFE_INTEGER}`);
+        await expectNotNoted('max');
+    });
+
+    it.each([
+        ['min', 'high', TOO_LONG, '5-10', '10-10', 10],
+        ['min', 'low', `-${TOO_LONG}`, '5-10', '1-10', 1],
+        ['max', 'high', TOO_LONG, '1-5', '1-10', 10],
+        ['max', 'low', `-${TOO_LONG}`, '1-5', '1-1', 1],
+    ])(
+        'clamp a %s value too %s to be finite to the loaded track',
+        async (input, _end, typed, typedRange, clampedRange, end) => {
+            renderRange(route);
+
+            await enterInto(input, '5');
+            await expectSelection(typedRange);
+            await enterInto(input, typed);
+
+            await expectSelection(clampedRange);
+            await expectNoted(input, getClampedNote(end));
+        },
+    );
 
     it.each([
         ['min', '5-10', '1'],
@@ -1085,15 +1205,40 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         expect(screen.getByText(`${track}: 12-19`)).toBeInTheDocument();
     });
     it.each([
-        ['min', '-5', 'Clamped to 1'],
-        ['max', '99', 'Clamped to 10'],
-    ])('note a %s value entered as %j that the track clamps', async (input, typed, note) => {
+        ['min', '-5', 1],
+        ['max', '99', 10],
+    ])('note a %s value entered as %j that the track clamps', async (input, typed, end) => {
         renderRange(route);
 
         await enterInto(input, typed);
 
         await expectSelection('1-10');
-        await expectNoted(input, note);
+        await expectNoted(input, getClampedNote(end));
+    });
+
+    // The handle starts away from the end it is clamped to, so the commit moves it
+    it.each([
+        ['min', '-5', '5-10', 1],
+        ['max', '99', '1-5', 10],
+    ])('note a %s value entered as %j that the track clamps from inside it', async (input, typed, typedRange, end) => {
+        renderRange(route);
+
+        await enterInto(input, '5');
+        await expectSelection(typedRange);
+        await enterInto(input, typed);
+
+        await expectSelection('1-10');
+        await expectNoted(input, getClampedNote(end));
+    });
+
+    it.each(['min', 'max'])('describe the %s input with an empty status region before any note', async (input) => {
+        renderRange(route);
+
+        const field = await screen.findByLabelText(`${label} ${input} value`);
+        const status = document.getElementById(field.getAttribute('aria-describedby')!);
+
+        expect(status).toHaveAttribute('role', 'status');
+        expect(status).toBeEmptyDOMElement();
     });
 
     it.each([
@@ -1108,7 +1253,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await enterInto(input, typed);
 
         expect(getInput(input)).toHaveValue('5');
-        await expectNoted(input, 'Not a whole number, kept 5');
+        await expectNoted(input, getNotWholeNumberNote(5));
     });
 
     it('note a value cleared while the report reloads: it has no track end to stand for', async () => {
@@ -1121,7 +1266,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         await enterInto('min', '');
 
         await expectSelection('5-10');
-        await expectNoted('min', 'Kept at 5');
+        await expectNoted('min', getKeptNote(5));
     });
 
     it.each(['007', ' 7 '])('note nothing for a value entered as %j: it is the committed 7', async (typed) => {
@@ -1172,10 +1317,44 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         await typeInto('min', '3');
 
+        await expectNotNoted('min');
+    });
+
+    // A focused input reads a blur event as the window losing focus while it still holds it
+    it('keep the note while the window loses focus, then clear it when the input does', async () => {
+        renderRange(route);
+
+        const input = await screen.findByLabelText(`${label} min value`);
+
+        input.focus();
+        await enterInto('min', '-5');
+        await expectNoted('min', getClampedNote(1));
+
+        fireEvent.blur(input);
+        await expectNoted('min', getClampedNote(1));
+
+        // The real blur's render is not flushed before blur() returns
+        input.blur();
+        await waitFor(() => expect(getInputGroup('min')).not.toHaveClass(Classes.INTENT_WARNING));
+        await expectNotNoted('min');
+    });
+
+    it('clear the note when a drag moves the value on', async () => {
+        renderRange(route);
+
+        await enterInto('min', '-5');
+        await expectNoted('min', getClampedNote(1));
+
+        const handle = screen.getByRole('slider', { name: `${label} min range handle` });
+
+        fireEvent.keyDown(handle, { key: 'ArrowRight' });
+        fireEvent.keyUp(handle, { key: 'ArrowRight' });
+
+        await expectSelection('2-10');
         await expectNotNoted('min');
     });
 
@@ -1183,7 +1362,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.blur(getInput('min'));
 
@@ -1194,18 +1373,18 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.keyDown(getInput('min'), { key: 'Enter' });
 
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
     });
 
     it('clear the note when the track reloads', async () => {
         const { reload } = renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         reload(range, [20, 29]);
 
@@ -1217,7 +1396,7 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
         renderRange(route);
 
         await enterInto('min', '-5');
-        await expectNoted('min', 'Clamped to 1');
+        await expectNoted('min', getClampedNote(1));
 
         fireEvent.click(screen.getByRole('button', { name: 'Open operation details' }));
         expect(getInput('min')).toBeDisabled();

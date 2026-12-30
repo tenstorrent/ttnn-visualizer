@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { ReportLoadFailureReason } from './EventLogEvent';
+import { NPE_SIMULATION } from './FigureSources';
 
 export const MIN_SUPPORTED_VERSION = '1.0.0';
 export const LEGACY_VISUALIZER_VERSION = '0.32.3'; // Version of the visualizer that supports pre-version data format
@@ -24,8 +25,18 @@ export const SOC_DESCRIPTOR_UNUSABLE_TITLE = 'Unusable SoC descriptor in report'
 export const SOC_DESCRIPTOR_GRID_MISMATCH_TITLE = 'SoC descriptor does not match this report';
 export const UNSUPPORTED_ARCHITECTURE_TITLE = 'Unsupported architecture';
 export const NO_ETHERNET_OR_PCIE_TAG = 'No Ethernet or PCIe';
+// Stand in for the timeline scrubber on a trace of one timestep, on each scale
+export const SINGLE_TIMESTEP_LABEL = 'Timestep 0';
+export const SINGLE_TIMESTEP_CYCLE_LABEL = 'Cycle 0';
 export const NO_ETHERNET_OR_PCIE_EXPLANATION =
     'This SoC descriptor lists no Ethernet or PCIe tiles, as on an emulation model.';
+
+// One note beside each place that shows link figures, so they never read as measured.
+export const TIMELINE_FIGURES_NOTE = `From ${NPE_SIMULATION}`;
+export const TRANSFER_PERCENTAGES_NOTE = `Percentages are link demand in ${NPE_SIMULATION}. A core's own ports (_IN, _OUT) are given in percent of a link's bandwidth too, but a port can carry less, so it can be full below 100%.`;
+// The colors are `calculateLinkCongestionColor`'s: the ends of its two ramps, and the grey of an unknown demand.
+export const LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from green (low) to red (high); grey is unknown`;
+export const ALTERNATE_LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from blue (low) to orange (high); grey is unknown`;
 
 export enum NPEValidationError {
     OK,

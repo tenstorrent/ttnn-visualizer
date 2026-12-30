@@ -1,7 +1,7 @@
 {
   "name": "ttnn-visualizer",
   "private": true,
-  "version": "0.117.0",
+  "version": "0.118.0",
   "type": "module",
   "description": "A tool for visualizing the Tenstorrent Neural Network model (TT-NN)",
   "repository": {
@@ -47,7 +47,7 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "perf:generation-golden": "UPDATE_PERF_GENERATION_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_perf_report_generation_parity.py -k golden",
     "perf:golden": "UPDATE_PERF_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_perf_report_contract.py",
-    "agent:parity-golden": "UPDATE_AGENT_PARITY_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_agent_failure_parity.py backend/ttnn_visualizer/tests/test_agent_perf_flags_parity.py backend/ttnn_visualizer/tests/test_agent_l1_pressure_parity.py backend/ttnn_visualizer/tests/test_agent_late_deallocation_parity.py backend/ttnn_visualizer/tests/test_agent_critical_path_parity.py backend/ttnn_visualizer/tests/test_agent_source_lines_parity.py backend/ttnn_visualizer/tests/test_operation_summaries_parity.py backend/ttnn_visualizer/tests/test_circular_buffer_allocations_parity.py",
+    "agent:parity-golden": "UPDATE_AGENT_PARITY_GOLDEN=1 uv run pytest backend/ttnn_visualizer/tests/test_agent_failure_parity.py backend/ttnn_visualizer/tests/test_agent_perf_flags_parity.py backend/ttnn_visualizer/tests/test_agent_l1_pressure_parity.py backend/ttnn_visualizer/tests/test_agent_late_deallocation_parity.py backend/ttnn_visualizer/tests/test_agent_critical_path_parity.py backend/ttnn_visualizer/tests/test_agent_source_lines_parity.py backend/ttnn_visualizer/tests/test_operation_summaries_parity.py backend/ttnn_visualizer/tests/test_circular_buffer_allocations_parity.py backend/ttnn_visualizer/tests/test_npe_link_demand_parity.py",
     "preinstall": "node -e \"(process.env.npm_config_user_agent || '').startsWith('pnpm/') || (console.error('This repository installs with pnpm: run pnpm install.'), process.exit(1))\"",
     "prepare": "husky",
     "preview": "vite preview",
@@ -70,7 +70,7 @@
     "@tanstack/react-virtual": "^3.14.23",
     "@xyflow/react": "^12.12.0",
     "ajv": "^8.20.0",
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "jotai": "^2.20.3",
     "jotai-family": "^1.1.0",
     "markdown-to-jsx": "^9.10.3",

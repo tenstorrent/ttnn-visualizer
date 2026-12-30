@@ -438,7 +438,9 @@ def _read_profiler_side(
                 ) from None
         # Distinct ids, as the app counts them: `fetchDevices` drops repeated device
         # ids (#425) before the count reaches the matcher, and a raw row count would
-        # expect a different number of copies per operation from the collapse.
+        # expect a different number of copies per operation from the collapse. Not
+        # `covered_device_count`: the app's matcher takes the listed count too, and the
+        # two have to link the same rows.
         num_devices = len(operations.scoped_devices(queries, scope))
     return scope.rank, names_by_operation, num_devices, has_graph
 

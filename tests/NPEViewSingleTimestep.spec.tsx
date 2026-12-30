@@ -11,6 +11,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NPEView from '../src/components/npe/NPEViewComponent';
+import { SINGLE_TIMESTEP_CYCLE_LABEL, SINGLE_TIMESTEP_LABEL } from '../src/definitions/NPEData';
 import { NPEData } from '../src/model/NPEModel';
 
 // The heavy visual children, data hooks and usage events are irrelevant to the scrubber
@@ -65,8 +66,18 @@ describe('NPEView timeline scrubber', () => {
     it('shows a label in place of the scrubber on a trace of one timestep', () => {
         render(<NPEView npeData={makeNpeData(1)} />);
 
-        expect(screen.getByText('Timestep 0')).toBeInTheDocument();
+        expect(screen.getByText(SINGLE_TIMESTEP_LABEL)).toBeInTheDocument();
         expect(screen.queryByRole('slider', { name: 'Timeline scrubber' })).not.toBeInTheDocument();
+    });
+
+    it('gives the label the full track width rather than a column short of it', () => {
+        render(<NPEView npeData={makeNpeData(1)} />);
+
+        // The track spans the canvas, sized to the window, less its 25px right margin. A column short of that,
+        // as the scrubber is sized, is -25px for one timestep, which a browser drops as invalid.
+        expect(screen.getByText(SINGLE_TIMESTEP_LABEL).parentElement).toHaveStyle({
+            width: `${window.innerWidth - 25}px`,
+        });
     });
 
     it('labels the one timestep by cycle on the cycles scale', () => {
@@ -74,14 +85,14 @@ describe('NPEView timeline scrubber', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Cycles' }));
 
-        expect(screen.getByText('Cycle 0')).toBeInTheDocument();
-        expect(screen.queryByText('Timestep 0')).not.toBeInTheDocument();
+        expect(screen.getByText(SINGLE_TIMESTEP_CYCLE_LABEL)).toBeInTheDocument();
+        expect(screen.queryByText(SINGLE_TIMESTEP_LABEL)).not.toBeInTheDocument();
     });
 
     it('draws the scrubber on a trace of two timesteps', () => {
         render(<NPEView npeData={makeNpeData(2)} />);
 
         expect(screen.getByRole('slider', { name: 'Timeline scrubber' })).toHaveAttribute('aria-valuemax', '1');
-        expect(screen.queryByText('Timestep 0')).not.toBeInTheDocument();
+        expect(screen.queryByText(SINGLE_TIMESTEP_LABEL)).not.toBeInTheDocument();
     });
 });
