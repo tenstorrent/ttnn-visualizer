@@ -1173,13 +1173,16 @@ less than a link, so it can be full below 100%. The trace file gives a link's
 demand in bytes per cycle, so its figures differ. The tool makes it a percentage by the
 link bandwidth the trace's own percentages imply or, in a trace without them, by the one
 tt-npe gives the architecture: 30 bytes per cycle on Wormhole, 60.9 on Blackhole. With
-neither, a caveat says so and what needs a link's demand is null. `run` is the trace's own
+neither, a caveat says so and what needs a link's demand is null, unless no link had any:
+a link asked for nothing is at 0% whatever its bandwidth. `run` is the trace's own
 summary, the figures the visualizer's NPE view shows as its run summary: each is the mean
 over timesteps of that timestep's average across links, per NoC in `by_noc` too. Its
 `highest_timestep_average_demand_percent` is the trace's `max_link_demand`, renamed
 because it is the largest per-timestep average, not one link's demand, so it sits well
-below what the busiest single link reaches. `worst_link` is the highest demand any single
-link reached, with its timestep and cycles: the earliest, where several tie, and
+below what the busiest single link reaches. `run`'s `dram_bw_util_percent` is the
+exception, neither simulated nor an average across links: it is the traced DRAM bytes
+against tt-npe's modelled DRAM peak. `worst_link` is the highest demand any single link
+reached, with its timestep and cycles: the earliest, where several tie, and
 `worst_link_ties` counts the link-timesteps at that demand, that one included. A burst is
 a run of consecutive timesteps whose busiest link was over 100% demand; `bursts` ranks
 them by peak, each with its cycle span, length and the link that peaked, `burst_count`

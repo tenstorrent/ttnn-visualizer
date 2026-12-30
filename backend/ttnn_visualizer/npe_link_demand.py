@@ -34,8 +34,8 @@ ARCHITECTURE_LINK_BANDWIDTH = {
 # and leaves out a core's own ports, `_IN` and `_OUT`.
 _DIRECTIONS = ("NORTH", "SOUTH", "EAST", "WEST")
 
-# To three decimals, like every other figure the index stores.
-_DECIMALS_SCALE = 1000
+# Three decimals, the most the app shows, for this and every other figure the index stores.
+DECIMALS_SCALE = 1000
 
 
 def _is_figure(value: object) -> TypeGuard[float]:
@@ -117,7 +117,7 @@ def convert_link_demand(link_demand: object, bandwidth: Optional[float]) -> None
     if not isinstance(link_demand, list):
         return
     # NaN makes every product no number, as a demand past what a float holds does.
-    scale = math.nan if bandwidth is None else 100 * _DECIMALS_SCALE / bandwidth
+    scale = math.nan if bandwidth is None else 100 * DECIMALS_SCALE / bandwidth
     for row in link_demand:
         if type(row) is not list or len(row) <= LINK_DEMAND_INDEX:
             continue
@@ -126,7 +126,7 @@ def convert_link_demand(link_demand: object, bandwidth: Optional[float]) -> None
             continue
         scaled = demand * scale + 0.5
         row[LINK_DEMAND_INDEX] = (
-            math.floor(scaled) / _DECIMALS_SCALE
+            math.floor(scaled) / DECIMALS_SCALE
             if math.isfinite(scaled)
             else UNKNOWN_DEMAND
         )
@@ -134,6 +134,7 @@ def convert_link_demand(link_demand: object, bandwidth: Optional[float]) -> None
 
 __all__ = [
     "ARCHITECTURE_LINK_BANDWIDTH",
+    "DECIMALS_SCALE",
     "LINK_DEMAND_INDEX",
     "UNKNOWN_DEMAND",
     "architecture_link_bandwidth",

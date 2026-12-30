@@ -33,7 +33,7 @@ export const NO_ETHERNET_OR_PCIE_EXPLANATION =
 
 // One note beside each place that shows link figures, so they never read as measured.
 export const TIMELINE_FIGURES_NOTE = `From ${NPE_SIMULATION}`;
-export const TRANSFER_PERCENTAGES_NOTE = `Percentages are link demand in ${NPE_SIMULATION}`;
+export const TRANSFER_PERCENTAGES_NOTE = `Percentages are link demand in ${NPE_SIMULATION}. A core's own ports (_IN, _OUT) are given in percent of a link's bandwidth too, but a port can carry less, so it can be full below 100%.`;
 // The colors are `calculateLinkCongestionColor`'s: the ends of its two ramps, and the grey of an unknown demand.
 export const LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from green (low) to red (high); grey is unknown`;
 export const ALTERNATE_LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from blue (low) to orange (high); grey is unknown`;
