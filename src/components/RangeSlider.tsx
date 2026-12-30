@@ -46,6 +46,7 @@ import {
 import { PERFORMANCE_LOAD_FAILED } from '../definitions/Performance';
 import useTransitionalRange from '../hooks/useTransitionalRange';
 import indexFirstById from '../functions/indexFirstById';
+import { getClampedNote, getKeptNote, getNotWholeNumberNote } from '../definitions/RangeValueNote';
 
 const RANGE_STEP = 25;
 const WHOLE_NUMBER = /^-?\d+$/;
@@ -419,11 +420,16 @@ const getCommitNote = (text: string, typedValue: number | null, committedValue: 
     }
 
     if (typedValue !== null) {
-        return `Clamped to ${committedValue}`;
+        return getClampedNote(committedValue);
     }
 
-    return text.trim() === '' ? `Kept at ${committedValue}` : `Not a whole number, kept ${committedValue}`;
+    return text.trim() === '' ? getKeptNote(committedValue) : getNotWholeNumberNote(committedValue);
 };
+
+interface EnteredText extends DraftText {
+    // The value the text committed, taken from the first render after Enter
+    committed?: number;
+}
 
 interface RangeValueInputProps {
     value: number;
@@ -437,11 +443,12 @@ interface RangeValueInputProps {
 
 // Holds what is typed as a draft and commits it on blur or Enter, so a window can be typed in either order
 // and a linked track sees no in-between keystrokes, such as the 1 of a 15. After Enter, while the input keeps
-// focus, a note says why the value shown is not what was typed, until the next keystroke or blur.
+// focus, a note says why the value shown is not what was typed. It ends on the next keystroke or blur, when the
+// value moves on, as under a drag, when the track reloads, or when the route disables the input.
 function RangeValueInput({ value, track, handle, onCommit, disabled, label }: RangeValueInputProps) {
     const [draft, setDraft] = useState<DraftText | null>(null);
-    // The text last committed with Enter, which the note compares with the value that committed
-    const [entered, setEntered] = useState<DraftText | null>(null);
+    // The text last committed with Enter, which the note compares with the value it committed
+    const [entered, setEntered] = useState<EnteredText | null>(null);
     const noteId = useId();
 
     // A draft is dropped, not committed, when its value was never confirmed: an input disabled while it has focus,
@@ -451,11 +458,14 @@ function RangeValueInput({ value, track, handle, onCommit, disabled, label }: Ra
         setDraft(null);
     }
 
-    if (entered && (disabled || entered.track !== track)) {
+    // The commit and the first render after it come from the same Enter, so that render's `value` is what the
+    // entered text committed. The note keeps to it: a value that moves on afterwards, as under a drag, ends it.
+    if (entered && (disabled || entered.track !== track || (entered.committed ?? value) !== value)) {
         setEntered(null);
+    } else if (entered && entered.committed === undefined) {
+        setEntered({ ...entered, committed: value });
     }
 
-    // The commit and this render come from the same Enter, so `value` is what the entered text committed
     const note = entered && getCommitNote(entered.text, getTypedValue(entered.text, handle, track), value);
 
     const handleDraftCommit = () => {
