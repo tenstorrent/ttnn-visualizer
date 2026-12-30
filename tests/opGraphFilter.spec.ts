@@ -49,8 +49,6 @@ describe('findOpGraphMatches', () => {
         ['any id with a name without digits', REGEX, '^\\d+ [a-z]+\\.[a-z]+$', [12, 159, 1590]],
         ['any id with a name from T to Z', REGEX, '^\\d+ [t-z]', [12, 59, 159, 1590]],
         ['a two-digit id, or a name from A to F', REGEX, '^\\d{2}$|^[A-C]|^[D-F]', [12, 59]],
-        // The label `159 ttnn.matmul` is 15 characters long.
-        ['an exact id beside any text of 5, 14 or over 15 characters', REGEX, '^(.{5}|.{14}|.{16,})$|^159$', [159]],
         ['an exact id beside five letters in a row', REGEX, '[a-z]{5}|^1590$', [159, 1590]],
         ['every id but one', REGEX, '^(?!159\\b)\\d+', [12, 59, 1590]],
         ['every name, though the pattern leaves out an id', REGEX, '^(?!159)', [12, 59, 159, 1590]],
@@ -68,6 +66,7 @@ describe('findOpGraphMatches', () => {
         ['^(?!ttnn\\.conv2d)', [12, 159, 1590]],
         ['^[^a-c2]+$', []],
         ['^15\\d+\\b(?!.*matmul)', [1590]],
+        ['^15\\d(?!.*[a-z]{5})', [1590]],
         ['[^a-z.]', [59]],
         ['[^a-z.]{2}', []],
         ['^(?!.*2d).{3}$', []],

@@ -67,18 +67,12 @@ const isIdNeeded = (matcher: GraphFilterMatcher, standIns: string[], text: strin
 /**
  * An id on its own has no name for the pattern to leave out, so `^15\d(?!.*add)` would find the adds
  * too. It counts only if the pattern takes it with this name, or stops at the id as `^159$` does. To
- * tell, another name is tried there, once a letter long and once as long as this one: `^.{5}$|^159$`
- * takes `159 a` for its length, and `[a-z]{5}|^159$` takes the longer one for its run of letters.
+ * tell, another name is tried there, a letter long: a longer one could be left out along with this
+ * one, as `^15\d(?!.*[a-z]{5})` leaves out every long word.
  */
-const isFoundById = (
-    matcher: GraphFilterMatcher,
-    standIns: string[],
-    { name, id, label }: OperationFilterText,
-): boolean =>
+const isFoundById = (matcher: GraphFilterMatcher, standIns: string[], { id, label }: OperationFilterText): boolean =>
     isIdNeeded(matcher, standIns, label, id.length) ||
-    (isIdNeeded(matcher, standIns, id, id.length) &&
-        (matcher.test(label) ||
-            [1, name.length].some((length) => !matcher.test(`${id} ${standIns[0].repeat(length)}`))));
+    (isIdNeeded(matcher, standIns, id, id.length) && (matcher.test(label) || !matcher.test(`${id} ${standIns[0]}`)));
 
 /** Built once per delivered graph, so a keystroke walks these texts rather than composing them. */
 export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntry[]): OpGraphFilterEntry[] =>
@@ -109,6 +103,8 @@ export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntr
  *   first, and a linear 159 is not found.
  * - `^(?![a-z].*2d)` refuses a letter in the id's place, so it looks as if it needs the id, and it
  *   finds `59 ttnn.conv2d` although it leaves that name out.
+ * - `^.{3}$|^7$` takes `7 a` for its length, so it looks as if it goes on from the id to a name, and
+ *   operation 7 is not found.
  */
 export const findOpGraphMatches = (
     filterIndex: readonly OpGraphFilterEntry[],
