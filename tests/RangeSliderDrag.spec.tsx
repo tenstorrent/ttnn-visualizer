@@ -644,7 +644,8 @@ describe.each(TRACKS)('the %s track holding one id', (track, label, route) => {
         mocks[range] = [5, 5];
         renderRange(route);
 
-        expect(await screen.findByText(namedLabel)).toBeInTheDocument();
+        // The title holds the whole name where a narrow footer cuts it short
+        expect(await screen.findByText(namedLabel)).toHaveAttribute('title', namedLabel.replace(' ', '\xA0'));
         expect(screen.queryByRole('slider')).not.toBeInTheDocument();
         expect(screen.getByLabelText(`${label} min value`)).toHaveValue('5');
         expect(screen.getByLabelText(`${label} max value`)).toHaveValue('5');

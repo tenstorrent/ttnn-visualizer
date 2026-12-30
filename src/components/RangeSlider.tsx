@@ -265,9 +265,9 @@ function Range() {
                             onBlur={performanceSlider.onRelease}
                         >
                             {isSingleIdTrack(perfRange) ? (
-                                <div className='single-id'>
-                                    {renderPerformanceLabel(perfRange[0], { isHandleTooltip: true })}
-                                </div>
+                                <SingleIdLabel
+                                    label={renderPerformanceLabel(perfRange[0], { isHandleTooltip: true })}
+                                />
                             ) : (
                                 <RangeSlider
                                     value={shownPerformanceRange!}
@@ -334,9 +334,7 @@ function Range() {
                         onBlur={operationSlider.onRelease}
                     >
                         {isSingleIdTrack(operationRange) ? (
-                            <div className='single-id'>
-                                {renderOperationLabel(operationRange[0], { isHandleTooltip: true })}
-                            </div>
+                            <SingleIdLabel label={renderOperationLabel(operationRange[0], { isHandleTooltip: true })} />
                         ) : (
                             <RangeSlider
                                 value={shownOperationRange!}
@@ -527,6 +525,22 @@ function RangeValueInput({ value, track, handle, onCommit, disabled, label }: Ra
         </>
     );
 }
+
+interface SingleIdLabelProps {
+    label: string;
+}
+
+// A long name is cut short where the footer is narrow, so the title holds all of it
+const SingleIdLabel = ({ label }: SingleIdLabelProps) => (
+    <div className='single-id'>
+        <span
+            className='single-id-text'
+            title={label}
+        >
+            {label}
+        </span>
+    </div>
+);
 
 const getOperationLabel = (
     selectedId: number,
