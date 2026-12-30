@@ -870,7 +870,7 @@ def report_l1_peak(
         lifetimes=lifetimes,
         names=names,
         device_id=device.device_id,
-        device_count=1 if queries.ran_on_one_chip(scope.rank) else len(devices),
+        device_count=queries.covered_device_count({scope.rank: len(devices)}),
         bank_count=device.l1_num_banks,
     )
 

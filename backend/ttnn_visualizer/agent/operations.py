@@ -627,7 +627,7 @@ def _device_caveat(
     return None
 
 
-def _device_capacity(devices: Sequence[Device], on_one_chip: bool) -> Dict[str, object]:
+def _device_capacity(devices: Sequence[Device], device_count: int) -> Dict[str, object]:
     """L1 geometry, so a per-bank figure can be read against something.
 
     The report carries no DRAM capacity at all, which is said explicitly: an
@@ -644,7 +644,7 @@ def _device_capacity(devices: Sequence[Device], on_one_chip: bool) -> Dict[str, 
         return {"devices": 0, "dram_capacity": None}
     device = devices[0]
     return {
-        "devices": 1 if on_one_chip else len(devices),
+        "devices": device_count,
         "geometry_from_device": device.device_id,
         "l1_bank_size": device.l1_bank_size,
         "l1_num_banks": device.l1_num_banks,
@@ -1152,7 +1152,10 @@ def memory_profile(
         capacity = (
             None
             if devices_unattributable
-            else _device_capacity(device_rows, queries.ran_on_one_chip(scope.rank))
+            else _device_capacity(
+                device_rows,
+                queries.covered_device_count({scope.rank: len(device_rows)}),
+            )
         )
         cap = bounded(limit)
         l1_windows = _device_l1_windows(device_rows)

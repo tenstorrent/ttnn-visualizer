@@ -666,7 +666,7 @@ MAX_DESCRIPTOR_CHARS = 1_000_000
 _ARCH_ENTRY = re.compile(r"""\d+\s*:\s*(['"]?)([A-Za-z][A-Za-z0-9_]{0,63})\1""")
 
 
-def _distinct_devices(connection: sqlite3.Connection) -> Optional[int]:
+def _count_devices(connection: sqlite3.Connection) -> Optional[int]:
     columns = {row[1] for row in connection.execute("PRAGMA table_info(devices)")}
     if "device_id" not in columns:
         return None
@@ -675,19 +675,18 @@ def _distinct_devices(connection: sqlite3.Connection) -> Optional[int]:
         "SELECT rank, COUNT(*) FROM "
         f"(SELECT DISTINCT device_id, {rank_column} AS rank FROM devices) GROUP BY rank"
     ).fetchall()
-    queries = DatabaseQueries(connection=connection)
-    return sum(
-        1 if queries.ran_on_one_chip(rank) else count for rank, count in listed_by_rank
+    return DatabaseQueries(connection=connection).covered_device_count(
+        dict(listed_by_rank)
     )
 
 
 def _profiler_device_count(profiler_path: Optional[str]) -> Optional[int]:
     """Devices in the memory report database, each rank's counted, or None without them.
 
-    Distinct, since some captures write a device's row more than once. A rank that ran
-    on one chip counts one, since `devices` can list its mesh as well.
+    Distinct, since some captures write a device's row more than once. A rank that used
+    one chip counts one, since `devices` can list its mesh as well.
     """
-    return _read_profiler_db(profiler_path, _distinct_devices, None)
+    return _read_profiler_db(profiler_path, _count_devices, None)
 
 
 def _without_comment(line: str) -> str:
