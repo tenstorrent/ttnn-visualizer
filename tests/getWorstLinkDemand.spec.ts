@@ -22,6 +22,10 @@ describe('getWorstLinkDemand', () => {
         expect(getWorstLinkDemand([], null)).toBe(-1);
     });
 
+    it('returns -1 when every row is unknown', () => {
+        expect(getWorstLinkDemand([row(-1), row(-1)], undefined)).toBe(-1);
+    });
+
     it('never returns -Infinity for an empty row set', () => {
         expect(getWorstLinkDemand([], undefined)).not.toBe(-Infinity);
     });

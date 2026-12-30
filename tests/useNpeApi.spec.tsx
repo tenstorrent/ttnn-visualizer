@@ -25,6 +25,8 @@ import {
 } from '../src/definitions/ReportQueryKeys';
 import { activePerformanceReportAtom, performanceReportLocationAtom } from '../src/store/app';
 import { ReportLocation } from '../src/definitions/Reports';
+import { DeviceArchitecture } from '../src/definitions/DeviceArchitecture';
+import { NoCID } from '../src/model/NPEModel';
 import { minimalValidNpeData, summary as validSummary } from './helpers/npeFixtures';
 
 const h = vi.hoisted(() => ({
@@ -110,6 +112,16 @@ describe('useNpeSummary / useNpeWindow fetch-boundary validation', () => {
         });
         await waitFor(() => expect(result.current.isSuccess).toBe(true));
         expect(result.current.data?.t).toBe(1);
+    });
+
+    it("gives a window's link demand as the server converted it (#2826)", async () => {
+        const timestep = { ...validWindow.timestep, link_demand: [[0, 1, 1, NoCID.NOC0_EAST, 100]] };
+        mockedGet.mockResolvedValue({ data: { ...validWindow, timestep } });
+        const { result } = renderHook(() => useNpeWindow('trace.json', NpeTraceOrigin.UPLOAD, 1), {
+            wrapper: makeWrapper(),
+        });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        expect(result.current.data?.timestep.link_demand).toEqual([[0, 1, 1, NoCID.NOC0_EAST, 100]]);
     });
 
     it('rejects a malformed window as a synthetic 422 AxiosError', async () => {
@@ -342,6 +354,23 @@ describe('useNpe / useNPETimelineFile whole-file text fetch', () => {
         await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
         expect(mockedGet).toHaveBeenCalledTimes(1);
         expect(client.getQueryData([NPE_QUERY_KEY, 'instance-b', 'trace.json'])).toEqual(minimalValidNpeData);
+    });
+
+    it.each([
+        ['useNpe', () => useNpe('trace.json')],
+        ['useNPETimelineFile', () => useNPETimelineFile('saved.json')],
+    ])('%s gives link demand as a percentage, converted once (#2826)', async (_, useTrace) => {
+        // No maximum of its own: a trace that gives one reads the same however often it is converted.
+        const trace = {
+            ...minimalValidNpeData,
+            common_info: { ...minimalValidNpeData.common_info, arch: DeviceArchitecture.WORMHOLE },
+            timestep_data: [{ active_transfers: [], link_demand: [[0, 1, 1, NoCID.NOC0_EAST, 45]] }],
+        };
+        mockedGet.mockResolvedValue({ data: JSON.stringify(trace) });
+        const { result } = renderHook(useTrace, { wrapper: makeWrapper() });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+        expect(result.current.data?.timestep_data[0].link_demand).toEqual([[0, 1, 1, NoCID.NOC0_EAST, 150]]);
     });
 
     it('aborts the prior in-flight fetch when a second fetchNpeText starts', async () => {
