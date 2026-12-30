@@ -83,6 +83,12 @@ class TestLinkBandwidth:
         assert bandwidth == 100.0
         assert [row[4] for row in rows] == [218.667, 100.0, 0.123]
 
+    @pytest.mark.parametrize("direction", ["NORTH", "SOUTH", "EAST", "WEST"])
+    def test_a_link_to_any_neighbour_can_be_the_busiest(self, direction):
+        steps = [_step(_row(f"NOC1_{direction}", 45.0), NOC1=100.0)]
+
+        assert link_bandwidth(_arch("grendel"), steps) == 45.0
+
     def test_a_cores_own_port_is_not_the_link_its_maximum_names(self):
         """tt-npe's per-NoC maximum is over the links between routers only."""
         steps = [_step(_row(PORT, 60.0), _row(EAST, 15.0), NOC0=50.0)]
