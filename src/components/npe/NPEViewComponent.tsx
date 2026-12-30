@@ -66,6 +66,8 @@ import { TEST_IDS } from '../../definitions/TestIds';
 import { NpeMode } from '../../definitions/EventLogEvent';
 import { recordNpeModeChanged, recordNpePlaybackStarted } from '../../functions/surfaceEvents';
 import {
+    ALTERNATE_LINK_COLORS_NOTE,
+    LINK_COLORS_NOTE,
     NO_ETHERNET_OR_PCIE_EXPLANATION,
     NO_ETHERNET_OR_PCIE_TAG,
     SINGLE_TIMESTEP_CYCLE_LABEL,
@@ -842,6 +844,11 @@ const NPEView = ({
                     nocType={nocFilter}
                     navigationCallback={setSelectedTimestep}
                 />
+                {visualizationMode === VISUALIZATION_MODE.CONGESTION && (
+                    <p className='npe-source-note'>
+                        {altCongestionColors ? ALTERNATE_LINK_COLORS_NOTE : LINK_COLORS_NOTE}
+                    </p>
+                )}
             </div>
             <div className='split-grid'>
                 <div

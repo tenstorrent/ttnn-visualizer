@@ -18,6 +18,7 @@ import {
 } from '../../model/NPEModel';
 import { calculateLinkCongestionColor, getRouteColor } from './drawingApi';
 import { formatMemorySize, formatPercentage } from '../../functions/math';
+import { TRANSFER_PERCENTAGES_NOTE } from '../../definitions/NPEData';
 import 'styles/components/ActiveTransferDetails.scss';
 import { altCongestionColorsAtom } from '../../store/app';
 
@@ -78,6 +79,7 @@ const ActiveTransferDetails = ({
                         />
                     </h4>
                     <div className='wrapper'>
+                        <p className='npe-source-note'>{TRANSFER_PERCENTAGES_NOTE}</p>
                         {Object.entries(groupedTransfersByNoCID).map(([nocId, localTransferList]) => {
                             const nocData = congestionData.find((el) => el[NPE_LINK.NOC_ID] === nocId);
                             const congestion = nocData ? nocData[NPE_LINK.DEMAND] : 0;
