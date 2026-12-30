@@ -110,6 +110,7 @@ import {
     OpGraphNodeType,
     type OpGraphSourceOperation,
 } from './opGraphTypes';
+import { type OpGraphMatches, buildOpGraphFilterIndex, findOpGraphMatches } from './opGraphFilter';
 import { fusedActivationOf } from './opGraphFusedActivation';
 import { GRAPH_ZOOM_VAR, getQuantisedGraphZoom } from './opGraphZoom';
 import { fanIdOf, fanIdsCovering, weightFanMembersOf } from './opGraphWeightFans';
@@ -203,13 +204,6 @@ const FOCUS_DURATION_MS = 200;
 const FILTER_DEBOUNCE_MS = 120;
 // Session-scoped: survives a reload without leaking across browser sessions.
 const FILTER_MODE_STORAGE_KEY = 'opGraphFilterMode';
-
-interface OpGraphMatches {
-    ids: Set<string>;
-    operationIdsInOrder: number[];
-    hiddenMatchCount: number;
-    buriedCountById: Map<string, number>;
-}
 
 /**
  * Whether a weight fan's container encloses a filter match.
@@ -1637,35 +1631,12 @@ const OperationGraphInner = ({
         [filterMode, appliedFilterQuery],
     );
 
-    const matches = useMemo<OpGraphMatches>(() => {
-        if (!filterMatcher) {
-            return EMPTY_MATCHES;
-        }
-        const ids = new Set<string>();
-        const operationIdsInOrder: number[] = [];
-        const buriedCountById = new Map<string, number>();
-        let hiddenMatchCount = 0;
-        for (const entry of nodeIndex) {
-            if (filterMatcher.test(entry.name)) {
-                ids.add(entry.id);
-                operationIdsInOrder.push(entry.operationId);
-            } else {
-                let buried = 0;
-                for (const memberName of entry.memberNames ?? []) {
-                    if (filterMatcher.test(memberName)) {
-                        buried += 1;
-                    }
-                }
-                if (buried > 0) {
-                    ids.add(entry.id);
-                    operationIdsInOrder.push(entry.operationId);
-                    buriedCountById.set(entry.id, buried);
-                    hiddenMatchCount += buried;
-                }
-            }
-        }
-        return { ids, operationIdsInOrder, hiddenMatchCount, buriedCountById };
-    }, [nodeIndex, filterMatcher]);
+    const filterIndex = useMemo(() => buildOpGraphFilterIndex(nodeIndex), [nodeIndex]);
+
+    const matches = useMemo<OpGraphMatches>(
+        () => (filterMatcher ? findOpGraphMatches(filterIndex, filterMatcher, appliedFilterQuery) : EMPTY_MATCHES),
+        [filterIndex, filterMatcher, appliedFilterQuery],
+    );
 
     // A query that matches nothing leaves the canvas alone rather than dimming
     // every node to 18%, which reads as a rendering fault.

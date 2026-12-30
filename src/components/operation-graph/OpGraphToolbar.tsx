@@ -207,6 +207,7 @@ const OpGraphToolbar = ({
                 onNext={onNextMatch}
                 hiddenMatchCount={hiddenMatchCount}
                 isDisabled={isDisabled}
+                placeholderLabel='ID or name'
             />
 
             <div className='op-graph-toolbar-row'>

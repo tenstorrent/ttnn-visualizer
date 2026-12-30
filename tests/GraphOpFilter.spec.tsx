@@ -23,6 +23,7 @@ interface Overrides {
     onModeChange?: (next: GraphFilterMode) => void;
     onPrev?: () => void;
     onNext?: () => void;
+    placeholderLabel?: string;
     ref?: Ref<GraphOpFilterHandle>;
 }
 
@@ -46,6 +47,7 @@ const renderFilter = (overrides: Overrides = {}) => {
                 currentMatchIndex={overrides.currentMatchIndex ?? null}
                 onPrev={onPrev}
                 onNext={onNext}
+                placeholderLabel={overrides.placeholderLabel}
             />
         </TestProviders>,
     );
@@ -70,6 +72,12 @@ describe('GraphOpFilter', () => {
 
             expect(getInput().placeholder).toBe('Filter ops (regex)');
             expect(getModeToggle()).toHaveClass('bp6-active');
+        });
+
+        it('puts the label it is given before the mode in the placeholder', () => {
+            renderFilter({ mode: GraphFilterMode.REGEX, placeholderLabel: 'ID or name' });
+
+            expect(screen.getByPlaceholderText('ID or name (regex)')).toBeInTheDocument();
         });
 
         it('calls onModeChange with the opposite mode when clicked', () => {
