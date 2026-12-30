@@ -215,7 +215,10 @@ name the trace itself.
   architecture. `device_count.performance_csv` counts the devices the
   performance CSV has rows for, which no other answer shows because rows are merged across
   devices; it is read with the signposts, so it is absent whenever they are.
-  `device_count.profiler` counts the memory report database's devices, every rank's.
+  `device_count.profiler` counts the memory report database's devices, every rank's. A rank
+  counts one when its recorded executions all name one chip and its buffers name at most
+  one device, because tt-metal can list the mesh beside that chip; a report that records no
+  executions, as older ones do not, counts every device it lists.
 - `tt_perf_report_version` is the tt-perf-report release the performance answers are
   generated with, which decides fields such as `op_category`.
 
@@ -984,12 +987,14 @@ later buffer there can still read as that tensor held (#2284). `run_start_count`
 count beside Buffer Summary's L1 toggle: the operations where at least one run starts. An
 operation that recorded none of these buffers ends every run in the app but no hold here,
 so the app counts the next operation with buffers as a start again, and `operations_held`
-counts only operations with buffers; the caveat says when that happened. The tool reads
-the same tables the overlay does, so it answers on any capture with `buffers`, not only
-the ones that recorded `tensor_lifetime`. `l1_peak` counts a tensor stale only where no
-other tensor used its address, so it can call a tensor held here persistent: on the llama
-capture it counts all three tensors held at its peak as persistent. Match a hold to
-`l1_peak`'s peak by operation id.
+counts only operations with buffers; the caveat says when that happened. When these
+buffers name more than one device, the caveat says how many, which can be fewer than
+`load_report`'s `device_count.profiler`: a mesh's buffers name the mesh, not its chips.
+The tool reads the same tables the overlay does, so it answers on any capture with
+`buffers`, not only the ones that recorded `tensor_lifetime`. `l1_peak` counts a tensor
+stale only where no other tensor used its address, so it can call a tensor held here
+persistent: on the llama capture it counts all three tensors held at its peak as
+persistent. Match a hold to `l1_peak`'s peak by operation id.
 
 `zone_timings` carries a caveat of its own: cycles are summed across every core that ran
 the zone, so they measure occupancy rather than wall-clock duration. A core is counted per
@@ -1435,7 +1440,8 @@ a report whose devices record no L1 geometry, or a report holding more than one 
 any `buffer_type` but `L1` and for a report holding no L1 buffers, where `buffer_type`
 `L1` is refused if the report holds other buffer types. A `device_id` with more than one
 row is read as its last row, as the web application reads it, for `l1_pressure` and the
-`device` block alike, and `device.devices` counts distinct ids.
+`device` block alike, and `device.devices` counts distinct ids, or one for a run on one
+chip, as `load_report`'s `device_count.profiler` does.
 
 Device profiler logs carry named zones only where a kernel was instrumented to emit them.
 Most captures contain only the default firmware and kernel zones — `BRISC-FW`,
