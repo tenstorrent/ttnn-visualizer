@@ -1039,6 +1039,7 @@ const NPEView = ({
                 congestionData={
                     links?.link_demand.filter(
                         (route) =>
+                            route[NPE_LINK.CHIP_ID] === selectedNode?.coords[NPE_LINK.CHIP_ID] &&
                             route[NPE_LINK.Y] === selectedNode?.coords[NPE_LINK.Y] &&
                             route[NPE_LINK.X] === selectedNode?.coords[NPE_LINK.X],
                     ) ?? []

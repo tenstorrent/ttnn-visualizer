@@ -168,6 +168,7 @@ import {
 import { processInputsOutputs } from '../functions/processMemoryAllocations';
 import { SemVer, semverParse } from '../functions/semverParse';
 import { parseNpeAxiosResponseData } from '../functions/parseNpeAxiosResponseData';
+import { convertLinkDemand } from '../functions/npeLinkDemand';
 import { throwNpeClientAxiosError } from '../functions/throwNpeClientAxiosError';
 import validateNpeSummary from '../functions/validateNpeSummary';
 import validateNpeWindow from '../functions/validateNpeWindow';
@@ -617,7 +618,7 @@ export const fetchNpeText = async (url: string, config?: AxiosRequestConfig): Pr
             // Parse then drop the text body so RQ caches only the object graph.
             const parsed = parseNpeAxiosResponseData(response.data);
             (response as { data: string | null }).data = null;
-            return parsed;
+            return convertLinkDemand(parsed);
         } catch (error) {
             // Drop the huge string before throwing so the synthetic error does not
             // keep it alive via the response reference.
