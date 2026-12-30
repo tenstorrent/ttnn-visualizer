@@ -30,6 +30,10 @@ $outer-padding: 10px;
         padding: $outer-padding;
     }
 
+    .npe-source-note {
+        margin: 0 0 $outer-padding;
+    }
+
     .active-transfer-details-title {
         display: flex;
         margin-top: 0;

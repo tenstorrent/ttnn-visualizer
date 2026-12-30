@@ -2,10 +2,11 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { cleanup, render } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NPETimelineComponent, { HEATMAP_HEIGHT } from '../src/components/npe/NPETimelineComponent';
-import { TimestepData } from '../src/model/NPEModel';
+import { KERNEL_PROCESS, NPERootZoneUXInfo, TimestepData } from '../src/model/NPEModel';
 import { calculateLinkCongestionColor } from '../src/components/npe/drawingApi';
 
 // The heat bar summarises n_timesteps into one column per device pixel. Emitting a
@@ -37,7 +38,7 @@ const normalise = (color: string): string => {
 
 let fills: { style: string; args: number[] }[];
 
-const renderTimeline = (steps: TimestepData[], canvasWidth: number) =>
+const renderTimeline = (steps: TimestepData[], canvasWidth: number, selectedZoneList: NPERootZoneUXInfo[] = []) =>
     render(
         <NPETimelineComponent
             timestepList={steps}
@@ -45,7 +46,7 @@ const renderTimeline = (steps: TimestepData[], canvasWidth: number) =>
             useTimesteps
             currentTimestep={0}
             cyclesPerTimestep={1}
-            selectedZoneList={[]}
+            selectedZoneList={selectedZoneList}
             nocType={null}
             navigationCallback={vi.fn()}
         />,
@@ -146,4 +147,45 @@ describe('NPE timeline heat bar resolution', () => {
     // clamp is applied — it bounds the work done, not the output, and no rendering
     // assertion can distinguish it. The reduction contract it relies on is covered
     // directly in `reduceToColumns.spec.ts`.
+});
+
+describe('NPE timeline hover card', () => {
+    const STEPS = [makeStep(90), makeStep(5)];
+    const WIDTH = 100;
+    // Spelled out, not imported: the note is built from a shared constant, and importing it would hide a mix-up.
+    const SOURCE_NOTE = "From tt-npe's simulation";
+
+    const hoverFirstStep = (y: number) => {
+        const timeline = document.querySelector('.npe-timeline-canvas-stack') as HTMLElement;
+        // jsdom lays nothing out, and with no width the pointer is past the end: on the last step, and over no zone.
+        vi.spyOn(timeline, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, WIDTH, HEATMAP_HEIGHT));
+        fireEvent.mouseMove(timeline, { clientX: 10, clientY: y });
+    };
+
+    it('says once that its figures are simulated, and that Max Demand is the busiest link’s', () => {
+        renderTimeline(STEPS, WIDTH);
+
+        hoverFirstStep(HEATMAP_HEIGHT / 2);
+
+        expect(screen.getByText('Max Demand (busiest link): 90%')).toBeInTheDocument();
+        expect(screen.getAllByText(SOURCE_NOTE)).toHaveLength(1);
+    });
+
+    it('says nothing about a source over a zone, whose card has no figures', () => {
+        renderTimeline(STEPS, WIDTH, [
+            {
+                proc: KERNEL_PROCESS.BRISC,
+                core: [0, 0, 0],
+                zones: [{ id: 'BRISC-KERNEL', zones: [], start: 0, end: 2, depth: 0 }],
+                expandedState: false,
+            },
+        ]);
+
+        // The zones are drawn under the heat bar.
+        hoverFirstStep(HEATMAP_HEIGHT + 5);
+
+        expect(screen.getByText(KERNEL_PROCESS.BRISC)).toBeInTheDocument();
+        expect(screen.queryAllByText(/Demand|Utilization/)).toHaveLength(0);
+        expect(screen.queryByText(SOURCE_NOTE)).not.toBeInTheDocument();
+    });
 });
