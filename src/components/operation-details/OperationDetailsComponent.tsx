@@ -35,6 +35,7 @@ import isValidNumber from '../../functions/isValidNumber';
 import TensorVisualisationComponent from '../tensor-sharding-visualization/TensorVisualisationComponent';
 import GlobalSwitch from '../GlobalSwitch';
 import LateDeallocationControl from '../LateDeallocationControl';
+import CircularBufferControl from './CircularBufferControl';
 import { BufferType } from '../../model/BufferType';
 import DRAMPlots from './DRAMPlots';
 import L1Plots from './L1Plots';
@@ -49,6 +50,7 @@ import { StackTraceLanguage } from '../../definitions/StackTrace';
 import { L1_DEFAULT_MEMORY_SIZE } from '../../definitions/L1MemorySize';
 import { KEEPS_BUFFER_FOCUS_CLASS } from '../../definitions/BufferFocus';
 import MemoryPlotRenderer from './MemoryPlotRenderer';
+import { getCircularBufferNote } from '../../functions/circularBufferNote';
 import { getMemoryAddress } from '../../functions/math';
 import { formatOperationIdLabel } from '../../functions/formatting';
 import {
@@ -287,8 +289,8 @@ const OperationDetailsComponent = ({ operationId }: OperationDetailsProps) => {
                                     setZoomedInViewMainMemory(!zoomedInViewMainMemory);
                                 }}
                             />
-                            <Switch
-                                label='Show Circular Buffers Details'
+                            <CircularBufferControl
+                                note={getCircularBufferNote(details.raw_device_operations, !!operationDetails?.error)}
                                 checked={showCircularBuffer}
                                 disabled={cbChartDataByOperation.size === 0}
                                 onChange={() => {
