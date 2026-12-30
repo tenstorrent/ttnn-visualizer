@@ -386,7 +386,8 @@ const keepIfUnchanged = (current: NumberRange, next: NumberRange): NumberRange =
 const getStepSize = (max: number) => (RANGE_STEP > max ? 1 : Math.ceil(max / RANGE_STEP));
 
 // A cleared value stands for the handle's end of the track, so it has none while there is no track, as when the
-// view report reloads or a selection outlives its report. Text that is not a whole number has none either.
+// view report reloads or a selection outlives its report. Nor does a number too large to hold exactly, which
+// could commit rounded or as Infinity with no track to clamp it. Text that is not a whole number never has one.
 const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | null): number | null => {
     const typed = text.trim();
 
@@ -394,7 +395,13 @@ const getTypedValue = (text: string, handle: RangeHandle, track: NumberRange | n
         return track?.[handle] ?? null;
     }
 
-    return WHOLE_NUMBER.test(typed) ? Number(typed) : null;
+    if (!WHOLE_NUMBER.test(typed)) {
+        return null;
+    }
+
+    const value = Number(typed);
+
+    return track || Number.isSafeInteger(value) ? value : null;
 };
 
 // The selection with a typed handle kept inside the track, or null to leave the selection as it is. Unlike a dragged
@@ -436,7 +443,11 @@ const getCommitNote = (text: string, typedValue: number | null, committedValue: 
         return getClampedNote(committedValue);
     }
 
-    return text.trim() === '' ? getKeptNote(committedValue) : getNotWholeNumberNote(committedValue);
+    const typed = text.trim();
+
+    return typed === '' || WHOLE_NUMBER.test(typed)
+        ? getKeptNote(committedValue)
+        : getNotWholeNumberNote(committedValue);
 };
 
 interface EnteredText extends DraftText {
