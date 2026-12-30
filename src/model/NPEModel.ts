@@ -185,8 +185,8 @@ export interface TimestepData {
     end_cycle: number;
     active_transfers: NoCTransferId[];
     link_demand: LinkUtilization[];
-    // Present in the raw NPE JSON per step; used as the timeline "worst" row
-    // fallback when `link_demand` is windowed-out (#861).
+    // Percentage, of the step's busiest link. The server works it out, as the timeline
+    // "worst" row fallback when `link_demand` is windowed-out (#861).
     max_link_demand?: number;
     avg_link_demand: number; // percentage
     avg_link_util: number; // percentage

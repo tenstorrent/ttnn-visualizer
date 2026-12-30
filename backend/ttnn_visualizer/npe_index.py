@@ -121,7 +121,8 @@ _FABRIC_EVENT_SCOPE_INDEX = 5
 # The UI never renders more than 3 fractional digits (formatPercentage(..., 3)),
 # so store floats truncated to match — this trims the up-front summary payload by
 # ~36% and each window's link_demand by ~34% (#861). Truncation is ~3x cheaper
-# than round() at index-build scale and yields an identical short JSON repr.
+# than round() at index-build scale and yields an identical short JSON repr. Link
+# demand alone is rounded, as `convert_link_demand` explains.
 _TRUNCATE_DECIMALS = 3
 _TRUNCATE_SCALE = 10**_TRUNCATE_DECIMALS
 

@@ -1163,7 +1163,7 @@ local capture holds is 54 million characters.
 are percentages of a link's bandwidth per timestep of `cycles_per_timestep` device cycles.
 Demand is what transfers asked of a link and can pass 100%; utilisation is what the link
 carried and stops at 100%, so demand over 100% is congestion. The trace file gives a link's
-demand in bytes per cycle, so it reads lower there. The tool makes it a percentage by the
+demand in bytes per cycle, so its figures differ. The tool makes it a percentage by the
 link bandwidth the trace's own percentages imply or, in a trace without them, by the one
 tt-npe gives the architecture: 30 bytes per cycle on Wormhole, 60.9 on Blackhole. With
 neither, a caveat says so and what needs a link's demand is null. `run` is the trace's own

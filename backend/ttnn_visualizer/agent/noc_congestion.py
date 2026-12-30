@@ -117,8 +117,8 @@ class _NocRead:
     common_info: Dict[str, object]
     timesteps: int
     transfers: int
-    # In bytes per cycle; None where the trace does not give it, and then no demand is
-    # in percent and every entry counts as unreadable.
+    # In bytes per cycle; None where neither the trace nor its architecture says, and
+    # then no demand is in percent and every entry counts as unreadable.
     link_bandwidth: Optional[float]
     first_cycle: Optional[int]
     last_cycle: Optional[int]
@@ -543,7 +543,8 @@ def _caveats(read: _NocRead, path: Path, changed: bool) -> List[str]:
         caveats.append(
             "The trace does not say what its links carry, and its architecture is not "
             "one whose links this tool knows, so no link's demand can be given in "
-            "percent: every figure but run, the trace's own summary, is null."
+            "percent, and every figure worked out from one is null. run, the trace's own "
+            "summary, still holds."
         )
     elif read.unreadable_entries:
         caveats.append(

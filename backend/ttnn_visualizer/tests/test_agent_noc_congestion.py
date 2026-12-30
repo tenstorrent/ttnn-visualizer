@@ -97,8 +97,8 @@ TIMESTEPS_CAVEAT = (
 )
 BANDWIDTH_CAVEAT = (
     "The trace does not say what its links carry, and its architecture is not one whose "
-    "links this tool knows, so no link's demand can be given in percent: every figure "
-    "but run, the trace's own summary, is null."
+    "links this tool knows, so no link's demand can be given in percent, and every "
+    "figure worked out from one is null. run, the trace's own summary, still holds."
 )
 CHANGED_CAVEAT = (
     "trace.json has changed or gone since this handle read it, and this is that read; "
