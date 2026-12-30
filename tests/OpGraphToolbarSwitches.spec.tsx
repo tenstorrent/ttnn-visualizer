@@ -589,7 +589,7 @@ describe('keyboard focus (#2466)', () => {
     const BLOCKS_MIXED = { hasBlocks: true, areAllBlocksExpanded: false, areAllBlocksCollapsed: false };
 
     const groupByLayers = () => screen.getByRole('button', { name: 'Group by layers' });
-    const filterInput = () => screen.getByPlaceholderText('Filter ops (substring)');
+    const filterInput = () => screen.getByPlaceholderText('ID or name (substring)');
 
     // The parent's half of a build past the spinner delay, and Chromium dropping focus off the disabled control.
     const startSlowBuild = (

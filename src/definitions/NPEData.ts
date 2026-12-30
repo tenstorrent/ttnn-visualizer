@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2025 Tenstorrent AI ULC
 
 import { ReportLoadFailureReason } from './EventLogEvent';
+import { NPE_SIMULATION } from './FigureSources';
 
 export const MIN_SUPPORTED_VERSION = '1.0.0';
 export const LEGACY_VISUALIZER_VERSION = '0.32.3'; // Version of the visualizer that supports pre-version data format
@@ -29,6 +30,13 @@ export const SINGLE_TIMESTEP_LABEL = 'Timestep 0';
 export const SINGLE_TIMESTEP_CYCLE_LABEL = 'Cycle 0';
 export const NO_ETHERNET_OR_PCIE_EXPLANATION =
     'This SoC descriptor lists no Ethernet or PCIe tiles, as on an emulation model.';
+
+// One note beside each place that shows link figures, so they never read as measured.
+export const TIMELINE_FIGURES_NOTE = `From ${NPE_SIMULATION}`;
+export const TRANSFER_PERCENTAGES_NOTE = `Percentages are link demand in ${NPE_SIMULATION}`;
+// The colors are the ends of `calculateLinkCongestionColor`'s two ramps.
+export const LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from green (low) to red (high)`;
+export const ALTERNATE_LINK_COLORS_NOTE = `Link colors show demand in ${NPE_SIMULATION}, from blue (low) to orange (high)`;
 
 export enum NPEValidationError {
     OK,
