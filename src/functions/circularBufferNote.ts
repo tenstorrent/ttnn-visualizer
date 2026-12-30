@@ -2,7 +2,11 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
-import { CIRCULAR_BUFFER_ABSENCE_REASONS, CircularBufferAbsence } from '../definitions/CircularBufferAbsence';
+import {
+    CIRCULAR_BUFFER_ABSENCE_REASONS,
+    CircularBufferAbsence,
+    getPartialCircularBuffersNote,
+} from '../definitions/CircularBufferAbsence';
 import { ScopeOutcome } from '../definitions/ScopeOutcome';
 import { DeviceOperationNode, Node, NodeType } from '../model/APIData';
 import { StringBufferType } from '../model/BufferType';
@@ -89,6 +93,8 @@ const getLaunchAbsence = (
 /**
  * Why an operation has no circular buffers to show, or that some are missing; `null` when nothing is. #1120
  * Takes the raw graph: `OperationDetails.device_operations` drops an older report's only sign of a cached launch.
+ * The agent tools count these launches by a simpler rule, `Summary.unrecorded` in
+ * `backend/ttnn_visualizer/agent/circular_buffers.py`, so the two can disagree on an operation.
  */
 export const getCircularBufferNote = (nodes: Node[] | null | undefined, hasRecordedError: boolean): string | null => {
     // The backend serves whatever JSON the report stored, so the root may not be an array.
@@ -106,7 +112,7 @@ export const getCircularBufferNote = (nodes: Node[] | null | undefined, hasRecor
 
     if (recordedCount > 0) {
         return absences.length > 0
-            ? `tt-metal recorded circular buffers for only ${recordedCount} of this operation's ${recordedCount + absences.length} device operations.`
+            ? getPartialCircularBuffersNote(recordedCount, recordedCount + absences.length)
             : null;
     }
 

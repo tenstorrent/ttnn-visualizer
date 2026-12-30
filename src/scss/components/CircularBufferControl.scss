@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 @use '../definitions/colours' as *;
+@use '../definitions/variables' as variables;
 
 .circular-buffer-control {
     display: inline-flex;
@@ -10,7 +11,7 @@
     gap: 10px;
 
     // The switch's own margin, moved here so a note that wraps still spaces the control stack.
-    margin-bottom: 8px;
+    margin-bottom: variables.$switch-margin-bottom;
 
     > .circular-buffer-switch {
         flex: none;
