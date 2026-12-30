@@ -89,17 +89,17 @@ class TestLinkBandwidth:
 
         assert link_bandwidth(_arch("grendel"), steps) == 45.0
 
-    @pytest.mark.parametrize("told", ["NOC0", "NOC1"])
-    def test_a_nocs_maximum_is_held_against_its_own_links(self, told):
+    @pytest.mark.parametrize(
+        "step",
+        [
+            _step(_row(EAST, 15.0), _row(WEST, 60.0), NOC0=50.0, NOC1=None),
+            _step(_row(EAST, 60.0), _row(WEST, 15.0), NOC0=None, NOC1=50.0),
+        ],
+        ids=["noc0", "noc1"],
+    )
+    def test_a_nocs_maximum_is_held_against_its_own_links(self, step):
         """The other NoC is busier and gives no maximum."""
-        rows = [
-            _row(f"{noc}_EAST", 15.0 if noc == told else 60.0)
-            for noc in ("NOC0", "NOC1")
-        ]
-
-        steps = [_step(*rows, **{told: 50.0})]
-
-        assert link_bandwidth(_arch("grendel"), steps) == 30.0
+        assert link_bandwidth(_arch("grendel"), [step]) == 30.0
 
     def test_a_cores_own_port_is_not_the_link_its_maximum_names(self):
         """tt-npe's per-NoC maximum is over the links between routers only."""
