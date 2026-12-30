@@ -71,9 +71,12 @@ const NPEDemoSelect = ({ selectedDemo, setSelectedDemo, setDemoData, onDemoSelec
             }
             onItemSelect={(item) => {
                 onDemoSelected();
-                setSelectedDemo(item);
-                // A copy, so a demo picked again is not converted twice.
-                setDemoData(convertLinkDemand(structuredClone(item.data)));
+                // The open demo keeps its data, as new data would reset the view.
+                if (item.reportFile !== selectedDemo?.reportFile) {
+                    setSelectedDemo(item);
+                    // A copy, so a demo picked again is not converted twice.
+                    setDemoData(convertLinkDemand(structuredClone(item.data)));
+                }
             }}
         >
             {selectedDemo ? (
