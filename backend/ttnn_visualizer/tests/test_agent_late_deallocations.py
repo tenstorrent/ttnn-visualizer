@@ -1186,9 +1186,44 @@ class TestCaveats:
 
         assert result["top_holds"][0]["bytes_per_bank"] == 150
         assert result["caveat"] == (
-            "This report covers 2 devices. As Buffer Summary does, each address is "
+            "These L1 buffers span 2 devices. As Buffer Summary does, each address is "
             "read once across them, at its largest buffer."
         )
+
+    def test_only_the_devices_the_buffers_name_are_counted(self, tmp_path):
+        """A mesh's buffers name the mesh, while `devices` lists its chips too. #2225"""
+        registry, handle = _report(
+            tmp_path,
+            _rows(
+                operations=[(1, "ttnn.add")],
+                buffers=[
+                    *_snapshot(1, {1000: 100}, device=1),
+                    *_snapshot(1, {5000: 500}, DRAM, device=0),
+                    *_snapshot(1, {5000: 500}, DRAM, device=1),
+                ],
+                devices=[0, 1],
+            ),
+        )
+
+        l1 = failures.late_deallocations(registry, handle, buffer_type="L1")
+        dram = failures.late_deallocations(registry, handle, buffer_type="DRAM")
+
+        assert "caveat" not in l1
+        assert "These DRAM buffers span 2 devices." in dram["caveat"]
+
+    def test_another_ranks_buffers_are_not_counted(self, tmp_path):
+        registry, handle = _load(
+            tmp_path,
+            {
+                rank: _rows(
+                    operations=[(1, "ttnn.add")],
+                    buffers=_snapshot(1, {1000: 100}, device=rank),
+                )
+                for rank in (0, 1)
+            },
+        )
+
+        assert "devices" not in failures.late_deallocations(registry, handle)["caveat"]
 
 
 class TestAnswerSize:
