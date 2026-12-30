@@ -102,7 +102,7 @@ export type OpGraphNodeData = {
     blockInstanceId?: string;
     /** Drives the block's colour, so the three kinds are distinguishable. #1982 */
     blockKind?: OpGraphBlockKind;
-    /** Parallel to `memberOperationIds`: the filter pairs each name with its id by position. */
+    /** Parallel to `memberOperationIds`. */
     memberNames?: string[];
     memberOperationIds?: number[];
     opCount?: number;
@@ -220,6 +220,7 @@ export interface OpGraphNodeIndexEntry {
     id: string;
     operationId: number;
     name: string;
+    /** Parallel to `memberOperationIds`: the filter pairs each name with its id by position. */
     memberNames?: string[];
     memberOperationIds?: number[];
 }

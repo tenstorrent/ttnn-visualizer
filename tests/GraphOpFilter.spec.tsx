@@ -80,6 +80,12 @@ describe('GraphOpFilter', () => {
             expect(screen.getByPlaceholderText('ID or name (regex)')).toBeInTheDocument();
         });
 
+        it('keeps the name that says it is a filter, whatever its placeholder says', () => {
+            renderFilter({ placeholderLabel: 'ID or name' });
+
+            expect(screen.getByPlaceholderText('ID or name (substring)')).toHaveAccessibleName('Filter operations');
+        });
+
         it('calls onModeChange with the opposite mode when clicked', () => {
             const onModeChange = vi.fn();
             renderFilter({ mode: GraphFilterMode.SUBSTRING, onModeChange });

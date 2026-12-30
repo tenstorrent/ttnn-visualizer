@@ -17,7 +17,7 @@ export interface OpGraphMatches {
 interface OperationFilterText {
     name: string;
     id: string;
-    /** Id and name together, as the node shows them. */
+    /** Id and name together, as the node shows them: id first, which is where `isIdNeeded` puts its stand-ins. */
     label: string;
 }
 
@@ -60,17 +60,25 @@ const standInsFor = (query: string): string[] => {
  * or those digits, so another won't. Any id at all satisfies `^(?!ttnn\.conv2d)`, so without this it
  * would match the very operations it is meant to leave out.
  */
-const needsId = (matcher: GraphFilterMatcher, standIns: string[], text: string, idLength: number): boolean =>
+const isIdNeeded = (matcher: GraphFilterMatcher, standIns: string[], text: string, idLength: number): boolean =>
     matcher.test(text) &&
     standIns.some((character) => !matcher.test(character.repeat(idLength) + text.slice(idLength)));
 
 /**
  * An id on its own has no name for the pattern to leave out, so `^15\d(?!.*add)` would find the adds
- * too. It counts only if the pattern takes it with this name, or stops at the id as `^159$` does.
+ * too. It counts only if the pattern takes it with this name, or stops at the id as `^159$` does. To
+ * tell, another name is tried there, once a letter long and once as long as this one: `^.{5}$|^159$`
+ * takes `159 a` for its length, and `[a-z]{5}|^159$` takes the longer one for its run of letters.
  */
-const matchesById = (matcher: GraphFilterMatcher, standIns: string[], { id, label }: OperationFilterText): boolean =>
-    needsId(matcher, standIns, label, id.length) ||
-    (needsId(matcher, standIns, id, id.length) && (matcher.test(label) || !matcher.test(`${id} ${standIns[0]}`)));
+const isFoundById = (
+    matcher: GraphFilterMatcher,
+    standIns: string[],
+    { name, id, label }: OperationFilterText,
+): boolean =>
+    isIdNeeded(matcher, standIns, label, id.length) ||
+    (isIdNeeded(matcher, standIns, id, id.length) &&
+        (matcher.test(label) ||
+            [1, name.length].some((length) => !matcher.test(`${id} ${standIns[0].repeat(length)}`))));
 
 /** Built once per delivered graph, so a keystroke walks these texts rather than composing them. */
 export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntry[]): OpGraphFilterEntry[] =>
@@ -92,7 +100,15 @@ export const buildOpGraphFilterIndex = (nodeIndex: readonly OpGraphNodeIndexEntr
 /**
  * An operation is found by its name, by its id, or by the two together as its node shows them
  * (`159 ttnn.add`). Each is tested on its own, so `^159$` is exactly that operation and `^ttnn` is
- * still a name. A folded block is found by its label or by any operation inside it.
+ * still a name. A pattern that asks for no digit is about names alone, so `^\S+ ttnn\.add$` finds
+ * nothing. A folded block is found by its label or by any operation inside it.
+ *
+ * Known limits:
+ * - `^(?!159$)` leaves out an id but no name, so operation 159 is found by its name.
+ * - `^159$|^(?!ttnn\.linear)` takes any id in its second half, so it never needs the one in its
+ *   first, and a linear 159 is not found.
+ * - `^(?![a-z].*2d)` refuses a letter in the id's place, so it looks as if it needs the id, and it
+ *   finds `59 ttnn.conv2d` although it leaves that name out.
  */
 export const findOpGraphMatches = (
     filterIndex: readonly OpGraphFilterEntry[],
@@ -110,7 +126,7 @@ export const findOpGraphMatches = (
         let matchCount = 0;
         for (const operation of operations) {
             // A label that matched already speaks for its members' names, but never for their ids.
-            if ((!isLabelMatch && matcher.test(operation.name)) || matchesById(matcher, standIns, operation)) {
+            if ((!isLabelMatch && matcher.test(operation.name)) || isFoundById(matcher, standIns, operation)) {
                 matchCount += 1;
             }
         }
