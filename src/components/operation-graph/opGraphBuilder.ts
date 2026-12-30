@@ -20,6 +20,7 @@ import {
     weightFanMembersOf,
 } from './opGraphWeightFans';
 import { formatBlockMeta } from './opGraphBlockMeta';
+import { formatOperationIdLabel } from '../../functions/formatting';
 import { sumOptional } from '../../functions/math';
 import { OpGraphBlockKind } from './opGraphTypes';
 import {
@@ -318,7 +319,7 @@ export function buildOpGraph(
                 });
             }
         } else {
-            const label = `${operation.id} ${operation.name}`;
+            const label = formatOperationIdLabel(operation.id, operation.name, undefined);
             const collapsedSize = estimateOpNodeSize(
                 label,
                 operation.fileIdentifier,

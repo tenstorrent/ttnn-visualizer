@@ -453,7 +453,7 @@ const nodeById = (nodes: OpGraphFlowNode[], id: string) => {
 };
 
 const typeFilter = (query: string) => {
-    fireEvent.change(screen.getByPlaceholderText('Filter ops (substring)'), { target: { value: query } });
+    fireEvent.change(screen.getByPlaceholderText('ID or name (substring)'), { target: { value: query } });
     act(() => {
         vi.advanceTimersByTime(FILTER_DEBOUNCE_MS);
     });
@@ -812,6 +812,11 @@ describe('OperationGraphReactFlow keyboard selection', () => {
 });
 
 describe('OperationGraphReactFlow filter dimming', () => {
+    const matchedNodeIds = () =>
+        lastFlowRender()
+            .nodes.filter((node) => hasClass(node, 'op-graph-node-match'))
+            .map((node) => node.id);
+
     it('marks the matched set and leaves the rest of the elements untouched', () => {
         renderGraph();
 
@@ -823,6 +828,23 @@ describe('OperationGraphReactFlow filter dimming', () => {
         // The dim itself is the container's job, so nothing should have grown an
         // inline opacity on the way through.
         expect(nodes.every((node) => node.style?.opacity === undefined)).toBe(true);
+    });
+
+    it('finds a node by the id it shows', () => {
+        renderGraph();
+
+        typeFilter('3');
+
+        expect(matchedNodeIds()).toEqual(['3']);
+    });
+
+    it('finds a name from its start, though the node shows its id first', () => {
+        renderGraph();
+
+        typeFilter('^matmul');
+        fireEvent.click(screen.getByLabelText('Switch to regex mode'));
+
+        expect(matchedNodeIds()).toEqual(['1', '3']);
     });
 
     it('flags the container so the stylesheet can dim the non-matches', () => {
@@ -2446,7 +2468,7 @@ describe('OperationGraphReactFlow device operation expansion', () => {
             renderGraph(OPERATIONS);
 
             pressEnterOn(screen.getByRole('button', { name: 'Show 3 device operations' }));
-            const filter = screen.getByPlaceholderText('Filter ops (substring)');
+            const filter = screen.getByPlaceholderText('ID or name (substring)');
             filter.focus();
             deliverRequested();
             nextFrame();
@@ -3855,6 +3877,28 @@ describe('OperationGraphReactFlow repeat blocks', () => {
         expect(screen.getByText('2 matches (+2 inside)')).toBeInTheDocument();
         expect(screen.getAllByTitle('1 filter match inside')).toHaveLength(2);
         expect(screen.getAllByText('+1')).toHaveLength(2);
+    });
+
+    it('counts an id inside a folded block, on the block that holds it', () => {
+        renderFolded();
+        typeFilter('5');
+
+        expect(screen.getByText('1 matches (+1 inside)')).toBeInTheDocument();
+        const holder = within(renderedNode(SECOND_BLOCK_ID) as HTMLElement);
+        expect(holder.getByTitle('1 filter match inside')).toHaveTextContent('+1');
+    });
+
+    it('brings the folded block that holds a matched id into view', () => {
+        renderFolded();
+        typeFilter('5');
+        // Off the right of the pane, so only a pan to this block puts it on the margin.
+        absolutePositionById.set(SECOND_BLOCK_ID, { x: 4000, y: 600 });
+        setViewport.mockClear();
+
+        fireEvent.click(screen.getByLabelText('Next match'));
+
+        expect(setViewport).toHaveBeenCalledTimes(1);
+        expect(storeNodeRightEdge(4000)).toBeCloseTo(PANE.width - REVEAL_MARGIN_PX);
     });
 
     it('opens the block panel instead of the first member when a collapsed block is selected', () => {
