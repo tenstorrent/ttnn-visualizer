@@ -31,3 +31,6 @@ export const CIRCULAR_BUFFER_ABSENCE_REASONS: Readonly<Record<CircularBufferAbse
     [CircularBufferAbsence.NOT_RECORDED]:
         'tt-metal recorded no circular buffers for this operation, so its use of them is unknown.',
 };
+
+export const getPartialCircularBuffersNote = (recordedCount: number, launchCount: number): string =>
+    `tt-metal recorded circular buffers for only ${recordedCount} of this operation's ${launchCount} device operations.`;

@@ -51,6 +51,7 @@ import orjson
 import zstd
 from ttnn_visualizer.file_source import FileSource
 from ttnn_visualizer.npe_link_demand import (
+    DECIMALS_SCALE,
     LINK_DEMAND_INDEX,
     architecture_link_bandwidth,
     convert_link_demand,
@@ -118,19 +119,16 @@ _SUMMARY_COLUMNS = (
 # dropped.
 _FABRIC_EVENT_SCOPE_INDEX = 5
 
+
 # The UI never renders more than 3 fractional digits (formatPercentage(..., 3)),
 # so store floats truncated to match — this trims the up-front summary payload by
 # ~36% and each window's link_demand by ~34% (#861). Truncation is ~3x cheaper
 # than round() at index-build scale and yields an identical short JSON repr. Link
 # demand alone is rounded, as `convert_link_demand` explains.
-_TRUNCATE_DECIMALS = 3
-_TRUNCATE_SCALE = 10**_TRUNCATE_DECIMALS
-
-
 def truncate(value: Optional[float]) -> Optional[float]:
     if value is None:
         return None
-    return int(value * _TRUNCATE_SCALE) / _TRUNCATE_SCALE
+    return int(value * DECIMALS_SCALE) / DECIMALS_SCALE
 
 
 def _as_int(value: Optional[float]) -> Optional[int]:
@@ -924,18 +922,16 @@ def _write_index(
             active_ids = step.get("active_transfers", [])
             _drop_null_scopes(link_demand)
             noc = _truncate_noc(step.get("noc", {}))
-            max_link_demand = truncate(step.get("max_link_demand"))
-            if max_link_demand is None and link_demand:
-                # One of the per-link values the window serves, so not truncated
-                # again: that can take a thousandth off a rounded value.
-                max_link_demand = max(
-                    (
-                        entry[LINK_DEMAND_INDEX]
-                        for entry in link_demand
-                        if len(entry) > LINK_DEMAND_INDEX
-                    ),
-                    default=None,
-                )
+            # One of the per-link values the window serves, so not truncated again:
+            # that can take a thousandth off a rounded value.
+            max_link_demand = max(
+                (
+                    entry[LINK_DEMAND_INDEX]
+                    for entry in link_demand
+                    if len(entry) > LINK_DEMAND_INDEX
+                ),
+                default=None,
+            )
             timestep_rows.append(
                 (
                     t,
@@ -1189,8 +1185,10 @@ class StreamedLinkDemand:
 
     def _bandwidth_ahead(self, text: str, at: int) -> Optional[float]:
         """The trace's `link_bandwidth`, read ahead of the timesteps at `at`, whose rows
-        need it. One of the first timesteps with traffic gives it; where none does, the
-        architecture does, and its `common_info` may come after them."""
+        need it. One of the first timesteps with traffic gives it. An older, synthetic or
+        idle trace has no NoC with a `max_link_demand` above 0 to work it out from, so
+        every timestep is read here and then again for its rows, and the bandwidth is its
+        architecture's, from a `common_info` that may come after them."""
         steps = _Elements(text, at, 1)
         bandwidth = traced_link_bandwidth(steps)
         if bandwidth is not None:

@@ -465,11 +465,16 @@ class TestAnswer:
         assert answer["link_count"] > DEFAULT_LIMIT
         assert len(answer["bursts"]) == len(answer["busiest_links"]) == DEFAULT_LIMIT
 
-    def test_a_trace_with_no_readable_rows_has_no_worst_link(self, tmp_path):
-        answer = _answered(tmp_path, _trace(_step(0), _bare(1)))
+    @pytest.mark.parametrize("arch", ["wormhole_b0", "quasar"])
+    def test_a_trace_with_no_rows_is_uncongested_whatever_its_links_carry(
+        self, tmp_path, arch
+    ):
+        info = {**COMMON_INFO, "arch": arch}
+
+        answer = _answered(tmp_path, _trace(_step(0), _bare(1), common_info=info))
 
         assert answer["worst_link"] is None
-        assert answer["worst_link_ties"] == 0
+        assert answer["worst_link_ties"] == answer["congested_timesteps"] == 0
         assert answer["congested_percent"] == 0.0
         assert answer["burst_count"] == answer["link_count"] == 0
         assert answer["bursts"] == answer["busiest_links"] == []

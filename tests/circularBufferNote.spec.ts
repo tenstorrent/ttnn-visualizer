@@ -28,14 +28,17 @@ const CIRCULAR_BUFFER = buildNode(NodeType.circular_buffer_allocate);
 const FREE_ALL = buildNode(NodeType.circular_buffer_deallocate_all);
 // Before a launch's free-all this is an output tensor; after it, a new program's kernels.
 const DRAM_BUFFER = buildNode(NodeType.buffer_allocate, { type: StringBufferType.DRAM });
+const L1_BUFFER = buildNode(NodeType.buffer_allocate, { type: StringBufferType.L1 });
 
 const openScope = (name: string, params: object = NO_FLAG): Node =>
     buildNode(NodeType.function_start, { name, ...params });
 
+const closeScope = (name: string): Node => buildNode(NodeType.function_end, { name });
+
 const buildScope = (name: string, params: object, ...inner: Node[]): Node[] => [
     openScope(name, params),
     ...inner,
-    buildNode(NodeType.function_end, { name }),
+    closeScope(name),
 ];
 
 const buildFailedScope = (name: string, ...inner: Node[]): Node[] => [
@@ -111,6 +114,10 @@ describe('getCircularBufferNote', () => {
             expect(getNote(nodes)).toBe(CAUSE_UNKNOWN);
         });
 
+        it('says a launch was most likely cached when all it allocated afterwards went to L1', () => {
+            expect(getNote(buildScope('Untilize', NO_FLAG, FREE_ALL, L1_BUFFER))).toBe(LIKELY_CACHED);
+        });
+
         it('counts the launches it covers, and not the scopes around them', () => {
             const nodes = buildScope(
                 'ttnn::conv2d',
@@ -134,6 +141,39 @@ describe('getCircularBufferNote', () => {
         ['never ended and the operation has an error', [openScope('GenericOpDeviceOperation'), FREE_ALL], true],
     ])('says the launch failed when its scope %s', (_ending, nodes, hasRecordedError) => {
         expect(getNote(nodes, hasRecordedError)).toBe(LAUNCH_FAILED);
+    });
+
+    // Older tt-metal leaves a failed launch's scope open, so another scope's start or end has to close it. Only then
+    // does the circular buffer recorded last belong to the outer launch.
+    it.each<[string, Node[], string]>([
+        [
+            'the next one at its level starts',
+            [
+                { ...openScope('UpsampleOperation'), stacking_level: 1 },
+                { ...openScope('HaloDeviceOperation'), stacking_level: 2 },
+                { ...openScope('MoveDeviceOperation'), stacking_level: 2 },
+                CIRCULAR_BUFFER,
+                closeScope('MoveDeviceOperation'),
+                CIRCULAR_BUFFER,
+                closeScope('UpsampleOperation'),
+            ],
+            "tt-metal recorded circular buffers for only 2 of this operation's 3 device operations.",
+        ],
+        [
+            'the one around it ends',
+            [
+                openScope('UpsampleOperation'),
+                openScope('MoveDeviceOperation'),
+                FREE_ALL,
+                openScope('HaloDeviceOperation'),
+                closeScope('MoveDeviceOperation'),
+                CIRCULAR_BUFFER,
+                closeScope('UpsampleOperation'),
+            ],
+            "tt-metal recorded circular buffers for only 1 of this operation's 3 device operations.",
+        ],
+    ])('counts a launch left open when it failed, and closes it when %s', (_when, nodes, note) => {
+        expect(getNote(nodes, true)).toBe(note);
     });
 
     it('gives no cause when the scope never ended and the operation has no error', () => {
