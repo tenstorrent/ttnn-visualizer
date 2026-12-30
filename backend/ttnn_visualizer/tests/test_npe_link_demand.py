@@ -50,6 +50,16 @@ def _percent(demand: float, bandwidth: Optional[float]) -> object:
     return row[4]
 
 
+class _CountedRows(list):
+    """A timestep's rows, counting how often they are gone through."""
+
+    passes = 0
+
+    def __iter__(self):
+        self.passes += 1
+        return super().__iter__()
+
+
 class TestLinkBandwidth:
     @pytest.mark.parametrize(
         "written, percent, bandwidth",
@@ -108,6 +118,45 @@ class TestLinkBandwidth:
         assert link_bandwidth(_arch("grendel"), steps) == 30.0
 
     @pytest.mark.parametrize(
+        "rows",
+        [
+            [_row("NOC0_SOUTH", 45.0), _row(EAST, 15.0)],
+            [_row(EAST, 15.0), _row("NOC0_SOUTH", 45.0)],
+        ],
+        ids=["busiest-first", "busiest-last"],
+    )
+    def test_a_nocs_maximum_is_that_of_its_busiest_link(self, rows):
+        assert link_bandwidth(_arch("grendel"), [_step(*rows, NOC0=100.0)]) == 45.0
+
+    @pytest.mark.parametrize("noc", ["NOC_0", "NOC0_EAST", ""])
+    def test_a_link_is_named_for_its_noc_whatever_the_noc_is_called(self, noc):
+        steps = [_step(_row(f"{noc}_EAST", 45.0), **{noc: 100.0})]
+
+        assert link_bandwidth(_arch("grendel"), steps) == 45.0
+
+    def test_the_first_noc_that_tells_it_is_the_one_believed(self):
+        rows = [_row(EAST, 45.0), _row(WEST, 30.0)]
+
+        assert link_bandwidth({}, [_step(*rows, NOC0=100.0, NOC1=100.0)]) == 45.0
+        assert link_bandwidth({}, [_step(*rows, NOC1=100.0, NOC0=100.0)]) == 30.0
+
+    def test_a_timesteps_rows_are_gone_through_once_for_all_its_nocs(self):
+        """A trace can name as many NoCs as it has rows."""
+        rows = _CountedRows([_row(EAST, 45.0)])
+        others = {f"NOC{noc}": 100.0 for noc in range(1, 100)}
+        step = {**_step(**others, NOC0=100.0), "link_demand": rows}
+
+        assert link_bandwidth(_arch("grendel"), [step]) == 45.0
+        assert rows.passes == 1
+
+    def test_rows_are_not_gone_through_where_no_noc_gives_a_maximum(self):
+        rows = _CountedRows([_row(EAST, 45.0)])
+        step = {**_step(NOC0=0.0, NOC1=None), "link_demand": rows}
+
+        assert link_bandwidth(_arch("blackhole"), [step]) == 60.9
+        assert rows.passes == 0
+
+    @pytest.mark.parametrize(
         "silent",
         [
             _step(NOC0=0.0, NOC1=0.0),
@@ -120,6 +169,8 @@ class TestLinkBandwidth:
             _step(_row(EAST, True), NOC0=200.0),
             _step(_row(EAST, "60.0"), NOC0=200.0),
             _step(_row(7, 60.0), NOC0=200.0),
+            _step(_row([EAST], 60.0), NOC0=200.0),
+            _step(_row("EAST", 60.0), **{"": 200.0}),
             _step([0, 2, 1, EAST], EAST, None, NOC0=200.0),
             _step(_row(EAST, 1e300), NOC0=1e-300),
             _step(_row(EAST, -60.0), NOC0=-200.0),
@@ -146,6 +197,8 @@ class TestLinkBandwidth:
             "bool-demand",
             "text-demand",
             "numeric-link",
+            "link-in-a-list",
+            "a-direction-and-no-noc",
             "not-rows",
             "past-a-float",
             "negative",

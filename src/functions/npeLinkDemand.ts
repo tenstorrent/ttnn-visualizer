@@ -9,7 +9,7 @@ import { stringToArchitecture } from './stringToArchitecture';
 // Mirrors `backend/ttnn_visualizer/npe_link_demand.py`, which converts every trace the
 // server reads and says why each rule is as it is. This is for a trace the browser parses
 // itself: hosted mode's, and the bundled demos. #2826
-export const ARCHITECTURE_LINK_BANDWIDTH: Partial<Record<DeviceArchitecture, number>> = {
+const ARCHITECTURE_LINK_BANDWIDTH: Partial<Record<DeviceArchitecture, number>> = {
     [DeviceArchitecture.WORMHOLE]: 30.0,
     [DeviceArchitecture.BLACKHOLE]: 60.9,
 };
@@ -17,28 +17,39 @@ export const ARCHITECTURE_LINK_BANDWIDTH: Partial<Record<DeviceArchitecture, num
 const DIRECTIONS = ['NORTH', 'SOUTH', 'EAST', 'WEST'];
 const DECIMALS_SCALE = 1000;
 
-const largest = (figures: unknown[]): number =>
-    figures.reduce<number>((most, figure) => (typeof figure === 'number' && figure > most ? figure : most), 0);
-
-const getNocLinkBandwidth = (name: string, maximum: unknown, rows: TimestepData['link_demand']): number | null => {
-    const percent = largest([maximum]);
-    if (percent === 0) {
-        return null;
-    }
-    const links = DIRECTIONS.map((direction) => `${name}_${direction}`);
-    const routerLinks = rows.filter((row) => links.includes(row?.[NPE_LINK.NOC_ID]));
-    const bandwidth = (largest(routerLinks.map((row) => row[NPE_LINK.DEMAND])) * 100) / percent;
-    return bandwidth > 0 && Number.isFinite(bandwidth) ? bandwidth : null;
+const getBusiestByNoc = (rows: TimestepData['link_demand']): Map<string, number> => {
+    const busiestByNoc = new Map<string, number>();
+    rows.forEach((row) => {
+        const link: unknown = row?.[NPE_LINK.NOC_ID];
+        const demand: unknown = row?.[NPE_LINK.DEMAND];
+        if (typeof link !== 'string' || typeof demand !== 'number') {
+            return;
+        }
+        const separator = link.lastIndexOf('_');
+        if (separator === -1 || !DIRECTIONS.includes(link.slice(separator + 1))) {
+            return;
+        }
+        const noc = link.slice(0, separator);
+        if (demand > (busiestByNoc.get(noc) ?? 0)) {
+            busiestByNoc.set(noc, demand);
+        }
+    });
+    return busiestByNoc;
 };
 
 const getTimestepLinkBandwidth = (timestep: TimestepData | null): number | null => {
     if (!timestep?.noc || !Array.isArray(timestep.link_demand)) {
         return null;
     }
+    let busiestByNoc: Map<string, number> | null = null;
     for (const [name, noc] of Object.entries(timestep.noc)) {
-        const bandwidth = getNocLinkBandwidth(name, noc?.max_link_demand, timestep.link_demand);
-        if (bandwidth !== null) {
-            return bandwidth;
+        const percent: unknown = noc?.max_link_demand;
+        if (typeof percent === 'number' && percent > 0) {
+            busiestByNoc ??= getBusiestByNoc(timestep.link_demand);
+            const bandwidth = ((busiestByNoc.get(name) ?? 0) * 100) / percent;
+            if (bandwidth > 0 && Number.isFinite(bandwidth)) {
+                return bandwidth;
+            }
         }
     }
     return null;

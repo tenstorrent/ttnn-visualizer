@@ -12,7 +12,7 @@ the app's index and the agent tools give a link the same figure. #2826
 """
 
 import math
-from typing import Iterable, Optional
+from typing import Dict, Iterable, Optional, TypeGuard
 
 from ttnn_visualizer.device_architecture import DeviceArchitecture, architecture_of
 
@@ -38,45 +38,45 @@ _DIRECTIONS = ("NORTH", "SOUTH", "EAST", "WEST")
 _DECIMALS_SCALE = 1000
 
 
-def _largest(figures: Iterable[object]) -> float:
-    return max(
-        (
-            figure
-            for figure in figures
-            if isinstance(figure, (float, int)) and not isinstance(figure, bool)
-        ),
-        default=0,
-    )
+def _is_figure(value: object) -> TypeGuard[float]:
+    return isinstance(value, (float, int)) and not isinstance(value, bool)
 
 
-def _noc_link_bandwidth(name: str, noc: object, rows: list) -> Optional[float]:
-    """The bandwidth at which a NoC's busiest router link, a row in bytes per cycle, is the
-    `max_link_demand` it gives in percent; None unless the timestep has both."""
-    percent = _largest([noc.get("max_link_demand")]) if isinstance(noc, dict) else 0
-    if percent <= 0:
-        return None
-    links = [f"{name}_{direction}" for direction in _DIRECTIONS]
-    busiest = _largest(
-        row[LINK_DEMAND_INDEX]
-        for row in rows
-        if isinstance(row, list)
-        and len(row) > LINK_DEMAND_INDEX
-        and row[LINK_NAME_INDEX] in links
-    )
-    bandwidth = busiest * 100 / percent
-    return bandwidth if 0 < bandwidth < math.inf else None
+def _busiest_by_noc(rows: list) -> Dict[str, float]:
+    """The demand on each NoC's busiest link between routers. In one pass over the rows
+    for all of them, as a trace can name as many NoCs as it has rows."""
+    busiest_by_noc: Dict[str, float] = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) <= LINK_DEMAND_INDEX:
+            continue
+        link, demand = row[LINK_NAME_INDEX], row[LINK_DEMAND_INDEX]
+        if not isinstance(link, str) or not _is_figure(demand):
+            continue
+        noc, separator, direction = link.rpartition("_")
+        # "EAST" alone has no separator, so it is no link of a NoC named "".
+        if separator and direction in _DIRECTIONS:
+            busiest_by_noc[noc] = max(busiest_by_noc.get(noc, demand), demand)
+    return busiest_by_noc
 
 
 def _timestep_link_bandwidth(timestep: object) -> Optional[float]:
-    """The bandwidth by the first of a timestep's NoCs that tells, or None."""
+    """The bandwidth at which a NoC's busiest router link, a row in bytes per cycle, is the
+    `max_link_demand` it gives in percent. By the first of a timestep's NoCs that has
+    both, or None."""
     if not isinstance(timestep, dict):
         return None
     nocs, rows = timestep.get("noc"), timestep.get("link_demand")
     if not isinstance(nocs, dict) or not isinstance(rows, list):
         return None
+    busiest_by_noc: Optional[Dict[str, float]] = None
     for name, noc in nocs.items():
-        bandwidth = _noc_link_bandwidth(name, noc, rows)
-        if bandwidth is not None:
+        percent = noc.get("max_link_demand") if isinstance(noc, dict) else None
+        if not _is_figure(percent) or percent <= 0:
+            continue
+        if busiest_by_noc is None:
+            busiest_by_noc = _busiest_by_noc(rows)
+        bandwidth = busiest_by_noc.get(name, 0) * 100 / percent
+        if 0 < bandwidth < math.inf:
             return bandwidth
     return None
 
