@@ -14,23 +14,34 @@ export const ARCHITECTURE_LINK_BANDWIDTH: Partial<Record<DeviceArchitecture, num
     [DeviceArchitecture.BLACKHOLE]: 60.9,
 };
 
-const ROUTER_LINK = /_(NORTH|SOUTH|EAST|WEST)$/;
+const DIRECTIONS = ['NORTH', 'SOUTH', 'EAST', 'WEST'];
 const DECIMALS_SCALE = 1000;
 
 const largest = (figures: unknown[]): number =>
     figures.reduce<number>((most, figure) => (typeof figure === 'number' && figure > most ? figure : most), 0);
 
+const getNocLinkBandwidth = (name: string, maximum: unknown, rows: TimestepData['link_demand']): number | null => {
+    const percent = largest([maximum]);
+    if (percent === 0) {
+        return null;
+    }
+    const links = DIRECTIONS.map((direction) => `${name}_${direction}`);
+    const routerLinks = rows.filter((row) => links.includes(row?.[NPE_LINK.NOC_ID]));
+    const bandwidth = (largest(routerLinks.map((row) => row[NPE_LINK.DEMAND])) * 100) / percent;
+    return bandwidth > 0 && Number.isFinite(bandwidth) ? bandwidth : null;
+};
+
 const getTimestepLinkBandwidth = (timestep: TimestepData | null): number | null => {
     if (!timestep?.noc || !Array.isArray(timestep.link_demand)) {
         return null;
     }
-    const percent = largest(Object.values(timestep.noc).map((noc) => noc?.max_link_demand));
-    if (percent === 0) {
-        return null;
+    for (const [name, noc] of Object.entries(timestep.noc)) {
+        const bandwidth = getNocLinkBandwidth(name, noc?.max_link_demand, timestep.link_demand);
+        if (bandwidth !== null) {
+            return bandwidth;
+        }
     }
-    const routerLinks = timestep.link_demand.filter((row) => ROUTER_LINK.test(row?.[NPE_LINK.NOC_ID]));
-    const bandwidth = (largest(routerLinks.map((row) => row[NPE_LINK.DEMAND])) * 100) / percent;
-    return bandwidth > 0 && Number.isFinite(bandwidth) ? bandwidth : null;
+    return null;
 };
 
 const getLinkBandwidth = (trace: NPEData): number | null => {

@@ -30,9 +30,9 @@ ARCHITECTURE_LINK_BANDWIDTH = {
     DeviceArchitecture.BLACKHOLE: 60.9,
 }
 
-# A timestep's `max_link_demand` covers the links between routers, which are named for
-# their direction, and leaves out a core's own ports, `_IN` and `_OUT`.
-_ROUTER_LINK_ENDINGS = ("_NORTH", "_SOUTH", "_EAST", "_WEST")
+# A NoC's `max_link_demand` covers its links between routers, `NOC0_EAST` and the like,
+# and leaves out a core's own ports, `_IN` and `_OUT`.
+_DIRECTIONS = ("NORTH", "SOUTH", "EAST", "WEST")
 
 # To three decimals, like every other figure the index stores.
 _DECIMALS_SCALE = 1000
@@ -49,29 +49,36 @@ def _largest(figures: Iterable[object]) -> float:
     )
 
 
-def _timestep_link_bandwidth(timestep: object) -> Optional[float]:
-    """The bandwidth at which a timestep's busiest router link, a row in bytes per cycle,
-    is the `max_link_demand` its NoCs give in percent; None unless it gives both."""
-    if not isinstance(timestep, dict):
-        return None
-    nocs, rows = timestep.get("noc"), timestep.get("link_demand")
-    if not isinstance(nocs, dict) or not isinstance(rows, list):
-        return None
-    percent = _largest(
-        noc.get("max_link_demand") for noc in nocs.values() if isinstance(noc, dict)
-    )
+def _noc_link_bandwidth(name: str, noc: object, rows: list) -> Optional[float]:
+    """The bandwidth at which a NoC's busiest router link, a row in bytes per cycle, is the
+    `max_link_demand` it gives in percent; None unless the timestep has both."""
+    percent = _largest([noc.get("max_link_demand")]) if isinstance(noc, dict) else 0
     if percent <= 0:
         return None
+    links = [f"{name}_{direction}" for direction in _DIRECTIONS]
     busiest = _largest(
         row[LINK_DEMAND_INDEX]
         for row in rows
         if isinstance(row, list)
         and len(row) > LINK_DEMAND_INDEX
-        and isinstance(row[LINK_NAME_INDEX], str)
-        and row[LINK_NAME_INDEX].endswith(_ROUTER_LINK_ENDINGS)
+        and row[LINK_NAME_INDEX] in links
     )
     bandwidth = busiest * 100 / percent
     return bandwidth if 0 < bandwidth < math.inf else None
+
+
+def _timestep_link_bandwidth(timestep: object) -> Optional[float]:
+    """The bandwidth by the first of a timestep's NoCs that tells, or None."""
+    if not isinstance(timestep, dict):
+        return None
+    nocs, rows = timestep.get("noc"), timestep.get("link_demand")
+    if not isinstance(nocs, dict) or not isinstance(rows, list):
+        return None
+    for name, noc in nocs.items():
+        bandwidth = _noc_link_bandwidth(name, noc, rows)
+        if bandwidth is not None:
+            return bandwidth
+    return None
 
 
 def traced_link_bandwidth(timesteps: Iterable[object]) -> Optional[float]:
