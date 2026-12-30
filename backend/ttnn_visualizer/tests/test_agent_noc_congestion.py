@@ -915,7 +915,7 @@ class TestIndexParity:
         "arch, told, peak",
         [
             ("blackhole", None, 123.426),
-            ("quasar", 45.0, 167.037),
+            ("quasar", 45.0, 69.654),
             ("quasar", None, None),
         ],
         ids=["by-architecture", "by-the-traces-own-percentages", "unknown"],
@@ -926,7 +926,9 @@ class TestIndexParity:
         trace = _parity_trace()
         trace["common_info"] = {**COMMON_INFO, "arch": arch}
         if told is not None:
-            trace["timestep_data"].append(_raw(6, [*A, told], NOC0=100.0))
+            # A bandwidth of many decimals: an index that cut it to three, as it cuts its
+            # other figures, would answer differently.
+            trace["timestep_data"].append(_raw(6, [*A, told], NOC0=41.7))
         path = _write(tmp_path, trace)
         from_trace = _answer(path)
         npe_index.ensure_index(str(path))

@@ -61,6 +61,7 @@ from ttnn_visualizer.npe_index import (
     trace_text,
     truncate,
 )
+from ttnn_visualizer.npe_link_demand import UNKNOWN_DEMAND
 from ttnn_visualizer.tests.npe_fixtures import (
     execute,
     listing,
@@ -284,16 +285,33 @@ def test_summary_max_link_demand_values(tmp_path):
     assert window["timestep"]["link_demand"] == [[0, 0, 0, "NOC0_EAST", 749.333]]
 
 
+def test_an_index_of_unknown_bandwidth_serves_no_percentage(tmp_path):
+    """Its rows left in bytes per cycle would be shown as a percentage. #2826"""
+    obj = _make_npe_object(n_transfers=1, n_timesteps=2)
+    obj["common_info"]["arch"] = "quasar"
+    db_path = ensure_index(_write_npe(tmp_path, obj))
+    window = read_window(db_path, 1)
+
+    assert window is not None
+    assert window["timestep"]["link_demand"] == [[0, 0, 0, "NOC0_EAST", UNKNOWN_DEMAND]]
+    max_demand = read_summary(db_path)["timesteps"]["max_link_demand"]
+    assert list(max_demand) == [None, UNKNOWN_DEMAND]
+
+
 def test_the_summarys_worst_link_is_the_one_its_window_serves(tmp_path):
     """Cutting a value already rounded to three decimals can take a thousandth off it:
     int(1.001 * 1000) is 1000."""
     obj = _make_npe_object(n_transfers=1, n_timesteps=200)
     for t, step in enumerate(obj["timestep_data"]):
-        step["link_demand"] = [[0, 0, 0, "NOC0_EAST", 0.3 + t * 0.0003]]
+        busiest = 0.3 + t * 0.0003
+        step["link_demand"] = [
+            [0, 0, x, "NOC0_EAST", demand]
+            for x, demand in enumerate((busiest / 2, busiest, busiest / 4))
+        ]
     db_path = ensure_index(_write_npe(tmp_path, obj))
 
     served = [
-        window["timestep"]["link_demand"][0][4]
+        max(row[4] for row in window["timestep"]["link_demand"])
         for window in (read_window(db_path, t) for t in range(200))
         if window is not None
     ]
@@ -1318,6 +1336,9 @@ _NOT_CURRENT = {
     "stale-version": lambda npe_path, db_path: _set_meta(
         db_path, "index_version", str(INDEX_VERSION - 1)
     ),
+    # By number, so that a lost bump is noticed: version 7 holds link demand in bytes
+    # per cycle, which would be shown as a percentage. #2826
+    "version-7": lambda npe_path, db_path: _set_meta(db_path, "index_version", "7"),
     "other-source": lambda npe_path, db_path: _set_meta(
         db_path, "source_identity", _source_identity(Path(npe_path).stat()) + "0"
     ),
