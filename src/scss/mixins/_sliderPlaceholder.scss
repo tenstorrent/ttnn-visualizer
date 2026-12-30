@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
+
+// Blueprint's horizontal slider height
+$slider-height: 40px;
+
+// For a label standing in for a slider whose track holds one value, so the layout around it holds
+@mixin slider-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: $slider-height;
+}
