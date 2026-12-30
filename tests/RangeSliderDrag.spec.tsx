@@ -8,7 +8,8 @@
  * release: the drag cases drive a handle with arrow keys, which fire `onChange` on keydown and
  * `onRelease` only on keyup. Other cases type into the min and max inputs, which commit on blur or
  * Enter, including while a track's report reloads, and check that a report comparison disables the
- * performance controls. All read the committed range from a probe outside the slider.
+ * performance controls. All read the committed range from a probe outside the slider. A track of one id,
+ * which Blueprint's slider cannot place, gets a label in the slider's place.
  */
 
 import '@testing-library/jest-dom/vitest';
@@ -36,6 +37,7 @@ const { mocks } = vi.hoisted(() => {
         mocks: {
             performanceRange: [1, 10] as [number, number] | null,
             operationRange: null as [number, number] | null,
+            operations: undefined as { id: number; name: string }[] | undefined,
             deviceOperations: [] as unknown[],
             opToPerfIds: [] as { opId: number; perfId: string | undefined }[],
             performanceReport: { report: perfIds.map((id) => ({ id: String(id), raw_op_code: `Op${id}` })) },
@@ -49,7 +51,7 @@ vi.mock('../src/hooks/useAPI', () => ({
     useGetDeviceOperationListPerf: () => mocks.deviceOperations,
     useOpToPerfIdFiltered: () => mocks.opToPerfIds,
     useOperationListRange: () => mocks.operationRange,
-    useOperationSummaries: () => ({ data: undefined }),
+    useOperationSummaries: () => ({ data: mocks.operations }),
     usePerformanceRange: () => mocks.performanceRange,
     usePerformanceReport: () => ({ data: mocks.performanceReport, error: null }),
 }));
@@ -187,6 +189,7 @@ beforeEach(() => {
     installCapturingResizeObserver();
     mocks.performanceRange = [1, 10];
     mocks.operationRange = null;
+    mocks.operations = undefined;
     mocks.deviceOperations = [];
     mocks.opToPerfIds = [];
 });
@@ -624,6 +627,59 @@ it.each(TRACKS)('draws the %s slider on a track that starts at 0', async (track,
         'aria-valuenow',
         '0',
     );
+});
+
+// Only the track under test is loaded, so any slider drawn is that track's
+describe.each(TRACKS)('the %s track holding one id', (track, label, route) => {
+    const range = `${track}Range` as const;
+    // Matched with a plain space: Testing Library normalises the label's non-breaking one
+    const namedLabel = { performance: '5 Op5', operation: '5 ttnn.add' }[track];
+
+    beforeEach(() => {
+        mocks.performanceRange = null;
+        mocks.operations = [{ id: 5, name: 'ttnn.add' }];
+    });
+
+    it('shows the id and name in place of the slider, and keeps the inputs', async () => {
+        mocks[range] = [5, 5];
+        renderRange(route);
+
+        // The title holds the whole name where a narrow footer cuts it short
+        expect(await screen.findByText(namedLabel)).toHaveAttribute('title', namedLabel.replace(' ', '\xA0'));
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+        expect(screen.getByLabelText(`${label} min value`)).toHaveValue('5');
+        expect(screen.getByLabelText(`${label} max value`)).toHaveValue('5');
+    });
+
+    it('shows the bare id when it has no name, on a track of id 0', async () => {
+        mocks[range] = [0, 0];
+        renderRange(route);
+
+        expect(await screen.findByText('0')).toBeInTheDocument();
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    });
+
+    it('draws the slider on a track of two ids', async () => {
+        mocks[range] = [0, 1];
+        renderRange(route);
+
+        expect(await screen.findAllByRole('slider')).toHaveLength(2);
+    });
+
+    it('swaps between the label and the slider as the track reloads', async () => {
+        mocks[range] = [5, 5];
+        const { reload } = renderRange(route);
+
+        expect(await screen.findByText(namedLabel)).toBeInTheDocument();
+
+        reload(range, [1, 10]);
+        expect(await screen.findAllByRole('slider')).toHaveLength(2);
+        expect(screen.queryByText(namedLabel)).not.toBeInTheDocument();
+
+        reload(range, [5, 5]);
+        expect(await screen.findByText(namedLabel)).toBeInTheDocument();
+        expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    });
 });
 
 // An input holds what is typed as a draft and commits it on blur or Enter
