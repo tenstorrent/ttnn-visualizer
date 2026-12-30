@@ -188,6 +188,11 @@ const buildMapping = (opIds: number[]) => opIds.map((opId) => ({ opId, perfId: S
 // Ops 0 to 9 belong to perf ids 1 to 10, as a device-op-level graph capture numbers its ops from 0
 const mappingFromOpZero = Array.from({ length: 10 }, (_, opId) => ({ opId, perfId: String(opId + 1) }));
 
+// Parses as Infinity: past the largest finite number, about 1.8e308
+const TOO_LONG = '9'.repeat(309);
+// Finite, but the first whole number past those a number holds exactly
+const UNSAFE = String(Number.MAX_SAFE_INTEGER + 1);
+
 beforeEach(() => {
     installCapturingResizeObserver();
     mocks.performanceRange = [1, 10];
@@ -780,6 +785,62 @@ describe.each(TRACKS)('the %s inputs', (track, label, route) => {
 
         await expectSelection('1-10');
     });
+
+    it.each([
+        ['min', 'high to be finite', TOO_LONG, '5-10'],
+        ['min', 'low to be finite', `-${TOO_LONG}`, '5-10'],
+        ['max', 'high to be finite', TOO_LONG, '1-5'],
+        ['max', 'low to be finite', `-${TOO_LONG}`, '1-5'],
+        ['min', 'high to be exact', UNSAFE, '5-10'],
+        ['min', 'low to be exact', `-${UNSAFE}`, '5-10'],
+        ['max', 'high to be exact', UNSAFE, '1-5'],
+        ['max', 'low to be exact', `-${UNSAFE}`, '1-5'],
+    ])(
+        'keep the %s value when one too %s is entered while the report reloads',
+        async (input, _limit, typed, typedRange) => {
+            const { reload } = renderRange(route);
+
+            await enterInto(input, '5');
+            await expectSelection(typedRange);
+
+            reload(range);
+            await enterInto(input, typed);
+
+            await expectNoted(input, getKeptNote(5));
+            expect(screen.getByText(`${track}: ${typedRange}`)).toBeInTheDocument();
+            expect(getInput(input)).toHaveValue('5');
+        },
+    );
+
+    it('commit the largest exact value entered while the report reloads', async () => {
+        const { reload } = renderRange(route);
+
+        await expectSelection('1-10');
+        reload(range);
+        await enterInto('max', String(Number.MAX_SAFE_INTEGER));
+
+        await expectSelection(`1-${Number.MAX_SAFE_INTEGER}`);
+        await expectNotNoted('max');
+    });
+
+    it.each([
+        ['min', 'high', TOO_LONG, '5-10', '10-10', 10],
+        ['min', 'low', `-${TOO_LONG}`, '5-10', '1-10', 1],
+        ['max', 'high', TOO_LONG, '1-5', '1-10', 10],
+        ['max', 'low', `-${TOO_LONG}`, '1-5', '1-1', 1],
+    ])(
+        'clamp a %s value too %s to be finite to the loaded track',
+        async (input, _end, typed, typedRange, clampedRange, end) => {
+            renderRange(route);
+
+            await enterInto(input, '5');
+            await expectSelection(typedRange);
+            await enterInto(input, typed);
+
+            await expectSelection(clampedRange);
+            await expectNoted(input, getClampedNote(end));
+        },
+    );
 
     it.each([
         ['min', '5-10', '1'],
