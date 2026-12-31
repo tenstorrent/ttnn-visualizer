@@ -283,9 +283,13 @@ export const calculateLinkCongestionColor = (value: number, min: number = 0, isH
     const ratio = (normalizedVal - min) / (max - min);
 
     if (isHC) {
-        const r = Math.round(ratio * 255);
-        const g = Math.round(100 + ratio * (165 - 100));
-        const b = Math.round(255 - ratio * 255);
+        // A straight line from blue to orange turns grey halfway, which means unknown, so go by way of pink.
+        // The pink is light to stay apart from that grey for color-blind readers too.
+        const toPink = Math.min(ratio * 2, 1);
+        const toOrange = Math.max(ratio * 2 - 1, 0);
+        const r = Math.round(toPink * 255);
+        const g = Math.round(100 + toPink * (180 - 100) + toOrange * (165 - 180));
+        const b = Math.round(255 + toPink * (240 - 255) + toOrange * (0 - 240));
         return `rgb(${r}, ${g}, ${b})`;
     }
     const intensity = Math.round(ratio * 255);
