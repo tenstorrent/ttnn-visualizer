@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import NPEDemoSelect, { NPEDemoData } from '../src/components/npe/NPEDemoSelect';
 import { NPEData, NoCID } from '../src/model/NPEModel';
@@ -27,7 +27,10 @@ const SINGLE_CHIP = 'NPE single chip demo';
 const MULTI_CHIP = 'NPE multichip demo';
 
 // Keeps the demo picked, as the NPE route does.
-const DemoSelect = ({ setDemoData }: { setDemoData: (data: NPEData | null) => void }) => {
+const DemoSelect = ({
+    setDemoData,
+    onDemoSelected,
+}: Pick<ComponentProps<typeof NPEDemoSelect>, 'setDemoData' | 'onDemoSelected'>) => {
     const [selectedDemo, setSelectedDemo] = useState<NPEDemoData | null>(null);
 
     return (
@@ -35,19 +38,23 @@ const DemoSelect = ({ setDemoData }: { setDemoData: (data: NPEData | null) => vo
             selectedDemo={selectedDemo}
             setSelectedDemo={setSelectedDemo}
             setDemoData={setDemoData}
-            onDemoSelected={vi.fn()}
+            onDemoSelected={onDemoSelected}
         />
     );
 };
 
 const renderDemoSelect = () => {
     const setDemoData = vi.fn<(data: NPEData | null) => void>();
+    const onDemoSelected = vi.fn();
     render(
         <TestProviders>
-            <DemoSelect setDemoData={setDemoData} />
+            <DemoSelect
+                setDemoData={setDemoData}
+                onDemoSelected={onDemoSelected}
+            />
         </TestProviders>,
     );
-    return setDemoData;
+    return { setDemoData, onDemoSelected };
 };
 
 const pick = async (label: string) => {
@@ -57,7 +64,7 @@ const pick = async (label: string) => {
 
 describe('NPEDemoSelect', () => {
     it('gives link demand as a percentage however often a demo is picked (#2826)', async () => {
-        const setDemoData = renderDemoSelect();
+        const { setDemoData } = renderDemoSelect();
 
         await pick(MULTI_CHIP);
         await pick(SINGLE_CHIP);
@@ -72,11 +79,13 @@ describe('NPEDemoSelect', () => {
     });
 
     it('leaves the open demo as it is when it is picked again, as new data would reset the view', async () => {
-        const setDemoData = renderDemoSelect();
+        const { setDemoData, onDemoSelected } = renderDemoSelect();
 
         await pick(MULTI_CHIP);
         await pick(MULTI_CHIP);
 
         expect(setDemoData).toHaveBeenCalledTimes(1);
+        // Each pick still begins a load attempt in the route.
+        expect(onDemoSelected).toHaveBeenCalledTimes(2);
     });
 });

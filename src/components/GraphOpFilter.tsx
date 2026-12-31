@@ -108,6 +108,7 @@ const GraphOpFilterInner = forwardRef<GraphOpFilterHandle, GraphOpFilterProps>(
                     inputRef={inputRef}
                     leftIcon={IconNames.SEARCH}
                     placeholder={`${placeholderLabel} (${isRegexMode ? 'regex' : 'substring'})`}
+                    aria-label='Filter operations'
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     onKeyDown={handleKeyDown}

@@ -23,8 +23,8 @@ const LINKS: LinkUtilization[] = [
 ];
 const UNKNOWN_LINK: LinkUtilization = [0, 0, 0, NoCID.NOC0_EAST, UNKNOWN_LINK_DEMAND, undefined];
 
-// One timestep, with a transfer over each link.
-const makeNpeData = (links: LinkUtilization[]): NPEData =>
+// One timestep, with a transfer over each link, and a demand row for each of them but the idle ones.
+const makeNpeData = (links: LinkUtilization[], idleLinks: LinkUtilization[] = []): NPEData =>
     ({
         common_info: {
             version: '1.0.0',
@@ -34,7 +34,7 @@ const makeNpeData = (links: LinkUtilization[]): NPEData =>
             num_rows: ROWS,
         },
         chips: { 0: [0, 0, 0, 0], 1: [1, 0, 0, 0] },
-        noc_transfers: links.map((link, id) => ({
+        noc_transfers: [...links, ...idleLinks].map((link, id) => ({
             id,
             src: [0, 0, 0],
             dst: [[0, 0, 1]],
@@ -46,16 +46,16 @@ const makeNpeData = (links: LinkUtilization[]): NPEData =>
             {
                 start_cycle: 0,
                 end_cycle: 31,
-                active_transfers: links.map((_, id) => id),
+                active_transfers: [...links, ...idleLinks].map((_, id) => id),
                 link_demand: links,
             },
         ],
     }) as unknown as NPEData;
 
-const renderView = (links: LinkUtilization[]) =>
+const renderView = (links: LinkUtilization[], idleLinks?: LinkUtilization[]) =>
     render(
         <TestProviders>
-            <NPEView npeData={makeNpeData(links)} />
+            <NPEView npeData={makeNpeData(links, idleLinks)} />
         </TestProviders>,
     );
 
@@ -97,9 +97,18 @@ describe('NPEView link demand', () => {
 
         selectCore([0, 0, 0]);
 
-        const link = getDetails().getByText(/NOC0_EAST\s*N\/A/);
+        const link = getDetails().getByText(/^NOC0_EAST\s*N\/A$/);
         expect(link.querySelector('.color-square')).toHaveStyle({ backgroundColor: 'rgb(100, 100, 100)' });
-        expect(getDetails().queryByText(/%/)).not.toBeInTheDocument();
+    });
+
+    // tt-npe writes no row for a link its simulation asks nothing of, and such a link is at 0% whatever its bandwidth.
+    it('shows a link without a demand row at 0%, even beside one of unknown bandwidth', () => {
+        renderView([UNKNOWN_LINK], [[0, 0, 0, NoCID.NOC1_WEST, 0, undefined]]);
+
+        selectCore([0, 0, 0]);
+
+        expect(getDetails().getByText(/NOC0_EAST\s*N\/A/)).toBeInTheDocument();
+        expect(getDetails().getByText(/NOC1_WEST\s*0%/)).toBeInTheDocument();
     });
 
     it("shows N/A as Max Demand in the timeline's hover card where the bandwidth is unknown (#2826)", () => {

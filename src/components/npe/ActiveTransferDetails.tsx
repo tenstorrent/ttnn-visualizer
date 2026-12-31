@@ -82,6 +82,8 @@ const ActiveTransferDetails = ({
                         <p className='npe-source-note'>{TRANSFER_PERCENTAGES_NOTE}</p>
                         {Object.entries(groupedTransfersByNoCID).map(([nocId, localTransferList]) => {
                             const nocData = congestionData.find((el) => el[NPE_LINK.NOC_ID] === nocId);
+                            // tt-npe writes no row for a link its simulation asks nothing of, so one without a
+                            // row is at 0% even where its bandwidth is unknown.
                             const congestion = nocData ? nocData[NPE_LINK.DEMAND] : 0;
 
                             return (

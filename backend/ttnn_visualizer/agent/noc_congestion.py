@@ -49,8 +49,8 @@ MAX_INLINE_TRACE_JSON_BYTES = 64 << 20
 # Distinct links summed; the most in a local trace is 4,653.
 MAX_LINKS = 1 << 16
 _INT64 = 1 << 63
-# What is worked out from each link's demand in percent, so null for a trace whose links'
-# bandwidth is unknown.
+# What is worked out from each link's demand in percent, so null where links had demand
+# and their bandwidth is unknown (`has_unknown_demand`).
 _PER_LINK_FIGURES = (
     "worst_link",
     "worst_link_ties",
@@ -75,7 +75,9 @@ NOC_CONGESTION_NOTE = (
     "less, so it can be full below 100%. run is the trace's own summary: each "
     "figure is the mean over timesteps of that timestep's average across links, and "
     "highest_timestep_average_demand_percent is the largest such average, not one "
-    "link's demand. worst_link is the highest demand any single link reached, the "
+    "link's demand. run's dram_bw_util_percent is the exception, neither simulated nor "
+    "an average across links: it is the traced DRAM bytes against tt-npe's modelled DRAM "
+    "peak. worst_link is the highest demand any single link reached, the "
     "earliest where several did; worst_link_ties counts the link-timesteps at that "
     "demand, that one included. A burst is a run of consecutive timesteps whose "
     "busiest link was over 100%. A link's mean demand is over every timestep of the "
@@ -137,6 +139,12 @@ class _NocRead:
     unreadable_timesteps: int
     # Entries for links past the first MAX_LINKS read.
     entries_past_link_limit: int
+
+    @property
+    def has_unknown_demand(self) -> bool:
+        """Whether links had demand that nothing says how to give in percent. Where no
+        link had any, each is at 0% whatever its bandwidth."""
+        return self.link_bandwidth is None and self.unreadable_entries > 0
 
 
 @dataclass
@@ -541,7 +549,7 @@ def _peak(peak: _Peak) -> Dict[str, object]:
 
 def _caveats(read: _NocRead, path: Path, changed: bool) -> List[str]:
     caveats: List[str] = []
-    if read.link_bandwidth is None:
+    if read.has_unknown_demand:
         caveats.append(
             "The trace does not say what its links carry, and its architecture is not "
             "one whose links this tool knows, so no link's demand can be given in "
@@ -630,7 +638,7 @@ def noc_congestion(
         ],
         "note": NOC_CONGESTION_NOTE,
     }
-    if read.link_bandwidth is None:
+    if read.has_unknown_demand:
         result.update(dict.fromkeys(_PER_LINK_FIGURES))
     caveats = _caveats(read, path, changed)
     if caveats:

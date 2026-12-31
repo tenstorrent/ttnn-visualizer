@@ -2,6 +2,8 @@
 //
 // SPDX-FileCopyrightText: © 2026 Tenstorrent AI ULC
 
+@use '../definitions/variables' as variables;
+
 // Row wrapper so the stale-tensor count sits beside its switch instead of
 // below it — both control stacks it appears in are columns.
 .late-dealloc-control {
@@ -11,9 +13,8 @@
 
     // The switch's own bottom margin is what spaces the control stack, so
     // move it to the wrapper — leaving it on the switch would push the
-    // count tag out of line with the label. Matches Blueprint's
-    // `.bp6-control` margin so the row spaces like its sibling switches.
-    margin-bottom: 8px;
+    // count tag out of line with the label.
+    margin-bottom: variables.$switch-margin-bottom;
 
     // `GlobalSwitch` stamps this on the Blueprint Switch root, so the
     // margin is reset without reaching for Blueprint's own classname.

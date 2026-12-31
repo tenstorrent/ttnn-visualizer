@@ -269,11 +269,10 @@ def test_summary_reports_no_fabric_events_for_an_empty_trace(tmp_path):
 
 
 def test_summary_max_link_demand_values(tmp_path):
-    # Values, not just array lengths: idle step 0 has no link_demand and no source
-    # scalar → derived None; active steps derive the worst-link scalar from
-    # link_demand (source omits it) in percent, so the timeline heat-bar fallback
-    # stays consistent with the per-link values the window serves. A broken
-    # derivation would silently paint the fallback rows wrong.
+    # Values, not just array lengths: idle step 0 has no link_demand → None; active
+    # steps derive the worst-link scalar from link_demand in percent, so the timeline
+    # heat-bar fallback stays consistent with the per-link values the window serves. A
+    # broken derivation would silently paint the fallback rows wrong.
     db_path = ensure_index(_write_npe(tmp_path, _make_npe_object(n_timesteps=4)))
     max_demand = read_summary(db_path)["timesteps"]["max_link_demand"]
     window = read_window(db_path, 1)

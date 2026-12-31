@@ -203,7 +203,9 @@ class Snapshot:
 class Launch:
     """A device operation's scope that freed circular buffers, as a launch does first.
 
-    Not in the app, which has no row to show for one that then allocated none.
+    The app lists no row for one that then allocated none. It says so beside the circular
+    buffers switch instead, by a finer rule: `getCircularBufferNote`
+    (`src/functions/circularBufferNote.ts`).
     """
 
     operation_id: object

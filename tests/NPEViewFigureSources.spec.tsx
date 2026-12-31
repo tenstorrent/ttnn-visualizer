@@ -15,7 +15,7 @@ vi.mock('../src/functions/recordEvent', () => ({ default: vi.fn() }));
 
 // Spelled out, not imported: the view builds its text from the same constants, so importing them would hide a mix-up.
 const SIMULATION = "tt-npe's simulation";
-const TRACED_BYTES = 'traced bytes';
+const TRACED_BYTES = "traced bytes against tt-npe's modelled DRAM peak";
 const GRID_NOTE = /^Link colors show demand in tt-npe's simulation/;
 const DETAILS_NOTE = /^Percentages are link demand in tt-npe's simulation/;
 
@@ -189,5 +189,8 @@ describe('NPEView active-transfer details', () => {
         expect(details.getByText(/NOC0_EAST\s*0\.1%/)).toBeInTheDocument();
         expect(details.getByText(/NOC1_WEST\s*200%/)).toBeInTheDocument();
         expect(details.getAllByText(DETAILS_NOTE)).toHaveLength(1);
+        expect(details.getByText(DETAILS_NOTE)).toHaveTextContent(
+            /ports \(_IN, _OUT\) are given in percent of a link's bandwidth too.*full below 100%/,
+        );
     });
 });
